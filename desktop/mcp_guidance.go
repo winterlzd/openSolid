@@ -819,6 +819,18 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"kind", "scaleFactor (or scaleX+scaleY+scaleZ)"},
 		Example:  `{"kind":"scale","scaleFactor":1.2}`,
 	},
+	"clearance": {
+		Tool: "assembly", Kind: "clearance", Summary: "Measure minimum distance and closest points between assembled parts.",
+		Required: []string{"action"}, Optional: map[string]any{"requireExact": "OCCT solids, fail if unavailable", "componentIds": "instance or subassembly IDs", "minClearance": "mm (default 2)", "ignoreTouching": "omit contacts from violations", "limit": "up to 64 pairs", "docId": "active assembly", "revision": "from assembly inspect"},
+		Example: `{"action":"clearance","params":{"requireExact":true,"componentIds":["c1","c2"],"minClearance":0.4}}`,
+		Notes:   "With requireExact the nearest pair is always reported, even outside the threshold. Interference returns the centroid of the common volume.",
+	},
+	"interference": {
+		Tool: "assembly", Kind: "interference", Summary: "Check collisions and optional contacts with exact common volumes.",
+		Required: []string{"action"}, Optional: map[string]any{"requireExact": "OCCT", "includeCoincidence": "include contacts", "componentIds": "optional scope", "limit": "up to 64 pairs"},
+		Example: `{"action":"interference","params":{"requireExact":true,"includeCoincidence":true}}`,
+		Notes:   "For assembly mass, use action=mass with requireExact and the same componentIds. Hidden components participate, suppressed ones do not.",
+	},
 	"assembly_cut": {
 		Tool: "assembly", Kind: "assembly_cut", Summary: "Extruded assembly cut with a circle, rectangle or polygon in the workplane.",
 		Required: []string{"action", "params"}, Optional: map[string]any{"featureId": "patch the existing cut", "docId": "active assembly", "revision": "from assembly inspect", "requireExact": "verify OCCT material removal"},

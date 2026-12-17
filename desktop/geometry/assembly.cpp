@@ -153,42 +153,73 @@ std::vector<Signature> signatures(const TopoDS_Shape &shape) {
     }
     return result;
 }
-} // namespace
 
-TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output) {
+struct Products {
+    std::vector<TopoDS_Shape> shapes;
+    std::vector<Instance> instances;
+    uint64_t solids = 0;
+};
+
+// XDE exchange and geometric checks use the same part and placement reader.
+// Keep physical occurrences in wire order so pair indices remain stable.
+Products readProducts(std::istream &in, const PartReader &readPart) {
+    Products result;
     check(number(in) == 0x3141534f, "Invalid OSA1 request");
     const auto definitions = number(in), count = number(in);
     check(0 < definitions && definitions <= count && count <= 4096, "Invalid assembly counts");
-    Handle(TDocStd_Document) doc = new TDocStd_Document("BinXCAF");
-    const auto tool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
-    XCAFDoc_ShapeTool::SetAutoNaming(Standard_False);
-    std::vector<TDF_Label> parts(definitions);
+    result.shapes.reserve(definitions);
     std::vector<uint32_t> sizes(definitions), usage(definitions);
     for (uint32_t i = 0; i < definitions; ++i) {
         try {
             const auto part = readPart(in);
             sizes[i] = solidCount(part);
-            parts[i] = tool->AddShape(part, Standard_False);
+            result.shapes.push_back(part);
         } catch (const std::exception &error) {
             throw std::runtime_error("Part " + std::to_string(i + 1) + ": " + error.what());
         }
     }
     std::set<std::string> ids;
-    std::vector<Instance> instances(count);
-    uint64_t solids = 0;
-    for (auto &instance : instances) {
+    result.instances.resize(count);
+    for (auto &instance : result.instances) {
         instance.part = number(in);
         check(instance.part < definitions, "Unknown assembly part");
         ++usage[instance.part];
-        solids += sizes[instance.part];
+        result.solids += sizes[instance.part];
         instance.id = text(in);
         check(ids.insert(instance.id).second, "Duplicate assembly occurrence");
         instance.name = text(in);
         instance.world = placement(in);
     }
-    check(solids <= 200000 && std::find(usage.begin(), usage.end(), 0) == usage.end(),
+    check(result.solids <= 200000 && std::find(usage.begin(), usage.end(), 0) == usage.end(),
           "Unused definition or oversized assembly");
 
+    return result;
+}
+} // namespace
+
+std::vector<TopoDS_Shape> readPlacedProducts(std::istream &in, const PartReader &readPart) {
+    const auto products = readProducts(in, readPart);
+    check(in.peek() == std::char_traits<char>::eof(), "Unexpected placement data");
+    std::vector<TopoDS_Shape> placed;
+    placed.reserve(products.instances.size());
+    for (const auto &inst : products.instances) {
+        placed.push_back(products.shapes[inst.part].Moved(TopLoc_Location(inst.world)));
+    }
+    return placed;
+}
+
+TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output) {
+    auto products = readProducts(in, readPart);
+    auto &instances = products.instances;
+    const auto definitions = products.shapes.size();
+    const auto solids = products.solids;
+    Handle(TDocStd_Document) doc = new TDocStd_Document("BinXCAF");
+    const auto tool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+    XCAFDoc_ShapeTool::SetAutoNaming(Standard_False);
+    std::vector<TDF_Label> parts(definitions);
+    for (size_t i = 0; i < definitions; ++i) {
+        parts[i] = tool->AddShape(products.shapes[i], Standard_False);
+    }
     MaterialNames materials;
     std::vector<Group> groups(1);
     if (in.peek() != std::char_traits<char>::eof()) {

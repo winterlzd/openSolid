@@ -1,0 +1,130 @@
+#include "assembly.hpp"
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepBndLib.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
+#include <BRepGProp.hxx>
+#include <Bnd_Box.hxx>
+#include <GProp_GProps.hxx>
+#include <Precision.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <tuple>
+
+namespace opensolid_desktop {
+namespace {
+void check(bool ok, const char *why) {
+    if (!ok) throw std::runtime_error(why);
+}
+
+struct Pair {
+    uint32_t i=0, j=0;
+    double distance=std::numeric_limits<double>::infinity(), volume=0;
+    gp_Pnt a, b;
+    auto rank() const { return std::make_tuple(distance,-volume,i,j); }
+
+    void save(std::ostream &out) const {
+        const uint32_t ids[] = {i,j};
+        const double values[] = {distance,volume,a.X(),a.Y(),a.Z(),b.X(),b.Y(),b.Z()};
+        out.write(reinterpret_cast<const char *>(ids),sizeof(ids));
+        out.write(reinterpret_cast<const char *>(values),sizeof(values));
+    }
+};
+
+// Check the common volume even for complete containment. A distance
+// between the boundaries of two nested solids may be strictly positive.
+Pair measure(uint32_t i, uint32_t j, const TopoDS_Shape &a, const TopoDS_Shape &b, bool mayOverlap) {
+    Pair result;
+    result.i=i;
+    result.j=j;
+    if (mayOverlap) {
+        TopTools_ListOfShape args,tools;
+        args.Append(a);
+        tools.Append(b);
+        BRepAlgoAPI_Common common;
+        common.SetArguments(args);
+        common.SetTools(tools);
+        common.SetNonDestructive(Standard_True);
+        common.Build();
+        check(common.IsDone() && !common.HasErrors() && !common.Shape().IsNull(), "装配交集计算失败");
+        if (TopExp_Explorer(common.Shape(),TopAbs_SOLID).More()) {
+            check(BRepCheck_Analyzer(common.Shape(),Standard_True).IsValid(), "装配交集实体无效");
+            GProp_GProps props;
+            BRepGProp::VolumeProperties(common.Shape(),props,1.e-9,Standard_True);
+            result.volume=props.Mass();
+            check(std::isfinite(result.volume) && result.volume>0., "装配交集体积无效");
+            result.a=result.b=props.CentreOfMass();
+            result.distance=0.;
+            return result;
+        }
+    }
+    BRepExtrema_DistShapeShape dist(a,b,Precision::Confusion());
+    check(dist.IsDone() && dist.NbSolution()>0 && std::isfinite(dist.Value()), "最小间隙计算失败");
+    result.distance=dist.Value()<=Precision::Confusion() ? 0. : dist.Value();
+    result.a=dist.PointOnShape1(1);
+    result.b=dist.PointOnShape2(1);
+    return result;
+}
+} // namespace
+
+// OSC1: one OSA1 product table, no XDE labels. The distance threshold
+// controls reporting only. Bounding boxes never become measured distances.
+void checkAssembly(std::istream &in, std::ostream &out, const PartReader &readPart) {
+    double threshold;
+    uint32_t ignore,limit;
+    in.read(reinterpret_cast<char *>(&threshold),sizeof(threshold));
+    in.read(reinterpret_cast<char *>(&ignore),sizeof(ignore));
+    in.read(reinterpret_cast<char *>(&limit),sizeof(limit));
+    check(std::isfinite(threshold) && threshold>=0 && threshold<1.e10 &&
+          ignore<=1 && limit>0 && limit<=256, "Invalid clearance options");
+    const auto shapes=readPlacedProducts(in,readPart);
+    check(shapes.size()>=2, "Select at least two assembly occurrences");
+    std::vector<Bnd_Box> boxes(shapes.size());
+    for (size_t i=0; i<shapes.size(); ++i) {
+        BRepBndLib::AddOptimal(shapes[i],boxes[i],Standard_False,Standard_False);
+        check(!boxes[i].IsVoid() && !boxes[i].IsOpen(), "Invalid assembly bounds");
+        boxes[i].Enlarge(Precision::Confusion());
+    }
+    uint32_t examined=0,interferences=0,contacts=0,violations=0;
+    double totalVolume=0.;
+    Pair nearest;
+    std::vector<Pair> pairs;
+    auto less=[](const Pair &x, const Pair &y) { return x.rank()<y.rank(); };
+    for (uint32_t i=0; i<shapes.size(); ++i) {
+        for (uint32_t j=i+1; j<shapes.size(); ++j) {
+            const auto lower=boxes[i].Distance(boxes[j]);
+            if (lower>std::max(threshold,nearest.distance)) continue;
+            ++examined;
+            const auto pair=measure(i,j,shapes[i],shapes[j],lower<=Precision::Confusion());
+            if (less(pair,nearest)) nearest=pair;
+            if (pair.volume>0) {
+                ++interferences;
+                totalVolume+=pair.volume;
+            } else if (pair.distance==0) {
+                ++contacts;
+                if (ignore) continue;
+            } else if (pair.distance>=threshold) continue;
+            ++violations;
+            auto at=std::lower_bound(pairs.begin(),pairs.end(),pair,less);
+            if (pairs.size()<limit || at!=pairs.end()) {
+                pairs.insert(at,pair);
+                if (pairs.size()>limit) pairs.pop_back();
+            }
+        }
+    }
+    const uint32_t counts[]={static_cast<uint32_t>(shapes.size()),examined,interferences,
+                             contacts,violations,static_cast<uint32_t>(pairs.size()),ignore};
+    const double totals[]={nearest.distance,totalVolume};
+    out.write("OSC1",4);
+    out.write(reinterpret_cast<const char *>(counts),sizeof(counts));
+    out.write(reinterpret_cast<const char *>(totals),sizeof(totals));
+    nearest.save(out);
+    for (const auto &pair : pairs) pair.save(out);
+}
+} // namespace opensolid_desktop

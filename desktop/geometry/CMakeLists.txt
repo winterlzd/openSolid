@@ -6,6 +6,7 @@ add_executable(opensolid-occt
     worker.cpp
     step_writer.cpp
     assembly.cpp
+    assembly_check.cpp
     assembly_read.cpp
     assembly_style.cpp
     assembly_material.cpp

@@ -974,6 +974,16 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"kind":"extrude","profile":{"kind":"rect","width":40,"height":30},"depth":20,"draft":4,"both":true,"depth2":12,"draft2":-2}
 ```
 
+`assembly` 的 `clearance`、`interference`、`mass` 操作可在 `params` 内指定 `requireExact:true`。精确模式通过 OCCT 计算，缺少组件、精确历史或有效配合时返回错误。`componentIds` 省略时使用全部未压缩实例，子装配 ID 自动展开。`docId` 和 `revision` 可用于防止将选择用于已变化的装配。
+
+```json
+{"action":"clearance","params":{"requireExact":true,"componentIds":["c2","c3"],"minClearance":0.2,"limit":8}}
+```
+
+- `clearance` 默认阈值 2 mm。`nearest` 给出最近的一对、距离和世界坐标见证点。正间隙严格小于阈值记为 `clearance_violation`。`ignoreTouching:true` 可以排除接触，不影响最小距离。
+- `interference` 只列干涉，`includeCoincidence:true` 同时列接触。干涉对含交集体积和质心，`totalVolume` 是各对体积之和。最多列 64 对，优先较小距离和较大交集，`truncated` 不影响统计。
+- `mass` 返回净实体体积、面积、按材料密度计算的质量、质心以及相对质心和原点的惯量张量。重叠零件分别计重。
+
 装配加工可以用 `featureId` 局部修改。以下 `assembly` 调用以一个从 Z=0 到 30 mm 的居中矩形块为例，替换返回的 ID 后执行下一条。
 
 ```json

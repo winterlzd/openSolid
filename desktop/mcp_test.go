@@ -8091,6 +8091,10 @@ func TestMCPAssemblyMachining(t *testing.T) {
 	cut := c.mustTool("assembly", obj{"action": "assembly_cut", "params": obj{"profileKind": "rect", "width": 6, "height": 5, "through": true, "planeOrigin": obj{"z": 60}, "scopeCompIds": []any{id}, "requireExact": true}})
 	c.mustTool("assembly", obj{"action": "assembly_cut", "featureId": cut["createdId"], "params": obj{"width": 8, "requireExact": true}})
 	c.mustTool("assembly", obj{"action": "assembly_hole_series", "params": obj{"planeOrigin": obj{"z": 60}, "center": obj{"x": 12}, "holeDiameter": 4, "through": true, "requireExact": true}})
+	pair := c.mustTool("assembly", obj{"action": "clearance", "params": obj{"requireExact": true}})
+	if num(pair, "contactCount") != 1 || num(pair, "totalVolume") != 0 {
+		t.Fatal(pair)
+	}
 	r := c.mustTool("export", obj{"format": "step-exact", "path": filepath.Join(t.TempDir(), "machined.step")})["exact"].(obj)
 	if math.Abs(num(r["readback"].(obj), "volume")-(96000-8*5*30-240*math.Pi)) > 1e-4 || num(r, "instances") != 2 {
 		t.Fatal(r)

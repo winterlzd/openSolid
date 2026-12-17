@@ -117,7 +117,14 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 		return fmt.Errorf("精确建模组件返回的数据过短")
 	}
 	header := string(data[:4])
-	if mode == "import-assembly" && header != "OSI1" || mode != "import-assembly" && header != "OSM1" && header != "OSM2" {
+	valid := header == "OSM1" || header == "OSM2"
+	switch mode {
+	case "import-assembly":
+		valid = header == "OSI1"
+	case "check-assembly":
+		valid = header == "OSC1"
+	}
+	if !valid {
 		return fmt.Errorf("精确建模组件协议不匹配")
 	}
 	return consume(dir, data)

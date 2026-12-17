@@ -2818,6 +2818,8 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 // --- 10. assembly ---
 
 type mcpAssemblyArgs struct {
+	RequireExact       bool                  `json:"requireExact,omitempty"`
+	ComponentIDs       []string              `json:"componentIds,omitempty"`
 	Params             json.RawMessage       `json:"params,omitempty"`
 	DocID              string                `json:"docId,omitempty"`
 	Revision           int                   `json:"revision,omitempty"`
@@ -2890,7 +2892,39 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 	if err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if args.RequireExact && (action == "mass" || action == "clearance" || action == "interference") {
+		if action == "mass" {
+			r, err := a.svc.InspectAssemblyExact(args.ComponentIDs, args.DocID, args.Revision)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			return mcp.JSONResult(map[string]any{
+				"kernel": r.Kernel, "componentCount": r.Instances, "volume": r.Model.Volume,
+				"area": r.Model.Area, "mass": r.MassProperties.Mass, "centerOfMass": vec3Arr(r.MassProperties.CenterOfMass),
+				"inertiaCom": r.MassProperties.InertiaCOM, "inertiaOrigin": r.MassProperties.InertiaOrig,
+			}), nil
+		}
+		opts := cad.ClearanceOptions{ComponentIDs: args.ComponentIDs, MinClearance: args.MinClearance, IgnoreTouching: args.IgnoreTouching}
+		if args.CheckOpts != nil {
+			if args.CheckOpts.MinClearance != 0 {
+				opts.MinClearance = args.CheckOpts.MinClearance
+			}
+			opts.IgnoreTouching = opts.IgnoreTouching || args.CheckOpts.IgnoreTouching
+		}
+		if action == "interference" {
+			opts.MinClearance = 0
+			opts.IgnoreTouching = opts.IgnoreTouching || !args.IncludeCoincidence
+		} else if opts.MinClearance == 0 {
+			opts.MinClearance = 2
+		}
+		r, err := a.svc.CheckAssemblyExact(opts, min(args.Limit, 64), args.DocID, args.Revision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(r), nil
+	}
+	switch action {
 	case "create_from_parts":
 		snap, err := a.svc.CreateAssemblyFromOpenParts(args.PartDocIDs)
 		if err != nil {

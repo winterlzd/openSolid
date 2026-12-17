@@ -20,6 +20,25 @@ export interface AltPositionSpec {
   explodeViewId?: string;
 }
 
+export interface AssemblyCheck {
+  kernel: string;
+  docId?: string;
+  revision: number;
+  componentCount: number;
+  examined: number;
+  threshold: number;
+  minDistance: number;
+  nearest: ExactPair;
+  hasInterference: boolean;
+  interferenceCount: number;
+  contactCount: number;
+  violationCount: number;
+  totalVolume: number;
+  pairs: ExactPair[];
+  truncated?: boolean;
+  summary: string;
+}
+
 /** AssemblyComponent represents one part instance placed inside an assembly. */
 export interface AssemblyComponent {
   /** empty follows active source row */
@@ -1578,6 +1597,23 @@ export interface ExactMetrics {
   cylinders: number;
   surfaceFaces?: number;
   surfaceArea?: number;
+}
+
+/**
+ * ExactPair contains a closest-point witness, or the mass centre of the
+ * intersection when the two products overlap. All coordinates are world mm.
+ */
+export interface ExactPair {
+  compA: string;
+  compB: string;
+  nameA: string;
+  nameB: string;
+  distance: number;
+  volume?: number;
+  pointA: number[];
+  pointB: number[];
+  centroid?: number[];
+  status: string;
 }
 
 /**
@@ -3968,6 +4004,11 @@ export const Solid = {
   changeHistory: bind<[HistoryChange, string, number], Snapshot>("Solid.ChangeHistory", (in_: HistoryChange, docID: string, revision: number) => [in_, docID, revision]),
   /** CheckAssemblyClearance verifies minimum surface-to-surface clearance between component pairs. */
   checkAssemblyClearance: bind<[ClearanceOptions], ClearanceResult>("Solid.CheckAssemblyClearance", (opts: ClearanceOptions) => [opts]),
+  /**
+   * CheckAssemblyExact measures the true minimum even if no pair is within the
+   * requested clearance. A zero threshold selects interference/contact only.
+   */
+  checkAssemblyExact: bind<[ClearanceOptions, number, string, number], AssemblyCheck>("Solid.CheckAssemblyExact", (opts: ClearanceOptions, limit: number, docID: string, revision: number) => [opts, limit, docID, revision]),
   /** CheckGeometry validates watertightness, orientation, and volumes across built bodies. */
   checkGeometry: bind<[], CheckGeometryResult>("Solid.CheckGeometry", () => []),
   /** CheckHoleAlignment verifies concentricity alignment of cylindrical holes across mating components. */
@@ -4189,6 +4230,11 @@ export const Solid = {
   insertComponentDialog: bind<[], Snapshot>("Solid.InsertComponentDialog", () => []),
   /** InsertToolboxComponent generates an ISO/GB standard fastener or bearing and inserts it into the active assembly. */
   insertToolboxComponent: bind<[InsertToolboxInput], Snapshot>("Solid.InsertToolboxComponent", (in_: InsertToolboxInput) => [in_]),
+  /**
+   * InspectAssemblyExact uses each selected product's own density and includes
+   * configured and mirrored instances as well as the effects of assembly cuts.
+   */
+  inspectAssemblyExact: bind<[string[], string, number], Report>("Solid.InspectAssemblyExact", (ids: string[], docID: string, revision: number) => [ids, docID, revision]),
   /** InspectExact leaves the renderer, revision, saved file and undo stack intact. */
   inspectExact: bind<[], Report>("Solid.InspectExact", () => []),
   /** InspectExactBodies computes the combined properties of selected logical bodies. */

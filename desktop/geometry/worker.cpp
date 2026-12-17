@@ -497,11 +497,20 @@ void execute(const std::string &mode) {
         display(imported.data, shape, out);
     } else {
         const bool assembly = mode == "inspect-assembly" || mode == "export-assembly";
-        require(assembly || mode == "compare" || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
+        require(assembly || mode == "check-assembly" || mode == "compare" || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
         std::ifstream in("request.bin", std::ios::binary | std::ios::ate);
         in.exceptions(std::ios::badbit | std::ios::failbit);
         require(in.tellg() <= (224 << 20), "Request exceeds limit");
         in.seekg(0);
+        if (mode == "check-assembly") {
+            opensolid_desktop::checkAssembly(in, out, [](std::istream &request) {
+                History part;
+                part.load(request);
+                return part.evaluate();
+            });
+            out.close();
+            return;
+        }
         if (mode == "compare") {
             compareParts(in,out);
             out.close();

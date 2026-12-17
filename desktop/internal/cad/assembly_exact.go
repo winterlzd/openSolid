@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"strings"
 )
 
 // ExactAssemblyPlan describes a pure-Go multi-part exact geometry plan for
@@ -48,6 +49,62 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 		return nil, err
 	}
 
+	return a.exactProducts(build)
+}
+
+// ExactSelection resolves a set of occurrence or subassembly IDs against
+// the solved physical tree. A subassembly expands to all active leaves.
+// Keep machining, mirror transforms and pattern instances in the same world
+// frame as STEP export. Unselected products need no exact representation.
+func (a *AssemblyDoc) ExactSelection(build *AssemblyBuildResult, ids []string) (*ExactAssemblyPlan, error) {
+	if len(ids) == 0 {
+		return a.ExactAssembly(build)
+	}
+	if a == nil || len(ids) > 4096 {
+		return nil, fmt.Errorf("请选择有效装配，最多 4096 个组件")
+	}
+	if err := a.CheckModel(build); err != nil {
+		return nil, err
+	}
+	selected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" {
+			return nil, fmt.Errorf("缺少组件 ID")
+		}
+		if _, ok := selected[id]; ok {
+			return nil, fmt.Errorf("重复选择组件 %s", id)
+		}
+		selected[id] = false
+	}
+	var subset AssemblyBuildResult
+	for _, rc := range build.Components {
+		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
+			continue
+		}
+		keep := false
+		for id := rc.Comp.ID; id != ""; {
+			if _, ok := selected[id]; ok {
+				selected[id], keep = true, true
+			}
+			i := strings.LastIndexByte(id, '/')
+			if i < 0 {
+				break
+			}
+			id = id[:i]
+		}
+		if keep {
+			subset.Components = append(subset.Components, rc)
+		}
+	}
+	for _, id := range ids {
+		if !selected[id] {
+			return nil, fmt.Errorf("组件 %s 不存在、已压缩或没有实体", id)
+		}
+	}
+	return a.exactProducts(&subset)
+}
+
+func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult) (*ExactAssemblyPlan, error) {
 	// Validate finite poses for all active physical leaves upfront.
 	for _, rc := range build.Components {
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
