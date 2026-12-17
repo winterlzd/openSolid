@@ -41,6 +41,8 @@ export interface AssemblyCheck {
 
 /** AssemblyComponent represents one part instance placed inside an assembly. */
 export interface AssemblyComponent {
+  solidWorks?: SolidWorksInstance;
+  excludeFromBom?: boolean;
   /** empty follows active source row */
   configurationId?: string;
   id: string;
@@ -485,6 +487,8 @@ export interface ComponentPropertyPatch {
 
 /** ComponentView represents one real or pattern-expanded component instance in the viewport & tree. */
 export interface ComponentView {
+  solidWorks?: SolidWorksInstance;
+  excludeFromBom?: boolean;
   rigid?: boolean;
   ownerId?: string;
   subPath?: string;
@@ -3403,6 +3407,19 @@ export interface Snapshot {
   sketch3d?: Sketch3DView;
   sketches3d?: Sketch3DView[];
   sketchBlocks?: (SketchBlockDef | null)[];
+}
+
+/**
+ * SolidWorksInstance is descriptive provenance from an offline assembly.
+ * File holds a basename only. It is never used to resolve a document.
+ */
+export interface SolidWorksInstance {
+  file?: string;
+  instanceId?: string;
+  configuration?: string;
+  configurationId?: string;
+  virtual?: boolean;
+  unavailable?: boolean;
 }
 
 /**

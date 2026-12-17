@@ -842,6 +842,22 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `radius`、`length`、`area` 支持数值或含端点区间（如 `{"min":18,"max":19}`，任一界可省）。`axis` 不区分正负，`axisPoint` 检查点到轴线的距离。`furthest` 按指定方向找最远对象，同一高度优先选朝外平面或整体处在该高度的边。默认 `tolerance=0.000001`（mm，面积用 mm²）和 `angleTolerance=0.5` 度。
 - `source=previewTopology` 使用建模面的解析属性与预览拓扑。圆柱与垂直平面的交圆可保留设计半径。面积、极值及缺少解析来源的曲线仍可能近似，最终交付要检查精确结果。返回的向量仅描述参考点、方向和轴。
 
+#### 离线打开 SLDASM
+
+调用 `workspace` 预查最近保存的配置、实例名称、全局姿态和缺件。`world.pos` 的单位为 mm，`world.rot` 是单位四元数。报告模式不创建文档，也不转换几何。`available` 表示找到候选文件或虚拟组件，仍须导入验证。
+
+```json
+{"action":"open","path":"/models/Machine.SLDASM","params":{"reportOnly":true,"searchRoots":["/models/parts"],"offset":0,"limit":24}}
+```
+
+可用 `onlyIssues:true` 过滤引用问题。`offset` 从零开始，`limit` 最多 64，根据 `matching`、`more` 翻页。选中 `configurations` 中的 `id` 后按编号打开，也可用 `configuration` 指定名称。
+
+```json
+{"action":"open","path":"/models/Machine.SLDASM","params":{"configurationId":"0","searchRoots":["/models/parts"]}}
+```
+
+默认在活动引用缺失或不能转换时保持工作区不变。需要查看局部几何时显式传 `allowPartial:true`。检查 `import.missing`、`unsupported`、`needsUpdate`、`assemblyFeatures`、`flexible` 和最多 12 条失败记录。`assembly(action="inspect")` 返回来源和压缩状态。`assembly(action="mass",params={"requireExact":true})` 只统计已还原的有效零件。导入固定姿态，未恢复配合与装配加工。使用 `workspace(action="save")` 另存到新的 `.osa` 路径。
+
 #### 查看 SLDPRT 配置并按编号打开
 
 先调用 `workspace` 读取目录，无须启动转换器，也不会改变当前文档。

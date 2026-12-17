@@ -17,10 +17,12 @@ import (
 // --- 1. workspace ---
 
 type mcpWorkspaceArgs struct {
-	ReportOnly      bool   `json:"reportOnly,omitempty"`
-	ConfigurationID string `json:"configurationId,omitempty"`
-	SketchMode      string `json:"sketchMode,omitempty"`
-	RequireExact    *bool  `json:"requireExact,omitempty"`
+	exchange.SolidWorksAssemblyOptions
+	Offset       int    `json:"offset,omitempty"`
+	Limit        int    `json:"limit,omitempty"`
+	OnlyIssues   bool   `json:"onlyIssues,omitempty"`
+	SketchMode   string `json:"sketchMode,omitempty"`
+	RequireExact *bool  `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Params     cad.DesignChange `json:"params,omitempty"`
 	RecoveryID string           `json:"recoveryId,omitempty"`
@@ -33,12 +35,18 @@ type mcpWorkspaceArgs struct {
 	Replace    bool             `json:"replace,omitempty"`
 }
 
-func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, err := mcp.DecodeArgs[mcpWorkspaceArgs](flattenMCPParams(raw))
 	if err != nil {
 		return nil, err
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if action == "open" && strings.HasSuffix(strings.ToLower(args.Path), ".sldasm") {
+		return a.openSolidWorksAssembly(ctx, args)
+	}
+	if args.AllowPartial || args.Configuration != "" || len(args.SearchRoots) > 0 || args.Offset != 0 || args.Limit != 0 || args.OnlyIssues {
+		return nil, mcp.InvalidParamsError("assembly import options require action=open and a .sldasm path")
+	}
 	if args.ReportOnly && (action != "open" || exchangeFormat(args.Path) != "sldprt" || args.SketchMode != "" || args.ConfigurationID != "" || args.DocKind != "" && args.DocKind != "part") {
 		return nil, mcp.InvalidParamsError("reportOnly needs action=open and a .sldprt path without import options")
 	}
@@ -103,7 +111,7 @@ func (a *mcpAdapter) handleWorkspace(_ context.Context, raw json.RawMessage) (*m
 			switch strings.ToLower(strings.TrimSpace(args.DocKind)) {
 			case "assembly":
 				if format != "step" {
-					return mcp.ErrorResult("Assembly import requires a self-contained STEP. Use docKind=part for " + format), nil
+					return mcp.ErrorResult("Assembly import requires SLDASM or self-contained STEP. Use docKind=part for " + format), nil
 				}
 				opened, err := a.svc.OpenStepAssemblyPath(args.Path)
 				if err != nil {
@@ -3610,6 +3618,16 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		}
 	}
 	return out
+}
+
+func assemblyActiveCount(b *cad.AssemblyBuildResult) int {
+	count := 0
+	for _, c := range b.Components {
+		if c != nil && c.Comp != nil && !c.Comp.Suppressed && c.PartDoc != nil {
+			count++
+		}
+	}
+	return count
 }
 
 func assemblyTotalVolume(b *cad.AssemblyBuildResult) float64 {

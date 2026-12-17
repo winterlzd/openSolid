@@ -32,7 +32,19 @@ func (a *AssemblyDoc) hasNested() bool {
 	return false
 }
 
+func (a *AssemblyDoc) hasSourceMetadata() bool {
+	for _, c := range a.Components {
+		if c != nil && (c.SolidWorks != nil || c.ExcludeFromBOM) {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *AssemblyDoc) assemblyMarshalVersion() int {
+	if a.hasSourceMetadata() {
+		return sourceAssemblyVersion
+	}
 	v := 1
 	if a.hasPins() {
 		v = 2
@@ -112,6 +124,9 @@ func (a *AssemblyDoc) checkVersionLoaded() error {
 				return err
 			}
 		}
+	}
+	if a.Version < sourceAssemblyVersion && a.hasSourceMetadata() {
+		return fmt.Errorf("导入实例来源和 BOM 排除标记需要装配版本 %d", sourceAssemblyVersion)
 	}
 	if a.Version < nestedAssemblyVersion && a.hasNested() {
 		return fmt.Errorf("装配体版本 %d 不支持子装配或子路径，需版本 %d", a.Version, nestedAssemblyVersion)

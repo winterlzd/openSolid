@@ -108,10 +108,25 @@ func (b *BuildResult) ReportedVolume() float64 {
 	if b == nil {
 		return 0
 	}
-	if b.Kernel.Metrics != nil {
-		return b.Kernel.Metrics.Volume
+	if metrics := b.solidMetrics(); metrics != nil {
+		return metrics.Volume
 	}
 	return b.Volume
+}
+
+// A pristine imported body already contains B-Rep integrals. Do not reuse
+// these for edited stock, an unsuccessful rebuild or retained display data.
+func (b *BuildResult) solidMetrics() *ExactMetrics {
+	if b == nil {
+		return nil
+	}
+	if b.Kernel.Metrics != nil {
+		return b.Kernel.Metrics
+	}
+	if b.Error == "" && !b.Retained && len(b.Ops) == 0 {
+		return b.ImportedMetrics
+	}
+	return nil
 }
 
 // Keep projected measurements and CAD export on the same shape, even when

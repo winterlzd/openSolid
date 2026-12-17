@@ -25,6 +25,7 @@ func (b *AssemblyBuildResult) addRigidLeaves(root *ResolvedComponent) {
 		c.Name = owner.Name + " / " + c.Name
 		c.Pose = owner.Pose.Mul(child.Comp.Pose)
 		c.Hidden = c.Hidden || owner.Hidden
+		c.ExcludeFromBOM = c.ExcludeFromBOM || owner.ExcludeFromBOM
 		c.Transparent = c.Transparent || owner.Transparent
 		c.Fixed = owner.Fixed
 		c.PatternID = owner.PatternID

@@ -411,6 +411,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "List inspect(what=references,kind=repair) bindings. Add id=owner and source=from for targets. Use live IDs and revision. For build_part use the outer docId, ifRevision and dryRun, and only replacements inside params.",
 		Example:  `{"action":"repair","featureId":"sk2","params":{"docId":"p1","revision":5,"replacements":{"old":"new"},"preview":true}}`,
 	},
+	"sldasm": {
+		Tool: "workspace", Kind: "sldasm", Summary: "Read saved SOLIDWORKS assembly occurrences offline or import fixed parts.",
+		Required: []string{"action=open", "path"},
+		Optional: map[string]any{"params.configurationId": "source numeric ID as a string", "params.configuration": "configuration name", "params.searchRoots": "up to 8 absolute directories", "params.reportOnly": "true lists saved world poses and reference status without translating parts", "params.allowPartial": "true keeps failed references suppressed", "params.offset": "report index from zero", "params.limit": "report size 1..64", "params.onlyIssues": "report unresolved references only"},
+		Notes:    "Default uses the most recently saved configuration. Reports locate files, without proving solid validity. Import embeds exact parts and fixes placements. No mates or assembly cuts recovered. Check missing, unsupported and needsUpdate. Save to a new .osa path.",
+		Example:  `{"action":"open","path":"/path/to/machine.SLDASM","params":{"reportOnly":true}}`,
+	},
 	"sldprt": {
 		Tool: "workspace", Kind: "sldprt", Summary: "Open SOLIDWORKS parts offline with optional sketch and feature recovery.",
 		Required: []string{"action=open", "path"},
@@ -992,7 +999,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   feats,
 		"profiles":   profs,
 		"inspection": []string{"views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "loop", "tangent"},
-		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt"},
+		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt", "sldasm"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,

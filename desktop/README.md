@@ -307,7 +307,17 @@ bun run build            # 打包桌面应用（mygo build）
 
 - 单文件上限 128 MiB。导出前检查精确特征，写入临时文件后实际回读，核对实体数、体积、面积和独立曲面面积。坐标按数值交换，导出可选局部坐标系。曲面重建和容差可能导致小量数值差异。
 - FreeCAD 仅使用已保存的形状，不运行宏或重算源文件。PartDesign 读取 Body 并跳过内部步骤和草图。多项可见结果、嵌套 App::Part、链接、二进制形状请先在 FreeCAD 导出自包含 STEP。文件结构参见 [FreeCAD 格式说明](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/File_Format_FCStd.md)。
-- 除上述已识别的草图和可选重建外，交换入口不恢复完整的原软件历史、参数、颜色、材料、外部引用或配合。尚不支持 `.sldasm`、`.slddrw`、`.f3z`。装配请选择下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
+- 除上述已识别的草图和可选重建外，交换入口不恢复完整的原软件历史、参数、颜色、材料、外部引用或配合。尚不支持 `.slddrw`、`.f3z`。其他装配交换请使用下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
+
+### 离线打开 SOLIDWORKS 装配体
+
+在「文件 → 打开」选择 `.sldasm`。程序从文件的 `COMPINSTANCETREE` 恢复最近保存配置的实例树，按层级叠加局部刚体变换。已有多层缓存时无需同名子装配文件。只有子装配索引且没有子树时尝试读取对应的 `.sldasm`。外部和虚拟零件按保存的配置编号取实体分区并由 OCCT 验证。导入后实例固定，可另存为独立的 `.osa`、替换零件、生成 BOM、检查间隙或导出精确 STEP。原始路径不会成为活动链接。
+
+- 先将引用零件放在装配所在目录，或保留原有子目录关系。查找时忽略文件名大小写，只在装配所在目录和显式指定的目录内查找。不跟随文件内给出的绝对路径、上级路径或符号链接。多个同名候选、创建标识冲突及配置不符会报错。
+- 默认要求所有活动零件可导入。MCP 的 `workspace` 支持指定配置、搜索目录、只读引用清单以及显式部分导入。部分导入时缺件以压缩占位保留，不计入已还原的质量或 STEP。隐藏与压缩分别处理，BOM 排除标记也保留。带导入来源的装配使用 `.osa` v7。
+- 这是保存时的静态装配位置。未恢复配合、装配加工、柔性求解、设计表、显示状态覆盖或上下文更新。报告会标出源配置过期、柔性和装配加工。非刚体矩阵、纯草图、缺少分区或不能闭合的零件不能作为精确实体导入。未匹配到材料时质量采用默认密度 7850 kg/m³。
+- 单文件 128 MiB，引用文件合计 256 MiB，最多 256 个独立零件配置、64 个额外子装配文件、8 层子装配和 4096 个实例。展开后的实体归档总量和显示网格沿用 STEP 导入限制。
+- 实测新版文件中的双配置和虚拟零件、旧 OLE 双零件装配，以及机械手装配中多层、重复实例的部分导入。覆盖保存的子集，不保证任意版本都可转换。
 
 ### 精确交换与图纸交付
 

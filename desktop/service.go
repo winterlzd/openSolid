@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -709,9 +710,9 @@ func (s *Solid) PickDocumentPath() (string, error) {
 		Parent: mygo.FocusedWindow(),
 		Title:  "打开文档",
 		Filters: []mygo.FileFilter{
-			{Name: "所有支持的文档", Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs", "fcstd", "sldprt", "f3d"}},
+			{Name: "所有支持的文档", Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs", "fcstd", "sldprt", "sldasm", "f3d"}},
 			{Name: "FreeCAD 零件", Extensions: []string{"fcstd"}},
-			{Name: "SOLIDWORKS 零件（离线读取）", Extensions: []string{"sldprt"}},
+			{Name: "SOLIDWORKS 零件与装配（离线读取）", Extensions: []string{"sldprt", "sldasm"}},
 			{Name: "Autodesk Fusion（需 OpenSolidExchange 加载项）", Extensions: []string{"f3d"}},
 			{Name: "STEP / IGES 实体", Extensions: []string{"step", "stp", "iges", "igs"}},
 			{Name: "openSolid 零件", Extensions: []string{"osd", "json"}},
@@ -727,6 +728,10 @@ func (s *Solid) PickDocumentPath() (string, error) {
 
 // OpenPath loads a saved document or imports geometry by file extension.
 func (s *Solid) OpenPath(path string) (Snapshot, error) {
+	if strings.EqualFold(filepath.Ext(path), ".sldasm") {
+		state, _, err := s.openSolidWorksAssembly(context.Background(), path, exchange.SolidWorksAssemblyOptions{})
+		return state, err
+	}
 	if err := unsupportedCADPath(path); err != nil {
 		return Snapshot{}, err
 	}

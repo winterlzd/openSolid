@@ -15,16 +15,25 @@ const (
 	minImportedQuatNorm             = 1e-12
 )
 
+// ImportedPlaceholder retains an unavailable or suppressed occurrence
+// without inventing a shape or copying a path into persistent references.
+const ImportedPlaceholder = -2
+
 // ImportedNode describes one node in an imported assembly hierarchy.
 // Part == -1 represents a rigid sub-assembly (with non-empty Children);
-// otherwise Part is a 0-based index into the parts slice (with empty Children).
+// ImportedPlaceholder is a suppressed leaf. Otherwise Part is a 0-based index into the parts slice (with empty Children).
 // Pose is relative to the immediate parent group (or assembly root).
 type ImportedNode struct {
-	Name     string
-	Part     int
-	Pose     Pose
-	Style    ProductStyle
-	Children []ImportedNode
+	SolidWorks     *SolidWorksInstance
+	Suppressed     bool
+	Hidden         bool
+	ExcludeFromBOM bool
+	PartName       string
+	Name           string
+	Part           int
+	Pose           Pose
+	Style          ProductStyle
+	Children       []ImportedNode
 }
 
 // NewImportedAssembly builds a self-contained AssemblyDoc from untrusted
@@ -56,6 +65,10 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 			}
 
 			switch {
+			case node.Part == ImportedPlaceholder:
+				if !node.Suppressed || len(node.Children) != 0 || node.SolidWorks == nil {
+					return fmt.Errorf("无效的压缩占位组件 %q", nodeName)
+				}
 			case node.Part == -1:
 				if style.Material != "" || style.Density != 0 {
 					return fmt.Errorf("子装配体 %q 仅支持颜色，不支持材料或密度", nodeName)
@@ -131,10 +144,11 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 		}
 		// Reuse the read-only Archive backing slice without duplicating bytes.
 		sharedBody := &ImportedBody{
-			Name:    partName,
-			Format:  format,
-			Archive: part.Archive,
-			SHA256:  part.SHA256,
+			Parasolid: part.Parasolid,
+			Name:      partName,
+			Format:    format,
+			Archive:   part.Archive,
+			SHA256:    part.SHA256,
 		}
 		doc := NewDocument()
 		doc.Title = partName
@@ -159,57 +173,34 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 			if err != nil {
 				return err
 			}
-			if node.Part == -1 {
-				rawName := cleanImportName(node.Name, "")
-				baseName := rawName
-				if baseName == "" {
-					baseName = "子装配"
+			baseName := cleanImportName(node.PartName, "")
+			if baseName == "" {
+				if node.Part >= 0 {
+					baseName = partNames[node.Part]
+				} else {
+					baseName = cleanImportName(node.Name, "子装配")
 				}
-				defaultName, instNum := doc.NextInstanceName(baseName)
-				instName := rawName
-				if instName == "" {
-					instName = defaultName
-				}
-				subDoc := NewAssemblyDoc(instName)
-				if err := buildLevel(subDoc, node.Children); err != nil {
+			}
+			defaultName, instNum := doc.NextInstanceName(baseName)
+			instName := cleanImportName(node.Name, defaultName)
+			comp := &AssemblyComponent{
+				ID: doc.NewID("c"), Name: instName, PartName: baseName, InstanceNum: instNum,
+				Pose: pose, Fixed: true, Color: style.Color, Material: style.Material,
+				Density: effectiveDensity(style.Density), SolidWorks: node.SolidWorks,
+				Hidden: node.Hidden, Suppressed: node.Suppressed, ExcludeFromBOM: node.ExcludeFromBOM,
+			}
+			switch node.Part {
+			case -1:
+				comp.EmbeddedAssembly = NewAssemblyDoc(instName)
+				if err := buildLevel(comp.EmbeddedAssembly, node.Children); err != nil {
 					return err
 				}
-				doc.Components = append(doc.Components, &AssemblyComponent{
-					ID:               doc.NewID("c"),
-					Name:             instName,
-					PartName:         baseName,
-					InstanceNum:      instNum,
-					EmbeddedAssembly: subDoc,
-					Pose:             pose,
-					Fixed:            true,
-					Color:            style.Color,
-					Density:          7850,
-				})
-				continue
+			case ImportedPlaceholder:
+				// Suppression is required and checked before constructing the tree.
+			default:
+				comp.EmbeddedPart = partDocs[node.Part]
 			}
-
-			partName := partNames[node.Part]
-			defaultName, instNum := doc.NextInstanceName(partName)
-			instName := cleanImportName(node.Name, "")
-			if instName == "" {
-				instName = defaultName
-			}
-			density := style.Density
-			if density == 0 {
-				density = 7850
-			}
-			doc.Components = append(doc.Components, &AssemblyComponent{
-				ID:           doc.NewID("c"),
-				Name:         instName,
-				PartName:     partName,
-				InstanceNum:  instNum,
-				EmbeddedPart: partDocs[node.Part],
-				Pose:         pose,
-				Fixed:        true,
-				Color:        style.Color,
-				Material:     style.Material,
-				Density:      density,
-			})
+			doc.Components = append(doc.Components, comp)
 		}
 		return nil
 	}

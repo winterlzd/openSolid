@@ -177,7 +177,7 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 			newWorld := make([]*Mesh, 0, len(rc.WorldMeshes))
 			newLocal := make([]*Mesh, 0, len(rc.WorldMeshes))
 			newTess := make([]*Tessellation, 0, len(rc.WorldMeshes))
-			var vol float64
+			var meshBefore, vol float64
 			hasB := false
 			var bMin, bMax Vec3
 
@@ -185,6 +185,7 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 				if wm == nil || len(wm.Tris) == 0 {
 					continue
 				}
+				meshBefore += wm.Volume()
 				wMin, wMax := wm.Bounds()
 				var cutMesh *Mesh
 				if boundsOverlapPad(wMin, wMax, cMin, cMax, 1e-3) {
@@ -217,7 +218,9 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 				res.Warnings = append(res.Warnings, f.Name+"："+f.Error)
 				continue
 			}
-			if rc.Volume-vol > math.Max(1e-7, 1e-9*rc.Volume) {
+			// Compare like-for-like mesh volumes. The displayed source
+			// volume may be an analytic integral from an imported B-Rep.
+			if meshBefore-vol > math.Max(1e-7, 1e-9*meshBefore) {
 				res.FeatureTargets[f.ID] = append(res.FeatureTargets[f.ID], rc.Comp.ID)
 			}
 			rc.WorldMeshes = newWorld
@@ -456,6 +459,7 @@ func ReplaceComponent(asm *AssemblyDoc, resolver PartResolver, opts ReplaceCompo
 	}
 
 	c.EmbeddedAssembly = nil
+	c.SolidWorks = nil
 	c.SourceDocID = opts.NewSourceDocID
 	c.SourcePath = opts.NewSourcePath
 	c.ConfigurationID = opts.ConfigurationID

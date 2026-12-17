@@ -1,0 +1,446 @@
+package exchange
+
+import (
+	"bytes"
+	"context"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+// Missing active references are fatal by default. Partial imports keep
+// suppressed placeholders. A report never starts a geometry worker.
+type SolidWorksAssemblyOptions struct {
+	Configuration   string   `json:"configuration,omitempty"`
+	ConfigurationID string   `json:"configurationId,omitempty"`
+	SearchRoots     []string `json:"searchRoots,omitempty"`
+	ReportOnly      bool     `json:"reportOnly,omitempty"`
+	AllowPartial    bool     `json:"allowPartial,omitempty"`
+}
+
+type SolidWorksOccurrence struct {
+	ID       string                 `json:"id"`
+	Parent   string                 `json:"parent,omitempty"`
+	Name     string                 `json:"name"`
+	Kind     string                 `json:"kind"`
+	Source   cad.SolidWorksInstance `json:"source"`
+	Status   string                 `json:"status"`
+	Issue    string                 `json:"issue,omitempty"`
+	Hidden   bool                   `json:"hidden,omitempty"`
+	Excluded bool                   `json:"excludeFromBom,omitempty"`
+	Flexible bool                   `json:"flexible,omitempty"`
+	World    *cad.Pose              `json:"world,omitempty"`
+}
+
+type SolidWorksAssemblyReport struct {
+	File                string                     `json:"file"`
+	Format              string                     `json:"format"`
+	Version             string                     `json:"sourceVersion"`
+	Configuration       string                     `json:"configuration"`
+	ConfigurationID     string                     `json:"configurationId"`
+	Configurations      []SolidWorksAssemblyConfig `json:"configurations,omitempty"`
+	Count               int                        `json:"count"`
+	Parts               int                        `json:"partInstances"`
+	Loaded              int                        `json:"loadedInstances"`
+	Definitions         int                        `json:"loadedDefinitions"`
+	Subassemblies       int                        `json:"subassemblies"`
+	Suppressed          int                        `json:"suppressed"`
+	Missing             int                        `json:"missing"`
+	Unsupported         int                        `json:"unsupported"`
+	Stale               bool                       `json:"needsUpdate,omitempty"`
+	HasAssemblyFeatures bool                       `json:"assemblyFeatures,omitempty"`
+	Flexible            bool                       `json:"flexible,omitempty"`
+	Preview             bool                       `json:"preview"`
+	Instances           []*SolidWorksOccurrence    `json:"instances,omitempty"`
+}
+
+type swScene struct {
+	tree    *swAssemblyTree
+	streams swContainer
+	root    *swSourceFile
+}
+
+type swFileKey struct {
+	location swLocation
+	owner    *swScene
+	virtual  string
+}
+
+type swPartKey struct {
+	swFileKey
+	id, created string
+}
+
+type swPartResult struct {
+	index int
+	err   error
+}
+
+type swImport struct {
+	ctx          context.Context
+	options      SolidWorksAssemblyOptions
+	report       *SolidWorksAssemblyReport
+	search       *swSearch
+	inputBytes   int64
+	archiveBytes int
+	parts        []*cad.ImportedBody
+	partCache    map[swPartKey]swPartResult
+	scenes       map[swFileKey]*swScene
+	ancestors    map[*swAssemblyModel]bool
+	closers      []*os.File
+}
+
+// ImportSolidWorksAssembly uses the native instance graph for all placement
+// and translates each referenced part configuration once. The returned
+// assembly is self-contained and has no live references to source paths.
+func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
+	if !strings.EqualFold(filepath.Ext(file), ".sldasm") || opts.ReportOnly && opts.AllowPartial {
+		return nil, nil, fmt.Errorf("需要 SLDASM 路径，报告模式不能同时要求部分导入")
+	}
+	f, streams, err := openSWFile(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	t, err := readSWTree(streams)
+	if err != nil {
+		return nil, nil, err
+	}
+	m, cfg, err := t.selectModel(opts.ConfigurationID, opts.Configuration)
+	if err != nil {
+		return nil, nil, err
+	}
+	search, err := newSWSearch(file, opts.SearchRoots)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer search.close()
+	report := &SolidWorksAssemblyReport{File: filepath.Base(file), Format: "sldasm", Version: t.Version, Configuration: cfg.Name, ConfigurationID: cfg.ID, Configurations: t.Configs, Stale: bool(cfg.Stale), Preview: streams["PreviewPNG"] != nil}
+	s := &swImport{ctx: ctx, options: opts, report: report, search: search, partCache: map[swPartKey]swPartResult{}, scenes: map[swFileKey]*swScene{}, ancestors: map[*swAssemblyModel]bool{}}
+	defer func() {
+		for _, file := range s.closers {
+			file.Close()
+		}
+	}()
+	scene := &swScene{tree: t, streams: streams, root: t.files[m.FileID]}
+	nodes, err := s.expand(scene, m, "", cad.IdentityPose(), 0)
+	if err != nil {
+		return nil, report, err
+	}
+	report.Count = len(report.Instances)
+	report.Definitions = len(s.parts)
+	if opts.ReportOnly {
+		return nil, report, nil
+	}
+	if !opts.AllowPartial && (report.Missing > 0 || report.Unsupported > 0) {
+		for _, item := range report.Instances {
+			if item.Issue != "" {
+				return nil, report, fmt.Errorf("装配缺少 %d 项引用，%d 项无法还原。%s，%s。先查看 reportOnly 报告或选择 allowPartial", report.Missing, report.Unsupported, item.Name, item.Issue)
+			}
+		}
+	}
+	if report.Loaded == 0 {
+		return nil, report, fmt.Errorf("装配中没有可用的活动零件，请检查配置和引用文件")
+	}
+	title := strings.TrimSuffix(report.File, filepath.Ext(file))
+	doc, err := cad.NewImportedAssembly(title, s.parts, nodes)
+	return doc, report, err
+}
+
+func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID string, world cad.Pose, depth int) ([]cad.ImportedNode, error) {
+	if depth > 8 || s.ancestors[parent] {
+		return nil, fmt.Errorf("装配引用成环或超出 8 层子装配")
+	}
+	s.ancestors[parent] = true
+	defer delete(s.ancestors, parent)
+	if strings.Trim(parent.Affected, " ,") != "" {
+		s.report.HasAssemblyFeatures = true
+	}
+	nodes := make([]cad.ImportedNode, 0, len(parent.Refs))
+	seen := map[string]bool{}
+	for i, r := range parent.Refs {
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(s.report.Instances) >= 4096 {
+			return nil, fmt.Errorf("装配展开超过 4096 个实例")
+		}
+		if !validSWLabel(r.Name) || len(r.Config) > 192 || len(r.ID) > 32 || len(r.Number) > 16 {
+			return nil, fmt.Errorf("装配实例名称或标识无效")
+		}
+		id := r.ID
+		if id == "" {
+			id = "#" + strconv.Itoa(i+1)
+		} else if !swConfigID(id) {
+			return nil, fmt.Errorf("装配实例标识无效")
+		}
+		if seen[id] {
+			return nil, fmt.Errorf("装配 %s 中的实例标识重复", parent.Name)
+		}
+		seen[id] = true
+		if parentID != "" {
+			id = parentID + "/" + id
+		}
+		name := r.Name
+		if swConfigID(r.Number) {
+			name += "<" + r.Number + ">"
+		}
+		item := &SolidWorksOccurrence{ID: id, Parent: parentID, Name: name, Hidden: bool(r.Hidden), Excluded: bool(r.Exclude), Flexible: bool(r.Flexible)}
+		s.report.Instances = append(s.report.Instances, item)
+		s.report.Flexible = s.report.Flexible || item.Flexible
+		src := &item.Source
+		src.InstanceID, src.ConfigurationID, src.Configuration, src.Virtual = r.ID, r.ConfigID, r.Config, bool(r.Virtual)
+		node := cad.ImportedNode{Name: name, PartName: r.Name, Part: cad.ImportedPlaceholder, Suppressed: true, Pose: cad.IdentityPose(), Hidden: item.Hidden, ExcludeFromBOM: item.Excluded, SolidWorks: src}
+		m := scene.tree.models[r.Ref]
+		var target *swSourceFile
+		if m != nil {
+			target = scene.tree.files[m.FileID]
+			if src.ConfigurationID == "" {
+				src.ConfigurationID = m.ConfigID
+			}
+			if src.Configuration == "" {
+				src.Configuration = m.Config
+			}
+			if target != nil {
+				src.File = swFileBase(target.Path)
+				item.Kind = strings.ToLower(target.Kind)
+			}
+		}
+		pose, poseErr := swPose(r.Transform)
+		if poseErr == nil {
+			node.Pose = pose
+			absolute := world.Mul(pose)
+			item.World = &absolute
+		}
+		switch {
+		case bool(r.Suppressed):
+			item.Status = "suppressed"
+			s.report.Suppressed++
+		case poseErr != nil:
+			s.fail(item, false, poseErr)
+		case m == nil || target == nil:
+			s.fail(item, true, fmt.Errorf("缺少源模型或文件记录"))
+		case !swConfigID(src.ConfigurationID) || m.ConfigID != "" && src.ConfigurationID != m.ConfigID ||
+			m.Config != "" && !strings.EqualFold(src.Configuration, m.Config):
+			s.fail(item, false, fmt.Errorf("实例与模型的配置引用不一致"))
+		case target.Kind == "PART":
+			s.report.Parts++
+			s.part(scene, target, item, &node)
+		case target.Kind == "ASSEMBLY":
+			s.report.Subassemblies++
+			child := scene
+			if len(m.Refs) == 0 {
+				var err error
+				child, m, err = s.externalScene(scene, target, item)
+				if err != nil {
+					s.fail(item, true, err)
+					break
+				}
+			}
+			start := s.report.Parts
+			loaded := s.report.Loaded
+			children, err := s.expand(child, m, id, *item.World, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			item.Status = "subassembly"
+			if !s.options.ReportOnly && s.report.Loaded == loaded || s.report.Parts == start {
+				item.Status = "empty"
+			} else {
+				node.Part, node.Suppressed, node.Children = -1, false, children
+			}
+		default:
+			s.fail(item, false, fmt.Errorf("不支持的引用文档类型"))
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes, nil
+}
+
+func (s *swImport) fail(item *SolidWorksOccurrence, missing bool, err error) {
+	item.Source.Unavailable = true
+	message := []rune(err.Error())
+	item.Issue = string(message[:min(240, len(message))])
+	if missing {
+		s.report.Missing++
+		item.Status = "missing"
+	} else {
+		s.report.Unsupported++
+		item.Status = "unsupported"
+	}
+}
+
+func (s *swImport) locate(scene *swScene, target *swSourceFile, src *cad.SolidWorksInstance, ext string) (swFileKey, error) {
+	if !src.Virtual {
+		loc, err := s.search.resolve(scene.root.Path, target.Path, ext)
+		return swFileKey{location: loc}, err
+	}
+	base := strings.TrimSuffix(src.File, filepath.Ext(src.File))
+	name, _, _ := strings.Cut(base, "^")
+	if name == "" {
+		return swFileKey{}, fmt.Errorf("虚拟组件没有有效名称")
+	}
+	var match string
+	for key, read := range scene.streams {
+		if read == nil || !strings.HasPrefix(key, "VirtualComp/") {
+			continue
+		}
+		stem := strings.TrimPrefix(key, "VirtualComp/")
+		if strings.EqualFold(stem, name) || strings.EqualFold(stem, base) || strings.EqualFold(stem, src.File) {
+			if match != "" {
+				return swFileKey{}, fmt.Errorf("虚拟组件名称有歧义")
+			}
+			match = key
+		}
+	}
+	if match == "" {
+		return swFileKey{}, fmt.Errorf("缺少内嵌虚拟组件")
+	}
+	return swFileKey{owner: scene, virtual: match}, nil
+}
+
+// Bound both the compressed files presented to the translators and the
+// resulting archive. Instance-weighted geometry limits are checked again in
+// cad.NewImportedAssembly before the first assembly rebuild.
+func (s *swImport) source(key swFileKey) (io.ReaderAt, int64, *os.File, error) {
+	const total = 256 << 20
+	if key.owner != nil {
+		b := key.owner.streams.read(key.virtual, min(partLimit, int(total-s.inputBytes)))
+		if len(b) < 512 {
+			return nil, 0, nil, fmt.Errorf("虚拟组件校验失败或容量超限")
+		}
+		s.inputBytes += int64(len(b))
+		return bytes.NewReader(b), int64(len(b)), nil, nil
+	}
+	f, n, err := key.location.open()
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	if n > total-s.inputBytes {
+		f.Close()
+		return nil, 0, nil, fmt.Errorf("装配引用累计超过 256 MiB")
+	}
+	s.inputBytes += n
+	return f, n, f, nil
+}
+
+func (s *swImport) externalScene(scene *swScene, target *swSourceFile, item *SolidWorksOccurrence) (*swScene, *swAssemblyModel, error) {
+	key, err := s.locate(scene, target, &item.Source, ".sldasm")
+	if err != nil {
+		return nil, nil, err
+	}
+	child := s.scenes[key]
+	if child == nil {
+		if len(s.scenes) >= 64 {
+			return nil, nil, fmt.Errorf("外部子装配文件超过 64 个")
+		}
+		f, size, handle, err := s.source(key)
+		if err != nil {
+			return nil, nil, err
+		}
+		if handle != nil {
+			s.closers = append(s.closers, handle)
+		}
+		c := swStreams(f, size)
+		t, err := readSWTree(c)
+		if err != nil {
+			return nil, nil, err
+		}
+		child = &swScene{tree: t, streams: c}
+		s.scenes[key] = child
+	}
+	root, cfg, err := child.tree.selectModel(item.Source.ConfigurationID, item.Source.Configuration)
+	if err != nil {
+		return nil, nil, err
+	}
+	child.root = child.tree.files[root.FileID]
+	if swWrongSource(target.Created, child.root.Created) {
+		return nil, nil, fmt.Errorf("子装配创建标识不匹配")
+	}
+	s.report.Stale = s.report.Stale || bool(cfg.Stale)
+	return child, root, nil
+}
+
+func swWrongSource(expected, actual string) bool {
+	return expected != "" && actual != "" && expected != "0" && actual != "0" && expected != actual
+}
+
+func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOccurrence, node *cad.ImportedNode) {
+	src := &item.Source
+	file, err := s.locate(scene, target, src, ".sldprt")
+	if err != nil {
+		s.fail(item, true, err)
+		return
+	}
+	item.Status = "available"
+	if s.options.ReportOnly {
+		return
+	}
+	key := swPartKey{file, src.ConfigurationID, target.Created}
+	result, ok := s.partCache[key]
+	if !ok {
+		if len(s.partCache) >= 256 {
+			s.fail(item, false, fmt.Errorf("独立零件配置超过 256 个"))
+			return
+		}
+		result.index, result.err = s.translatePart(key, src.File)
+		s.partCache[key] = result
+	}
+	if result.err != nil {
+		s.fail(item, false, result.err)
+		return
+	}
+	meta := s.parts[result.index].Parasolid
+	if meta.ConfigurationName != "" && src.Configuration != "" && !strings.EqualFold(meta.ConfigurationName, src.Configuration) {
+		s.fail(item, false, fmt.Errorf("引用配置名称与源文件不符"))
+		return
+	}
+	node.Style.Material = meta.Material
+	if material, ok := swMaterial(meta.Material); ok {
+		node.Style.Density = material.Density
+	}
+	node.Part, node.Suppressed = result.index, false
+	item.Status = "loaded"
+	s.report.Loaded++
+}
+
+func (s *swImport) translatePart(key swPartKey, name string) (int, error) {
+	file, size, handle, err := s.source(key.swFileKey)
+	if err != nil {
+		return 0, err
+	}
+	if handle != nil {
+		defer handle.Close()
+	}
+	streams := swStreams(file, size)
+	if streams["Contents/Config-"+key.id+"-Partition"] == nil {
+		return 0, fmt.Errorf("没有配置 %s 的已保存实体分区", key.id)
+	}
+	var header struct {
+		Created string `xml:"id,attr"`
+	}
+	if keywords := streams.read("swXmlContents/KeyWords", 2<<20); len(keywords) > 0 &&
+		xml.Unmarshal(bytes.TrimPrefix(keywords, []byte{0x86}), &header) == nil &&
+		swWrongSource(key.created, header.Created) {
+		return 0, fmt.Errorf("同名零件创建标识与装配引用不符")
+	}
+	doc, err := readSolidWorksPart(name, "skip", key.id, func(w io.Writer) error {
+		_, e := io.CopyN(w, io.NewSectionReader(file, 0, size), size)
+		return e
+	})
+	if err != nil {
+		return 0, err
+	}
+	if len(doc.Imported.Archive) > partLimit-s.archiveBytes {
+		return 0, fmt.Errorf("装配实体归档累计超限")
+	}
+	s.archiveBytes += len(doc.Imported.Archive)
+	s.parts = append(s.parts, doc.Imported)
+	return len(s.parts) - 1, nil
+}

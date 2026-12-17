@@ -3531,6 +3531,12 @@ func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.F
 }
 
 func addConfigurationSummary(item map[string]any, rc *cad.ResolvedComponent) {
+	if rc.Comp.SolidWorks != nil {
+		item["solidWorks"] = rc.Comp.SolidWorks
+	}
+	if rc.Comp.ExcludeFromBOM {
+		item["excludeFromBom"] = true
+	}
 	if rc.Comp.ConfigurationID != "" {
 		item["configurationId"] = rc.Comp.ConfigurationID
 	}
@@ -4752,6 +4758,7 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 	limit = min(limit, 64)
 	out := map[string]any{"docId": t.id, "revision": t.rev, "id": id, "name": rc.Comp.Name, "pos": vec3Arr(rc.Comp.Pose.Pos), "rotation": rc.Comp.Pose.Rot, "volume": round4(rc.Volume)}
 	addAssemblyStyle(out, rc.Comp, true)
+	addConfigurationSummary(out, rc)
 	if rc.Comp.PatternID != "" {
 		out["patternId"] = rc.Comp.PatternID
 		out["patternSourceId"] = rc.SourceID
@@ -4770,6 +4777,7 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 			c := l.Comp
 			item := map[string]any{"id": c.ID, "subPath": strings.TrimPrefix(c.ID, id+"/"), "name": c.PartName, "pos": vec3Arr(c.Pose.Pos), "volume": round4(l.Volume)}
 			addAssemblyStyle(item, c, false)
+			addConfigurationSummary(item, l)
 			if c.Hidden {
 				item["hidden"] = true
 			}

@@ -891,7 +891,7 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 	firstDesc := map[string]string{}
 	multiDesc := map[string]bool{}
 	for _, rc := range build.Components {
-		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
+		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || rc.Comp.ExcludeFromBOM {
 			continue
 		}
 		c := rc.Comp

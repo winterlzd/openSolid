@@ -33,6 +33,8 @@ type AssemblyView struct {
 
 // ComponentView represents one real or pattern-expanded component instance in the viewport & tree.
 type ComponentView struct {
+	SolidWorks         *cad.SolidWorksInstance   `json:"solidWorks,omitempty"`
+	ExcludeFromBOM     bool                      `json:"excludeFromBom,omitempty"`
 	Rigid              bool                      `json:"rigid,omitempty"`
 	OwnerID            string                    `json:"ownerId,omitempty"`
 	SubPath            string                    `json:"subPath,omitempty"`
@@ -1843,6 +1845,8 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			Rigid:              comp.EmbeddedAssembly != nil,
 			OwnerID:            rc.OwnerID,
 			ID:                 comp.ID,
+			SolidWorks:         comp.SolidWorks,
+			ExcludeFromBOM:     comp.ExcludeFromBOM,
 			ConfigurationID:    comp.ConfigurationID,
 			ConfigurationName:  rc.ConfigurationName,
 			ResolvedID:         rc.ResolvedID,

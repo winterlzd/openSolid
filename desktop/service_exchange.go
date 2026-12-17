@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -41,7 +42,9 @@ func isExactFormat(format string) bool {
 
 func unsupportedCADPath(path string) error {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".sldasm", ".f3z":
+	case ".sldasm":
+		return fmt.Errorf("SLDASM 仅支持离线导入，请另存为 .osa 或导出 STEP")
+	case ".f3z":
 		return fmt.Errorf("当前不支持此原生装配格式，请通过自包含的 STEP 装配体交换")
 	case ".slddrw":
 		return fmt.Errorf("当前不支持 SOLIDWORKS 工程图，请使用 PDF 或 DXF 导出图纸")
@@ -402,6 +405,22 @@ func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	return s.attachImportedAssembly(path, doc, nil)
+}
+
+func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options exchange.SolidWorksAssemblyOptions) (Snapshot, *exchange.SolidWorksAssemblyReport, error) {
+	doc, report, err := exchange.ImportSolidWorksAssembly(ctx, path, options)
+	if err != nil || options.ReportOnly {
+		return Snapshot{}, report, err
+	}
+	if err = ctx.Err(); err != nil {
+		return Snapshot{}, report, err
+	}
+	state, err := s.attachImportedAssembly(path, doc, report)
+	return state, report, err
+}
+
+func (s *Solid) attachImportedAssembly(path string, doc *cad.AssemblyDoc, report *exchange.SolidWorksAssemblyReport) (Snapshot, error) {
 	build := doc.Rebuild(nil)
 	if err := doc.CheckModel(build); err != nil {
 		return Snapshot{}, fmt.Errorf("导入的装配体无效：%w", err)
@@ -410,7 +429,26 @@ func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
 	s.ws.asmSeq++
 	t := s.ws.assemblyTab(doc, "", "", build)
 	t.dirty = true
-	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · 未导入配合 · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), len(build.Components))
+	count := len(build.Components)
+	if report != nil {
+		count = report.Loaded
+	}
+	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · 未导入配合 · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), count)
+	if report != nil {
+		t.last += " · 配置 " + report.Configuration
+		if report.Missing+report.Unsupported != 0 {
+			t.last += fmt.Sprintf(" · 部分导入，%d 项不可用并已压缩", report.Missing+report.Unsupported)
+		}
+		if report.Stale {
+			t.last += " · 保存的配置需要更新"
+		}
+		if report.HasAssemblyFeatures {
+			t.last += " · 未还原装配加工"
+		}
+		if report.Flexible {
+			t.last += " · 柔性子装配已固定"
+		}
+	}
 	s.attachOpenedTabLocked(t)
 	return s.unlockAndNotify(false), nil
 }

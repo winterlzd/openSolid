@@ -161,7 +161,7 @@ func (a *mcpAdapter) handleInspectSnapshot(ctx context.Context, args mcpInspectA
 		}
 	case DocKindAssembly:
 		if t.asmBuild != nil {
-			bodyCount = len(t.asmBuild.Components)
+			bodyCount = assemblyActiveCount(t.asmBuild)
 			vol = round4(assemblyTotalVolume(t.asmBuild))
 			bounds = computeAssemblyBounds(t.asmBuild)
 		}
