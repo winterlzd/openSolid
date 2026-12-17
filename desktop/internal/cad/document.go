@@ -365,6 +365,7 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
+	nextLimits map[string]*FaceRef
 	// Only while building an individual feature. The grouped effect is
 	// retained for future patterns, and each copy becomes a selectable body.
 	instances        []*Mesh
@@ -825,7 +826,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 				return nil, err
 			}
 			if f.EndCondition == "upToNext" || f.EndCondition == "upToSurface" || f.EndCondition == "upToVertex" || f.EndCondition == "offsetFromSurface" {
-				return resolveExtrudeToSurface(s, f, res.Bodies, selected)
+				return resolveExtrudeToSurface(s, f, res.Bodies, selected, res)
 			}
 			depth := f.Depth
 			if f.EndCondition == "through" || f.Through {

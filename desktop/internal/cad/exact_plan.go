@@ -98,7 +98,11 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 				step, err = exactSweep(sweep, profile)
 			}
 		case FeatExtrude, FeatRevolve:
-			step, err = exactSweep(f, d.Sketch(f.SketchID))
+			if f.Kind == FeatExtrude && f.EndCondition == "upToNext" {
+				step, err = exactNext(f, d.Sketch(f.SketchID), build)
+			} else {
+				step, err = exactSweep(f, d.Sketch(f.SketchID))
+			}
 		case FeatHole:
 			step, err = exactHoles(f, d.Sketch(f.SketchID))
 		case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine, FeatSplitBody, FeatDeleteKeepBody:
@@ -166,6 +170,9 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			cuts[i].Owner = f.ID
 		}
 		sources[f.ID] = step
+		if f.Kind == FeatExtrude && f.EndCondition == "upToNext" {
+			step = checkedNextStep(f, build, step)
+		}
 		plan.Steps = append(plan.Steps, step)
 		plan.Steps = append(plan.Steps, cuts...)
 	}

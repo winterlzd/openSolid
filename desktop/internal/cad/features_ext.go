@@ -187,10 +187,10 @@ func BuildCombine(bodies []*Mesh, op string) ([]*Mesh, error) {
 // ResolveExtrudeToSurface terminates a boss or cut on a plane, vertex or
 // next body. Never substitute a blind extrusion when a required target is lost.
 func ResolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh) (*Mesh, error) {
-	return resolveExtrudeToSurface(s, f, bodies, nil)
+	return resolveExtrudeToSurface(s, f, bodies, nil, nil)
 }
 
-func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []LoopSet) (*Mesh, error) {
+func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []LoopSet, result *BuildResult) (*Mesh, error) {
 	if s == nil || f == nil || len(bodies) == 0 {
 		return nil, fmt.Errorf("终止条件需要草图、特征和已有目标实体")
 	}
@@ -259,36 +259,23 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 				return nil, err
 			}
 		}
-		// Probe each region in material, not in a possible hole. A single-depth
-		// extrusion cannot represent different stops for separate contours.
-		for _, reg := range opts.selected {
-			tris := triangulateLoops(append([][]Vec2{reg.Outer}, reg.Holes...))
-			if len(tris) == 0 {
-				return nil, fmt.Errorf("无法确定拉伸轮廓内部点")
-			}
-			largest := tris[0]
-			area := 0.
-			for _, tri := range tris {
-				if a := math.Abs(tri[1].Sub(tri[0]).Cross(tri[2].Sub(tri[0]))); a > area {
-					largest, area = tri, a
+		depth, face, err := nextExtrusionLimit(s.Plane, sn, opts.selected, bodies)
+		if err != nil {
+			return nil, err
+		}
+		if face != nil {
+			if result != nil {
+				if result.nextLimits == nil {
+					result.nextLimits = map[string]*FaceRef{}
 				}
+				result.nextLimits[f.ID] = face
 			}
-			probe := s.Plane.ToWorld(largest[0].Add(largest[1]).Add(largest[2]).Scale(1. / 3))
-			best := math.Inf(1)
-			for _, b := range bodies {
-				for _, tr := range b.Tris {
-					if t, ok := rayTriangleIntersect(probe, sn, b.Verts[tr[0]], b.Verts[tr[1]], b.Verts[tr[2]]); ok && t < best {
-						best = t
-					}
-				}
+			if face.Normal.Cross(sn).Len() >= 1e-12 {
+				return extrudeToInclinedPlane(s, opts, f.ID, sn, face.Normal, face.Point)
 			}
-			if !isFinite(best) {
-				return nil, fmt.Errorf("拉伸方向未找到下一个目标面")
-			}
-			if opts.Depth != 0 && math.Abs(opts.Depth-best) > 1e-6 {
-				return nil, fmt.Errorf("多个轮廓的终止深度不同，请分别拉伸")
-			}
-			opts.Depth = best
+			opts.Depth = face.Point.Sub(s.Plane.Origin).Dot(sn)
+		} else {
+			opts.Depth = depth
 		}
 	default:
 		return nil, fmt.Errorf("未知拉伸终止条件 %s", f.EndCondition)

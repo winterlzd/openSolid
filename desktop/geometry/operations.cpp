@@ -1,6 +1,8 @@
 #include "operations.hpp"
 
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <TopoDS.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <gp_Ax2.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -136,6 +138,60 @@ TopoDS_Shape ruledTool(const std::vector<double> &p) {
     }
     check(!tool.IsNull() && TopExp_Explorer(tool, TopAbs_SOLID).More() &&
           BRepCheck_Analyzer(tool, Standard_True).IsValid(), "拔模或终止后实体无效");
+    return tool;
+}
+
+// OSG1 14/10. A display ray only nominates the next support. Verify
+// coverage against the actual trimmed B-Rep faces, then check the entire
+// swept interval. A tiny ray passing through a gap cannot prove either.
+TopoDS_Shape nextPlaneTool(const TopoDS_Shape &base, const std::vector<double> &p) {
+    check(!base.IsNull() && p.size()>=14 && (p[10]==3 || p[10]==7 || p[10]==8),
+          "成形到下一面需要先前实体和解析截面");
+    const gp_Pnt point(p[4],p[5],p[6]);
+    const gp_Vec axis(p[7],p[8],p[9]);
+    check(std::abs(axis.Magnitude()-1.)<1.e-8, "下一面法向无效");
+    const gp_Dir normal(axis);
+    const auto tool=ruledTool(std::vector<double>(p.begin()+10,p.end()));
+    auto capFaces=[&](const TopoDS_Shape &shape) {
+        TopTools_ListOfShape faces;
+        for (TopExp_Explorer it(shape,TopAbs_FACE); it.More(); it.Next()) {
+            const auto face=TopoDS::Face(it.Current());
+            const BRepAdaptor_Surface surface(face);
+            if (surface.GetType()!=GeomAbs_Plane) continue;
+            const auto plane=surface.Plane();
+            if (plane.Distance(point)<=1.e-7 && normal.IsParallel(plane.Axis().Direction(),1.e-10)) {
+                faces.Append(face);
+            }
+        }
+        return faces;
+    };
+    const auto caps=capFaces(tool), targets=capFaces(base);
+    check(!caps.IsEmpty() && !targets.IsEmpty(), "下一平面与精确实体不符");
+    BRepAlgoAPI_Cut uncovered;
+    uncovered.SetArguments(caps);
+    uncovered.SetTools(targets);
+    uncovered.SetNonDestructive(Standard_True);
+    uncovered.Build();
+    check(uncovered.IsDone() && !uncovered.HasErrors() && !uncovered.Shape().IsNull(),
+          "无法检查下一面的完整边界");
+    check(!TopExp_Explorer(uncovered.Shape(),TopAbs_FACE).More(),
+          "拉伸端面超出下一面的边界或跨过孔洞");
+    TopTools_ListOfShape args,tools;
+    args.Append(tool);
+    tools.Append(base);
+    BRepAlgoAPI_Cut outside;
+    BRepAlgoAPI_Common inside;
+    const bool cut=p[3]==2;
+    BRepAlgoAPI_BooleanOperation &residual=cut ? static_cast<BRepAlgoAPI_BooleanOperation&>(outside)
+                                              : static_cast<BRepAlgoAPI_BooleanOperation&>(inside);
+    residual.SetArguments(args);
+    residual.SetTools(tools);
+    residual.SetNonDestructive(Standard_True);
+    residual.Build();
+    check(residual.IsDone() && !residual.HasErrors() && !residual.Shape().IsNull(),
+          "无法检查成形到下一面的扫掠区间");
+    check(!TopExp_Explorer(residual.Shape(),TopAbs_SOLID).More(),
+          cut ? "到下一面的切除途中存在空隙" : "到下一面的凸台途中有其他实体");
     return tool;
 }
 
@@ -324,7 +380,9 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     case circularLoftBody: result = combine(base,circularLoft(p),p.at(0)); break;
     case splineBody: result = combine(base,splineSolid(base,p),p.at(1)); break;
     case pipeBody: result = combine(base,pipeSolid(p),p.at(0)); break;
-    case ruledBody: result = combine(base,ruledTool(p),p.at(3)); break;
+    case ruledBody:
+        result = combine(base,p.at(0)==10 ? nextPlaneTool(base,p) : ruledTool(p),p.at(3));
+        break;
     case normalWallBody: result = combine(base,normalWall(p),p.at(0)); break;
     case knitSolidBody: result = combine(base,knitSolid(p),0); break;
     case blindHoles: result = drill(base, p); break;

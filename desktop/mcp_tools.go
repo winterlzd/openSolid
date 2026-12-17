@@ -1094,6 +1094,12 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	}
 	switch f.Kind {
 	case cad.FeatExtrude:
+		if f.EndCondition == "upToNext" {
+			item["endCondition"] = f.EndCondition
+			if ref, ok := t.partBuild.NextLimit(f.ID); ok {
+				item["nextPlane"] = map[string]any{"face": ref.TopoID, "point": ref.Point, "normal": ref.Normal}
+			}
+		}
 		if f.Draft != 0 || f.Draft2 != 0 {
 			item["draft"], item["draft2"], item["draftOutward"] = f.Draft, f.Draft2, f.DraftOutward
 		}

@@ -245,6 +245,16 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	tier, zh, en := ClassifyFeatureKind(f.Kind)
 	switch f.Kind {
 	case FeatExtrude, FeatRevolve:
+		if f.Kind == FeatExtrude && f.EndCondition == "upToNext" {
+			if d == nil {
+				tier, zh, en = ExactSupportMeshOnly, "需要先解析下一平面", "Resolve the next plane before export"
+			} else if _, err := exactNext(f, d.Sketch(f.SketchID), build); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Up to next requires an analytic planar limit"
+			} else {
+				tier, zh, en = ExactSupportExact, "OCCT 校验整个终止端面和扫掠区间", "OCCT checks the entire stopping cap and swept volume"
+			}
+			break
+		}
 		if d != nil && f.needsRuledExtrusion(d.Sketch(f.SketchID)) {
 			if _, err := exactSweep(f, d.Sketch(f.SketchID)); err != nil {
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Drafts and inclined limits require a finite extrusion of supported analytic contours"
