@@ -249,10 +249,13 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	tier, zh, en := ClassifyFeatureKind(f.Kind)
 	switch f.Kind {
 	case FeatExtrude, FeatRevolve:
-		if f.Draft != 0 || f.Draft2 != 0 {
-			tier = ExactSupportMeshOnly
-			zh = "拔模轮廓当前仅支持网格建模，暂不支持 OCCT 精确导出"
-			en = "Drafted sweep profile is currently mesh-only and not supported by OCCT exact export"
+		if d != nil && f.needsRuledExtrusion(d.Sketch(f.SketchID)) {
+			if _, err := exactSweep(f, d.Sketch(f.SketchID)); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Drafts and inclined limits require a finite extrusion of supported analytic contours"
+			} else {
+				zh, en = "支持 OCCT 解析截面拔模及平面终止", "Supports exact tapered extrusions and planar limits"
+			}
+			break
 		} else if f.Kind == FeatExtrude {
 			switch f.EndCondition {
 			case "", "blind", "twoDir", "midplane", "through":

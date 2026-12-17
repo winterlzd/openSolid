@@ -194,7 +194,7 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 	if s == nil || f == nil || len(bodies) == 0 {
 		return nil, fmt.Errorf("终止条件需要草图、特征和已有目标实体")
 	}
-	opts := ExtrudeOptions{selected: selected, Reverse: f.Reverse, Thin: f.Thin, ThinType: f.ThinType, Thickness: f.ThinThickness, Draft: f.Draft, DraftOutward: f.DraftOutward}
+	opts := ExtrudeOptions{selected: selected, Reverse: f.Reverse, Thin: f.Thin, ThinType: f.ThinType, Thickness: f.ThinThickness, Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward}
 	sn := s.Plane.Normal()
 	if f.Reverse {
 		sn = sn.Scale(-1)

@@ -10,7 +10,9 @@ import (
 func makeDraftUnsupportedPart(title string) *Document {
 	doc := NewPresetPart("block")
 	doc.Title = title
-	doc.Features[0].Draft = 5 // builds a valid mesh, but ExactHistory rejects draft
+	// An offset ellipse is not an ellipse. This draft remains display-only.
+	doc.Sketches[0].Entities = []*Entity{{ID: "ellipse", Kind: EntityEllipse, Pts: []Vec2{V2(0, 0)}, Rx: 18, Ry: 12}}
+	doc.Features[0].Draft = 5
 	return doc
 }
 

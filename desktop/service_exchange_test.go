@@ -46,7 +46,7 @@ func TestExactModelFailurePreservesFile(t *testing.T) {
 		t.Fatal("invalid import mutated workspace")
 	}
 	tab := s.ws.activeTab()
-	tab.partDoc.Features[0].Draft = 2
+	tab.partDoc.Features[0].Draft2 = 2 // independent second angle requires two directions
 	if _, err := tab.partDoc.ExactHistory(tab.partBuild); err == nil || !strings.Contains(err.Error(), tab.partDoc.Features[0].Name) {
 		t.Fatal("unsupported feature lost history position")
 	}

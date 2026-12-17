@@ -587,7 +587,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"op": "boss|cut", "plane": "top|front|right|left", "attach": "top|front|...", "faceTopoId": "string",
 			"contourIds": "region IDs from inspect sketches, or inner/outer (depth 1/0)", "profileSketchIds": "additional coplanar sketch IDs",
 			"offset": "number", "midplane": "bool", "both": "bool", "depth2": "number", "through": "bool",
-			"reverse": "bool", "draft": "deg", "thin": "bool", "thinThickness": "number", "holes": "profile[]", "merge": "bool", "strict": "bool",
+			"reverse": "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "holes": "profile[]", "merge": "bool", "strict": "bool",
 		},
 		Notes:   "profile kinds: rect, circle, polygon, slot, ellipse, polyline, spline, chain. attach auto-flips op=cut inward.",
 		Example: `{"kind":"extrude","op":"cut","attach":"top","profile":{"kind":"slot","width":12,"length":36},"through":true}`,

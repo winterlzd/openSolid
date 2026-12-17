@@ -69,6 +69,12 @@ func exactProfileParams(sk *Sketch) ([]float64, error) {
 }
 
 func prepareExactProfile(sk *Sketch, info *ExactProfileInfo) ([]float64, error) {
+	return collectExactProfile(sk, info, nil)
+}
+
+// Consumers that need actual curve supports receive the same ordered,
+// validated outer ring and oppositely oriented holes as the ABI encoder.
+func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg) ([]float64, error) {
 	if sk == nil {
 		return nil, fmt.Errorf("草图为空")
 	}
@@ -191,6 +197,9 @@ func prepareExactProfile(sk *Sketch, info *ExactProfileInfo) ([]float64, error) 
 			info.Loops, info.Arcs = 1, 1
 			info.Area = math.Pi * circles[0].Radius * circles[0].Radius
 		}
+		if rings != nil {
+			*rings = [][]exactSeg{circleToExactLoop(circles[0]).segs}
+		}
 		return encodeStandaloneCircle(circles[0]), nil
 	}
 
@@ -302,6 +311,9 @@ func prepareExactProfile(sk *Sketch, info *ExactProfileInfo) ([]float64, error) 
 				}
 			}
 		}
+	}
+	if rings != nil {
+		*rings = ordered
 	}
 	if hasCubic {
 		return encodeSplineLoops(ordered), nil

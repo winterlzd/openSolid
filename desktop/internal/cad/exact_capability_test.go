@@ -61,8 +61,7 @@ func TestDocumentExactReadinessScenarios(t *testing.T) {
 	})
 
 	t.Run("parameter and sketch edge cases downgrade to mesh_only", func(t *testing.T) {
-		doc := NewPresetPart("block")
-		doc.Features[0].Draft = 3 // drafted extrude -> mesh_only
+		doc := makeDraftUnsupportedPart("椭圆拔模件")
 		doc.Features = append(doc.Features,
 			&Feature{ID: "f_loft_smooth", Name: "平滑放样1", Kind: FeatLoft, Ruled: false},
 			&Feature{ID: "f_loft_ruled", Name: "直纹放样1", Kind: FeatLoft, Ruled: true},

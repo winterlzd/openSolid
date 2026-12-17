@@ -960,6 +960,12 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `assembly` 的 `action=inspect` 对失效配合返回 `status=dangling`、`brokenRefs`、错误和原参考。用 `action=repair_mate`、`mateId` 尝试唯一几何匹配。手动替换使用 `action=update_mate`，传入 `mateId`、完整 `refA`、`refB` 和相应的 `refC`、`refD`、`mateKind`、`value`、`alignment`、`flip`、`lockRotation`。失败不提交。
 - `assembly` 另补充支持 4 类扩展配合（`profile_center`、`slot`、`hinge`、`linear_coupler`），可通过顶层字段或 `params` 传入 `minValue`/`maxValue`/`ratio`/`reverse`/`slotLength`/`slotMode`/`useAngleLimits`；支持 `mirror`（镜像放置或反向镜像件）、`replace`（替换并尝试自动重连配合）、`copy_with_mates`（随配合复制）、`pattern`（含 `pattern_driven` 特征驱动阵列）、`assembly_cut`/`assembly_hole_series`（非破坏性装配体特征，不修改源 `.osd` 文件）、`clearance`（最小间隙验证）、`hole_alignment`（同轴孔对齐检查）以及 `toolbox_catalog`/`insert_toolbox`（ISO/GB 螺栓、螺钉、螺母、垫圈与深沟球轴承）。
 
+使用 `create_feature` 建立双向拔模凸台。`draft` 和 `draft2` 单位为度，绝对值均须小于 45。第二角度非零时从草图向第二侧独立拔模，正值向外扩张。省略或传 0 则沿用贯穿两侧的连续斜率。带孔轮廓、精确线性／圆周阵列复用相同截面定义。
+
+```json
+{"kind":"extrude","profile":{"kind":"rect","width":40,"height":30},"depth":20,"draft":4,"both":true,"depth2":12,"draft2":-2}
+```
+
 装配加工可以用 `featureId` 局部修改。以下 `assembly` 调用以一个从 Z=0 到 30 mm 的居中矩形块为例，替换返回的 ID 后执行下一条。
 
 ```json

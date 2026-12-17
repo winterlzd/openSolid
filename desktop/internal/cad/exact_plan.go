@@ -124,6 +124,11 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			switch src.Kind {
 			case 0, 1:
 				src.Kind += exactNewExtrude
+			case exactRuledSolid:
+				if src.Values[3] != 2 {
+					src.Values = append([]float64(nil), src.Values...)
+					src.Values[3] = 0
+				}
 			case exactSplineBody:
 				if src.Values[1] != 2 {
 					src.Values = append([]float64(nil), src.Values...)
@@ -184,9 +189,6 @@ func setExactFrame(p []float64, pl Plane) {
 
 func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 	var step ExactStep
-	if f.Draft != 0 || f.Draft2 != 0 {
-		return step, fmt.Errorf("拔模轮廓尚不支持精确交换")
-	}
 	if s == nil {
 		return step, fmt.Errorf("缺少草图")
 	}
@@ -224,6 +226,9 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 		if err != nil {
 			return step, err
 		}
+	}
+	if f.needsRuledExtrusion(s) {
+		return exactDraftExtrusion(f, s)
 	}
 	p, err := exactProfileParams(s)
 	if err != nil {
@@ -363,10 +368,16 @@ func (d *Document) exactPattern(f *Feature, src ExactStep) ([]ExactStep, error) 
 	}
 	for _, item := range items {
 		p := append([]float64(nil), src.Values...)
-		for i := 0; i < len(p); i += stride {
-			frame := p[i : i+stride]
-			v := func(j int) Vec3 { return V3(frame[j], frame[j+1], frame[j+2]) }
-			setExactFrame(frame, Plane{Origin: item.mat.Transform(v(21)), XDir: item.mat.TransformDir(v(24)), YDir: item.mat.TransformDir(v(27))})
+		if src.Kind == exactRuledSolid {
+			if err := transformRuledContours(p, item.mat); err != nil {
+				return nil, err
+			}
+		} else {
+			for i := 0; i < len(p); i += stride {
+				frame := p[i : i+stride]
+				v := func(j int) Vec3 { return V3(frame[j], frame[j+1], frame[j+2]) }
+				setExactFrame(frame, Plane{Origin: item.mat.Transform(v(21)), XDir: item.mat.TransformDir(v(24)), YDir: item.mat.TransformDir(v(27))})
+			}
 		}
 		steps = append(steps, ExactStep{Owner: f.ID, ID: stepID(f.ID + "/" + item.key), Kind: src.Kind, Values: p})
 	}

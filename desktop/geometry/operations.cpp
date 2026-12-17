@@ -17,9 +17,11 @@
 #include <algorithm>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeHalfSpace.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Solid.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
@@ -63,6 +65,78 @@ TopoDS_Shape combine(const TopoDS_Shape &base, const TopoDS_Shape &body, double 
         check(before.Mass()-after.Mass()>1e-8, "切除未去除实体材料");
     }
     return result;
+}
+
+// Each row is a ring of analytic lines and arcs. Cut the inner rings
+// out of the tool itself, before merging it into or cutting the workpiece.
+// Subtracting holes after a fuse would drill through pre-existing stock.
+TopoDS_Shape ruledTool(const std::vector<double> &p) {
+    check(p.size() >= 4, "实体截面参数不完整");
+    const bool trim = p[0] == 8;
+    size_t at = trim ? 10 : 0;
+    check(at+4 <= p.size(), "缺少平面终止截面");
+    TopoDS_Shape tool;
+    if (p[at] == 7) {
+        const double count = p[at+1];
+        check(count >= 2 && count <= 257 && count == std::trunc(count), "拔模轮廓数无效");
+        at += 4;
+        TopTools_ListOfShape args, holes;
+        double volume = 0;
+        for (size_t i=0; i<static_cast<size_t>(count); ++i) {
+            check(at+4 <= p.size() && p[at] == 3, "内外拔模截面不完整");
+            const double rows = p[at+1], cols = p[at+2];
+            check((rows == 2 || rows == 3) && cols >= 2 && cols <= 2048 &&
+                  cols == std::trunc(cols), "内外拔模截面数无效");
+            const size_t end = at + 4 + static_cast<size_t>(rows * cols) * 10;
+            check(end <= p.size(), "拔模轮廓数据过短");
+            auto ring = ruledSolid(std::vector<double>(p.begin()+at, p.begin()+end));
+            if (i == 0) {
+                args.Append(ring);
+                volume = solidVolume(ring);
+            } else {
+                holes.Append(ring);
+                volume -= solidVolume(ring);
+            }
+            at = end;
+        }
+        check(at == p.size() && volume > 1e-8, "拔模导致有效体积消失");
+        BRepAlgoAPI_Cut cut;
+        cut.SetArguments(args);
+        cut.SetTools(holes);
+        cut.SetNonDestructive(Standard_True);
+        cut.Build();
+        check(cut.IsDone() && !cut.HasErrors() && !cut.Shape().IsNull(), "拔模内孔布尔运算失败");
+        tool = cut.Shape();
+        check(std::abs(solidVolume(tool)-volume) <= std::max(1e-6, volume*1e-6),
+              "拔模内孔与外壁或其他孔相交");
+    } else if (trim) {
+        check(p[at] == 3, "平面终止需要解析截面");
+        tool = ruledSolid(std::vector<double>(p.begin()+at, p.end()));
+    } else {
+        return ruledSolid(p);
+    }
+    if (trim) {
+        const gp_Pnt origin(p[4],p[5],p[6]);
+        const gp_Vec normal(p[7],p[8],p[9]);
+        check(std::abs(normal.Magnitude()-1) < 1e-7, "终止面法向无效");
+        BRepBuilderAPI_MakeFace plane{gp_Pln(origin, gp_Dir(normal))};
+        check(plane.IsDone(), "无法构建终止平面");
+        BRepPrimAPI_MakeHalfSpace limit(plane.Face(), origin.Translated(-normal));
+        check(limit.IsDone(), "无法构建终止半空间");
+        TopTools_ListOfShape args, tools;
+        args.Append(tool);
+        tools.Append(limit.Solid());
+        BRepAlgoAPI_Common trimOp;
+        trimOp.SetArguments(args);
+        trimOp.SetTools(tools);
+        trimOp.SetNonDestructive(Standard_True);
+        trimOp.Build();
+        check(trimOp.IsDone() && !trimOp.HasErrors(), "倾斜平面截断失败");
+        tool = trimOp.Shape();
+    }
+    check(!tool.IsNull() && TopExp_Explorer(tool, TopAbs_SOLID).More() &&
+          BRepCheck_Analyzer(tool, Standard_True).IsValid(), "拔模或终止后实体无效");
+    return tool;
 }
 
 // An assembly tool can miss individual occurrences or go through a void.
@@ -250,7 +324,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     case circularLoftBody: result = combine(base,circularLoft(p),p.at(0)); break;
     case splineBody: result = combine(base,splineSolid(base,p),p.at(1)); break;
     case pipeBody: result = combine(base,pipeSolid(p),p.at(0)); break;
-    case ruledBody: result = combine(base,ruledSolid(p),p.at(3)); break;
+    case ruledBody: result = combine(base,ruledTool(p),p.at(3)); break;
     case normalWallBody: result = combine(base,normalWall(p),p.at(0)); break;
     case knitSolidBody: result = combine(base,knitSolid(p),0); break;
     case blindHoles: result = drill(base, p); break;

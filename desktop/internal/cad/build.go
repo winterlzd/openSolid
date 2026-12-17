@@ -34,33 +34,12 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 	if s == nil {
 		return nil, fmt.Errorf("缺少草图")
 	}
-	if opts.Depth <= 0 {
-		return nil, fmt.Errorf("拉伸深度必须大于 0")
+	stations, err := opts.stations()
+	if err != nil {
+		return nil, err
 	}
-	if math.Abs(opts.Draft) >= 45 || math.Abs(opts.Draft2) >= 45 {
-		return nil, fmt.Errorf("拔模角需在 −45° 到 45° 之间")
-	}
-
-	depth := opts.Depth
-	var z0, z1 float64
-	switch {
-	case opts.EndCondition == "midplane" || opts.Midplane:
-		z0, z1 = -depth/2, depth/2
-	case opts.EndCondition == "twoDir" || opts.Both:
-		d2 := opts.Depth2
-		if d2 <= 0 {
-			d2 = depth
-		}
-		if opts.Reverse {
-			z0, z1 = -depth, d2
-		} else {
-			z0, z1 = -d2, depth
-		}
-	case opts.Reverse:
-		z0, z1 = -depth, 0
-	default:
-		z0, z1 = 0, depth
-	}
+	z0, z1 := stations[0].z, stations[len(stations)-1].z
+	drafted := opts.Draft != 0 || opts.Draft2 != 0
 
 	var regions []LoopSet
 	if opts.selected != nil {
@@ -88,21 +67,6 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		return s.Plane.ToWorld(p).Add(n.Scale(z))
 	}
 
-	tanDraft := math.Tan(opts.Draft * math.Pi / 180)
-	if opts.DraftOutward && tanDraft < 0 {
-		tanDraft = -tanDraft
-	}
-	loopsAt := func(loops [][]Vec2, z float64) [][]Vec2 {
-		if math.Abs(tanDraft) < 1e-12 {
-			return loops
-		}
-		out := make([][]Vec2, len(loops))
-		for i, loop := range loops {
-			out[i] = offsetLoop(loop, z*tanDraft)
-		}
-		return out
-	}
-
 	capBotID := makeFaceID(featureID, "cap_bot")
 	capTopID := makeFaceID(featureID, "cap_top")
 	m := &Mesh{
@@ -118,13 +82,19 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 	} else if profile, err := analyticThin(s, opts.Thickness, opts.Thickness2, opts.ThinType); err == nil {
 		spans = profile.cornerSpans()
 	}
-	if (len(s.Corners) > 0 || s.hasProfileSpline()) && !opts.Thin && math.Abs(tanDraft) < 1e-12 {
+	if (len(s.Corners) > 0 || s.hasProfileSpline()) && !opts.Thin && !drafted {
 		sideSources = spans
 	}
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
-		loops0 := loopsAt(loops, z0)
-		loops1 := loopsAt(loops, z1)
+		loops0, err := draftLoopsAt(loops, spans, stations[0].offset)
+		if err != nil {
+			return nil, err
+		}
+		loops1, err := draftLoopsAt(loops, spans, stations[len(stations)-1].offset)
+		if err != nil {
+			return nil, err
+		}
 		caps0 := triangulateLoops(loops0)
 		caps1 := triangulateLoops(loops1)
 		if len(caps0) == 0 || len(caps1) == 0 {
@@ -143,50 +113,63 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 			m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
 			m.FaceIDs = append(m.FaceIDs, capBotID)
 		}
-		for li := range loops {
-			l0, l1 := loops0[li], loops1[li]
-			if len(l0) != len(l1) {
-				continue
+		for band := 1; band < len(stations); band++ {
+			lower, upper := loops0, loops1
+			if band > 1 {
+				lower = loops
 			}
-			// Group contiguous smooth G1 edges (circles, arcs, splines) under a shared
-			// curved FaceID so cylinder walls shade smoothly with zero facet stripes!
-			segGroups, sources := sideSources.groups(l0)
-			if len(segGroups) == 0 {
-				segGroups = groupSmoothLoopSegments(l0)
+			if band < len(stations)-1 {
+				upper = loops
 			}
-			for gi, segIdxs := range segGroups {
-				sideID := makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, gi))
-				if len(sources) > 0 {
-					src := sources[gi]
-					if src.ID != "" {
-						sideID = makeFaceID(featureID, "side:entity:"+src.ID)
-					}
-					if src.Kind == EntitySpline && len(src.Pts) > 2 {
-						m.Faces[sideID] = FaceSurface{ID: sideID, FeatureID: featureID, Kind: SurfaceGeneral, splineWall: true, Origin: at(src.Pts[0], z0), Normal: n}
-					}
-					if src.Kind == EntityArc || src.Kind == EntityCircle {
-						m.Faces[sideID] = FaceSurface{ID: sideID, FeatureID: featureID, Kind: SurfaceCylinder, Origin: at(src.Pts[0], z0), Normal: n, Radius: src.RadiusAt()}
-					}
+			z0, z1 := stations[band-1].z, stations[band].z
+			for li := range loops {
+				l0, l1 := lower[li], upper[li]
+				if len(l0) != len(l1) {
+					continue
 				}
-				// Classify the group as Plane, Cylinder, or General curved surface.
-				if _, ok := m.Faces[sideID]; !ok {
-					m.Faces[sideID] = classifySideGroup(l0, segIdxs, at, z0, z1, n, featureID, sideID)
+				// Group contiguous smooth G1 edges (circles, arcs, splines) under a shared
+				// curved FaceID so cylinder walls shade smoothly with zero facet stripes!
+				segGroups, sources := sideSources.groups(loops[li])
+				if len(segGroups) == 0 {
+					segGroups = groupSmoothLoopSegments(l0)
 				}
-				face := m.Faces[sideID]
-				face.profileSource = spans.wallSource(s, loops[li], segIdxs, opts.Thin)
-				m.Faces[sideID] = face
-				for _, i := range segIdxs {
-					j := (i + 1) % len(l0)
-					a0, b0 := l0[i], l0[j]
-					a1, b1 := l1[i], l1[j]
-					pA0, pB0 := at(a0, z0), at(b0, z0)
-					pA1 := at(a1, z1)
-					base := len(m.Verts)
-					m.Verts = append(m.Verts, pA0, pB0, at(b1, z1), pA1)
-					m.Tris = append(m.Tris,
-						Tri{base, base + 1, base + 2},
-						Tri{base, base + 2, base + 3})
-					m.FaceIDs = append(m.FaceIDs, sideID, sideID)
+				for gi, segIdxs := range segGroups {
+					sideID := makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, gi))
+					if len(stations) == 3 && (band == 1) != opts.Reverse {
+						sideID += ":dir2"
+					}
+					if len(sources) > 0 {
+						src := sources[gi]
+						if src.ID != "" {
+							sideID = makeFaceID(featureID, "side:entity:"+src.ID)
+						}
+						if src.Kind == EntitySpline && len(src.Pts) > 2 {
+							m.Faces[sideID] = FaceSurface{ID: sideID, FeatureID: featureID, Kind: SurfaceGeneral, splineWall: true, Origin: at(src.Pts[0], z0), Normal: n}
+						}
+						if src.Kind == EntityArc || src.Kind == EntityCircle {
+							m.Faces[sideID] = FaceSurface{ID: sideID, FeatureID: featureID, Kind: SurfaceCylinder, Origin: at(src.Pts[0], z0), Normal: n, Radius: src.RadiusAt()}
+						}
+					}
+					// Classify the group as Plane, Cylinder, or General curved surface.
+					if _, ok := m.Faces[sideID]; !ok {
+						m.Faces[sideID] = classifySideGroup(l0, l1, segIdxs, at, z0, z1, n, featureID, sideID)
+					}
+					face := m.Faces[sideID]
+					face.profileSource = spans.wallSource(s, loops[li], segIdxs, opts.Thin)
+					m.Faces[sideID] = face
+					for _, i := range segIdxs {
+						j := (i + 1) % len(l0)
+						a0, b0 := l0[i], l0[j]
+						a1, b1 := l1[i], l1[j]
+						pA0, pB0 := at(a0, z0), at(b0, z0)
+						pA1 := at(a1, z1)
+						base := len(m.Verts)
+						m.Verts = append(m.Verts, pA0, pB0, at(b1, z1), pA1)
+						m.Tris = append(m.Tris,
+							Tri{base, base + 1, base + 2},
+							Tri{base, base + 2, base + 3})
+						m.FaceIDs = append(m.FaceIDs, sideID, sideID)
+					}
 				}
 			}
 		}
@@ -259,11 +242,11 @@ func groupSmoothLoopSegments(loop []Vec2) [][]int {
 	return groups
 }
 
-func classifySideGroup(loop []Vec2, segIdxs []int, at func(Vec2, float64) Vec3, z0, z1 float64, n Vec3, featureID string, sideID TopoID) FaceSurface {
+func classifySideGroup(loop, top []Vec2, segIdxs []int, at func(Vec2, float64) Vec3, z0, z1 float64, n Vec3, featureID string, sideID TopoID) FaceSurface {
 	i0 := segIdxs[0]
 	j0 := (i0 + 1) % len(loop)
 	pA0, pB0 := at(loop[i0], z0), at(loop[j0], z0)
-	pA1 := at(loop[i0], z1)
+	pA1 := at(top[i0], z1)
 	if len(segIdxs) == 1 {
 		sn := pB0.Sub(pA0).Cross(pA1.Sub(pA0)).Unit()
 		return FaceSurface{
@@ -277,10 +260,17 @@ func classifySideGroup(loop []Vec2, segIdxs []int, at func(Vec2, float64) Vec3, 
 	}
 	// Check if all vertices of the smooth group lie on a circle -> SurfaceCylinder!
 	if c2, rad, ok := fitCircularArcGroup(loop, segIdxs); ok {
+		kind := SurfaceCylinder
+		if c, r, valid := fitCircularArcGroup(top, segIdxs); !valid || c.Dist(c2) > 1e-6 {
+			kind = SurfaceGeneral
+		} else if math.Abs(rad-r) > 1e-8 {
+			kind = SurfaceCone
+			rad = math.Max(rad, r)
+		}
 		return FaceSurface{
 			ID:        sideID,
 			FeatureID: featureID,
-			Kind:      SurfaceCylinder,
+			Kind:      kind,
 			Origin:    at(c2, z0),
 			Normal:    n,
 			Radius:    rad,

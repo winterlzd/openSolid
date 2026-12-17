@@ -4,6 +4,11 @@
 #include "operations.hpp"
 
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Cone.hxx>
+#include <gp_Cylinder.hxx>
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -101,6 +106,44 @@ TopoDS_Face cap(const double *p, size_t cols) {
     return face.Face();
 }
 
+// Corresponding arcs on parallel, coaxial sections bound a true cylinder
+// or cone. Keep their support in the STEP model, including inward tapers
+// and clockwise holes. A translated or twisted pair is a general ruling.
+TopoDS_Face coaxialWall(const double *a, const double *b,
+                        const TopoDS_Edge &first, const TopoDS_Edge &last) {
+    const BRepAdaptor_Curve lower(first), upper(last);
+    if (lower.GetType()!=GeomAbs_Circle || upper.GetType()!=GeomAbs_Circle) return {};
+    const gp_Circ c = lower.Circle(), d = upper.Circle();
+    const gp_Vec start(c.Location(),point(a+1)), mid(c.Location(),point(a+4));
+    const gp_Vec cross = start.Crossed(mid);
+    if (cross.Magnitude() < 1.e-12) return {};
+    const gp_Ax3 axes(c.Location(), gp_Dir(cross), gp_Dir(start));
+    const gp_Vec normal(axes.Direction()), delta(c.Location(),d.Location());
+    const double h = delta.Dot(normal);
+    if (std::abs(h)<1.e-7 || (delta-normal*h).Magnitude()>1.e-8) return {};
+    const double sweep = lower.LastParameter()-lower.FirstParameter();
+    if (std::abs(sweep-(upper.LastParameter()-upper.FirstParameter()))>1.e-9) return {};
+    for (int k: {1,4,7}) {
+        const gp_Vec u(c.Location(),point(a+k)), v(d.Location(),point(b+k));
+        if ((u*(d.Radius()/c.Radius())-v).Magnitude()>1.e-8 ||
+            std::abs(normal.Dot(u))>1.e-8) return {};
+    }
+    const double dr = d.Radius()-c.Radius();
+    if (std::abs(dr) < 1.e-9) {
+        BRepBuilderAPI_MakeFace wall(gp_Cylinder(axes,c.Radius()), 0, sweep,
+                                     std::min(0.,h), std::max(0.,h));
+        if (wall.IsDone()) return wall.Face();
+    } else {
+        const double angle = std::atan(dr/h);
+        if (std::abs(angle)<1.e-11 || std::abs(angle)>1.56) return {};
+        const double v = h/std::cos(angle);
+        BRepBuilderAPI_MakeFace wall(gp_Cone(axes,angle,c.Radius()), 0, sweep,
+                                     std::min(0.,v), std::max(0.,v));
+        if (wall.IsDone()) return wall.Face();
+    }
+    return {};
+}
+
 TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrude,
                           bool close=false, bool taperedSweep=false) {
     BRepBuilderAPI_Sewing sew(1e-6);
@@ -130,7 +173,11 @@ TopoDS_Shape buildSurface(const double *p, size_t rows, size_t cols, bool extrud
                 check(face.IsDone(), "扫描直边没有形成有效的平面");
                 sew.Add(face.Face());
             } else {
-                const auto face = BRepFill::Face(curve(a),curve(b));
+                const auto first=curve(a), last=curve(b);
+                TopoDS_Face face;
+                if (taperedSweep && a[0]==1 && b[0]==1)
+                    face = coaxialWall(a,b,first,last);
+                if (face.IsNull()) face = BRepFill::Face(first,last);
                 check(!face.IsNull(), "精确直纹放样失败");
                 sew.Add(face);
             }
@@ -461,7 +508,7 @@ TopoDS_Shape knitSolid(const std::vector<double> &p) {
 
 TopoDS_Shape ruledSolid(const std::vector<double> &p) {
     if (p.size() >= 4 && p[0] == 6) return cappedSpline(p);
-    check(p.size()>=4 && (p[0]==2 || ((p[0]==3 || p[0]==4) && p[1]==2)) &&
+    check(p.size()>=4 && (p[0]==2 || (p[0]==3 && p[1]<=3) || (p[0]==4 && p[1]==2)) &&
           p[1]==std::trunc(p[1]) && p[2]==std::trunc(p[2]) &&
           p[1]>=2 && p[1]<=16 && p[2]>=2 && p[2]<=4096, "直纹实体截面数量无效");
     const auto rows=static_cast<size_t>(p[1]), cols=static_cast<size_t>(p[2]);
