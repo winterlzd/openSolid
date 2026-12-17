@@ -110,8 +110,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"General profile sweep is mesh-only; selected straight profile sweeps can use exact OCCT"
 	case FeatBoundary:
 		return ExactSupportMeshOnly,
-			"边界特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Boundary feature is currently mesh-only and not supported by OCCT exact export"
+			"旧版边界插值使用显示网格，直纹和自然三次边界支持 OCCT",
+			"Legacy boundary blending is mesh-only. Use ruled or natural cubic boundary solids for OCCT"
 	case FeatDome:
 		return ExactSupportMeshOnly,
 			"圆顶特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
@@ -299,6 +299,14 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				zh, en = err.Error(), "Exact profile sweep requires one normal straight sketch path, one closed line/arc/circle profile, and no twist, guides or thin wall"
 			} else {
 				tier, zh, en = ExactSupportExact, "支持 OCCT 精确直线等比或变截面扫描", "Supports exact OCCT straight profile sweep with constant or linearly varying scale"
+			}
+		}
+	case FeatBoundary:
+		if d != nil && (f.Ruled || f.naturalLoft()) {
+			if _, err := d.exactLoft(f); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Invalid analytic boundary sections or guides"
+			} else {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 封口边界实体", "Supports closed OCCT boundary solids"
 			}
 		}
 	case FeatLoft:

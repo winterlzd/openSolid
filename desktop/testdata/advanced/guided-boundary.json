@@ -1,0 +1,17 @@
+{
+  "title": "带空间引导线的过渡块",
+  "requireExact":true,
+  "strict":true,
+  "ops":[
+    {"type":"feature","kind":"boundary","loftContinuity":"natural",
+     "profiles":[
+       {"plane":"front","profile":{"kind":"rect","width":40,"height":30}},
+       {"plane":"front","offset":40,"profile":{"kind":"rect","width":24,"height":20}}
+     ],
+     "guidePoints3d":[
+       [[-20,-15,0],[-24,-16,18],[-12,-10,40]],
+       [[20,15,0],[24,16,18],[12,10,40]]
+     ]
+    }
+  ]
+}

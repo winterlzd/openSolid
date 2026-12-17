@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 28
+const DocumentVersion = 29
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -1210,6 +1210,9 @@ func (d *Document) forStorage() *Document {
 		if d.sectionBlend(f) {
 			cp.Version = max(cp.Version, 25)
 		}
+		if f.Kind == FeatBoundary && (f.Ruled || f.naturalLoft()) {
+			cp.Version = max(cp.Version, 29)
+		}
 		if f.naturalLoft() {
 			cp.Version = max(cp.Version, 24)
 		}
@@ -1286,6 +1289,9 @@ func (d *Document) validateLoaded() error {
 		}
 	}
 	for i, f := range d.Features {
+		if d.Version < 29 && f.Kind == FeatBoundary && (f.Ruled || f.naturalLoft()) {
+			return fmt.Errorf("精确边界实体需要版本 29 或更高的文档")
+		}
 		if d.Version < 28 {
 			if len(f.BodyRefs) != 0 || len(f.ConsumeRefs) != 0 {
 				return fmt.Errorf("持久实体引用需要版本 28 或更高的文档")

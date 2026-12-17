@@ -1130,7 +1130,10 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 			item["pathCurveId"] = f.PathCurveID
 		}
 	}
-	if f.Kind == cad.FeatLoft {
+	if f.Kind == cad.FeatLoft || f.Kind == cad.FeatBoundary {
+		if len(f.GuideSketchIDs) > 0 {
+			item["guideSketchIds"] = f.GuideSketchIDs
+		}
 		if f.LoftContinuity != "" {
 			item["loftContinuity"] = f.LoftContinuity
 		}

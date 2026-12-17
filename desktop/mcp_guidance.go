@@ -761,9 +761,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"boundary": {
 		Tool:     "create_feature",
 		Kind:     "boundary",
-		Summary:  "Boundary boss/cut across 2+ section profiles.",
+		Summary:  "Closed OCCT boundary boss or cut through 2..16 ordered profiles. Optional rails must meet matching breakpoints on every section.",
 		Required: []string{"kind", "profiles|profileSketchIds"},
-		Optional: map[string]any{"op": "boss|cut", "guideSketchIds": "string[]", "merge": "bool"},
+		Optional: map[string]any{"op": "boss|cut", "ruled": "bool (no guides)", "loftContinuity": "natural", "guidePoints3d": "[[[x,y,z],...],...] interpolating rails", "guideSketchIds": "2D or 3D sketch IDs", "merge": "bool"},
 		Example:  `{"kind":"boundary","profiles":[{"plane":"top","offset":0,"profile":{"kind":"circle","radius":20}},{"plane":"top","offset":25,"profile":{"kind":"circle","radius":10}}]}`,
 	},
 	"rib": {

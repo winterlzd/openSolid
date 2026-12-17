@@ -125,6 +125,9 @@ func (f *Feature) solidMode() float64 {
 }
 
 func (d *Document) exactLoft(f *Feature) (ExactStep, error) {
+	if f.Kind == FeatBoundary && !f.Ruled && !f.naturalLoft() {
+		return ExactStep{}, fmt.Errorf("旧版边界实体请指定直纹或自然三次方式")
+	}
 	if f.naturalLoft() {
 		loft, err := d.surfaceSections(f)
 		if err != nil {

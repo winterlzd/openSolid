@@ -8,10 +8,10 @@ import (
 // The legacy smoothed loft remains the default for saved documents. The
 // explicit ruled option shares its sections and seam matching with sheets.
 func (f *Feature) validateRuled() error {
-	if f.Kind != FeatLoft || f.Op != "" && f.Op != "boss" && f.Op != "cut" {
+	if (f.Kind != FeatLoft && f.Kind != FeatBoundary) || f.Op != "" && f.Op != "boss" && f.Op != "cut" {
 		return fmt.Errorf("封口放样仅适用于放样凸台或放样切除")
 	}
-	if f.PathSketchID != "" || len(f.GuideSketchIDs) > 0 || f.TwistDeg != 0 || f.Through || f.Thin || f.Draft != 0 || f.Draft2 != 0 || f.TrimPlane != "" || f.TrimOffset != 0 {
+	if f.PathSketchID != "" || f.PathCurveID != "" || len(f.GuideSketchIDs) > 0 && !(f.Kind == FeatBoundary && f.naturalLoft()) || f.TwistDeg != 0 || f.Through || f.Thin || f.Draft != 0 || f.Draft2 != 0 || f.TrimPlane != "" || f.TrimOffset != 0 {
 		return fmt.Errorf("直纹实体放样不支持引导线、薄壁、扭转、拔模或剪裁")
 	}
 	if len(f.ProfileSketchIDs) == 0 && f.SketchID != "" && f.SecondSketchID != "" {

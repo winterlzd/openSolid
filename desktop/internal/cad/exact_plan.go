@@ -84,7 +84,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			step, err = d.exactPipe(f)
 		case FeatSweep:
 			step, err = d.exactStraightSweep(f)
-		case FeatLoft:
+		case FeatLoft, FeatBoundary:
 			step, err = d.exactLoft(f)
 		case FeatThicken:
 			if d.ExactNormalWall(f) {

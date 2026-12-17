@@ -259,7 +259,7 @@ func coonsPatches(s [4]surfaceSection, rational bool) ([]splinePatch, error) {
 
 func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 	switch f.Kind {
-	case FeatSurfaceLoft, FeatLoft:
+	case FeatSurfaceLoft, FeatLoft, FeatBoundary:
 		if !f.naturalLoft() {
 			return nil, fmt.Errorf("仅自然三次放样支持片内微分查询")
 		}

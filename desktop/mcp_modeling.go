@@ -218,6 +218,7 @@ type mcpFeatureArgs struct {
 	LoftContinuity   string                `json:"loftContinuity,omitempty"`
 	ProfileSketchIDs []string              `json:"profileSketchIds,omitempty"`
 	GuideSketchIDs   []string              `json:"guideSketchIds,omitempty"` // port-sketch3d
+	GuidePoints3D    [][][]float64         `json:"guidePoints3d,omitempty"`
 	SecondSketchID   string                `json:"secondSketchId,omitempty"`
 	BendRadius       float64               `json:"bendRadius,omitempty"`
 	PathSketchID     string                `json:"pathSketchId,omitempty"`
@@ -2242,16 +2243,16 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		cur.Sheet.BendRules = rules
 		return nil
 	}
-	if (cur.Kind == string(cad.FeatLoft) || cur.Kind == string(cad.FeatSurfaceLoft)) && fields["loftContinuity"] != nil && fields["ruled"] == nil {
+	if (cur.Kind == string(cad.FeatLoft) || cur.Kind == string(cad.FeatBoundary) || cur.Kind == string(cad.FeatSurfaceLoft)) && fields["loftContinuity"] != nil && fields["ruled"] == nil {
 		cur.Ruled = false
 	}
-	if cur.Kind == string(cad.FeatLoft) && fields["ruled"] != nil && fields["loftContinuity"] == nil {
+	if (cur.Kind == string(cad.FeatLoft) || cur.Kind == string(cad.FeatBoundary)) && fields["ruled"] != nil && fields["loftContinuity"] == nil {
 		var ruled bool
 		if json.Unmarshal(fields["ruled"], &ruled) == nil && ruled {
 			cur.LoftContinuity = ""
 		}
 	}
-	if fields["profileSketchIds"] != nil && (cur.Kind == string(cad.FeatLoft) || cur.Kind == string(cad.FeatSurfaceLoft) || cur.Kind == string(cad.FeatSurfaceBlend) || cur.Kind == string(cad.FeatSurfaceBoundary)) {
+	if fields["profileSketchIds"] != nil && (cur.Kind == string(cad.FeatLoft) || cur.Kind == string(cad.FeatBoundary) || cur.Kind == string(cad.FeatSurfaceLoft) || cur.Kind == string(cad.FeatSurfaceBlend) || cur.Kind == string(cad.FeatSurfaceBoundary)) {
 		// Recompute the two compatibility aliases from the replacement list.
 		cur.SketchID, cur.SecondSketchID = "", ""
 	}
@@ -2297,6 +2298,9 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	case "boundary_cut":
 		kind = cad.FeatBoundary
 		op = "cut"
+	}
+	if len(args.GuidePoints3D) > 0 && kind != cad.FeatBoundary {
+		return "", fmt.Errorf("guidePoints3d 仅用于边界凸台或边界切除")
 	}
 	if op == "" {
 		switch {
@@ -2660,6 +2664,27 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 
 	case cad.FeatLoft, cad.FeatSurfaceLoft, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatBoundary: // port-part-adv: Boundary shares multi-profile resolution with Loft
+		if len(args.GuidePoints3D) > 0 {
+			if kind != cad.FeatBoundary || len(args.GuideSketchIDs) != 0 || len(args.GuidePoints3D) > 32 || args.Ruled || args.LoftContinuity != "" && args.LoftContinuity != "natural" {
+				return "", fmt.Errorf("guidePoints3d 适用于自然三次边界实体，最多 32 条，请勿同时指定 guideSketchIds")
+			}
+			in.LoftContinuity = "natural"
+			for i, points := range args.GuidePoints3D {
+				if len(points) < 2 || len(points) > 257 {
+					return "", fmt.Errorf("引导线 %d 需要 2 到 257 个空间点", i+1)
+				}
+				e := &cad.Entity3D{ID: doc.NewID("e"), Kind: cad.Entity3DSpline}
+				for _, p := range points {
+					if len(p) != 3 {
+						return "", fmt.Errorf("引导线 %d 需要 [x,y,z] 坐标", i+1)
+					}
+					e.Pts = append(e.Pts, cad.V3(p[0], p[1], p[2]))
+				}
+				id := doc.NewID("sk3d")
+				doc.Sketches3D = append(doc.Sketches3D, &cad.Sketch3D{ID: id, Name: fmt.Sprintf("边界引导线%d", len(doc.Sketches3D)+1), Hidden: true, Entities: []*cad.Entity3D{e}})
+				in.GuideSketchIDs = append(in.GuideSketchIDs, id)
+			}
+		}
 		if (args.Ruled || args.LoftContinuity == "natural") && (args.Profile != nil || args.PathProfile != nil || args.Sheet != nil || len(args.Holes) > 0) {
 			return "", fmt.Errorf("精确放样需要 profiles 或有序 profileSketchIds")
 		}
@@ -2687,7 +2712,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			ids := make([]string, 0, len(args.Profiles))
 			for i, sec := range args.Profiles {
-				if (kind.IsSurface() || args.LoftContinuity == "natural") && len(sec.Profile.Holes) != 0 {
+				if (kind.IsSurface() || kind == cad.FeatBoundary || args.LoftContinuity == "natural") && len(sec.Profile.Holes) != 0 {
 					return "", fmt.Errorf("截面 profiles[%d] 不支持内孔", i)
 				}
 				if kind == cad.FeatSurfaceBoundary && sec.Profile.Closed == nil && strings.EqualFold(sec.Profile.Kind, "polyline") {
@@ -4163,7 +4188,7 @@ func naturalSolidSkin(t *docTab, id string) *cad.Feature {
 		return nil
 	}
 	f := t.partDoc.Feature(id)
-	if f == nil || f.Kind != cad.FeatLoft || f.LoftContinuity != "natural" || f.Error != "" || f.Suppressed {
+	if f == nil || (f.Kind != cad.FeatLoft && f.Kind != cad.FeatBoundary) || f.LoftContinuity != "natural" || f.Error != "" || f.Suppressed {
 		return nil
 	}
 	return f

@@ -38,7 +38,7 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 		lower.plane.Origin = pl.Origin.Add(pl.Normal().Scale(start))
 		upper.plane.Origin = pl.Origin.Add(pl.Normal().Scale(end))
 		sections = []surfaceSection{lower, upper}
-	case FeatSurfaceLoft, FeatLoft, FeatSurfaceBlend:
+	case FeatSurfaceLoft, FeatLoft, FeatBoundary, FeatSurfaceBlend:
 		ids := f.ProfileSketchIDs
 		if len(ids) == 0 {
 			ids = []string{f.SketchID, f.SecondSketchID}
@@ -136,7 +136,12 @@ func (d *Document) surfaceSections(f *Feature) (*surfaceLoft, error) {
 		if err := shape.interpolate(); err != nil {
 			return nil, err
 		}
-		if f.Kind == FeatLoft {
+		if f.Kind == FeatBoundary && len(f.GuideSketchIDs) > 0 {
+			if err := d.guideBoundary(shape, f.GuideSketchIDs); err != nil {
+				return nil, err
+			}
+		}
+		if f.Kind == FeatLoft || f.Kind == FeatBoundary {
 			if err := shape.checkEndPlanes(); err != nil {
 				return nil, err
 			}

@@ -8,13 +8,14 @@ import (
 const naturalLoftContinuity = "natural"
 
 func (f *Feature) naturalLoft() bool {
-	return (f.Kind == FeatLoft || f.Kind == FeatSurfaceLoft) && f.LoftContinuity == naturalLoftContinuity
+	return (f.Kind == FeatLoft || f.Kind == FeatBoundary || f.Kind == FeatSurfaceLoft) && f.LoftContinuity == naturalLoftContinuity
 }
 
 // A loft passes through the profiles at their actual (projected) stations.
 // Every interval is cubic in V. Patches are indexed by profile interval
 // and then by the common U spans of the analytic sections.
 type loftInterpolation struct {
+	guided    bool
 	direction float64
 	spacing   []float64
 	basis     [][4][]float64
@@ -178,7 +179,7 @@ func (s *surfaceLoft) interpolatedMesh(id string) (*Mesh, error) {
 	if cols < 2 || s.closed && cols < 3 {
 		return nil, fmt.Errorf("放样截面采样退化")
 	}
-	spans := len(s.sections) - 1
+	spans := len(s.interpolation.patches) / (len(s.breaks) - 1)
 	divisions := min(24, 60000/(len(strips)*spans))
 	if divisions < 8 {
 		return nil, fmt.Errorf("自然放样细分过多，请减少截面或轮廓段")
@@ -195,7 +196,7 @@ func (s *surfaceLoft) interpolatedMesh(id string) (*Mesh, error) {
 	m.Faces = map[TopoID]FaceSurface{}
 	var prev []Vec2
 	base := s.sections[0].plane
-	for i, law := range s.interpolation.basis {
+	for i := range spans {
 		face := make([]TopoID, len(strips))
 		for k, strip := range strips {
 			if smooth {
@@ -208,10 +209,23 @@ func (s *surfaceLoft) interpolatedMesh(id string) (*Mesh, error) {
 			}
 		}
 		var rows [4][]Vec3
-		for j, blend := range law {
+		for j := range rows {
 			rows[j] = make([]Vec3, cols)
-			for k, ps := range profiles {
-				rows[j][k] = weightedLoftPoint(ps, blend)
+		}
+		if s.interpolation.guided {
+			for k, strip := range strips {
+				lo, hi := s.breaks[strip], s.breaks[strip+1]
+				patch := s.interpolation.patches[i*(len(s.breaks)-1)+strip]
+				rail := patch.railAt((u[k] - lo) / (hi - lo))
+				for j := range rows {
+					rows[j][k] = rail[j]
+				}
+			}
+		} else {
+			for j, blend := range s.interpolation.basis[i] {
+				for k, ps := range profiles {
+					rows[j][k] = weightedLoftPoint(ps, blend)
+				}
 			}
 		}
 		for j := 0; j <= divisions; j++ {

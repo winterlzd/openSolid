@@ -24,12 +24,27 @@ import (
 // BuildBoundary blends smoothly across Direction 1 profiles with optional Direction 2
 // guide curves (sketches or 3D curves), creating a watertight solid usable for boss or cut.
 func (d *Document) BuildBoundary(f *Feature) (*Mesh, error) {
+	if f.naturalLoft() || f.Ruled {
+		var loft *surfaceLoft
+		var err error
+		if f.Ruled {
+			loft, err = d.ruledSections(f)
+		} else {
+			loft, err = d.surfaceSections(f)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return loft.cappedMesh(f.ID)
+	}
 	var profs []*Sketch
 	if len(f.ProfileSketchIDs) >= 2 {
 		for _, pid := range f.ProfileSketchIDs {
-			if sk := d.Sketch(pid); sk != nil {
-				profs = append(profs, sk)
+			sk := d.Sketch(pid)
+			if sk == nil {
+				return nil, fmt.Errorf("边界截面 %s 已丢失", pid)
 			}
+			profs = append(profs, sk)
 		}
 	} else if f.SketchID != "" && f.SecondSketchID != "" {
 		if s1, s2 := d.Sketch(f.SketchID), d.Sketch(f.SecondSketchID); s1 != nil && s2 != nil {
@@ -43,9 +58,11 @@ func (d *Document) BuildBoundary(f *Feature) (*Mesh, error) {
 	// Collect optional Direction 2 guide polylines (from sketches or 3D curves).
 	var guides [][]Vec3
 	for _, gid := range f.GuideSketchIDs {
-		if pts, _, err := d.ResolvePathPoints3D(gid); err == nil && len(pts) >= 2 {
-			guides = append(guides, pts)
+		pts, _, err := d.ResolvePathPoints3D(gid)
+		if err != nil || len(pts) < 2 {
+			return nil, fmt.Errorf("边界引导线 %s 无效或已丢失", gid)
 		}
+		guides = append(guides, pts)
 	}
 
 	outerLoops := make([][]Vec2, len(profs))
@@ -55,7 +72,7 @@ func (d *Document) BuildBoundary(f *Feature) (*Mesh, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s：%w", s.Name, err)
 		}
-		if len(regs) != 1 {
+		if len(regs) != 1 || len(regs[0].Holes) != 0 {
 			return nil, fmt.Errorf("%s 必须包含单个闭合轮廓", s.Name)
 		}
 		outerLoops[i] = regs[0].Outer

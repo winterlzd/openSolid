@@ -39,10 +39,10 @@ func (f *Feature) validateAdvancedSolidOptions() error {
 		return fmt.Errorf("末端比例仅适用于轮廓扫描")
 	}
 	if f.naturalLoft() {
-		if f.Ruled || f.PathSketchID != "" || f.PathCurveID != "" || len(f.GuideSketchIDs) > 0 || f.TwistDeg != 0 || f.Thin || f.Through || f.Draft != 0 || f.Draft2 != 0 || f.Reverse || f.TrimPlane != "" || f.TrimOffset != 0 {
+		if f.Ruled || f.PathSketchID != "" || f.PathCurveID != "" || (f.Kind != FeatBoundary && len(f.GuideSketchIDs) > 0) || f.TwistDeg != 0 || f.Thin || f.Through || f.Draft != 0 || f.Draft2 != 0 || f.Reverse || f.TrimPlane != "" || f.TrimOffset != 0 {
 			return fmt.Errorf("自然三次放样不支持引导线、直纹、扭转、反向、拔模、剪裁或薄壁")
 		}
-		if f.Kind == FeatLoft {
+		if f.Kind == FeatLoft || f.Kind == FeatBoundary {
 			return f.validateRuled()
 		}
 		return nil

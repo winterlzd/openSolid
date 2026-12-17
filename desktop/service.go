@@ -3028,8 +3028,22 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	case "both", "twoDir":
 		f.Both = true
 	}
-	if f.Ruled && f.Kind != cad.FeatLoft {
-		return nil, fmt.Errorf("直纹模式只能用于放样实体")
+	if f.Ruled && f.Kind != cad.FeatLoft && f.Kind != cad.FeatBoundary {
+		return nil, fmt.Errorf("直纹模式只能用于放样或边界实体")
+	}
+	if f.Kind == cad.FeatBoundary {
+		if len(f.ProfileSketchIDs) >= 2 {
+			f.SketchID, f.SecondSketchID = f.ProfileSketchIDs[0], f.ProfileSketchIDs[1]
+		}
+		if existingID == "" && f.LoftContinuity == "" && !f.Ruled && len(f.GuideSketchIDs) == 0 {
+			f.LoftContinuity = "natural"
+		}
+		if f.Ruled || f.LoftContinuity == "natural" {
+			f.EndCondition = ""
+			if f.Op == "cut" {
+				f.Merge = false
+			}
+		}
 	}
 	if f.DrillPointAngle != nil && f.Kind != cad.FeatHole {
 		return nil, fmt.Errorf("钻尖夹角只适用于孔向导")
