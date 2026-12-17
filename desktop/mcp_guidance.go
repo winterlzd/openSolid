@@ -804,6 +804,17 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"kind", "scaleFactor (or scaleX+scaleY+scaleZ)"},
 		Example:  `{"kind":"scale","scaleFactor":1.2}`,
 	},
+	"assembly_cut": {
+		Tool: "assembly", Kind: "assembly_cut", Summary: "Extruded assembly cut with a circle, rectangle or polygon in the workplane.",
+		Required: []string{"action", "params"}, Optional: map[string]any{"featureId": "patch the existing cut", "docId": "active assembly", "revision": "from assembly inspect", "requireExact": "verify OCCT material removal"},
+		Example: `{"action":"assembly_cut","params":{"standardPlane":"Front","planeOrigin":{"z":30},"profileKind":"rect","width":8,"height":6,"through":true,"scopeCompIds":["c1"],"requireExact":true}}`,
+		Notes:   "Use assembly inspect + featureId for parameters. Default direction is inward along the negative workplane normal. Optional reverse or midplane. Sources are unchanged.",
+	},
+	"assembly_hole_series": {
+		Tool: "assembly", Kind: "assembly_hole_series", Summary: "Drill scoped assembly instances with standard or explicit hole sections.",
+		Required: []string{"action", "params"}, Optional: map[string]any{"featureId": "patch existing series", "drillPointAngle": "blind drill point in degrees, 0 for flat", "requireExact": "validate OCCT volume change"},
+		Example: `{"action":"assembly_hole_series","params":{"planeOrigin":{"z":30},"holeCenters":[{"x":9,"y":0}],"holeStandard":"ISO","holeSize":"M6","holeType":"counterbore","through":true,"requireExact":true}}`,
+	},
 	"exact": {
 		Tool: "inspect", Kind: "exact", Summary: "OCCT B-Rep check, volume, area, mass and inertia. Also available after build_part dryRun.",
 		Required: []string{"what=exact"}, Optional: map[string]any{"bodyIndices": mcpBodySchema(), "bodyIndex": "single index", "density": "kg/m³", "frameId": "part frame (live only)", "docId": "part id", "ifRevision": "revision"},

@@ -242,6 +242,14 @@ func (a *AssemblyDoc) CheckModel(build *AssemblyBuildResult) error {
 		return err
 	}
 	if a != nil {
+		if build.toolDigest != a.toolDigest() {
+			return fmt.Errorf("装配加工历史已改变，请重新构建")
+		}
+		for _, f := range a.Features {
+			if f != nil && !f.Suppressed && f.Error != "" {
+				return fmt.Errorf("%s 装配加工失败，%s", f.Name, f.Error)
+			}
+		}
 		for _, m := range a.Mates {
 			if m.Suppressed {
 				continue

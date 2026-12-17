@@ -36,8 +36,8 @@ func TestClassifyFeatureKindMatrix(t *testing.T) {
 
 	for _, ak := range []AssemblyFeatureKind{AsmFeatExtrudeCut, AsmFeatHoleSeries, AssemblyFeatureKind("unknown")} {
 		tier, zh, en := ClassifyAssemblyFeatureKind(ak)
-		if tier != ExactSupportMeshOnly || zh == "" || en == "" {
-			t.Fatalf("expected assembly feature %q to classify as mesh_only, got tier=%q", ak, tier)
+		if (tier == ExactSupportExact) != (ak != "unknown") || zh == "" || en == "" {
+			t.Fatalf("unexpected assembly tier for %q: %q", ak, tier)
 		}
 	}
 }
@@ -134,33 +134,31 @@ func TestDocumentExactReadinessScenarios(t *testing.T) {
 }
 
 func TestAssemblyExactReadiness(t *testing.T) {
-	t.Run("assembly cut and hole series block exact STEP readiness", func(t *testing.T) {
+	t.Run("assembly cut and hole series use the current rebuild", func(t *testing.T) {
 		asm := NewAssemblyDoc("测试装配体")
 		part := NewPresetPart("block")
 		asm.Components = append(asm.Components, &AssemblyComponent{
 			ID: "c1", Name: "基座", PartName: "基座", EmbeddedPart: part, Pose: IdentityPose(), Fixed: true,
 		})
 		asm.Features = append(asm.Features,
-			&AssemblyFeature{ID: "af1", Name: "装配切除1", Kind: AsmFeatExtrudeCut, Plane: PlaneXY(), ProfileKind: "circle", Radius: 5, Depth: 10},
+			&AssemblyFeature{ID: "af1", Name: "装配切除1", Kind: AsmFeatExtrudeCut, Plane: PlaneXY(), ProfileKind: "circle", Radius: 5, Depth: 10, Reverse: true},
 			&AssemblyFeature{ID: "af2", Name: "孔系列1", Kind: AsmFeatHoleSeries, Plane: PlaneXY(), HoleDiameter: 6, Depth: 10, Suppressed: true},
 		)
 		build := asm.Rebuild(nil)
 		summary, caps := asm.ExactReadiness(build)
-		if summary.Ready || summary.MeshOnlyCount != 1 || summary.SuppressedMeshCount != 1 {
-			t.Fatalf("expected assembly blocked by active assembly cut, got %+v", summary)
+		if !summary.Ready || summary.MeshOnlyCount != 0 || len(caps) != 2 || caps[0].Tier != ExactSupportExact || caps[1].Tier != ExactSupportExact {
+			t.Fatal(summary, caps)
 		}
-		if len(caps) != 2 || caps[0].Tier != ExactSupportMeshOnly || caps[1].Tier != ExactSupportMeshOnly {
-			t.Fatalf("expected both assembly features classified as mesh_only, got %+v", caps)
+		plan, err := asm.ExactAssembly(build)
+		if err != nil || len(plan.Parts[0].Steps) != 2 {
+			t.Fatal(plan, err)
 		}
-		if !strings.Contains(summary.Warning, "装配切除1") {
-			t.Fatalf("expected assembly warning to mention 装配切除1, got %q", summary.Warning)
-		}
-
-		// Suppress the active assembly cut -> assembly becomes exact-ready
 		asm.Features[0].Suppressed = true
-		summary, _ = asm.ExactReadiness(asm.Rebuild(nil))
-		if !summary.Ready || summary.MeshOnlyCount != 0 || summary.SuppressedMeshCount != 2 {
-			t.Fatalf("expected ready=true when assembly mesh-only features are suppressed, got %+v", summary)
+		if _, err := asm.ExactAssembly(build); err == nil {
+			t.Fatal("stale cut survived suppression")
+		}
+		if summary, _ = asm.ExactReadiness(asm.Rebuild(nil)); !summary.Ready || summary.SuppressedMeshCount != 0 {
+			t.Fatal(summary)
 		}
 	})
 

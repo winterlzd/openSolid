@@ -2,10 +2,13 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
 // ReplaceComponentInput specifies how to replace an existing assembly component's source part.
@@ -31,6 +34,9 @@ type InsertToolboxInput struct {
 
 // AssemblyFeatureInput defines parameters for creating an Assembly Extruded Cut or Assembly Hole Series.
 type AssemblyFeatureInput struct {
+	RequireExact     bool       `json:"requireExact,omitempty"`
+	PlaneXDir        cad.Vec3   `json:"planeXDir,omitempty"`
+	DrillPointAngle  *float64   `json:"drillPointAngle,omitempty"`
 	Name             string     `json:"name,omitempty"`
 	Kind             string     `json:"kind"` // "extrude_cut" | "hole_series"
 	PlaneOrigin      cad.Vec3   `json:"planeOrigin"`
@@ -258,15 +264,97 @@ func (s *Solid) CopyWithMates(in cad.CopyWithMatesOptions) (Snapshot, error) {
 	return s.unlockAndNotify(false), nil
 }
 
+func assemblyFeatureInput(f *cad.AssemblyFeature) AssemblyFeatureInput {
+	in := AssemblyFeatureInput{
+		Name: f.Name, Kind: string(f.Kind), PlaneOrigin: f.Plane.Origin, PlaneNormal: f.Plane.Normal(), PlaneXDir: f.Plane.XDir,
+		ProfileKind: f.ProfileKind, Center: f.Center, Width: f.Width, Height: f.Height, Radius: f.Radius, Polygon: slices.Clone(f.Polygon),
+		Depth: f.Depth, Through: f.Through, Reverse: f.Reverse, Midplane: f.Midplane,
+		HoleCenters: slices.Clone(f.HoleCenters), HoleStandard: f.HoleStandard, HoleSize: f.HoleSize, HoleType: f.HoleType, HoleDiameter: f.HoleDiameter,
+		Counterbore: f.Counterbore, CounterboreDepth: f.CounterboreDepth, Countersink: f.Countersink, CountersinkAngle: f.CountersinkAngle,
+		ScopeCompIDs: slices.Clone(f.ScopeCompIDs), AutoSelect: f.AutoSelect, PropagateToParts: f.PropagateToParts,
+	}
+	if f.DrillPointAngle != nil {
+		v := *f.DrillPointAngle
+		in.DrillPointAngle = &v
+	}
+	return in
+}
+
+func (s *Solid) GetAssemblyFeature(id string) (AssemblyFeatureInput, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.requireAssemblyTab()
+	if err != nil {
+		return AssemblyFeatureInput{}, err
+	}
+	f := t.asmDoc.AssemblyFeatureByID(id)
+	if f == nil {
+		return AssemblyFeatureInput{}, fmt.Errorf("未找到装配体特征 %s", id)
+	}
+	return assemblyFeatureInput(f), nil
+}
+
+func (s *Solid) UpdateAssemblyFeature(id string, in AssemblyFeatureInput) (Snapshot, error) {
+	if id == "" {
+		return Snapshot{}, fmt.Errorf("请指定装配特征")
+	}
+	return s.applyAssemblyFeature(id, in, "", 0)
+}
+
+// Verify the operation before publishing. Suppressing only the candidate
+// keeps the downstream assembly history in the volume comparison.
+func (s *Solid) verifyAssemblyFeature(trial *cad.AssemblyDoc, build *cad.AssemblyBuildResult, id string) error {
+	evaluate := func(a *cad.AssemblyDoc, b *cad.AssemblyBuildResult) (float64, error) {
+		plan, err := a.ExactAssembly(b)
+		if err != nil {
+			return 0, err
+		}
+		result, err := exchange.EvaluateAssembly(plan, "", nil)
+		if err != nil {
+			return 0, err
+		}
+		return result.Model.Volume, nil
+	}
+	after, err := evaluate(trial, build)
+	if err != nil {
+		return err
+	}
+	without := cloneAssemblyDoc(trial)
+	if without == nil {
+		return fmt.Errorf("装配对照模型不可用")
+	}
+	without.AssemblyFeatureByID(id).Suppressed = true
+	before, err := evaluate(without, without.Rebuild(s.ws))
+	if err != nil {
+		return err
+	}
+	if before-after <= math.Max(1e-7, before*1e-11) {
+		return fmt.Errorf("装配加工没有移除可验证的材料，请检查方向、深度和范围")
+	}
+	return nil
+}
+
 // AddAssemblyFeature adds an Assembly Extruded Cut or Assembly Hole Series stored on the assembly
 // (rebuilt cleanly on component move without mutating source .osd files).
 func (s *Solid) AddAssemblyFeature(in AssemblyFeatureInput) (Snapshot, error) {
+	return s.applyAssemblyFeature("", in, "", 0)
+}
+
+func (s *Solid) applyAssemblyFeature(id string, in AssemblyFeatureInput, docID string, rev int) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requireAssemblyTab()
 	if err != nil {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, err
+	}
+	if t.asmDrag != nil || (docID != "" && (docID != t.id || rev != t.rev)) {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("装配体已更改或正在拖动，请重新读取")
+	}
+	if in.PropagateToParts {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("暂不支持将装配加工写回零件，请关闭 propagateToParts")
 	}
 	kind := cad.AssemblyFeatureKind(strings.ToLower(strings.TrimSpace(in.Kind)))
 	if kind != cad.AsmFeatExtrudeCut && kind != cad.AsmFeatHoleSeries {
@@ -275,12 +363,22 @@ func (s *Solid) AddAssemblyFeature(in AssemblyFeatureInput) (Snapshot, error) {
 	}
 
 	var pl cad.Plane
-	if in.PlaneNormal.Len() > 0.5 {
+	if in.PlaneNormal != (cad.Vec3{}) {
+		if in.PlaneNormal.Len() < 1e-9 || in.PlaneXDir != (cad.Vec3{}) && in.PlaneNormal.Unit().Cross(in.PlaneXDir.Unit()).Len() < 1e-9 {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("请指定有效的刀具法向和不平行的 X 方向")
+		}
 		pl = cad.PlaneFromNormal(in.PlaneOrigin, in.PlaneNormal.Unit())
+		if in.PlaneXDir != (cad.Vec3{}) {
+			pl = cad.PlaneFromNormalHint(in.PlaneOrigin, in.PlaneNormal, in.PlaneXDir)
+		}
 	} else {
 		pl = cad.PlaneXY()
 		if standard, ok := cad.StandardPlane(in.StandardPlane); ok {
 			pl = standard.Plane
+		} else if in.StandardPlane != "" {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("找不到装配加工基准面 %s", in.StandardPlane)
 		}
 		pl.Origin = in.PlaneOrigin
 	}
@@ -289,6 +387,21 @@ func (s *Solid) AddAssemblyFeature(in AssemblyFeatureInput) (Snapshot, error) {
 	if trial == nil {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("无法创建装配体特征试算")
+	}
+	var old *cad.AssemblyFeature
+	action := "添加"
+	if id != "" {
+		old = trial.AssemblyFeatureByID(id)
+		if old == nil || old.Kind != kind || old.Suppressed {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("请指定类型相同且未压缩的装配特征")
+		}
+		if strings.TrimSpace(in.Name) == "" {
+			in.Name = old.Name
+		}
+		action = "修改"
+	} else {
+		id = trial.NewID("af")
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -299,7 +412,7 @@ func (s *Solid) AddAssemblyFeature(in AssemblyFeatureInput) (Snapshot, error) {
 		}
 	}
 	feat := &cad.AssemblyFeature{
-		ID:               trial.NewID("af"),
+		ID:               id,
 		Name:             name,
 		Kind:             kind,
 		Plane:            pl,
@@ -326,14 +439,29 @@ func (s *Solid) AddAssemblyFeature(in AssemblyFeatureInput) (Snapshot, error) {
 		AutoSelect:       in.AutoSelect || len(in.ScopeCompIDs) == 0,
 		PropagateToParts: in.PropagateToParts,
 	}
-	trial.Features = append(trial.Features, feat)
-	build := trial.Rebuild(s.ws)
-	if feat.Error != "" {
-		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("%s", feat.Error)
+	if in.DrillPointAngle != nil {
+		v := *in.DrillPointAngle
+		feat.DrillPointAngle = &v
 	}
-
-	t.pushUndo("添加" + feat.Name)
+	if old != nil {
+		*old = *feat
+	} else {
+		trial.Features = append(trial.Features, feat)
+	}
+	build := trial.Rebuild(s.ws)
+	for _, item := range trial.Features {
+		if item != nil && !item.Suppressed && item.Error != "" {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("%s 加工失败，%s", item.Name, item.Error)
+		}
+	}
+	if in.RequireExact {
+		if err := s.verifyAssemblyFeature(trial, build, id); err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("装配加工精确验证失败，%w", err)
+		}
+	}
+	t.pushUndo(action + " " + feat.Name)
 	t.asmDoc, t.asmBuild = trial, build
 	t.lastInterference = nil
 	t.created = feat.ID
@@ -341,7 +469,7 @@ func (s *Solid) AddAssemblyFeature(in AssemblyFeatureInput) (Snapshot, error) {
 	s.propagateAssemblyUpdateLocked(t.id, t.path)
 	t.rev++
 	t.bodyRev++
-	t.last = "已创建 " + feat.Name
+	t.last = "已" + action + " " + feat.Name
 	return s.unlockAndNotify(false), nil
 }
 

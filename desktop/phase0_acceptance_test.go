@@ -839,8 +839,9 @@ func TestPhase0LoadFixturesAndVerifyAllSixModules(t *testing.T) {
 	// 4 & 5) Modules 4 & 5: Assembly Cut & Hole Series + ISO/GB Fasteners (.osa v5)
 	{
 		path := filepath.Join(dir, "assembly-cut-fasteners.osa")
-		if v := readJSONVersion(t, path); v != cad.AssemblyVersion {
-			t.Fatalf("%s version = %d, want %d", path, v, cad.AssemblyVersion)
+		const fixtureVersion = 5 // limit mates, no custom drill points
+		if v := readJSONVersion(t, path); v != fixtureVersion {
+			t.Fatalf("%s version = %d, want %d", path, v, fixtureVersion)
 		}
 		s := newSolid()
 		snap, err := s.OpenPath(path)
@@ -1256,7 +1257,7 @@ func TestPhase0VersionBackwardCompatibility(t *testing.T) {
 		}
 	})
 
-	// 2. .osa v1..v5 backward compatibility & v6 rejection
+	// 2. .osa backward compatibility & future version rejection
 	t.Run("AssemblyOSA_v5_Compat", func(t *testing.T) {
 		legacyAsms := []string{
 			filepath.Join("testdata", "r5", "rigid-guide.osa"),
@@ -1289,7 +1290,7 @@ func TestPhase0VersionBackwardCompatibility(t *testing.T) {
 			}
 		}
 
-		// Version 6 (> AssemblyVersion=5) must be rejected
+		// An unknown future version must be rejected
 		var tooNew map[string]any
 		_ = json.Unmarshal(rawBase, &tooNew)
 		tooNew["version"] = cad.AssemblyVersion + 1

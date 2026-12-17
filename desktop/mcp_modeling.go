@@ -4541,6 +4541,91 @@ func addAssemblyStyle(out map[string]any, c *cad.AssemblyComponent, detail bool)
 
 // Keep the assembly overview small. Expand one rigid instance or inspect
 // local topology for a single physical part only when explicitly requested.
+// Capture an edit and its document guard together. A patch only replaces
+// supplied fields, including explicit false, zero and empty scope values.
+func (a *mcpAdapter) assemblyFeatureEdit(args mcpAssemblyArgs, raw json.RawMessage) (AssemblyFeatureInput, string, int, *mcp.ToolResult) {
+	var in AssemblyFeatureInput
+	a.svc.mu.Lock()
+	defer a.svc.mu.Unlock()
+	t, err := a.svc.requireAssemblyTab()
+	if err != nil {
+		return in, "", 0, mcp.ErrorResult(err.Error())
+	}
+	var fields map[string]json.RawMessage
+	flat := flattenMCPParams(raw)
+	if err := json.Unmarshal(flat, &fields); err != nil {
+		return in, "", 0, mcp.ErrorResult(err.Error())
+	}
+	if args.DocID != "" && t.id != args.DocID || fields["revision"] != nil && args.Revision != t.rev {
+		return in, "", 0, mcp.JSONErrorResult("revision_conflict", "Inspect the assembly before editing.", map[string]any{"docId": t.id, "actualRevision": t.rev})
+	}
+	kind := cad.AsmFeatExtrudeCut
+	if strings.EqualFold(strings.TrimSpace(args.Action), "assembly_hole_series") {
+		kind = cad.AsmFeatHoleSeries
+	}
+	if args.FeatureID != "" {
+		f := t.asmDoc.AssemblyFeatureByID(args.FeatureID)
+		if f == nil || f.Kind != kind {
+			return in, "", 0, mcp.ErrorResult("Select an existing assembly feature of the same kind.")
+		}
+		in = assemblyFeatureInput(f)
+	}
+	if args.AssemblyFeature != nil {
+		flat = args.AssemblyFeature
+		fields = nil
+		if err := json.Unmarshal(flat, &fields); err != nil || fields == nil {
+			return in, "", 0, mcp.ErrorResult("assemblyFeature must be an object")
+		}
+	}
+	if fields["standardPlane"] != nil || fields["planeNormal"] != nil {
+		in.PlaneNormal, in.PlaneXDir = cad.Vec3{}, cad.Vec3{}
+	}
+	if fields["scopeCompIds"] != nil {
+		in.AutoSelect = false
+	}
+	if fields["holeType"] != nil || fields["holeSize"] != nil || fields["holeStandard"] != nil {
+		if fields["holeSize"] != nil || fields["holeStandard"] != nil || in.HoleStandard != "" && in.HoleSize != "" {
+			in.HoleDiameter = 0
+		}
+		in.Counterbore, in.CounterboreDepth, in.Countersink, in.CountersinkAngle = 0, 0, 0, 0
+	}
+	if err := json.Unmarshal(flat, &in); err != nil {
+		return in, "", 0, mcp.ErrorResult(err.Error())
+	}
+	if in.Kind != "" && in.Kind != string(kind) {
+		return in, "", 0, mcp.ErrorResult("Assembly action and feature kind disagree.")
+	}
+	in.Kind = string(kind)
+	return in, t.id, t.rev, nil
+}
+
+func compactAssemblyFeature(t *docTab, f *cad.AssemblyFeature, detail bool) map[string]any {
+	out := map[string]any{"id": f.ID, "name": f.Name, "kind": f.Kind, "suppressed": f.Suppressed}
+	if f.Error != "" {
+		out["error"] = f.Error
+	}
+	if t.asmBuild != nil {
+		ids := t.asmBuild.FeatureTargets[f.ID]
+		out["changedInstances"] = len(ids)
+		if detail && len(ids) > 0 {
+			out["displayTargets"] = ids[:min(32, len(ids))]
+		}
+	}
+	if detail {
+		out["docId"], out["revision"] = t.id, t.rev
+		in := assemblyFeatureInput(f)
+		if len(in.Polygon) > 32 || len(in.HoleCenters) > 32 || len(in.ScopeCompIDs) > 32 {
+			out["truncated"] = true
+			out["polygonCount"], out["holeCount"], out["scopeCount"] = len(in.Polygon), len(in.HoleCenters), len(in.ScopeCompIDs)
+			in.Polygon = in.Polygon[:min(32, len(in.Polygon))]
+			in.HoleCenters = in.HoleCenters[:min(32, len(in.HoleCenters))]
+			in.ScopeCompIDs = in.ScopeCompIDs[:min(32, len(in.ScopeCompIDs))]
+		}
+		out["parameters"] = in
+	}
+	return out
+}
+
 func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, error) {
 	if t.asmBuild == nil || t.asmBuild.TreeError != "" || t.asmDrag != nil {
 		return nil, fmt.Errorf("请先结束拖动并重建装配体")

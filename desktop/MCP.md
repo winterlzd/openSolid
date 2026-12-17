@@ -959,6 +959,17 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `inspect` 的 `what=sketches` 提供 `supportRef` 和失效时的 `supportError`。用 `sketch` 的 `action=reattach`、`sketchId` 和 `faceTopoId` 或 `plane` 重选。可作为 `build_part` 的 `sketch` 操作，整批成功后关联文档只刷新一次。
 - `assembly` 的 `action=inspect` 对失效配合返回 `status=dangling`、`brokenRefs`、错误和原参考。用 `action=repair_mate`、`mateId` 尝试唯一几何匹配。手动替换使用 `action=update_mate`，传入 `mateId`、完整 `refA`、`refB` 和相应的 `refC`、`refD`、`mateKind`、`value`、`alignment`、`flip`、`lockRotation`。失败不提交。
 - `assembly` 另补充支持 4 类扩展配合（`profile_center`、`slot`、`hinge`、`linear_coupler`），可通过顶层字段或 `params` 传入 `minValue`/`maxValue`/`ratio`/`reverse`/`slotLength`/`slotMode`/`useAngleLimits`；支持 `mirror`（镜像放置或反向镜像件）、`replace`（替换并尝试自动重连配合）、`copy_with_mates`（随配合复制）、`pattern`（含 `pattern_driven` 特征驱动阵列）、`assembly_cut`/`assembly_hole_series`（非破坏性装配体特征，不修改源 `.osd` 文件）、`clearance`（最小间隙验证）、`hole_alignment`（同轴孔对齐检查）以及 `toolbox_catalog`/`insert_toolbox`（ISO/GB 螺栓、螺钉、螺母、垫圈与深沟球轴承）。
+
+装配加工可以用 `featureId` 局部修改。以下 `assembly` 调用以一个从 Z=0 到 30 mm 的居中矩形块为例，替换返回的 ID 后执行下一条。
+
+```json
+{"action":"assembly_cut","params":{"profileKind":"rect","width":6,"height":5,"planeOrigin":{"z":30},"through":true,"requireExact":true}}
+{"action":"assembly_cut","featureId":"af1","params":{"width":8,"requireExact":true}}
+{"action":"assembly_hole_series","params":{"holeType":"counterbore","holeStandard":"ISO","holeSize":"M4","planeOrigin":{"z":30},"holeCenters":[{"x":-12,"y":0},{"x":12,"y":0}],"through":true,"requireExact":true}}
+{"action":"inspect","featureId":"af1"}
+```
+
+用 `scopeCompIds` 限制加工范围，默认包含所有相交实例。`planeNormal`、`planeXDir` 可定向加工平面，`depth` 为盲孔全径深度，`drillPointAngle` 只用于单向盲孔，0 表示平底。`requireExact` 每次请求单独指定，要求完整装配可精确构建且当前特征确实移除材料，否则不提交。`inspect` 的 `displayTargets` 和 `changedInstances` 根据显示几何统计。大列表只回传前 32 项和总数。可携带 `docId`、`revision` 防止覆盖其他编辑。
 - 用 `workspace` 打开零件，例如 `{"action":"open","path":"/work/bracket.FCStd"}`。可省略 `docKind` 或指定 `part`。成功返回新文档 ID、修订号与 `imported`（文件名、格式、精确几何量）。用 `export` 写出，例如 `{"format":"fcstd","path":"/work/copy.FCStd"}`，可指定 `frameId`。检查 `exact.model` 和 `exact.readback`。格式与扩展名必须匹配。用 `workspace` 的 `action=save` 保存可继续建模的 `.osd`。
 - `workspace` 打开 SOLIDWORKS 零件时，可调用 `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`。默认 `auto` 尽量恢复同一配置的独立二维草图，`skip` 仅打开实体，`require` 仅在有草图索引且每张草图均识别出几何时打开。失败时保留原工作区。该选项仅用于打开 `.sldprt`。
 - `imported.parasolid.sketchStatus` 为 `skipped`、`unavailable`、`partial` 或 `geometry`。导入时的 `sketchesFound`、`sketchesRecovered`、`sketchDimensions` 和 `drivingDimensions` 分别表示索引数、恢复数、读取到的源标注数和转为驱动尺寸的数量，零值可能省略。即使状态为 `geometry`，仍可能缺少约束、支撑依赖或特征历史。

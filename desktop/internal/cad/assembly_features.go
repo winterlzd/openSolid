@@ -3,6 +3,7 @@ package cad
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -35,9 +36,10 @@ type AssemblyFeature struct {
 	Reverse          bool                `json:"reverse,omitempty"`
 	Midplane         bool                `json:"midplane,omitempty"`
 	HoleCenters      []Vec2              `json:"holeCenters,omitempty"`
-	HoleStandard     string              `json:"holeStandard,omitempty"`     // "ISO" | "ANSI"
-	HoleSize         string              `json:"holeSize,omitempty"`         // e.g. "M6", "M8"
-	HoleType         string              `json:"holeType,omitempty"`         // "hole" | "counterbore" | "countersink" | "tap"
+	HoleStandard     string              `json:"holeStandard,omitempty"` // "ISO" | "ANSI"
+	HoleSize         string              `json:"holeSize,omitempty"`     // e.g. "M6", "M8"
+	HoleType         string              `json:"holeType,omitempty"`     // "hole" | "counterbore" | "countersink" | "tap"
+	DrillPointAngle  *float64            `json:"drillPointAngle,omitempty"`
 	HoleDiameter     float64             `json:"holeDiameter,omitempty"`     // mm
 	Counterbore      float64             `json:"counterbore,omitempty"`      // mm
 	CounterboreDepth float64             `json:"counterboreDepth,omitempty"` // mm
@@ -63,303 +65,15 @@ func (a *AssemblyDoc) AssemblyFeatureByID(id string) *AssemblyFeature {
 	return nil
 }
 
-// buildAssemblyFeatureCutter builds the world-space cutting solid for an AssemblyFeature.
-func buildAssemblyFeatureCutter(f *AssemblyFeature, throughDepth float64) (*Mesh, error) {
-	if f == nil {
-		return nil, fmt.Errorf("装配体特征为空")
-	}
-	pl := f.Plane
-	if pl.XDir.Len() < 0.5 || pl.YDir.Len() < 0.5 {
-		pl = PlaneXY()
-	}
-	n := pl.Normal()
-	if n.Len() < 0.5 {
-		pl = PlaneXY()
-		n = pl.Normal()
-	}
-	if throughDepth <= 1 {
-		throughDepth = 500
-	}
-	depth := f.Depth
-	through := f.Through || depth <= 0
-	if through {
-		depth = throughDepth
-	}
-	cutDir := n.Scale(-1)
-	if f.Reverse {
-		cutDir = n
-	}
-	leadIn := math.Max(0.5, depth*0.02)
-
-	switch f.Kind {
-	case AsmFeatHoleSeries:
-		dia := f.HoleDiameter
-		cb := f.Counterbore
-		cbd := f.CounterboreDepth
-		cs := f.Countersink
-		csa := f.CountersinkAngle
-		holeType := f.HoleType
-		if holeType == "" {
-			holeType = "hole"
-		}
-		if f.HoleStandard != "" && f.HoleSize != "" {
-			if spec, ok := LookupHoleStandard(f.HoleStandard, f.HoleSize, holeType); ok {
-				if dia <= 0 {
-					dia = spec.Diameter
-				}
-				if holeType == "counterbore" && cb <= 0 {
-					cb, cbd = spec.Counterbore, spec.CounterboreDepth
-				} else if holeType == "countersink" && cs <= 0 {
-					cs, csa = spec.Countersink, spec.CountersinkAngle
-				}
-			}
-		}
-		if dia <= 0 {
-			return nil, fmt.Errorf("孔系列直径必须大于 0")
-		}
-		centers := f.HoleCenters
-		if len(centers) == 0 {
-			centers = []Vec2{f.Center}
-		}
-		cutter := NewMesh()
-		for idx, c2 := range centers {
-			surfPt := pl.ToWorld(c2)
-			base := surfPt.Sub(cutDir.Scale(leadIn))
-			totalLen := depth + leadIn
-			if f.Midplane {
-				base = surfPt.Sub(cutDir.Scale(depth * 0.5))
-				totalLen = depth
-			}
-			body := CylinderMesh(base, cutDir, dia*0.5, totalLen, 32)
-			if !through && !f.Midplane && depth > dia*0.3 {
-				tipH := (dia * 0.5) / math.Tan(59.0*math.Pi/180.0)
-				tipStart := surfPt.Add(cutDir.Scale(depth))
-				tip := ConeMesh(tipStart, cutDir, dia*0.5, 0, tipH, 32)
-				body = Union(body, tip)
-			}
-			if cs > dia {
-				ang := csa
-				if ang <= 0 || ang >= 180 {
-					ang = 90
-				}
-				coneDepth := (cs*0.5 - dia*0.5) / math.Tan((ang*0.5)*math.Pi/180.0)
-				if coneDepth > 0 {
-					csMesh := ConeMesh(base, cutDir, cs*0.5, dia*0.5, coneDepth+leadIn, 32)
-					body = Union(body, csMesh)
-				}
-			} else if cb > dia && cbd > 0 {
-				cbMesh := CylinderMesh(base, cutDir, cb*0.5, cbd+leadIn, 32)
-				body = Union(body, cbMesh)
-			}
-			body.StampFeature(fmt.Sprintf("%s:hs%d", f.ID, idx))
-			cutter.Append(body)
-		}
-		out := cutter.Weld(1e-6)
-		out.Orient()
-		if out.Volume() < 1e-6 {
-			return nil, fmt.Errorf("装配体孔系列切割体无效")
-		}
-		return out, nil
-
-	default: // AsmFeatExtrudeCut
-		var loop []Vec2
-		kind := strings.ToLower(strings.TrimSpace(f.ProfileKind))
-		if kind == "" {
-			if len(f.Polygon) >= 3 {
-				kind = "polygon"
-			} else if f.Radius > 0 {
-				kind = "circle"
-			} else {
-				kind = "rect"
-			}
-		}
-		switch kind {
-		case "circle":
-			r := f.Radius
-			if r <= 0 {
-				return nil, fmt.Errorf("切除圆半径必须大于 0")
-			}
-			surfPt := pl.ToWorld(f.Center)
-			base := surfPt.Sub(cutDir.Scale(leadIn))
-			totalLen := depth + leadIn
-			if f.Midplane {
-				base = surfPt.Sub(cutDir.Scale(depth * 0.5))
-				totalLen = depth
-			}
-			out := CylinderMesh(base, cutDir, r, totalLen, 40)
-			out.StampFeature(f.ID)
-			out.Orient()
-			return out, nil
-		case "polygon":
-			if len(f.Polygon) < 3 {
-				return nil, fmt.Errorf("多边形切除轮廓至少需要 3 个顶点")
-			}
-			loop = append([]Vec2{}, f.Polygon...)
-		default: // "rect"
-			w, h := f.Width, f.Height
-			if w <= 0 || h <= 0 {
-				return nil, fmt.Errorf("矩形切除宽高必须大于 0")
-			}
-			cx, cy := f.Center.X, f.Center.Y
-			loop = []Vec2{
-				{cx - w*0.5, cy - h*0.5},
-				{cx + w*0.5, cy - h*0.5},
-				{cx + w*0.5, cy + h*0.5},
-				{cx - w*0.5, cy + h*0.5},
-			}
-		}
-		// Build prism mesh by extruding the closed 2D polygon on pl.
-		var offsetA, offsetB float64
-		if f.Midplane {
-			offsetA = -depth * 0.5
-			offsetB = depth * 0.5
-		} else if f.Reverse {
-			offsetA = -leadIn
-			offsetB = depth
-		} else {
-			offsetA = -depth
-			offsetB = leadIn
-		}
-		if offsetA > offsetB {
-			offsetA, offsetB = offsetB, offsetA
-		}
-		extPlane := Plane{
-			Origin: pl.Origin.Add(n.Scale(offsetA)),
-			XDir:   pl.XDir,
-			YDir:   pl.YDir,
-		}
-		m := extrudeLoopToMesh(extPlane, loop, offsetB-offsetA)
-		if m == nil || m.Volume() < 1e-6 {
-			return nil, fmt.Errorf("装配体拉伸切除切割体无效")
-		}
-		m.StampFeature(f.ID)
-		return m, nil
-	}
-}
-
-// extrudeLoopToMesh builds a watertight closed prism from a simple 2D polygon on pl extruded along +pl.Normal().
-func extrudeLoopToMesh(pl Plane, loop []Vec2, height float64) *Mesh {
-	if len(loop) < 3 || height <= 1e-9 {
-		return nil
-	}
-	// Ensure CCW winding in 2D.
-	var area2 float64
-	for i := range loop {
-		a := loop[i]
-		b := loop[(i+1)%len(loop)]
-		area2 += a.X*b.Y - b.X*a.Y
-	}
-	pts := append([]Vec2{}, loop...)
-	if area2 < 0 {
-		for i, j := 0, len(pts)-1; i < j; i, j = i+1, j-1 {
-			pts[i], pts[j] = pts[j], pts[i]
-		}
-	}
-	tris2D := triangulateSimplePoly(pts)
-	if len(tris2D) == 0 {
-		return nil
-	}
-	n := pl.Normal()
-	k := len(pts)
-	m := &Mesh{
-		Verts: make([]Vec3, 2*k),
-		Faces: map[TopoID]FaceSurface{},
-	}
-	for i, p := range pts {
-		bot := pl.ToWorld(p)
-		m.Verts[i] = bot
-		m.Verts[k+i] = bot.Add(n.Scale(height))
-	}
-	topID := TopoID("cut:top")
-	botID := TopoID("cut:bot")
-	m.Faces[topID] = FaceSurface{ID: topID, Kind: SurfacePlane, Planar: true, Origin: pl.Origin.Add(n.Scale(height)), Normal: n}
-	m.Faces[botID] = FaceSurface{ID: botID, Kind: SurfacePlane, Planar: true, Origin: pl.Origin, Normal: n.Scale(-1)}
-	for _, t := range tris2D {
-		m.Tris = append(m.Tris, Tri{t[0], t[2], t[1]})
-		m.FaceIDs = append(m.FaceIDs, botID)
-		m.Tris = append(m.Tris, Tri{k + t[0], k + t[1], k + t[2]})
-		m.FaceIDs = append(m.FaceIDs, topID)
-	}
-	for i := 0; i < k; i++ {
-		j := (i + 1) % k
-		sid := TopoID(fmt.Sprintf("cut:side%d", i))
-		edge := m.Verts[j].Sub(m.Verts[i])
-		sn := edge.Cross(n).Unit()
-		m.Faces[sid] = FaceSurface{ID: sid, Kind: SurfacePlane, Planar: true, Origin: m.Verts[i], Normal: sn}
-		m.Tris = append(m.Tris, Tri{i, j, k + j}, Tri{i, k + j, k + i})
-		m.FaceIDs = append(m.FaceIDs, sid, sid)
-	}
-	m.Orient()
-	return m
-}
-
-func triangulateSimplePoly(pts []Vec2) [][3]int {
-	n := len(pts)
-	if n < 3 {
-		return nil
-	}
-	idx := make([]int, n)
-	for i := range idx {
-		idx[i] = i
-	}
-	var out [][3]int
-	cross2 := func(a, b, c Vec2) float64 {
-		return (b.X-a.X)*(c.Y-a.Y) - (b.Y-a.Y)*(c.X-a.X)
-	}
-	pointInTri := func(p, a, b, c Vec2) bool {
-		c1 := cross2(a, b, p)
-		c2 := cross2(b, c, p)
-		c3 := cross2(c, a, p)
-		return c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12
-	}
-	guard := n * n
-	for len(idx) > 3 && guard > 0 {
-		guard--
-		clipped := false
-		for i := 0; i < len(idx); i++ {
-			prev := idx[(i+len(idx)-1)%len(idx)]
-			curr := idx[i]
-			next := idx[(i+1)%len(idx)]
-			a, b, c := pts[prev], pts[curr], pts[next]
-			if cross2(a, b, c) <= 1e-12 {
-				continue
-			}
-			inside := false
-			for j := 0; j < len(idx); j++ {
-				v := idx[j]
-				if v == prev || v == curr || v == next {
-					continue
-				}
-				if pointInTri(pts[v], a, b, c) {
-					inside = true
-					break
-				}
-			}
-			if inside {
-				continue
-			}
-			out = append(out, [3]int{prev, curr, next})
-			idx = append(idx[:i], idx[i+1:]...)
-			clipped = true
-			break
-		}
-		if !clipped {
-			break
-		}
-	}
-	if len(idx) == 3 {
-		out = append(out, [3]int{idx[0], idx[1], idx[2]})
-	}
-	return out
-}
-
 // applyAssemblyFeatures executes all active AssemblyFeatures against targeted ResolvedComponents
 // in world space without mutating any source .osd part documents.
 func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 	if a == nil || res == nil || len(a.Features) == 0 {
 		return
 	}
-	// Compute overall assembly bounding box diagonal for through-all depth.
+	res.toolDigest = a.toolDigest()
+	res.FeatureTargets = map[string][]string{}
+	// A through operation must also reach stock far from the workplane.
 	var asmMin, asmMax Vec3
 	hasBounds := false
 	for _, rc := range res.Components {
@@ -374,11 +88,6 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 			asmMax = V3(math.Max(asmMax.X, rc.BoundsMax.X), math.Max(asmMax.Y, rc.BoundsMax.Y), math.Max(asmMax.Z, rc.BoundsMax.Z))
 		}
 	}
-	throughDepth := 500.0
-	if hasBounds {
-		throughDepth = math.Max(100.0, asmMax.Sub(asmMin).Len()*2.5)
-	}
-
 	for _, f := range a.Features {
 		if f == nil {
 			continue
@@ -387,7 +96,7 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 		if f.Suppressed {
 			continue
 		}
-		cutter, err := buildAssemblyFeatureCutter(f, throughDepth)
+		cutter, tool, err := assemblyTool(f, asmMin, asmMax)
 		if err != nil {
 			f.Error = err.Error()
 			res.Warnings = append(res.Warnings, fmt.Sprintf("%s: %s", f.Name, err.Error()))
@@ -397,12 +106,34 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 
 		scopeSet := make(map[string]bool, len(f.ScopeCompIDs))
 		for _, sid := range f.ScopeCompIDs {
-			if sid != "" {
-				scopeSet[sid] = true
+			if !f.AutoSelect && (strings.TrimSpace(sid) == "" || scopeSet[sid]) {
+				f.Error = "装配加工范围含空白或重复的零部件引用"
+				res.Warnings = append(res.Warnings, f.Name+"："+f.Error)
+				break
 			}
+			scopeSet[sid] = true
+		}
+		if f.Error != "" {
+			continue
 		}
 		useScope := len(scopeSet) > 0 && !f.AutoSelect
-
+		if useScope {
+			for _, id := range f.ScopeCompIDs {
+				if res.ByID[id] != nil {
+					continue
+				}
+				if !slices.ContainsFunc(res.Components, func(rc *ResolvedComponent) bool {
+					return rc != nil && rc.Comp != nil && strings.HasPrefix(rc.Comp.ID, id+"/")
+				}) {
+					f.Error = fmt.Sprintf("装配加工范围丢失零部件 %s", id)
+					res.Warnings = append(res.Warnings, f.Name+"："+f.Error)
+					break
+				}
+			}
+			if f.Error != "" {
+				continue
+			}
+		}
 		for _, rc := range res.Components {
 			if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || rc.Comp.EmbeddedAssembly != nil || len(rc.WorldMeshes) == 0 {
 				continue
@@ -428,9 +159,19 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 					continue
 				}
 			}
-			if !boundsOverlapPad(rc.BoundsMin, rc.BoundsMax, cMin, cMax, 1e-3) {
+			// Use a conservative broad phase only. Final material removal
+			// is decided by OCCT against the B-Rep, including near tangencies.
+			padding := math.Max(.001, .01*(rc.BoundsMax.Dist(rc.BoundsMin)+cMax.Dist(cMin)))
+			if !boundsOverlapPad(rc.BoundsMin, rc.BoundsMax, cMin, cMax, padding) {
 				continue
 			}
+			pose, ok := normalizeFinitePose(rc.Comp.Pose)
+			if !ok {
+				f.Error = "装配加工目标位姿无效"
+				break
+			}
+			// Nested leaves may share their previous slice with siblings.
+			rc.assemblyOps = append(slices.Clip(rc.assemblyOps), localAssemblyTool(tool, f, pose))
 			// Subtract world-space cutter from each body of this component.
 			invMat := rc.Comp.Pose.Inverse().ToMat4()
 			newWorld := make([]*Mesh, 0, len(rc.WorldMeshes))
@@ -470,6 +211,14 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 					bMin = V3(math.Min(bMin.X, mn.X), math.Min(bMin.Y, mn.Y), math.Min(bMin.Z, mn.Z))
 					bMax = V3(math.Max(bMax.X, mx.X), math.Max(bMax.Y, mx.Y), math.Max(bMax.Z, mx.Z))
 				}
+			}
+			if len(newWorld) == 0 {
+				f.Error = fmt.Sprintf("装配特征将移除整个零部件 %s", exactCompLabel(rc.Comp))
+				res.Warnings = append(res.Warnings, f.Name+"："+f.Error)
+				continue
+			}
+			if rc.Volume-vol > math.Max(1e-7, 1e-9*rc.Volume) {
+				res.FeatureTargets[f.ID] = append(res.FeatureTargets[f.ID], rc.Comp.ID)
 			}
 			rc.WorldMeshes = newWorld
 			rc.LocalMeshes = newLocal

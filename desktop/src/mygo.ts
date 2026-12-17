@@ -113,6 +113,7 @@ export interface AssemblyFeature {
   holeSize?: string;
   /** "hole" | "counterbore" | "countersink" | "tap" */
   holeType?: string;
+  drillPointAngle?: number;
   /** mm */
   holeDiameter?: number;
   /** mm */
@@ -133,6 +134,9 @@ export interface AssemblyFeature {
 
 /** AssemblyFeatureInput defines parameters for creating an Assembly Extruded Cut or Assembly Hole Series. */
 export interface AssemblyFeatureInput {
+  requireExact?: boolean;
+  planeXDir?: Vec3;
+  drillPointAngle?: number;
   name?: string;
   /** "extrude_cut" | "hole_series" */
   kind: string;
@@ -4160,6 +4164,7 @@ export const Solid = {
    * so the active 2D sketch reaches 0 DOF.
    */
   fullyDefineSketch: bind<[FullyDefineOptions], Snapshot>("Solid.FullyDefineSketch", (opts: FullyDefineOptions) => [opts]),
+  getAssemblyFeature: bind<[string], AssemblyFeatureInput>("Solid.GetAssemblyFeature", (id: string) => [id]),
   /** GetFeature returns the current editable FeatureInput parameters for a feature. */
   getFeature: bind<[string], FeatureInput>("Solid.GetFeature", (id: string) => [id]),
   /** GetWeldmentCutList returns the auto-grouped Weldment Cut List for the active part. */
@@ -4473,6 +4478,7 @@ export const Solid = {
    * exact helper or a concurrent edit must leave both stacks untouched.
    */
   undo: bind<[], Snapshot>("Solid.Undo", () => []),
+  updateAssemblyFeature: bind<[string, AssemblyFeatureInput], Snapshot>("Solid.UpdateAssemblyFeature", (id: string, in_: AssemblyFeatureInput) => [id, in_]),
   /** UpdateBOMCell accepts a row key or a unique part name for older clients. */
   updateBOMCell: bind<[string, string, string], Snapshot>("Solid.UpdateBOMCell", (bomID: string, partName: string, description: string) => [bomID, partName, description]),
   /** UpdateBOMItem guards the displayed item number against source changes and renumbering. */

@@ -184,13 +184,9 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 func ClassifyAssemblyFeatureKind(kind AssemblyFeatureKind) (ExactSupportTier, string, string) {
 	switch kind {
 	case AsmFeatExtrudeCut:
-		return ExactSupportMeshOnly,
-			"装配体拉伸切除当前仅修改显示网格，不支持 OCCT 精确 STEP 导出",
-			"Assembly extruded cut is currently mesh-only and is not applied in OCCT exact STEP export"
+		return ExactSupportExact, "支持按实例切除圆形、矩形和多边形轮廓", "OCCT extruded assembly cuts in instance coordinates"
 	case AsmFeatHoleSeries:
-		return ExactSupportMeshOnly,
-			"装配体孔系列当前仅修改显示网格，不支持 OCCT 精确 STEP 导出",
-			"Assembly hole series is currently mesh-only and is not applied in OCCT exact STEP export"
+		return ExactSupportExact, "支持装配孔系列、标准孔及沉头截面", "OCCT assembly hole series including counterbores and countersinks"
 	default:
 		return ExactSupportMeshOnly,
 			fmt.Sprintf("装配体特征 %q 当前仅支持网格建模，不支持 OCCT 精确 STEP 导出", kind),
@@ -514,9 +510,18 @@ func (a *AssemblyDoc) ExactReadiness(build *AssemblyBuildResult) (ExactReadiness
 			Reason:    zh,
 			ReasonEN:  en,
 		}
+		if !af.Suppressed && af.Error != "" {
+			cap.Tier, cap.Reason, cap.ReasonEN = ExactSupportMeshOnly, af.Error, "Assembly operation failed to rebuild"
+		}
 		caps = append(caps, cap)
 		if af.Suppressed {
-			suppressedMesh++
+			if cap.Tier == ExactSupportMeshOnly {
+				suppressedMesh++
+			}
+			continue
+		}
+		if cap.Tier == ExactSupportExact {
+			exactCount++
 			continue
 		}
 		meshOnlyCount++
@@ -555,7 +560,7 @@ func (a *AssemblyDoc) ExactReadiness(build *AssemblyBuildResult) (ExactReadiness
 		}
 	}
 
-	hasBuildErr := build != nil && (build.TreeError != "" || build.CheckConfigurations() != nil)
+	hasBuildErr := build != nil && (build.TreeError != "" || build.CheckConfigurations() != nil || build.toolDigest != a.toolDigest())
 	hasModel := activeComps > 0
 	ready := meshOnlyCount == 0 && !hasOpenSurface && !hasMissingPart && !hasBuildErr && hasModel
 

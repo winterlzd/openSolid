@@ -60,9 +60,11 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 
 	plan := &ExactAssemblyPlan{}
 	type productKey struct {
-		doc   *Document
-		name  string
-		style ProductStyle
+		doc     *Document
+		name    string
+		style   ProductStyle
+		mirror  bool
+		cutHash [32]byte
 	}
 	docToPart := make(map[productKey]int)
 	planByHash := make(map[[32]byte][]int)
@@ -99,7 +101,10 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 		if rc.ConfigurationName != "" {
 			product += " (" + rc.ConfigurationName + ")"
 		}
-		key := productKey{rc.PartDoc, product, style}
+		key := productKey{doc: rc.PartDoc, name: product, style: style, mirror: rc.Comp.Mirrored}
+		if len(rc.assemblyOps) > 0 {
+			key.cutHash = hashExactPlan(&ExactPlan{Steps: rc.assemblyOps})
+		}
 		partIdx, cached := docToPart[key]
 		if !cached {
 			partPlan, err := rc.PartDoc.ExactHistory(rc.PartBuild)
@@ -113,6 +118,15 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 				return nil, fmt.Errorf("组件 %s 缺少精确几何历史，禁止回退网格", label)
 			}
 
+			partPlan = rc.PartBuild.ExportPlan(partPlan)
+			if rc.Comp.Mirrored {
+				partPlan.Steps = append(partPlan.Steps, ExactStep{Kind: exactMirrorAll, Owner: "opposite-hand", ID: stepID("assembly/mirror"), Values: []float64{2, 0, 0, 0, 1, 0, 0}})
+			}
+			for i, step := range rc.assemblyOps {
+				// Embedded assemblies have independent feature id spaces.
+				step.ID = stepID(fmt.Sprintf("assembly/%d/%s", i, step.Owner))
+				partPlan.Steps = append(partPlan.Steps, step)
+			}
 			h := hashExactPlan(partPlan)
 			partIdx = -1
 			for _, candidate := range planByHash[h] {

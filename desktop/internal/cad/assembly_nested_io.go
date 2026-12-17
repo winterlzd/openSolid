@@ -46,6 +46,11 @@ func (a *AssemblyDoc) assemblyMarshalVersion() int {
 	if a.hasLimits() {
 		v = limitAssemblyVersion
 	}
+	for _, f := range a.Features {
+		if f != nil && f.DrillPointAngle != nil {
+			return drillAssemblyVersion
+		}
+	}
 	return v
 }
 
@@ -97,6 +102,16 @@ func (a *AssemblyDoc) checkVersionLoaded() error {
 	}
 	if a.Version > AssemblyVersion {
 		return fmt.Errorf("装配体版本 %d 高于本程序支持的 %d", a.Version, AssemblyVersion)
+	}
+	for _, f := range a.Features {
+		if f != nil && f.DrillPointAngle != nil {
+			if a.Version < drillAssemblyVersion {
+				return fmt.Errorf("装配孔系列钻尖设置需要版本 %d", drillAssemblyVersion)
+			}
+			if err := validateDrillPoint(*f.DrillPointAngle); err != nil {
+				return err
+			}
+		}
 	}
 	if a.Version < nestedAssemblyVersion && a.hasNested() {
 		return fmt.Errorf("装配体版本 %d 不支持子装配或子路径，需版本 %d", a.Version, nestedAssemblyVersion)

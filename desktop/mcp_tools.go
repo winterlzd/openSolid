@@ -2841,7 +2841,7 @@ type mcpAssemblyArgs struct {
 	Mirror          *cad.MirrorComponentOptions `json:"mirror,omitempty"`
 	ReattachMates   bool                        `json:"reattachMates,omitempty"`
 	CopyWithMates   *cad.CopyWithMatesOptions   `json:"copyWithMates,omitempty"`
-	AssemblyFeature *AssemblyFeatureInput       `json:"assemblyFeature,omitempty"`
+	AssemblyFeature json.RawMessage             `json:"assemblyFeature,omitempty"`
 	FeatureID       string                      `json:"featureId,omitempty"`
 	MinClearance    float64                     `json:"minClearance,omitempty"`
 	IgnoreTouching  bool                        `json:"ignoreTouching,omitempty"`
@@ -3177,25 +3177,11 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 
 	case "assembly_cut", "assembly_hole_series":
-		af := args.AssemblyFeature
-		if af == nil && len(args.Params) > 0 {
-			var pFeat AssemblyFeatureInput
-			if err := json.Unmarshal(args.Params, &pFeat); err == nil {
-				af = &pFeat
-			}
+		in, docID, rev, fail := a.assemblyFeatureEdit(args, raw)
+		if fail != nil {
+			return fail, nil
 		}
-		if af == nil {
-			return nil, mcp.InvalidParamsError("assemblyFeature is required")
-		}
-		in := *af
-		if strings.TrimSpace(in.Kind) == "" {
-			if strings.EqualFold(strings.TrimSpace(args.Action), "assembly_hole_series") {
-				in.Kind = string(cad.AsmFeatHoleSeries)
-			} else {
-				in.Kind = string(cad.AsmFeatExtrudeCut)
-			}
-		}
-		snap, err := a.svc.AddAssemblyFeature(in)
+		snap, err := a.svc.applyAssemblyFeature(args.FeatureID, in, docID, rev)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -3377,6 +3363,20 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult(rerr.Error()), nil
 		}
+		if args.FeatureID != "" {
+			if args.DocID != "" && args.DocID != t.id || args.Revision != 0 && args.Revision != t.rev {
+				a.svc.mu.Unlock()
+				return mcp.ErrorResult("revision conflict: inspect assembly again"), nil
+			}
+			f := t.asmDoc.AssemblyFeatureByID(args.FeatureID)
+			if f == nil {
+				a.svc.mu.Unlock()
+				return mcp.ErrorResult("unknown assembly feature"), nil
+			}
+			out := compactAssemblyFeature(t, f, true)
+			a.svc.mu.Unlock()
+			return mcp.JSONResult(out), nil
+		}
 		if args.ComponentID != "" {
 			out, err := compactAssemblyTarget(t, args.ComponentID, args.Limit)
 			a.svc.mu.Unlock()
@@ -3497,15 +3497,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		if f == nil {
 			continue
 		}
-		fItem := map[string]any{
-			"id":         f.ID,
-			"name":       f.Name,
-			"kind":       string(f.Kind),
-			"suppressed": f.Suppressed,
-		}
-		if f.Error != "" {
-			fItem["error"] = f.Error
-		}
+		fItem := compactAssemblyFeature(t, f, false)
 		features = append(features, fItem)
 	}
 	out := map[string]any{
