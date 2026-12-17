@@ -3125,6 +3125,7 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 // --- 10. assembly ---
 
 type mcpAssemblyArgs struct {
+	Flexible           *bool                 `json:"flexible,omitempty"`
 	Fastener           json.RawMessage       `json:"fastener,omitempty"`
 	RequireExact       bool                  `json:"requireExact,omitempty"`
 	ComponentIDs       []string              `json:"componentIds,omitempty"`
@@ -3256,12 +3257,23 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		if args.ConfigurationID != nil {
 			in.ConfigurationID = *args.ConfigurationID
 		}
+		if args.Flexible != nil {
+			in.Flexible = *args.Flexible
+		}
 		snap, err := a.svc.InsertComponent(in)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 
+	case "flexible":
+		if args.DocID == "" || args.Revision <= 0 || args.ComponentID == "" || args.Flexible == nil {
+			return nil, mcp.InvalidParamsError("flexible requires componentId, params.flexible, docId and revision from assembly.inspect")
+		}
+		if _, err := a.svc.SetComponentFlexible(args.ComponentID, *args.Flexible, args.DocID, args.Revision); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.ComponentID)), nil
 	case "refresh":
 		if args.DocID == "" || args.Revision <= 0 {
 			return nil, mcp.InvalidParamsError("refresh requires docId and revision from assembly.inspect")
@@ -3793,7 +3805,10 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		}
 		addAssemblyStyle(item, c, false)
 		if c.EmbeddedAssembly != nil {
-			item["rigid"], item["leafCount"] = true, counts[c.ID]
+			item["rigid"], item["leafCount"] = !c.Flexible, counts[c.ID]
+			if c.Flexible {
+				item["flexible"] = true
+			}
 		}
 		// port-assembly-ext
 		if c.Mirrored {

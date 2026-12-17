@@ -16,6 +16,7 @@ import (
 
 // AssemblyView is the complete viewport & tree payload for an assembly tab.
 type AssemblyView struct {
+	Joints     []JointView            `json:"joints,omitempty"`
 	Leaves     []ComponentView        `json:"leaves,omitempty"`
 	Components []ComponentView        `json:"components"`
 	Mates      []MateView             `json:"mates"`
@@ -33,6 +34,8 @@ type AssemblyView struct {
 
 // ComponentView represents one real or pattern-expanded component instance in the viewport & tree.
 type ComponentView struct {
+	MovableMember      bool                      `json:"movableMember,omitempty"`
+	Flexible           bool                      `json:"flexible,omitempty"`
 	SolidWorks         *cad.SolidWorksInstance   `json:"solidWorks,omitempty"`
 	ExcludeFromBOM     bool                      `json:"excludeFromBom,omitempty"`
 	Rigid              bool                      `json:"rigid,omitempty"`
@@ -138,6 +141,7 @@ type MateInferenceView struct {
 
 // InsertComponentInput specifies a part to insert into the active assembly.
 type InsertComponentInput struct {
+	Flexible        bool     `json:"flexible,omitempty"`
 	ConfigurationID string   `json:"configurationId,omitempty"`
 	SourceDocID     string   `json:"sourceDocId,omitempty"`
 	SourcePath      string   `json:"sourcePath,omitempty"`
@@ -254,7 +258,7 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("不支持的配合类型：%s", in.Kind)
 	}
-	if targetMate.RefA.ComponentID == targetMate.RefB.ComponentID {
+	if !distinctMateComponents(t.asmDoc, targetMate.RefA, targetMate.RefB) {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("配合的两个参考必须属于不同的零部件或基准面")
 	}
@@ -283,6 +287,10 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	solveRes := cad.SolveAssembly(trial, cad.AssemblySolveOptions{SkipDOF: true})
+	if trial.HasFlexible() && !solveRes.Converged {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("柔性装配求解失败，%s", solveRes.Message)
+	}
 	if targetMate.Kind.IsLimit() && (!solveRes.Converged || solveRes.MaxResid > 1e-5) {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("所设限位与当前配合冲突，无法预览")
@@ -380,7 +388,7 @@ func (s *Solid) OpenComponentPart(compID string) (Snapshot, error) {
 	return snap, fmt.Errorf("无法打开零部件“%s”的源零件", comp.Name)
 }
 
-// InsertComponent inserts a part, a preset or a rigid assembly snapshot.
+// InsertComponent inserts a part, a preset or an assembly snapshot.
 func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requireAssemblyTab()
@@ -490,6 +498,7 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 		SourcePath:       srcPath,
 		EmbeddedPart:     partDoc,
 		EmbeddedAssembly: sub,
+		Flexible:         in.Flexible,
 		Pose:             cad.Pose{Pos: pos, Rot: cad.IdentityQuat()},
 		Fixed:            fixed,
 		Color:            defaultCompColor(len(t.asmDoc.Components)),
@@ -504,6 +513,12 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 	if build.TreeError != "" || build.ByID[comp.ID] == nil {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("无法插入零部件：%s", build.TreeError)
+	}
+	if in.Flexible {
+		if err := trial.CheckModel(build); err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
 	}
 	if msg := build.ByID[comp.ID].ConfigurationError; msg != "" {
 		s.mu.Unlock()
@@ -583,7 +598,7 @@ func (s *Solid) SetComponentConfiguration(compID, id, docID string, revision int
 	return s.unlockAndNotify(false), nil
 }
 
-// InsertComponentDialog accepts both parts and rigid subassemblies.
+// InsertComponentDialog accepts both parts and subassemblies.
 func (s *Solid) InsertComponentDialog() (Snapshot, error) {
 	if !s.gui {
 		return s.State(), fmt.Errorf("无头模式请使用 InsertComponent")
@@ -666,7 +681,7 @@ func (s *Solid) SetComponentTransform(compID string, pos cad.Vec3, rot cad.Quat)
 		s.mu.Unlock()
 		return snap, err
 	}
-	c := t.asmDoc.Component(compID)
+	c := t.asmDoc.MotionComponent(compID)
 	if c == nil {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
@@ -695,7 +710,7 @@ func (s *Solid) MoveComponentDelta(compID string, dx, dy, dz float64) (Snapshot,
 		s.mu.Unlock()
 		return snap, err
 	}
-	c := t.asmDoc.Component(compID)
+	c := t.asmDoc.MotionComponent(compID)
 	if c == nil {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
@@ -731,7 +746,7 @@ func (s *Solid) RotateComponentDelta(compID string, rxDeg, ryDeg, rzDeg float64)
 		s.mu.Unlock()
 		return snap, err
 	}
-	c := t.asmDoc.Component(compID)
+	c := t.asmDoc.MotionComponent(compID)
 	if c == nil {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
@@ -776,6 +791,14 @@ func (s *Solid) ToggleComponentFixed(compID string) (Snapshot, error) {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("未找到零部件：%s", compID)
+	}
+	if t.asmDoc.HasFlexible() {
+		trial := t.asmDoc.MotionCopy()
+		trial.Component(compID).Fixed = !c.Fixed
+		if solve := cad.SolveAssembly(trial, cad.AssemblySolveOptions{SkipDOF: true}); !solve.Converged {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("切换固定状态失败，%s", solve.Message)
+		}
 	}
 	t.pushUndo("切换固定/浮动 " + c.Name)
 	c.Fixed = !c.Fixed
@@ -961,7 +984,7 @@ func (s *Solid) AddMate(in MateInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("配合参考 B 所属零部件不存在")
 	}
-	if in.RefA.ComponentID == in.RefB.ComponentID {
+	if !distinctMateComponents(t.asmDoc, in.RefA, in.RefB) {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, fmt.Errorf("配合的两个参考必须属于不同的零部件或基准面")
@@ -1055,7 +1078,7 @@ func (s *Solid) UpdateMate(mateID string, in MateInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
-	if candidate.RefA.ComponentID == candidate.RefB.ComponentID {
+	if !distinctMateComponents(t.asmDoc, candidate.RefA, candidate.RefB) {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("配合的两个参考必须属于不同的零部件或基准面")
 	}
@@ -1197,7 +1220,7 @@ func (s *Solid) BeginComponentDrag(compID string) {
 	if err != nil {
 		return
 	}
-	if t.asmDoc.Component(compID) == nil {
+	if t.asmDoc.MotionComponent(compID) == nil {
 		return
 	}
 	raw, _ := t.asmDoc.Marshal()
@@ -1217,7 +1240,7 @@ func (s *Solid) DragComponent(compID string, targetPos cad.Vec3, targetRot *cad.
 		s.mu.Unlock()
 		return snap, err
 	}
-	c := t.asmDoc.Component(compID)
+	c := t.asmDoc.MotionComponent(compID)
 	if c == nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
@@ -1788,11 +1811,19 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			comp = override
 		}
 		dofID := comp.ID
+		movableMember := false
 		if owner := docCompByID[rc.OwnerID]; owner != nil {
 			leaf := *comp
 			leaf.Pose = owner.Pose.Mul(rc.RelativePose)
-			comp = &leaf
 			dofID = owner.ID
+			if owner.Flexible {
+				if current := doc.MotionComponent(comp.ID); current != nil {
+					leaf.Pose = current.Pose
+					movableMember = !current.Fixed && !rc.IsPattern
+					dofID = comp.ID
+				}
+			}
+			comp = &leaf
 		}
 		// Compute display pose using active explodeFactor.
 		rcProxy := *rc
@@ -1842,8 +1873,10 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			tbSpec = &tbCopy
 		}
 		view := ComponentView{
-			Rigid:              comp.EmbeddedAssembly != nil,
+			Rigid:              comp.EmbeddedAssembly != nil && !comp.Flexible,
+			Flexible:           comp.Flexible,
 			OwnerID:            rc.OwnerID,
+			MovableMember:      movableMember,
 			ID:                 comp.ID,
 			SolidWorks:         comp.SolidWorks,
 			ExcludeFromBOM:     comp.ExcludeFromBOM,
@@ -2029,6 +2062,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			Components: compViews,
 			Leaves:     leaves,
 			Mates:      mateViews,
+			Joints:     flexibleJoints(doc, "", 0),
 			Patterns:   patterns,
 			// port-assembly-ext
 			Features:        asmFeatures,

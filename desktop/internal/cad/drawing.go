@@ -16,7 +16,8 @@ const (
 	limitDrawingVersion      = 9
 	finishDrawingVersion     = 10
 	backgroundDrawingVersion = 11
-	DrawingVersion           = backgroundDrawingVersion
+	flexibleDrawingVersion   = 12
+	DrawingVersion           = flexibleDrawingVersion
 )
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
@@ -381,6 +382,9 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 				if view.EmbeddedAssembly.hasLimits() {
 					cp.Version = max(cp.Version, limitDrawingVersion)
 				}
+				if view.EmbeddedAssembly.usesFlexible() {
+					cp.Version = max(cp.Version, flexibleDrawingVersion)
+				}
 			}
 			if view.EmbeddedAssembly == nil && view.EmbeddedPart == nil {
 				continue
@@ -475,6 +479,9 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 				}
 				if loadedVer < limitDrawingVersion && v.EmbeddedAssembly.hasLimits() {
 					return nil, fmt.Errorf("视图 %s：工程图版本 %d 不支持限位配合，需版本 %d", v.Name, loadedVer, limitDrawingVersion)
+				}
+				if loadedVer < flexibleDrawingVersion && v.EmbeddedAssembly.usesFlexible() {
+					return nil, fmt.Errorf("视图 %s 的柔性子装配需要工程图版本 %d", v.Name, flexibleDrawingVersion)
 				}
 				if err := v.EmbeddedAssembly.validateLoaded(); err != nil {
 					return nil, fmt.Errorf("视图 %s：%w", v.Name, err)

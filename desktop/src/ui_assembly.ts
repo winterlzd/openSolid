@@ -11,6 +11,7 @@ import type {
   DocTabSummary,
   HoleAlignmentResult,
   InterferenceView,
+  JointView,
   LimitReading,
   MateInferenceView,
   MateInput,
@@ -133,6 +134,7 @@ export interface AssemblyTreeHandlers {
   isolateComponent(compId: string): void;
   openPart(compId: string): void;
   refreshSubassembly(compId: string): void;
+  setFlexible?(compId: string, enabled: boolean): void;
   configure(comp: ComponentView): void;
   properties(comp: ComponentView): void;
   removeComponent(compId: string): void;
@@ -368,7 +370,7 @@ export function renderAssemblyTree(
     if (!children.has(leaf.ownerId)) children.set(leaf.ownerId, []);
     children.get(leaf.ownerId)!.push(leaf);
   }
-  const materialInfo = (c: ComponentView) => c.rigid ? "刚性快照" :
+  const materialInfo = (c: ComponentView) => c.flexible ? "柔性子装配" : c.rigid ? "刚性快照" :
     [c.material || "未指定材料", `${Number((c.density || 7850).toPrecision(10))} kg/m³`, c.defaultColor ? "" : c.color, c.description].filter(Boolean).join(" · ");
   const showLeaves = (parent: ComponentView, depth: number) => {
     for (const leaf of children.get(parent.id) ?? []) {
@@ -378,7 +380,7 @@ export function renderAssemblyTree(
         iconName: "logo",
         label: name + (leaf.configurationName ? ` [${leaf.configurationName}]` : ""),
         badge: leaf.hidden ? "隐藏" : leaf.material,
-        tooltip: `${leaf.name} · ${leaf.id} · ${materialInfo(leaf)} · ${leaf.volume.toFixed(1)} mm³ · 随子装配整体移动`,
+        tooltip: `${leaf.name} · ${leaf.id} · ${materialInfo(leaf)} · ${leaf.volume.toFixed(1)} mm³ · ${parent.flexible ? "参与父装配求解" : "随子装配整体移动"}`,
         onClick: (additive) => handlers.select(parent.id, "component", additive),
       });
     }
@@ -392,7 +394,7 @@ export function renderAssemblyTree(
       .some(v => v?.toLowerCase().includes(filter))) continue;
     const key = `component:${comp.id}`;
     const isExp = opts.expandedKeys.has(key) || leafMatch;
-    const offline = comp.rigid && !comp.sourceDocId && !comp.sourcePath;
+    const offline = (comp.rigid || comp.flexible) && !comp.sourceDocId && !comp.sourcePath;
     const prefix = comp.dofPrefix || (comp.fixed ? "(f)" : comp.dofStatus === "under_defined" ? "(-)" : comp.dofStatus === "over_defined" ? "(+)" : comp.dofStatus === "unsatisfied" ? "(!)" : "");
     const prefixClass =
       prefix === "(f)"
@@ -408,11 +410,11 @@ export function renderAssemblyTree(
       key,
       kind: "component",
       id: comp.id,
-      iconName: comp.rigid ? "assemblyDoc" : "logo",
+      iconName: (comp.rigid || comp.flexible) ? "assemblyDoc" : "logo",
       label: comp.name + (comp.configurationName ? "  [" + comp.configurationName + "]" : ""),
       prefix,
       prefixClass,
-      badge: comp.configurationError ? (comp.rigid ? "重建失效" : "配置失效") : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : comp.rigid ? `刚性 · ${leaves.length}` : comp.mirrored ? "镜像" : "",
+      badge: comp.configurationError ? ((comp.rigid || comp.flexible) ? "重建失效" : "配置失效") : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : (comp.rigid || comp.flexible) ? `${comp.flexible ? "柔性" : "刚性"} · ${leaves.length}` : comp.mirrored ? "镜像" : "",
       expandable: true,
       expanded: isExp,
       suppressed: comp.suppressed,
@@ -430,19 +432,22 @@ export function renderAssemblyTree(
           { id: "suppress", label: comp.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
           { id: "isolate", label: "孤立", icon: "hideShow" },
           { separator: true },
-          { id: "openPart", label: comp.rigid ? "打开源装配体" : "打开零件", icon: comp.rigid ? "assemblyDoc" : "logo", disabled: offline, reason: "仅有内嵌快照" },
+          { id: "openPart", label: (comp.rigid || comp.flexible) ? "打开源装配体" : "打开零件", icon: (comp.rigid || comp.flexible) ? "assemblyDoc" : "logo", disabled: offline, reason: "仅有内嵌快照" },
           // port-assembly-ext
-          ...(!comp.rigid ? [
+          ...(!(comp.rigid || comp.flexible) ? [
             { id: "mirror", label: "镜像零部件…", icon: "mirror" },
             { id: "replace", label: "替换零部件…", icon: "rebuild" },
             { id: "copyWithMates", label: "随配合复制…", icon: "mate" },
           ] : []),
-          comp.rigid ? { id: "refresh", label: "更新子装配", icon: "rebuild",
+          ...((comp.rigid || comp.flexible) && handlers.setFlexible ? [
+            { id: "flexible", label: comp.flexible ? "设为刚性" : "设为柔性", icon: "mate", disabled: comp.suppressed, reason: "请先解除压缩" },
+          ] : []),
+          (comp.rigid || comp.flexible) ? { id: "refresh", label: "更新子装配", icon: "rebuild",
             disabled: comp.suppressed || offline, reason: comp.suppressed ? "请先解除压缩" : "仅有内嵌快照" } :
           { id: "configure", label: "引用配置…", icon: "properties",
             disabled: comp.suppressed || !(comp.configurationId || comp.configurations?.length),
             reason: comp.suppressed ? "请先解除压缩" : comp.configurationId || comp.configurations?.length ? "" : "在源零件的配置管理器中添加配置" },
-          { id: "properties", label: "零部件属性…", icon: "material", disabled: comp.rigid,
+          { id: "properties", label: "零部件属性…", icon: "material", disabled: (comp.rigid || comp.flexible),
             reason: "请在源装配中编辑零件属性后更新快照" },
           { id: "rename", label: "重命名", icon: "properties", shortcut: "F2" },
           { separator: true },
@@ -460,6 +465,7 @@ export function renderAssemblyTree(
           else if (act === "replace") handlers.replaceComponent?.(comp.id);
           else if (act === "copyWithMates") handlers.copyWithMates?.(comp.id);
           else if (act === "refresh") handlers.refreshSubassembly(comp.id);
+          else if (act === "flexible") handlers.setFlexible?.(comp.id, !comp.flexible);
           else if (act === "configure") handlers.configure(comp);
           else if (act === "properties") handlers.properties(comp);
           else if (act === "rename") handlers.renameItem("component", comp.id);
@@ -476,10 +482,10 @@ export function renderAssemblyTree(
         id: comp.id,
         iconName: "material",
         tooltip: materialInfo(comp),
-        onDblClick() { if (!comp.rigid) handlers.properties(comp); },
-        label: `${comp.rigid ? "刚性快照" : comp.material || "未指定材料"} · ${comp.volume.toFixed(1)} mm³`,
+        onDblClick() { if (!(comp.rigid || comp.flexible)) handlers.properties(comp); },
+        label: `${comp.flexible ? "柔性子装配" : comp.rigid ? "刚性快照" : comp.material || "未指定材料"} · ${comp.volume.toFixed(1)} mm³`,
       });
-      if (comp.rigid) {
+      if ((comp.rigid || comp.flexible)) {
         showLeaves(comp, 2);
         if (offline) continue;
         if (!comp.suppressed) addRow({
@@ -495,7 +501,7 @@ export function renderAssemblyTree(
         kind: "componentAction",
         id: comp.id,
         iconName: "open",
-        label: comp.rigid ? "打开源装配体…" : "打开源零件…",
+        label: (comp.rigid || comp.flexible) ? "打开源装配体…" : "打开源零件…",
         onClick() {
           handlers.openPart(comp.id);
         },
@@ -615,12 +621,12 @@ export function renderAssemblyTree(
             const key = `component:${inst.id}`;
             addRow({
               depth: 3, key, kind: "component", id: inst.id,
-              iconName: inst.rigid ? "assemblyDoc" : "logo",
+              iconName: (inst.rigid || inst.flexible) ? "assemblyDoc" : "logo",
               label: inst.name, badge: "阵列",
-              expandable: !!inst.rigid, expanded: opts.expandedKeys.has(key),
+              expandable: !!(inst.rigid || inst.flexible), expanded: opts.expandedKeys.has(key),
               tooltip: inst.id + " · 由阵列源驱动",
             });
-            if (inst.rigid && opts.expandedKeys.has(key)) showLeaves(inst, 4);
+            if ((inst.rigid || inst.flexible) && opts.expandedKeys.has(key)) showLeaves(inst, 4);
           }
         }
       }
@@ -796,7 +802,7 @@ export function renderInsertComponentPM(
                 <button type="button" class="asm-pick-item ${draft.mode === "openDoc" && draft.sourceDocId === p.id ? "active" : ""}" data-doc-id="${escapeHTML(p.id)}">
                   ${icon(p.kind === "assembly" ? "assemblyDoc" : "logo")}<span>${escapeHTML(p.title)}${p.kind === "assembly" ? " [刚性装配]" : ""}</span>
                 </button>`).join("")}</div>`}
-          ${source?.kind === "assembly" ? `<div class="pm-note">子装配以刚性快照插入。源装配修改后，可在树中右键选择“更新子装配”。</div>` : ""}
+          ${source?.kind === "assembly" ? `<div class="pm-note">默认插入刚性快照。右键可设为柔性或更新子装配。</div>` : ""}
           ${available?.length ? `<label class="component-config">引用配置<select id="ic-configuration">${configurationOptions(available,draft.configurationId)}</select></label>` : ""}
           <button type="button" class="relbtn" id="ic-browse" style="width:100%;justify-content:center;margin-top:4px">${icon("open")} 浏览 .osd / .osa 文件…</button>
           ${handlers.openToolbox ? `<button type="button" class="relbtn" id="ic-toolbox" style="width:100%;justify-content:center;margin-top:4px">${icon("library")} 打开 ISO/GB 标准件库 (Toolbox)…</button>` : ""}
@@ -1342,6 +1348,7 @@ export function renderMoveRotateComponentPM(
   draft: MoveRotateDraft,
   units: UnitSystem,
   handlers: {
+    joints?: JointView[];
     update(patch: Partial<MoveRotateDraft>): void;
     position(id: string, target: number, preview: boolean): Promise<void>;
     applyMove(): void;
@@ -1377,7 +1384,7 @@ export function renderMoveRotateComponentPM(
             </select>
           </div>
           <label class="pm-check"><input type="checkbox" id="mr-drag" ${draft.freeDrag ? "checked" : ""}/>启用视口约束下自由拖动</label>
-          ${activeComp?.fixed ? `<div class="pm-note" style="color:var(--warn)">所选零部件已固定 (f)，请先设为浮动再移动。</div>` : ""}
+          ${activeComp?.fixed ? `<div class="pm-note" style="color:var(--warn)">${activeComp.flexible ? "支架已固定，可选择内部活动件或直接调整行程。" : "所选零部件已固定 (f)，请先设为浮动再移动。"}</div>` : ""}
         </div>
       </div>
 
@@ -1403,7 +1410,7 @@ export function renderMoveRotateComponentPM(
     </div>`;
 
   host.appendChild(wrap);
-  if (activeComp && !activeComp.fixed) mountMoveLimits(wrap, mates, activeComp.id, units, handlers.position);
+  if (activeComp && (!activeComp.fixed || activeComp.flexible)) mountMoveLimits(wrap, mates, activeComp.id, units, handlers.position, handlers.joints);
   wrap.querySelector("#pm-ok")?.addEventListener("click", handlers.close);
   wrap.querySelector("#pm-cancel")?.addEventListener("click", handlers.close);
   wrap.querySelector<HTMLSelectElement>("#mr-comp")?.addEventListener("change", (e) => {
@@ -1735,7 +1742,7 @@ export function renderComponentPatternPM(
           <div class="pm-group-body">
             <div class="pm-row"><label>宿主零件</label>
               <select id="pat-host">
-                ${topComps.filter((c) => !c.rigid).map((c) => `<option value="${escapeHTML(c.id)}" ${c.id === draft.hostCompId ? "selected" : ""}>${escapeHTML(c.name)}</option>`).join("")}
+                ${topComps.filter((c) => !(c.rigid || c.flexible)).map((c) => `<option value="${escapeHTML(c.id)}" ${c.id === draft.hostCompId ? "selected" : ""}>${escapeHTML(c.name)}</option>`).join("")}
               </select>
             </div>
             <div class="pm-row"><label>特征 ID</label><input type="text" id="pat-host-feat" placeholder="留空自动取首个孔/阵列特征" value="${escapeHTML(draft.hostFeatureId ?? "")}"/></div>
@@ -2001,7 +2008,7 @@ export function renderMirrorComponentPM(
   },
 ) {
   host.replaceChildren();
-  const topComps = comps.filter((c) => !c.patternId && !c.rigid && !c.suppressed);
+  const topComps = comps.filter((c) => !c.patternId && !(c.rigid || c.flexible) && !c.suppressed);
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `
@@ -2083,7 +2090,7 @@ export function renderReplaceComponentPM(
   },
 ) {
   host.replaceChildren();
-  const topComps = comps.filter((c) => !c.patternId && !c.rigid);
+  const topComps = comps.filter((c) => !c.patternId && !(c.rigid || c.flexible));
   const wrap = document.createElement("div");
   wrap.className = "property";
   wrap.innerHTML = `

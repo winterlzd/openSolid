@@ -9,6 +9,9 @@ import (
 )
 
 func requiresMotionTrial(doc *cad.AssemblyDoc) bool {
+	if doc.HasFlexible() {
+		return true
+	}
 	for _, m := range doc.Mates {
 		if !m.Suppressed && (m.Kind.Mechanical() || m.Kind.IsLimit()) {
 			return true
@@ -70,7 +73,14 @@ func (s *Solid) driveTrial(id, driver string, amount float64, docID string, revi
 		return snap, nil
 	}
 	build := trial.Rebuild(s.ws)
-	if !build.Solve.Converged || build.Solve.MaxResid > 1e-5 || (!position && trial.Mate(id).DriveReadout(trial) == nil) {
+	if trial.HasFlexible() {
+		if err := trial.CheckModel(build); err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+	}
+	owner, joint := trial.MotionMate(id)
+	if !build.Solve.Converged || build.Solve.MaxResid > 1e-5 || joint == nil || (!position && joint.DriveReadout(owner) == nil) {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("传动后装配体未能满足全部配合")
 	}
@@ -95,9 +105,9 @@ func (s *Solid) driveTrial(id, driver string, amount float64, docID string, revi
 		s.mu.Unlock()
 		return snap, nil
 	}
-	label := "驱动配合 " + trial.Mate(id).Name
+	label := "驱动配合 " + joint.Name
 	if position {
-		label = "定位 " + trial.Mate(id).Name
+		label = "定位 " + joint.Name
 	}
 	t.pushUndo(label)
 	t.asmDoc, t.asmBuild = trial, build
@@ -134,7 +144,10 @@ func hasActiveLimits(doc *cad.AssemblyDoc) bool {
 // the requested sign and number of turns of a relative Euler rotation, which
 // would be lost if only its final quaternion reached the solver.
 func solveLimitedMove(doc *cad.AssemblyDoc, id string, pose cad.Pose, delta *cad.Vec3) error {
-	c := doc.Component(id)
+	c := doc.MotionComponent(id)
+	if c == nil || c.Fixed {
+		return fmt.Errorf("请指定活动零部件")
+	}
 	target := cad.AssemblySolveOptions{DragCompID: id, NumericTarget: true, SkipDOF: true}
 	solve := func() error {
 		result := cad.SolveAssembly(doc, target)
@@ -166,7 +179,7 @@ func solveLimitedMove(doc *cad.AssemblyDoc, id string, pose cad.Pose, delta *cad
 		n := int(math.Ceil(math.Abs(d.amount) / 60))
 		step := cad.QuatFromAxisAngle(d.axis, d.amount*math.Pi/(180*float64(n)))
 		for i := 0; i < n; i++ {
-			rot := step.Mul(c.Pose.Rot).Normalize()
+			rot := step.Mul(doc.MotionComponent(id).Pose.Rot).Normalize()
 			target.DragTargetRot = &rot
 			if err := solve(); err != nil {
 				return err
@@ -183,7 +196,11 @@ func (s *Solid) tryDriveTransform(t *docTab, c *cad.AssemblyComponent, pose cad.
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("装配体正在编辑或不可用")
 	}
-	if !c.Fixed && hasActiveLimits(trial) {
+	if trial.Component(c.ID) == nil && c.Fixed {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("固定的内部成员不能单独移动")
+	}
+	if !c.Fixed && (hasActiveLimits(trial) || trial.Component(c.ID) == nil) {
 		if err := solveLimitedMove(trial, c.ID, pose, delta); err != nil {
 			s.mu.Unlock()
 			return Snapshot{}, err
@@ -192,6 +209,12 @@ func (s *Solid) tryDriveTransform(t *docTab, c *cad.AssemblyComponent, pose cad.
 		trial.Component(c.ID).Pose = pose
 	}
 	build := trial.Rebuild(s.ws)
+	if trial.HasFlexible() {
+		if err := trial.CheckModel(build); err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+	}
 	if !build.Solve.Converged || build.Solve.MaxResid > 1e-5 {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("该操作会破坏限位、传动或其他配合")

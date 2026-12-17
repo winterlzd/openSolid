@@ -2791,7 +2791,7 @@ export function renderStatus(root: HTMLElement[], snap: Snapshot) {
     msg.textContent = snap.message || asm.solverMessage || snap.warnings.join("；");
     msg.className = "stat grow";
     const expStr = asm.explodeFactor > 0.01 ? ` · 爆炸 ${Math.round(asm.explodeFactor * 100)}%` : "";
-    const partCount = asm.components.filter(c => !c.rigid && !c.suppressed).length + (asm.leaves?.length ?? 0);
+    const partCount = asm.components.filter(c => !(c.rigid || c.flexible) && !c.suppressed).length + (asm.leaves?.length ?? 0);
     vol.textContent = `${partCount} 零件 · ${asm.mates.length} 配合${expStr}`;
     plat.textContent = snap.platform;
     return;

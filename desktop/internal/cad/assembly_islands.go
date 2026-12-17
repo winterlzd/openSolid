@@ -8,8 +8,7 @@ import (
 // A fixed component has no Jacobian columns. Sharing it between two mates
 // therefore does not couple their unknowns. Keep all refs of multi-body mates
 // together, including the auxiliary faces of width and symmetry mates.
-// Mechanical transmissions commit winding numbers globally on convergence,
-// so SolveAssembly keeps those in one system.
+// Mechanical transmissions share a group with both shaft variables.
 func assemblyIslands(doc *AssemblyDoc) []*AssemblyDoc {
 	free := map[string]int{}
 	anchors := map[string]*AssemblyComponent{}
@@ -116,7 +115,15 @@ func assemblyIslands(doc *AssemblyDoc) []*AssemblyDoc {
 func solveAssemblyIslands(groups []*AssemblyDoc, opts AssemblySolveOptions) AssemblySolveResult {
 	out := AssemblySolveResult{Converged: true, CompDOF: map[string]ComponentDOFInfo{}, MateStates: map[string]MateSolveInfo{}}
 	var unsat, over, under bool
+	// finishTransmissions replaces the reference pointer on convergence.
+	// Keep all winding numbers atomic even when a later island fails.
+	initial := map[*Mate]*TransmissionReference{}
 	for _, g := range groups {
+		for _, m := range g.Mates {
+			if m.Motion != nil {
+				initial[m] = m.Motion
+			}
+		}
 		local := opts
 		if opts.DragCompID != "" && g.Component(opts.DragCompID) == nil {
 			local.DragCompID = ""
@@ -136,6 +143,11 @@ func solveAssemblyIslands(groups []*AssemblyDoc, opts AssemblySolveOptions) Asse
 			over = true
 		case "under_defined":
 			under = true
+		}
+	}
+	if !out.Converged {
+		for m, motion := range initial {
+			m.Motion = motion
 		}
 	}
 	out.setDefinition(unsat, over, under)

@@ -42,11 +42,11 @@ func (a *AssemblyDoc) LimitReadout(mateID string) (LimitReading, error) {
 	if a == nil {
 		return LimitReading{}, fmt.Errorf("装配体为空")
 	}
-	m := a.Mate(mateID)
+	owner, m := a.MotionMate(mateID)
 	if m == nil {
 		return LimitReading{}, fmt.Errorf("未找到配合 %s", mateID)
 	}
-	return m.LimitReadout(a)
+	return m.LimitReadout(owner)
 }
 
 // LimitReadout evaluates the current geometric value, bounds, remaining travel to both

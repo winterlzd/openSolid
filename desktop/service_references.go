@@ -92,6 +92,12 @@ func (s *Solid) commitMateTrial(t *docTab, trial *cad.AssemblyDoc, id, label str
 		return Snapshot{}, err
 	}
 	build := trial.Rebuild(s.ws)
+	if trial.HasFlexible() {
+		if err := trial.CheckModel(build); err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+	}
 	if build.TreeError != "" {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("%s", build.TreeError)

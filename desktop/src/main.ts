@@ -988,7 +988,7 @@ const vp = new Viewport(canvas, overlay, {
 
   onComponentDragStart(compId: string) {
     if (!snap?.assembly) return;
-    const comp = snap.assembly.components.find((c) => c.id === compId);
+    const comp = snap.assembly.components.find((c) => c.id === compId) ?? snap.assembly.leaves?.find((c) => c.id === compId);
     if (comp?.fixed) {
       showToast("所选零部件已固定 (f)，无法移动。", true);
       return;
@@ -2706,7 +2706,7 @@ function renderTreePanel() {
           }
         },
         properties(comp) {
-          if (!snap?.assembly || comp.rigid || comp.patternId) return;
+          if (!snap?.assembly || (comp.rigid || comp.flexible) || comp.patternId) return;
           const { docId, revision } = snap;
           const copies = snap.assembly.components.filter(c => c.patternSourceId === comp.id).length;
           showComponentProperties(comp, copies, async patch => {
@@ -2719,6 +2719,11 @@ function renderTreePanel() {
           showComponentConfiguration(comp, async id => {
             apply(await Solid.setComponentConfiguration(comp.id, id, docId, revision));
           });
+        },
+        setFlexible(compId, enabled) {
+          if (!snap?.assembly) return;
+          void Solid.setComponentFlexible(compId, enabled, snap.docId, snap.revision)
+            .then(apply).catch((err) => showToast(err, true));
         },
         refreshSubassembly(compId) {
           if (!snap?.assembly) return;
@@ -4128,7 +4133,7 @@ function renderBreadcrumbBar() {
     ];
     if (selectedAsmCompIds[0]) {
       const comp = snap.assembly.components.find((c) => c.id === selectedAsmCompIds[0]);
-      if (comp) items.push({ id: comp.id, kind: "component", label: comp.name, icon: comp.rigid ? "assemblyDoc" : "logo" });
+      if (comp) items.push({ id: comp.id, kind: "component", label: comp.name, icon: (comp.rigid || comp.flexible) ? "assemblyDoc" : "logo" });
     }
     renderBreadcrumb($("#breadcrumb"), items, (it) => {
       if (it.kind === "component") {
@@ -6371,7 +6376,8 @@ function pickToMateRef(hit: ViewportPick | null): { ref: MateRef; label: string 
 async function handleAssemblyCanvasDown(ev: CanvasEvent, chosen?: ViewportPick) {
   if (!snap?.assembly) return;
   const hit = chosen ?? vp.pickAt(ev.x, ev.y);
-  const ownerId = hit?.componentId && (snap.assembly.leaves?.find(c => c.id === hit.componentId)?.ownerId ?? hit.componentId);
+  const pickedLeaf = hit?.componentId ? snap.assembly.leaves?.find(c => c.id === hit.componentId) : undefined;
+  const ownerId = pickedLeaf?.ownerId ?? hit?.componentId;
 
   if (asmPanel === "mate") {
     const picked = pickToMateRef(hit);
@@ -6491,7 +6497,7 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent, chosen?: ViewportPick) 
     selectedTreeKeys = [selectedTreePrimary];
     vp.highlightComponents(selectedAsmCompIds);
     if (asmPanel === "move") {
-      moveDraft = { ...moveDraft, compId: ownerId };
+      moveDraft = { ...moveDraft, compId: pickedLeaf?.movableMember ? pickedLeaf.id : ownerId };
       renderProps();
     }
     renderTreePanel();
@@ -6509,7 +6515,7 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent, chosen?: ViewportPick) 
 function applyFastAssemblyPose(previewSnap: Snapshot) {
   if (!previewSnap.assembly) return;
   vp.setSnapshot(previewSnap as SnapshotEx);
-  if (asmPanel === "move") refreshMoveLimits($("#panel-props"), previewSnap.assembly.mates, currentUnits());
+  if (asmPanel === "move") refreshMoveLimits($("#panel-props"), [...previewSnap.assembly.mates, ...previewSnap.assembly.joints ?? []], currentUnits());
 }
 
 async function drainAsmDragQueue() {
@@ -6867,7 +6873,7 @@ async function handleAssemblyCommand(id: string) {
     const defaultSrc = selectedAsmCompIds.length
       ? [...selectedAsmCompIds]
       : topComps[0] ? [topComps[0].id] : [];
-    const hostId = topComps.find((c) => !c.rigid && !defaultSrc.includes(c.id))?.id ?? topComps.find((c) => !c.rigid)?.id ?? "";
+    const hostId = topComps.find((c) => !(c.rigid || c.flexible) && !defaultSrc.includes(c.id))?.id ?? topComps.find((c) => !(c.rigid || c.flexible))?.id ?? "";
     patternDraft = {
       ...patternDraft,
       kind: id === "asm:circularPattern" ? "circular" : id === "asm:drivenPattern" ? "pattern_driven" : "linear",
@@ -6881,7 +6887,7 @@ async function handleAssemblyCommand(id: string) {
   }
 
   if (id === "asm:mirror") {
-    const topComps = asm.components.filter((c) => !c.patternId && !c.rigid);
+    const topComps = asm.components.filter((c) => !c.patternId && !(c.rigid || c.flexible));
     mirrorDraft = {
       ...mirrorDraft,
       sourceCompIds: selectedAsmCompIds.length ? [...selectedAsmCompIds] : (topComps[0] ? [topComps[0].id] : []),
@@ -6893,7 +6899,7 @@ async function handleAssemblyCommand(id: string) {
   }
 
   if (id === "asm:replace") {
-    const topComps = asm.components.filter((c) => !c.patternId && !c.rigid);
+    const topComps = asm.components.filter((c) => !c.patternId && !(c.rigid || c.flexible));
     const openParts = (snap.tabs ?? []).filter((t) => t.kind === "part");
     replaceDraft = {
       ...replaceDraft,
@@ -7087,7 +7093,9 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
     renderManagerTabsOnly();
     const documentId = snap!.docId, revision = snap!.revision;
     ++positionRequest;
-    renderMoveRotateComponentPM(panel, asm.components, asm.mates, moveDraft, units, {
+    const members = (asm.leaves ?? []).filter(c => c.movableMember).map(c => ({ ...c, name: `${c.id} · ${c.name}` }));
+    renderMoveRotateComponentPM(panel, [...asm.components, ...members], asm.mates, moveDraft, units, {
+      joints: asm.joints,
       async position(id, target, preview) {
         if (asmDragStarted || asmPanel !== "move") return;
         const ticket = ++positionRequest;
@@ -7128,7 +7136,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
         } catch (err) {
           if (preview && ticket !== positionRequest || asmPanel !== "move" || snap?.docId !== documentId) return;
           vp.setSnapshot(snap);
-          refreshMoveLimits(panel, snap.assembly?.mates ?? [], units);
+          refreshMoveLimits(panel, [...snap.assembly?.mates ?? [], ...snap.assembly?.joints ?? []], units);
           throw err;
         }
       },

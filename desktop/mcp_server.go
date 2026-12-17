@@ -388,7 +388,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "clearance", "hole_alignment", "mass", "inspect"}},
+				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "clearance", "hole_alignment", "mass", "inspect"}},
 				"componentId": strT,
 				"featureId":   strT,
 				"mateId":      strT,

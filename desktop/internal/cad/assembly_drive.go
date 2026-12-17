@@ -9,6 +9,9 @@ import (
 // all phase changes on an unambiguous branch of atan2, including the follower.
 // Solve on private pose/mate records; callers never observe a partial drive.
 func (a *AssemblyDoc) DriveMate(id, driver string, degrees float64) error {
+	if a.HasFlexible() {
+		return a.driveFlexible(id, driver, degrees, false)
+	}
 	m := a.Mate(id)
 	if m == nil || !m.Kind.Mechanical() || m.Suppressed || len(m.BrokenRefs) > 0 || m.Error != "" {
 		return fmt.Errorf("请选择一个有效的机械配合")
@@ -108,6 +111,9 @@ func (a *AssemblyDoc) MotionCopy() *AssemblyDoc {
 	trial.Components = make([]*AssemblyComponent, len(a.Components))
 	for i, c := range a.Components {
 		cp := *c
+		if c.Flexible && !c.Suppressed && c.EmbeddedAssembly != nil {
+			cp.EmbeddedAssembly = c.EmbeddedAssembly.MotionCopy()
+		}
 		trial.Components[i] = &cp
 	}
 	trial.Mates = make([]*Mate, len(a.Mates))
@@ -138,9 +144,19 @@ func (a *AssemblyDoc) MotionCopy() *AssemblyDoc {
 func (a *AssemblyDoc) ApplyMotion(trial *AssemblyDoc) {
 	for i, c := range trial.Components {
 		a.Components[i].Pose = c.Pose
+		if c.Flexible && !c.Suppressed && c.EmbeddedAssembly != nil {
+			a.Components[i].EmbeddedAssembly.ApplyMotion(c.EmbeddedAssembly)
+		}
 	}
 	for i, mate := range trial.Mates {
 		a.Mates[i].Motion = mate.Motion
+		a.Mates[i].CoupledInitPoseA, a.Mates[i].CoupledInitPoseB = mate.CoupledInitPoseA, mate.CoupledInitPoseB
+		old := a.Mates[i].references()
+		for j, r := range mate.references() {
+			if r != nil && r.SubPath != "" && old[j] != nil {
+				*old[j] = *r
+			}
+		}
 		a.Mates[i].LockRelPose = mate.LockRelPose
 		a.Mates[i].Error = mate.Error
 	}

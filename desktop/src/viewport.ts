@@ -1792,7 +1792,7 @@ export class Viewport {
           );
           if (compHit) {
             const hitPart = this.assemblyLayer.getComponent(compHit.componentId);
-            const comp = hitPart?.ownerId ? this.assemblyLayer.getComponent(hitPart.ownerId) : hitPart;
+            const comp = hitPart?.ownerId && !hitPart.movableMember ? this.assemblyLayer.getComponent(hitPart.ownerId) : hitPart;
             const compPos = comp && this.assemblyLayer.getComponentWorldPosition(comp.id);
             if (comp && !comp.fixed && !comp.suppressed && !comp.patternId && compPos) {
               const pickWorld = new THREE.Vector3(compHit.point.x, compHit.point.y, compHit.point.z);

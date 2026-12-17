@@ -41,7 +41,28 @@ func (a *AssemblyDoc) hasSourceMetadata() bool {
 	return false
 }
 
+func (a *AssemblyDoc) usesFlexible() bool {
+	seen := map[*AssemblyDoc]bool{}
+	var walk func(*AssemblyDoc) bool
+	walk = func(d *AssemblyDoc) bool {
+		if d == nil || seen[d] {
+			return false
+		}
+		seen[d] = true
+		for _, c := range d.Components {
+			if c != nil && (c.Flexible || walk(c.EmbeddedAssembly)) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(a)
+}
+
 func (a *AssemblyDoc) assemblyMarshalVersion() int {
+	if a.usesFlexible() {
+		return flexibleAssemblyVersion
+	}
 	if a.hasDrillMounts() {
 		return drillMountAssemblyVersion
 	}
@@ -127,6 +148,9 @@ func (a *AssemblyDoc) checkVersionLoaded() error {
 				return err
 			}
 		}
+	}
+	if a.Version < flexibleAssemblyVersion && a.usesFlexible() {
+		return fmt.Errorf("柔性子装配需要版本 %d", flexibleAssemblyVersion)
 	}
 	if a.Version < drillMountAssemblyVersion && a.hasDrillMounts() {
 		return fmt.Errorf("装配孔系列配合需要版本 %d", drillMountAssemblyVersion)
@@ -290,6 +314,9 @@ func checkAssemblyNode(doc *AssemblyDoc, depth int, nested bool, ancestors map[*
 				return 0, fmt.Errorf("装配体组件总数超过上限 %d", maxAssemblyComponents)
 			}
 		}
+		if c.Flexible && c.EmbeddedAssembly == nil {
+			return 0, fmt.Errorf("%s：只有子装配可以设为柔性", c.Name)
+		}
 		compSize := 1
 		if c.EmbeddedAssembly != nil {
 			if c.EmbeddedPart != nil {
@@ -400,6 +427,9 @@ func checkNestedMate(m *Mate, compByID map[string]*AssemblyComponent, maxSegs in
 		sameBody = sameBody && ref.ComponentID == id
 	}
 	if nested && sameBody {
+		if c := compByID[id]; c != nil && c.Flexible && m.RefA.SubPath != m.RefB.SubPath {
+			return nil
+		}
 		return fmt.Errorf("子装配体不能与自身刚体建立配合")
 	}
 	return nil

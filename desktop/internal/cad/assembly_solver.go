@@ -25,14 +25,15 @@ type MateSolveInfo struct {
 
 // AssemblySolveResult is returned by SolveAssembly with per-component DOF and per-mate diagnostics.
 type AssemblySolveResult struct {
-	Converged  bool                        `json:"converged"`
-	Status     string                      `json:"status"` // "fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
-	TotalDOF   int                         `json:"totalDof"`
-	MaxResid   float64                     `json:"maxResidual"`
-	Iterations int                         `json:"iterations"`
-	Message    string                      `json:"message"`
-	CompDOF    map[string]ComponentDOFInfo `json:"compDof"`
-	MateStates map[string]MateSolveInfo    `json:"mateStates"`
+	movedFrames map[string]bool             // active occurrences with changed local poses
+	Converged   bool                        `json:"converged"`
+	Status      string                      `json:"status"` // "fully_defined"|"under_defined"|"over_defined"|"unsatisfied"
+	TotalDOF    int                         `json:"totalDof"`
+	MaxResid    float64                     `json:"maxResidual"`
+	Iterations  int                         `json:"iterations"`
+	Message     string                      `json:"message"`
+	CompDOF     map[string]ComponentDOFInfo `json:"compDof"`
+	MateStates  map[string]MateSolveInfo    `json:"mateStates"`
 }
 
 // AssemblySolveOptions tunes SolveAssembly, including live interactive soft-dragging.
@@ -178,7 +179,10 @@ type asmSolver struct {
 // and damped Levenberg-Marquardt, optionally performing two-stage soft-target dragging
 // and QR-based per-component DOF classification.
 func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveResult {
-	if doc != nil && len(doc.Components) >= 4 && len(doc.Mates) > 0 && !doc.hasTransmission() {
+	if doc.HasFlexible() {
+		return solveFlexible(doc, opts)
+	}
+	if doc != nil && len(doc.Components) >= 4 && (len(doc.Mates) > 0 || opts.DragCompID != "") {
 		if groups := assemblyIslands(doc); len(groups) > 1 {
 			return solveAssemblyIslands(groups, opts)
 		}

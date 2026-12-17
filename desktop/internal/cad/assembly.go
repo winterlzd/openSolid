@@ -15,7 +15,8 @@ const (
 	drillAssemblyVersion      = 6
 	sourceAssemblyVersion     = 7
 	drillMountAssemblyVersion = 8
-	AssemblyVersion           = drillMountAssemblyVersion
+	flexibleAssemblyVersion   = 9
+	AssemblyVersion           = flexibleAssemblyVersion
 )
 
 // Quat is a unit quaternion (x, y, z, w) representing an SO(3) rotation.
@@ -230,7 +231,8 @@ type AssemblyComponent struct {
 	SourceDocID      string              `json:"sourceDocId,omitempty"`      // open workspace tab ID
 	SourcePath       string              `json:"sourcePath,omitempty"`       // .osd path
 	EmbeddedPart     *Document           `json:"embeddedPart,omitempty"`     // portable/virtual part fallback
-	EmbeddedAssembly *AssemblyDoc        `json:"embeddedAssembly,omitempty"` // rigid sub-assembly snapshot
+	EmbeddedAssembly *AssemblyDoc        `json:"embeddedAssembly,omitempty"` // independent occurrence snapshot
+	Flexible         bool                `json:"flexible,omitempty"`         // expose moving members to the parent solve
 	Pose             Pose                `json:"pose"`
 	Fixed            bool                `json:"fixed"`
 	Suppressed       bool                `json:"suppressed,omitempty"`
@@ -635,6 +637,25 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 		}
 	}
 	res.Solve = SolveAssembly(a, AssemblySolveOptions{})
+	if a.HasFlexible() {
+		if !res.Solve.Converged {
+			res.Warnings = append(res.Warnings, res.Solve.Message)
+		}
+		// Regenerate only occurrences that changed internally, so that
+		// child patterns, cuts, STEP placements and inertia use solved
+		// positions. A pure parent placement reuses the child geometry.
+		for _, rc := range res.Roots {
+			if !res.Solve.movedFrames[rc.Comp.ID] {
+				continue
+			}
+			child := rc.Comp.EmbeddedAssembly
+			rc.SubBuild = child.Rebuild(nil)
+			if err := child.CheckModel(rc.SubBuild); err != nil {
+				rc.ConfigurationError = fmt.Sprintf("柔性子装配重新定位失败，%v", err)
+				res.Warnings = append(res.Warnings, rc.Comp.Name+"："+rc.ConfigurationError)
+			}
+		}
+	}
 	for _, rc := range res.Roots {
 		if !rc.Comp.Suppressed && rc.SubBuild == nil {
 			populateWorldGeometry(rc)

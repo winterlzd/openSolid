@@ -795,6 +795,22 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `mate` 或 `update_mate` 中的销轴圆柱面写作 `{"componentId":"c3","subPath":"c2","refKind":"face","topoId":"f3:side:0:0:0"}`。父配合按完整路径重新解析，允许内层阵列路径。顶层阵列副本只可检查，不能单独配合。变换、压缩、爆炸等传入组 ID。
 - 在另一装配体中 `insert` 可传 `sourceDocId` 或 `sourcePath` 指向 `.osa`，整个装配按当前姿态嵌入为刚性快照。不能同时提供零件预设或配置。重新读取它时，先 `inspect` 取得父装配的 `docId` 和 `revision`，再传 `{"action":"refresh","componentId":"c3","docId":"实际父文档 ID","revision":12}`，替换成当前值。来源替换、编辑未结束、配合失效和版本过期均不提交。没有独立源文档的样件内部组仅可离线使用。
 
+#### 柔性子装配
+
+用 `workspace.open` 打开[双工位限位推杆](testdata/advanced/flexible-pair.osa)。以下各行均为 `assembly` 参数。写入前用刚取得的 `docId` 和 `revision` 替换示例值。第一次定位只改变第一工位。第二行程用 `c3/m5` 独立驱动。
+
+```jsonl
+{"action":"inspect","componentId":"c2"}
+{"action":"drive_mate","mateId":"c2/m5","driver":"position","value":32,"docId":"当前装配 ID","revision":1}
+{"action":"move","componentId":"c3/c3","delta":[0,0,5]}
+{"action":"inspect","componentId":"c2"}
+{"action":"flexible","componentId":"c2","params":{"flexible":false},"docId":"当前装配 ID","revision":3}
+```
+
+- `insert` 传 `params.flexible=true` 插入柔性子装配。已插入的实例用 `flexible` 在刚性与柔性间切换。`fixed=true` 固定组坐标系，内部活动件仍可运动。
+- 用 `inspect` 查询直接组的 `leaves` 和 `joints`。限位使用 `driver="position"`，单位 mm 或 °。对内部机械配合可传 `driver="A"` 和角度。位移、旋转和绝对位姿使用完整活动件路径和装配坐标。父配合的参考仍写作 `{"componentId":"c2","subPath":"c3","refKind":"face","topoId":"f4:cap_top"}`。
+- 内部机械传动和线性耦合需要固定承载坐标系。运动路径不可穿过刚性实例，阵列副本不可单独移动。超出行程的增量移动停在限位，超范围绝对定位、与外部约束冲突的驱动会被拒绝。
+
 #### 装配限位
 
 在[滑套行程](testdata/r5/limited-slide.osa)上依次调用 `assembly`。滑套 `c3` 初始在 20 mm。超过允许范围的平移会停在端点，指定绝对位置时超范围则拒绝。更新配合仍需传两个参考。

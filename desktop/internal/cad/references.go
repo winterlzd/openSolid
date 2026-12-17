@@ -252,6 +252,9 @@ func (a *AssemblyDoc) CheckModel(build *AssemblyBuildResult) error {
 		return err
 	}
 	if a != nil {
+		if a.HasFlexible() && !build.Solve.Converged {
+			return fmt.Errorf("柔性装配求解失败，%s", build.Solve.Message)
+		}
 		if build.toolDigest != a.toolDigest() {
 			return fmt.Errorf("装配加工历史已改变，请重新构建")
 		}

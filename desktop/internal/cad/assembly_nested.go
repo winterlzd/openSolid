@@ -7,7 +7,7 @@ func (b *AssemblyBuildResult) failTree(err error) {
 	b.Warnings = append(b.Warnings, b.TreeError)
 }
 
-// A rigid instance contributes only its leaves to geometry consumers. Reuse
+// A subassembly contributes only its solved leaves to geometry consumers. Reuse
 // meshes and tessellations in part coordinates and compose the poses once.
 func (b *AssemblyBuildResult) addRigidLeaves(root *ResolvedComponent) {
 	owner := root.Comp
@@ -28,6 +28,9 @@ func (b *AssemblyBuildResult) addRigidLeaves(root *ResolvedComponent) {
 		c.ExcludeFromBOM = c.ExcludeFromBOM || owner.ExcludeFromBOM
 		c.Transparent = c.Transparent || owner.Transparent
 		c.Fixed = owner.Fixed
+		if owner.Flexible && !root.IsPattern {
+			c.Fixed = owner.Fixed && child.Comp.Fixed
+		}
 		c.PatternID = owner.PatternID
 		if owner.Color != "" {
 			c.Color = owner.Color

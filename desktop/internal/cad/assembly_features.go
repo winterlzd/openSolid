@@ -577,6 +577,7 @@ func CopyWithMates(asm *AssemblyDoc, opts CopyWithMatesOptions) (*CopyWithMatesR
 		SourcePath:       src.SourcePath,
 		EmbeddedPart:     embPart,
 		EmbeddedAssembly: embAsm,
+		Flexible:         src.Flexible,
 		Pose:             Pose{Pos: src.Pose.Pos.Add(opts.Offset), Rot: src.Pose.Rot.Normalize()},
 		Fixed:            false,
 		DisplayStyle:     src.DisplayStyle,

@@ -3918,6 +3918,18 @@ func compactBOM(sh *cad.DrawingSheet) []map[string]any {
 func compactDriveResult(snap Snapshot, id string) map[string]any {
 	out := map[string]any{"docId": snap.DocID, "revision": snap.Revision, "mateId": id}
 	if snap.Assembly != nil {
+		for _, j := range snap.Assembly.Joints {
+			if j.ID != id {
+				continue
+			}
+			if j.Limit != nil {
+				out["limit"] = j.Limit
+			}
+			if j.Drive != nil {
+				out["drive"] = j.Drive
+			}
+			return out
+		}
 		for _, m := range snap.Assembly.Mates {
 			if m.ID == id && m.Limit != nil {
 				out["limit"] = m.Limit
@@ -5159,6 +5171,14 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 			item := map[string]any{"id": c.ID, "subPath": strings.TrimPrefix(c.ID, id+"/"), "name": c.PartName, "pos": vec3Arr(c.Pose.Pos), "volume": round4(l.Volume)}
 			addAssemblyStyle(item, c, false)
 			addConfigurationSummary(item, l)
+			if rc.Comp.Flexible && !rc.IsPattern {
+				if member := t.asmDoc.MotionComponent(c.ID); member != nil {
+					item["movable"] = !member.Fixed
+					if dof, ok := t.asmBuild.Solve.CompDOF[c.ID]; ok {
+						item["remainingDof"] = dof.RemainingDOF
+					}
+				}
+			}
 			if c.Hidden {
 				item["hidden"] = true
 			}
@@ -5167,7 +5187,15 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 			}
 			leaves = append(leaves, item)
 		}
-		out["rigid"], out["leafCount"], out["leaves"] = true, count, leaves
+		out["rigid"], out["leafCount"], out["leaves"] = !rc.Comp.Flexible, count, leaves
+		if rc.Comp.Flexible {
+			out["flexible"] = true
+			if !rc.IsPattern {
+				if joints := flexibleJoints(t.asmDoc, id, limit); len(joints) > 0 {
+					out["joints"] = joints
+				}
+			}
+		}
 		return out, nil
 	}
 	if rc.OwnerID != "" {
@@ -5324,7 +5352,7 @@ func compactStepAssembly(s Snapshot) any {
 	a := s.Assembly
 	instances := len(a.Leaves)
 	for _, c := range a.Components {
-		if !c.Rigid {
+		if !c.Rigid && !c.Flexible {
 			instances++
 		}
 	}

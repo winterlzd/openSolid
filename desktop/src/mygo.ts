@@ -58,8 +58,10 @@ export interface AssemblyComponent {
   sourcePath?: string;
   /** portable/virtual part fallback */
   embeddedPart?: Document;
-  /** rigid sub-assembly snapshot */
+  /** independent occurrence snapshot */
   embeddedAssembly?: AssemblyDoc;
+  /** expose moving members to the parent solve */
+  flexible?: boolean;
   pose: Pose;
   fixed: boolean;
   suppressed?: boolean;
@@ -232,6 +234,7 @@ export interface AssemblySectionViewResult {
 
 /** AssemblyView is the complete viewport & tree payload for an assembly tab. */
 export interface AssemblyView {
+  joints?: JointView[];
   leaves?: ComponentView[];
   components: ComponentView[];
   mates: MateView[];
@@ -502,6 +505,8 @@ export interface ComponentPropertyPatch {
 
 /** ComponentView represents one real or pattern-expanded component instance in the viewport & tree. */
 export interface ComponentView {
+  movableMember?: boolean;
+  flexible?: boolean;
   solidWorks?: SolidWorksInstance;
   excludeFromBom?: boolean;
   rigid?: boolean;
@@ -1838,6 +1843,8 @@ export interface Feature {
   radiusStations?: number[];
   endScale?: number;
   loftContinuity?: string;
+  /** outer and port anchors by profile sketch */
+  loftContours?: Record<string, string[]>;
   extendSide?: string;
   trimPlane?: string;
   trimOffset?: number;
@@ -2360,6 +2367,7 @@ export interface InertiaTensor {
 
 /** InsertComponentInput specifies a part to insert into the active assembly. */
 export interface InsertComponentInput {
+  flexible?: boolean;
   configurationId?: string;
   sourceDocId?: string;
   sourcePath?: string;
@@ -2397,6 +2405,19 @@ export interface InterferenceView {
   totalVolume: number;
   pairs: InterferencePairView[];
   summary: string;
+}
+
+/**
+ * JointView lists only the inputs that can be driven. Child mate definitions
+ * remain part of their own snapshot and cannot be deleted from the parent.
+ */
+export interface JointView {
+  id: string;
+  name: string;
+  kind: MateKind;
+  members?: string[];
+  limit?: LimitReading;
+  drive?: DriveReadout;
 }
 
 /**
@@ -4491,9 +4512,9 @@ export const Solid = {
   importModelItems: bind<[string, string, string, number], Snapshot>("Solid.ImportModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   /** InferMateKind returns the SolidWorks Quick Mates default mate kind and all valid kinds for (refA, refB). */
   inferMateKind: bind<[MateRef, MateRef], MateInferenceView>("Solid.InferMateKind", (refA: MateRef, refB: MateRef) => [refA, refB]),
-  /** InsertComponent inserts a part, a preset or a rigid assembly snapshot. */
+  /** InsertComponent inserts a part, a preset or an assembly snapshot. */
   insertComponent: bind<[InsertComponentInput], Snapshot>("Solid.InsertComponent", (in_: InsertComponentInput) => [in_]),
-  /** InsertComponentDialog accepts both parts and rigid subassemblies. */
+  /** InsertComponentDialog accepts both parts and subassemblies. */
   insertComponentDialog: bind<[], Snapshot>("Solid.InsertComponentDialog", () => []),
   /**
    * InsertSmartFasteners regenerates the selection from the current revision,
@@ -4712,6 +4733,11 @@ export const Solid = {
    * of the undo stack, parts, linked drawings, and cached interference.
    */
   setComponentConfiguration: bind<[string, string, string, number], Snapshot>("Solid.SetComponentConfiguration", (compID: string, id: string, docID: string, revision: number) => [compID, id, docID, revision]),
+  /**
+   * SetComponentFlexible toggles only this occurrence. Freeze the latest
+   * solved child poses on return to rigid mode; do not reload the source.
+   */
+  setComponentFlexible: bind<[string, boolean, string, number], Snapshot>("Solid.SetComponentFlexible", (compID: string, flexible: boolean, docID: string, revision: number) => [compID, flexible, docID, revision]),
   /**
    * SetComponentProperties commits a material, BOM and appearance edit as a
    * single undo step. A delayed dialog must not write through to another tab.

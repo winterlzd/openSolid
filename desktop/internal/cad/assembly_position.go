@@ -9,6 +9,9 @@ import (
 // exists only on the trial. Even at an endpoint the original interval and the
 // joint's ability to move back into it must survive the command.
 func (a *AssemblyDoc) PositionLimit(id string, target float64) error {
+	if a.HasFlexible() {
+		return a.driveFlexible(id, "", target, true)
+	}
 	if a == nil {
 		return fmt.Errorf("装配体为空")
 	}

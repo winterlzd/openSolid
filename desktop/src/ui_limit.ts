@@ -1,4 +1,4 @@
-import type { LimitReading, MateRef, MateView } from "./mygo";
+import type { JointView, LimitReading, MateRef, MateView } from "./mygo";
 import type { MateDraft } from "./ui_assembly";
 import { escapeHTML, fromUserUnit, unitLabel, type UnitSystem } from "./ui";
 
@@ -83,7 +83,7 @@ type JointAction = (id: string, target: number, preview: boolean) => Promise<voi
 
 // The range thumb follows the constrained reading, even during a drag which
 // also moves another component. Only explicit slider changes drive the joint.
-export function refreshMoveLimits(host: ParentNode, mates: MateView[], units: UnitSystem) {
+export function refreshMoveLimits(host: ParentNode, mates: (MateView | JointView)[], units: UnitSystem) {
   host.querySelectorAll<HTMLElement>("[data-joint]").forEach(row => {
     const r = mates.find(m => m.id === row.dataset.joint)?.limit;
     if (!r) return;
@@ -96,8 +96,12 @@ export function refreshMoveLimits(host: ParentNode, mates: MateView[], units: Un
   });
 }
 
-export function mountMoveLimits(wrap: HTMLElement, mates: MateView[], compId: string, units: UnitSystem, move: JointAction) {
-  const active = mates.filter(m => m.limit && (m.refA.componentId === compId || m.refB.componentId === compId));
+export function mountMoveLimits(wrap: HTMLElement, mates: MateView[], compId: string, units: UnitSystem, move: JointAction, joints: JointView[] = []) {
+  const matches = (ref: MateRef) => ref.componentId === compId || (ref.subPath && `${ref.componentId}/${ref.subPath}` === compId);
+  const active = [
+    ...mates.filter(m => m.limit && (matches(m.refA) || matches(m.refB))),
+    ...joints.filter(j => j.limit && (j.id.startsWith(compId + "/") || j.members?.includes(compId))),
+  ];
   if (!active.length) return;
   const group = document.createElement("div");
   group.className = "pm-group";

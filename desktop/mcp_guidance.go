@@ -979,6 +979,11 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example: `{"action":"interference","params":{"requireExact":true,"includeCoincidence":true}}`,
 		Notes:   "For assembly mass, use action=mass with requireExact and the same componentIds. Hidden components participate, suppressed ones do not.",
 	},
+	"flexible": {
+		Tool: "assembly", Kind: "flexible", Summary: "Solve one embedded subassembly with its parent. Inspect its componentId to find leaf IDs. Use move/rotate with a full leaf ID. For mates use root componentId + subPath + topoId.",
+		Required: []string{"action", "componentId", "docId", "revision", "params.flexible"}, Notes: "false freezes current poses. insert also accepts params.flexible. Pattern copies follow the solved source.",
+		Example: `{"action":"flexible","componentId":"c1","docId":"$DOC","revision":1,"params":{"flexible":true}}`,
+	},
 	"fastener": {
 		Tool: "assembly", Kind: "fastener", Summary: "Match ISO clearance through-holes, stack thickness, washers and a hex nut. Preview with toolbox_catalog. Change to insert_toolbox and pass docId and revision to commit.",
 		Required: []string{"action", "componentId", "params.fastener"}, Optional: map[string]any{"boreIds": "cylindrical face IDs on the selected component (default all matching)", "kind": "hex_bolt (default) or socket_cap_screw", "headDirection": "world {x,y,z}, default positive dominant axis", "washers": "both (default), head, nut or none", "length": "override shank length, mm", "size": "ISO size filter", "extraThreads": "minimum protrusion in pitches, default 2", "requireExact": "sibling of fastener, reject new interferences with OCCT"},
