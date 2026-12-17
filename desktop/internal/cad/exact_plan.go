@@ -117,6 +117,8 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 					}
 				}
 			}
+		case FeatDraft:
+			step, err = build.bodyEdits[f.ID].step()
 		case FeatShell:
 			step, err = exactHollow(f, build)
 		case FeatFillet, FeatChamfer:

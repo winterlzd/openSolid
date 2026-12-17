@@ -63,6 +63,12 @@ func BuildRib(s *Sketch, bodies []*Mesh, thickness float64, flip, parallelToSket
 // BuildDraft tilts planar faces matching targetFaces around their intersection line
 // with neutralPlane by angleDeg degrees.
 func BuildDraft(bodies []*Mesh, neutralPlane Plane, targetFaces []FaceRef, angleDeg float64) ([]*Mesh, *Mesh, error) {
+	return draftFaces(bodies, neutralPlane, targetFaces, angleDeg, nil, "")
+}
+
+// Older coordinate-only references and non-orthogonal walls retain their
+// original displacement approximation and are excluded from exact export.
+func legacyDraft(bodies []*Mesh, neutralPlane Plane, targetFaces []FaceRef, angleDeg float64) ([]*Mesh, *Mesh, error) {
 	if len(bodies) == 0 {
 		return nil, nil, fmt.Errorf("拔模需要已有实体")
 	}

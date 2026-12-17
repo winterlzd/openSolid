@@ -372,6 +372,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     TopoDS_Shape result;
     switch (kind) {
     case scopedBodies: result = editBodies(base, p); break;
+    case faceDraft: result = draftFaces(base,p); break;
     case assemblyPrism: result = cutPrism(base, p); break;
     case scaleAll:
     case mirrorAll:

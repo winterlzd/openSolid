@@ -1017,7 +1017,7 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		}
 		return BuildRib(d.Sketch(f.SketchID), res.Bodies, th, f.Reverse, false, f.ID)
 	case FeatDraft:
-		newBodies, changed, err := BuildDraft(res.Bodies, d.resolveMirrorPlane(f), f.TargetFaces, f.Draft)
+		newBodies, changed, err := draftFaces(res.Bodies, d.resolveMirrorPlane(f), f.TargetFaces, f.Draft, res, f.ID)
 		if err != nil {
 			return nil, err
 		}

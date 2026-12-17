@@ -189,6 +189,8 @@ type mcpPrimitiveArgs struct {
 }
 
 type mcpFeatureArgs struct {
+	NeutralFaceTopoID string `json:"neutralFaceTopoId,omitempty"`
+
 	Network      *cad.SurfaceNetwork `json:"network,omitempty"`
 	Net          *cad.SurfaceNet     `json:"net,omitempty"`
 	RequireExact bool                `json:"requireExact,omitempty"`
@@ -2876,14 +2878,53 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 
 	case cad.FeatDraft:
-		faces, err := resolveFacesLocked(t.partBuild, args.FaceTopoIDs, args.FaceFilter, bodyIdx)
+		if args.NeutralPlane != "" && args.NeutralFaceTopoID != "" {
+			return "", fmt.Errorf("一次只能指定一个中性面")
+		}
+		var normal cad.Vec3
+		if args.NeutralFaceTopoID != "" {
+			fg, ok := findFaceByTopoID(t.partBuild, args.NeutralFaceTopoID, -1)
+			if !ok || !fg.Planar {
+				return "", fmt.Errorf("拔模中性面必须是可识别的平面")
+			}
+			in.MirrorPlaneFace = &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal, SurfaceKind: cad.SurfacePlane}
+			normal = fg.Normal.Unit()
+		} else {
+			if args.NeutralPlane != "" {
+				in.MirrorPlane = normalizePlaneArg(args.NeutralPlane)
+			}
+			if in.MirrorPlane == "" {
+				in.MirrorPlane = "Top"
+			}
+			if pl, ok := cad.StandardPlane(in.MirrorPlane); ok {
+				normal = pl.Plane.Normal()
+			} else if pl := doc.RefPlaneByID(in.MirrorPlane); pl != nil {
+				normal = pl.Plane.Normal()
+			} else {
+				return "", fmt.Errorf("找不到拔模中性面")
+			}
+		}
+		ids := append([]string(nil), args.FaceTopoIDs...)
+		filter := strings.ToLower(strings.TrimSpace(args.FaceFilter))
+		if filter == "side" || filter == "cylindrical" {
+			for i, b := range t.partBuild.BodyTess {
+				if b == nil || bodyIdx >= 0 && i != bodyIdx {
+					continue
+				}
+				for _, fg := range b.FaceGroups {
+					if filter == "side" && fg.Planar && math.Abs(fg.Normal.Unit().Dot(normal)) < 1e-8 ||
+						filter == "cylindrical" && fg.SurfaceKind == cad.SurfaceCylinder && fg.Normal.Unit().Cross(normal).Len() < 1e-8 {
+						ids = append(ids, string(fg.ID))
+					}
+				}
+			}
+			filter = ""
+		}
+		faces, err := resolveFacesLocked(t.partBuild, ids, filter, bodyIdx)
 		if err != nil {
 			return "", err
 		}
 		in.TargetFaces = faces
-		if args.NeutralPlane != "" {
-			in.MirrorPlane = normalizePlaneArg(args.NeutralPlane)
-		}
 		if in.Draft == 0 && in.Angle != 0 {
 			in.Draft = in.Angle
 		}

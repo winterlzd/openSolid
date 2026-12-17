@@ -32,7 +32,10 @@ constexpr int knitSolidBody = 24;
 constexpr int normalWallBody = 25;
 constexpr int scopedBodies = 26;
 constexpr int assemblyPrism = 27;
-constexpr int lastKind = assemblyPrism;
+constexpr int faceDraft = 28;
+constexpr int lastKind = faceDraft;
+
+TopoDS_Shape draftFaces(const TopoDS_Shape &base, const std::vector<double> &p);
 
 TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &parameters);
 

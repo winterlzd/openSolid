@@ -130,8 +130,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Rib feature is currently mesh-only and not supported by OCCT exact export"
 	case FeatDraft:
 		return ExactSupportMeshOnly,
-			"拔模特征当前仅支持网格建模，暂不支持 OCCT 精确导出",
-			"Draft feature is currently mesh-only and not supported by OCCT exact export"
+			"中性面拔模需校验所选平面或圆柱面",
+			"Neutral-plane drafts require verified planar or cylindrical selections"
 	case FeatCombine:
 		return ExactSupportExact, "支持组合相加、相减和公共部分，局部选择需唯一匹配", "Supports union, ordered subtraction and intersection of identifiable bodies"
 	case FeatSplitLine:
@@ -295,6 +295,14 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Selected contours require mesh modeling"
 			} else if st, szh, sen, overridden := classifySweepSketch(sk); overridden {
 				tier, zh, en = st, szh, sen
+			}
+		}
+	case FeatDraft:
+		if build != nil {
+			if _, err := build.bodyEdits[f.ID].step(); err != nil {
+				zh, en = err.Error(), "Neutral-plane draft needs vertical walls with unambiguous supports"
+			} else {
+				tier, zh, en = ExactSupportExact, "支持 OCCT 中性面拔模", "Supports OCCT neutral-plane drafts"
 			}
 		}
 	case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine, FeatSplitBody, FeatDeleteKeepBody:

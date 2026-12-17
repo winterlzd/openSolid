@@ -729,9 +729,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"draft": {
 		Tool:     "create_feature",
 		Kind:     "draft",
-		Summary:  "Apply draft angle to faces relative to neutralPlane.",
+		Summary:  "Taper vertical planes or axial cylinders. Positive adds material above the neutral plane.",
 		Required: []string{"kind", "draft|angle", "faceFilter|faceTopoIds"},
-		Optional: map[string]any{"neutralPlane": "top|front|right|left", "faceFilter": "side|front|back|left|right"},
+		Optional: map[string]any{"neutralPlane": "top|front|right|left|datum ID", "neutralFaceTopoId": "use planar model face instead", "faceFilter": "side (relative to neutral plane)|cylindrical|front|back|left|right", "bodyIndex": "zero based"},
 		Example:  `{"kind":"draft","draft":5,"neutralPlane":"top","faceFilter":"side"}`,
 	},
 	"sweep": {

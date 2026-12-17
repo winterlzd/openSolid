@@ -1103,6 +1103,13 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		if f.Draft != 0 || f.Draft2 != 0 {
 			item["draft"], item["draft2"], item["draftOutward"] = f.Draft, f.Draft2, f.DraftOutward
 		}
+	case cad.FeatDraft:
+		item["draft"], item["faceCount"] = f.Draft, len(f.TargetFaces)
+		if f.MirrorPlaneFace != nil {
+			item["neutralFaceTopoId"] = f.MirrorPlaneFace.TopoID
+		} else {
+			item["neutralPlane"] = f.MirrorPlane
+		}
 	case cad.FeatPattern, cad.FeatCircular:
 		item["sourceFeature"], item["count"], item["individualBodies"] = f.SourceFeature, f.Count, f.IndividualBodies
 	case cad.FeatSketchPattern, cad.FeatCurvePattern:

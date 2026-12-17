@@ -147,17 +147,20 @@ func TestPipeBooleanExchangeRoundTrip(t *testing.T) {
 					re := cad.NewDocument()
 					re.Imported = imp
 					rb := re.Rebuild()
-					if rb.Error != "" || len(rb.Warnings) > 0 || len(rb.Bodies) != 1 || rb.ImportedMetrics == nil {
+					if rb.Error != "" || len(rb.Warnings) > 0 || uint32(len(rb.Bodies)) != want.solids || rb.ImportedMetrics == nil {
 						t.Fatalf("reimport %s failed: err=%q warnings=%v bodies=%d", format, rb.Error, rb.Warnings, len(rb.Bodies))
 					}
 					if rb.ImportedMetrics.Shells != tc.wantShells {
 						t.Errorf("%s.imported.Shells: got %d, want %d", format, rb.ImportedMetrics.Shells, tc.wantShells)
 					}
-					occtMesh := rb.Bodies[0]
-					if diag := occtMesh.Diagnose(); diag.OpenEdges != 0 || diag.Inverted || occtMesh.SignedVolume() <= 0 {
-						t.Errorf("%s.occtMesh bad diag: %+v signedVol=%g", format, diag, occtMesh.SignedVolume())
+					var total float64
+					for i, occtMesh := range rb.Bodies {
+						if diag := occtMesh.Diagnose(); diag.OpenEdges != 0 || diag.Inverted || occtMesh.SignedVolume() <= 0 {
+							t.Errorf("%s.occtMesh[%d] bad diag: %+v signedVol=%g", format, i, diag, occtMesh.SignedVolume())
+						}
+						total += occtMesh.Volume()
 					}
-					assertRelNear(t, format+".occtMesh.Volume", occtMesh.Volume(), want.volume, 2e-2)
+					assertRelNear(t, format+".occtMesh.Volume", total, want.volume, 2e-2)
 					assertPointsInBodies(t, format+".occt", rb.Bodies, pts)
 				})
 			}
