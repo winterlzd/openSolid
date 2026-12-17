@@ -19,6 +19,7 @@ type DesignParameter struct {
 }
 
 type parameterBinding struct {
+	signed bool
 	DesignParameter
 	set    func(float64)
 	sketch *Sketch
@@ -35,7 +36,7 @@ func (p parameterBinding) validate(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1e9 {
 		return fmt.Errorf("%s 超出范围", p.Label)
 	}
-	if strings.HasSuffix(p.Key, ".trimOffset") {
+	if p.signed || strings.HasSuffix(p.Key, ".trimOffset") {
 		return nil
 	}
 	if strings.HasSuffix(p.Key, ".drillPointAngle") {
@@ -126,6 +127,7 @@ func (d *Document) designBindings() []parameterBinding {
 						length(id+"Radius", title+" 半径", &c.Radius)
 					}
 					add(f.ID+"."+id+"Angle", prefix+" · "+title+" 角度", "°", c.Angle, func(v float64) { c.Angle = v }, nil)
+					out[len(out)-1].signed = true
 				}
 				for i := range sheet.Holes {
 					num := strconv.Itoa(i + 1)
@@ -231,6 +233,19 @@ func (d *Document) designBindings() []parameterBinding {
 		case FeatCircular:
 			count("count", "数量", &f.Count)
 			field("angle", "阵列角度", "°", &f.Angle)
+		case FeatMoveFace:
+			// All four inputs remain addressable even when a component
+			// crosses zero or the edit changes from resizing to relocation.
+			for _, axis := range []struct {
+				key, label string
+				value      *float64
+			}{
+				{"moveOffset", "法向偏移", &f.Distance}, {"moveX", "平移 X", &f.Delta.X},
+				{"moveY", "平移 Y", &f.Delta.Y}, {"moveZ", "平移 Z", &f.Delta.Z},
+			} {
+				add(f.ID+"."+axis.key, prefix+" · "+axis.label, "mm", *axis.value, func(v float64) { *axis.value = v }, nil)
+				out[len(out)-1].signed = true
+			}
 		case FeatChamfer:
 			length("distance", "距离", &f.Distance)
 			length("distance2", "距离 2", &f.Distance2)

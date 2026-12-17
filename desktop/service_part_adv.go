@@ -363,6 +363,13 @@ func validatePartAdvFeature(t *docTab, f *cad.Feature, in FeatureInput) (handled
 		}
 		f.Op = "detail"
 		return true, nil
+	case cad.FeatMoveFace, cad.FeatDeleteFace:
+		if t.partBuild == nil || len(t.partBuild.Bodies) == 0 || len(f.TargetFaces) == 0 {
+			return true, fmt.Errorf("请选择实体上要直接编辑的面")
+		}
+		f.Faces = nil // Direct edits keep a single set of persistent references in TargetFaces.
+		f.Op = "detail"
+		return true, nil
 	case cad.FeatThread:
 		if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 			return true, fmt.Errorf("螺纹线需要已有圆柱体实体")
@@ -489,6 +496,10 @@ func partAdvFeatureName(f *cad.Feature) (string, bool) {
 		return "边界-凸台", true
 	case cad.FeatSplitLine:
 		return "分割线", true
+	case cad.FeatMoveFace:
+		return "移动面", true
+	case cad.FeatDeleteFace:
+		return "删除并修补面", true
 	case cad.FeatThread:
 		return "螺纹线", true
 	case cad.FeatDome:

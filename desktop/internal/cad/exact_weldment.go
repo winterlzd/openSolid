@@ -38,31 +38,19 @@ func (b weldBlank) plane(origin, normal Vec3, side float64) (weldEnd, error) {
 		V2(-n.Dot(b.frame.XDir)/d, -n.Dot(b.frame.YDir)/d)}, nil
 }
 
-func weldPolygon(points []Vec2) []exactSeg {
-	ring := make([]exactSeg, len(points))
-	for i, a := range points {
-		ring[i] = exactSeg{p0: a, p1: points[(i+1)%len(points)]}
-	}
-	return ring
-}
-
-func weldCircle(center Vec2, r float64) []exactSeg {
-	return circleToExactLoop(&Entity{Pts: []Vec2{center}, Radius: r}).segs
-}
-
 func (m *WeldmentMemberRecord) memberBlank(ls LoopSet) weldBlank {
 	b := weldBlank{frame: Plane{Origin: m.StartPt, XDir: m.FrameU, YDir: m.FrameV},
 		start: m.StartPlaneO, startN: m.StartPlaneN, end: m.EndPlaneO, endN: m.EndPlaneN}
 	if m.OuterRadius > 0 {
 		c := m.LocateOffset.Rotate(m.RotationDeg * math.Pi / 180)
-		b.rings = [][]exactSeg{weldCircle(c, m.OuterRadius)}
+		b.rings = [][]exactSeg{circleSegments(c, m.OuterRadius)}
 		if m.InnerRadius > 0 {
-			b.rings = append(b.rings, reverseExactLoop(weldCircle(c, m.InnerRadius)))
+			b.rings = append(b.rings, reverseExactLoop(circleSegments(c, m.InnerRadius)))
 		}
 	} else {
-		b.rings = [][]exactSeg{weldPolygon(ls.Outer)}
+		b.rings = [][]exactSeg{polygonSegments(ls.Outer)}
 		for _, hole := range ls.Holes {
-			b.rings = append(b.rings, weldPolygon(hole))
+			b.rings = append(b.rings, polygonSegments(hole))
 		}
 	}
 	return b
@@ -236,7 +224,7 @@ func (m *WeldmentMemberRecord) recordTubeCap(parent *WeldmentMemberRecord, frame
 		return
 	}
 	if n.Cross(d).Len() < 1e-8 {
-		m.recordBlank(weldPlate(frame, z0, z1, weldCircle(center, radius-inset)), mesh, owner)
+		m.recordBlank(weldPlate(frame, z0, z1, circleSegments(center, radius-inset)), mesh, owner)
 		m.CutLength = math.Round(200*(radius-inset)) / 100
 		return
 	}

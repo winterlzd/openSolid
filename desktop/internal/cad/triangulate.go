@@ -5,7 +5,7 @@ import (
 	"sort"
 )
 
-// SignedArea returns twice the signed area of a loop; positive is
+// SignedArea returns the signed area of a loop; positive is
 // counter-clockwise in a right-handed plane.
 func SignedArea(loop []Vec2) float64 {
 	var a float64

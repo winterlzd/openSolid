@@ -1,0 +1,53 @@
+{
+  "title": "偏心安装孔",
+  "newPart": true,
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "primitive",
+      "kind": "box",
+      "plane": "front",
+      "width": 50,
+      "height": 40,
+      "depth": 10
+    },
+    {
+      "type": "feature",
+      "kind": "extrude",
+      "op": "cut",
+      "plane": "front",
+      "depth": 10,
+      "profile": {
+        "kind": "circle",
+        "radius": 5
+      }
+    },
+    {
+      "type": "feature",
+      "kind": "moveFace",
+      "faceFilter": "cylindrical",
+      "delta": [
+        8,
+        -4,
+        0
+      ],
+      "distance": -1
+    },
+    {
+      "type": "configure",
+      "params": {
+        "action": "create",
+        "name": "左侧安装",
+        "variables": {
+          "偏心距离": "10mm"
+        },
+        "parameters": {
+          "$last.moveOffset": "0.5mm",
+          "$last.moveX": "-偏心距离",
+          "$last.moveY": "3mm"
+        }
+      }
+    }
+  ]
+}

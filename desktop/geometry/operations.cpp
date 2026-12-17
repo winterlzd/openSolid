@@ -393,6 +393,7 @@ TopoDS_Shape apply(const TopoDS_Shape &base, int kind, const std::vector<double>
     case faceImprint: result = imprint(base,p); break;
     case ribBody: result = ribSolid(base,p); break;
     case domeFace: result = domeFaces(base,p); break;
+    case directFaceEdit: result = directFaces(base,p); break;
     case faceDraft: result = draftFaces(base,p); break;
     case assemblyPrism: result = cutPrism(base, p); break;
     case scaleAll:

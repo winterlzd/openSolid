@@ -40,7 +40,10 @@ constexpr int ribBody = 30;
 constexpr int faceImprint = 31;
 constexpr int threadBody = 32;
 constexpr int radialHollowSolid = 33;
-constexpr int lastKind = radialHollowSolid;
+constexpr int directFaceEdit = 34;
+constexpr int lastKind = directFaceEdit;
+
+TopoDS_Shape directFaces(const TopoDS_Shape &base,const std::vector<double> &p);
 
 TopoDS_Shape threadSolid(const TopoDS_Shape &base, const std::vector<double> &p);
 

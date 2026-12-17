@@ -1219,6 +1219,15 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		if f.Kind == cad.FeatWrap {
 			item["wrapType"] = f.WrapType
 		}
+	case cad.FeatMoveFace, cad.FeatDeleteFace:
+		faces := make([]cad.TopoID, 0, len(f.TargetFaces))
+		for _, r := range f.TargetFaces {
+			faces = append(faces, r.TopoID)
+		}
+		item["faceTopoIds"] = faces
+		if f.Kind == cad.FeatMoveFace {
+			item["distance"], item["delta"] = f.Distance, vec3Arr(f.Delta)
+		}
 	case cad.FeatDome:
 		item["reverse"], item["elliptical"], item["faceCount"] = f.Reverse, f.Elliptical, len(f.TargetFaces)
 	case cad.FeatExtrude, cad.FeatRib:

@@ -13,6 +13,7 @@ add_executable(opensolid-occt
     operations.cpp
     body_edit.cpp
     face_draft.cpp
+    direct_faces.cpp
     dome.cpp
     rib.cpp
     imprint.cpp

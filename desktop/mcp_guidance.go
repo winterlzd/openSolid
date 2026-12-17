@@ -743,6 +743,18 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "For open shells select planar openings. Closed shells without bodyIndex or bodyIndices affect all bodies. Multiple thicknesses support planar and cylindrical walls.",
 		Example:  `{"kind":"shell","thickness":3,"faceFilter":"top"}`,
 	},
+	"moveFace": {
+		Tool: "create_feature", Kind: "moveFace", Summary: "Directly offset planar supports or resize and translate complete cylindrical walls on solids, including imported bodies.",
+		Required: []string{"faceTopoIds or faceFilter", "distance or delta"}, Optional: map[string]any{"distance": "signed mm along the outward normal. Positive adds stock and shrinks a hole", "delta": "[x,y,z] mm. Plane uses normal component. Cylinder translation must be transverse", "bodyIndex": "zero-based scope", "requireExact": "OCCT validation"},
+		Example: `{"kind":"moveFace","faceFilter":"top","distance":3,"requireExact":true}`,
+		Notes:   "Use separate edits for planes and cylinders on the same body. For a full hole use its wall ID. Radius and location may change together.",
+	},
+	"deleteFace": {
+		Tool: "create_feature", Kind: "deleteFace", Summary: "Remove an isolated through bore, flat-bottom blind hole or cylindrical boss and heal the planar supports.",
+		Required: []string{"faceTopoIds or faceFilter"}, Optional: map[string]any{"bodyIndex": "zero-based scope", "requireExact": "OCCT validation"},
+		Example: `{"kind":"deleteFace","faceTopoIds":["f2:hole:p1:wall"],"requireExact":true}`,
+		Notes:   "Pick the entire cylindrical wall only. The end cap, if present, is removed automatically. A solid's main outer wall cannot be deleted.",
+	},
 	"draft": {
 		Tool:     "create_feature",
 		Kind:     "draft",
@@ -1089,7 +1101,7 @@ func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "prism", "tube"}
 	feats := []string{
 		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
-		"sweep", "pipe", "loft", "boundary", "rib", "dome", "wrap", "splitLine", "thread", "cut_list", "weldment_profiles", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
+		"sweep", "pipe", "loft", "boundary", "moveFace", "deleteFace", "rib", "dome", "wrap", "splitLine", "thread", "cut_list", "weldment_profiles", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
 		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceLoft", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
 	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
@@ -1409,11 +1421,11 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 		}
 		switch t.Name {
 		case "create_primitive":
-			t.Description = "Box on top: width X, height Z, depth +Y (mm). For a cut set op=cut, attach=top, strict=true."
+			t.Description = "Top box mm (width X,height Z,depth +Y). op=cut,attach=top,strict=true."
 		case "create_feature":
 			t.Description = "inspect schema, extras in params"
 		case "sketch":
-			t.Description = "schema kind=sketch, move or select_chain. For move: params {entityId:$1,pointIndex,point:[x,y],preview:true}."
+			t.Description = "move params {entityId:$1,pointIndex,point:[x,y],preview:true}. See schema kind=sketch."
 		case "build_part":
 			t.Description = "dryRun inspect:{what:views|surfaces|exact|compare}. Replay commitGuard."
 		}
@@ -1421,7 +1433,7 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 	}
 	num := map[string]any{"type": "number"}
 	vec := map[string]any{"type": "array", "items": num}
-	t.Description = "summary + nextInspect. probes [[u,v]], at [v] mm. pick + view + probes or ray + origin + direction, layers 1..8. sketches + sketchId, edges + id (loop|tangent). schema + kind for help."
+	t.Description = "summary → nextInspect. pick(view,probes [[u,v]]) or ray(origin,direction,layers 1..8), at [v] mm. sketches(sketchId), edges(id,loop|tangent), schema(kind)."
 	t.InputSchema = map[string]any{
 		"type": "object", "required": []string{"what"},
 		"properties": map[string]any{

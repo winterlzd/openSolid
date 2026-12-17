@@ -1727,11 +1727,11 @@ func measureMeshExtentAlongAxis(m *Mesh, axis Vec3) float64 {
 func applyLoopCornerTreatment(loop []Vec2, kind string, size float64) ([]Vec2, []exactSeg) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if size <= 1e-4 || (kind != "chamfer" && kind != "fillet") || len(loop) < 3 {
-		return loop, weldPolygon(loop)
+		return loop, polygonSegments(loop)
 	}
 	// Skip corner treatment on already-circular dense loops
 	if len(loop) >= 16 {
-		return loop, weldPolygon(loop)
+		return loop, polygonSegments(loop)
 	}
 	n := len(loop)
 	out := make([]Vec2, 0, n*5)
@@ -2426,7 +2426,7 @@ func (d *Document) buildGusset(f *Feature, res *BuildResult) (*Mesh, error) {
 		VolumeMM3:   vol,
 		MassKg:      vol * 1e-9 * d.weldmentDensity(matID, fmt.Sprintf("body%d", bodyIdx+1)),
 	})
-	ws.Members[len(ws.Members)-1].recordBlank(weldPlate(gusPlane, z0, z1, weldPolygon(poly)), mesh, f.ID)
+	ws.Members[len(ws.Members)-1].recordBlank(weldPlate(gusPlane, z0, z1, polygonSegments(poly)), mesh, f.ID)
 	return mesh, nil
 }
 

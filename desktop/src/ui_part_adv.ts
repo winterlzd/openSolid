@@ -181,6 +181,8 @@ export function partAdvFeatureLabel(kind: string, op?: string): string | null {
     combine: "组合实体",
     splitLine: "分割线",
     thread: "螺纹线",
+    moveFace: "移动面",
+    deleteFace: "删除并修补面",
     dome: "圆顶",
     wrap: "包覆",
     splitBody: "分割实体",
@@ -203,6 +205,8 @@ export function partAdvFeatureIcon(kind: string, op?: string): string | null {
     case "dome": return "dome";
     case "wrap": return "wrap";
     case "splitBody": return "splitBody";
+    case "moveFace": return "moveBody";
+    case "deleteFace": return "deleteBody";
     case "moveCopyBody": return "moveBody";
     case "deleteKeepBody": return "deleteBody";
     case "curvePattern": return "curveComp";
@@ -511,6 +515,29 @@ export function renderPartAdvFeatureFields(
     body.querySelector<HTMLInputElement>("#adv-thoff")?.addEventListener("change", (e) => update({ threadStartOffset: Number((e.target as HTMLInputElement).value) }));
     body.querySelector<HTMLInputElement>("#adv-thlh")?.addEventListener("change", (e) => update({ threadLeftHand: (e.target as HTMLInputElement).checked }));
     body.querySelector<HTMLInputElement>("#adv-threv")?.addEventListener("change", (e) => update({ reverse: (e.target as HTMLInputElement).checked }));
+    return true;
+  }
+
+  if (draft.kind === "moveFace" || draft.kind === "deleteFace") {
+    const move = draft.kind === "moveFace";
+    const faces = draft.targetFaces ?? [];
+    const delta = draft.delta ?? { x: 0, y: 0, z: 0 };
+    const field = (id: string, label: string, value: number) => `<div class="pm-row"><label for="adv-face-${id}">${label}</label>
+      <input id="adv-face-${id}" type="number" step="0.1" value="${toUserUnit(value, units)}"/><span class="unit">${unitStr}</span></div>`;
+    body.appendChild(makeAdvGroup(move ? "移动面" : "删除并修补面", `
+      <div class="pm-selbox ${faces.length ? "populated" : ""}" data-slot="faces">
+        <div class="pm-selbox-hd"><span>目标面 (${faces.length})</span><button type="button" class="pm-selbox-clear" id="adv-clear-faces">清除</button></div>
+        <div class="pm-chips">${faces.map((f, i) => `<span class="pm-chip">${esc(f.topoId || "面 " + (i + 1))}</span>`).join("")}</div>
+      </div>
+      <div class="pm-note">${move ? "选平面或完整圆柱壁。正偏移增加材料，孔径随之减小。平面取平移的法向分量，圆柱可横向移动。" :
+        "选择通孔、平底盲孔或圆柱凸台的完整圆柱壁，自动修补相邻平面。"}</div>
+      ${move ? field("offset", "法向偏移", draft.distance) + field("x", "ΔX", delta.x) + field("y", "ΔY", delta.y) + field("z", "ΔZ", delta.z) : ""}
+    `));
+    body.querySelector("#adv-clear-faces")?.addEventListener("click", e => { e.stopPropagation(); update({ faces: [], targetFaces: [] }); });
+    const read = (id: string) => fromUserUnit(Number(body.querySelector<HTMLInputElement>("#adv-face-" + id)?.value), units);
+    body.querySelectorAll<HTMLInputElement>('[id^="adv-face-"]').forEach(el => el.addEventListener("input", () => update({
+      distance: read("offset"), delta: { x: read("x"), y: read("y"), z: read("z") },
+    }, true)));
     return true;
   }
 

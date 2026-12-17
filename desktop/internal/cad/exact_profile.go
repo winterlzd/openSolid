@@ -361,6 +361,18 @@ func arcEntityToExactSeg(e *Entity) (exactSeg, error) {
 	}, nil
 }
 
+func polygonSegments(points []Vec2) []exactSeg {
+	ring := make([]exactSeg, len(points))
+	for i, a := range points {
+		ring[i] = exactSeg{p0: a, p1: points[(i+1)%len(points)]}
+	}
+	return ring
+}
+
+func circleSegments(center Vec2, r float64) []exactSeg {
+	return circleToExactLoop(&Entity{Pts: []Vec2{center}, Radius: r}).segs
+}
+
 func circleToExactLoop(e *Entity) exactLoop {
 	c := e.Pts[0]
 	r := e.Radius

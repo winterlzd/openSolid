@@ -569,6 +569,8 @@ const ENABLED_COMMANDS = new Set<string>([
   "feature:splitLine",
   "feature:thread",
   "feature:dome",
+  "feature:moveFace",
+  "feature:deleteFace",
   "feature:wrap",
   "feature:splitBody",
   "feature:moveCopyBody",
@@ -1605,7 +1607,7 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
       schedulePreview();
       renderProps();
     }
-  } else if (draft.kind === "draft" || draft.kind === "dome" || draft.kind === "wrap" || draft.kind === "splitLine" || draft.kind === "thread") { // port-part-adv
+  } else if (draft.kind === "draft" || draft.kind === "moveFace" || draft.kind === "deleteFace" || draft.kind === "dome" || draft.kind === "wrap" || draft.kind === "splitLine" || draft.kind === "thread") { // port-part-adv
     const faces = items
       .filter((i) => i.kind === "face" && i.faceRef)
       .map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
@@ -4285,7 +4287,7 @@ function syncSelectionFilterToDraft(d: FeatureDraft | null) {
   if (d) {
     if (d.kind === "fillet" && d.filletType === "full_round") filter = "face"; // port-part-adv
     else if (d.kind === "fillet" || d.kind === "chamfer") filter = "edge";
-    else if (d.kind === "shell" || d.kind === "draft" || d.kind === "dome" || d.kind === "wrap" || d.kind === "splitLine" || d.kind === "thread") filter = "face"; // port-part-adv
+    else if (d.kind === "shell" || d.kind === "draft" || d.kind === "moveFace" || d.kind === "deleteFace" || d.kind === "dome" || d.kind === "wrap" || d.kind === "splitLine" || d.kind === "thread") filter = "face"; // port-part-adv
     else if (d.kind === "mirror" || d.kind === "splitBody") filter = "plane"; // port-part-adv
   }
   vp.setSelectionFilter(filter);
@@ -4538,6 +4540,7 @@ export async function openEditFeature(featureId: string) {
     draft = {
       ...defaultDraft(params.kind, null, snap),
       ...params,
+      ...(params.kind === "moveFace" || params.kind === "deleteFace" ? { faces: params.targetFaces ?? [], distance: params.distance ?? 0 } : {}),
       drillPointAngle: params.drillPointAngle,
       chamferType: params.chamferAngle ? "angleDistance" : params.distance2 ? "distanceDistance" : "equal",
       distance2: params.distance2 || params.distance,
@@ -5468,6 +5471,8 @@ async function runCommand(id: string) {
       case "feature:draft":
       case "feature:combine":
       case "feature:thread": // port-part-adv
+      case "feature:moveFace":
+      case "feature:deleteFace":
       case "feature:dome": // port-part-adv
       case "feature:splitBody": // port-part-adv
       case "feature:moveCopyBody": // port-part-adv
@@ -5857,11 +5862,16 @@ function openBodyFeaturePM(rawKind: string) {
       draft.faces = [{ topoId: selectedFace.topoId, point: selectedFace.point, normal: selectedFace.normal }];
     }
   }
-  if (kind === "draft" || kind === "dome" || kind === "wrap" || kind === "splitLine" || kind === "thread") { // port-part-adv
+  if (kind === "draft" || kind === "moveFace" || kind === "deleteFace" || kind === "dome" || kind === "wrap" || kind === "splitLine" || kind === "thread") { // port-part-adv
     const faces = vpSelection.filter((i) => i.kind === "face" && i.faceRef).map((i) => ({ ...i.faceRef!, topoId: i.topoId }));
     draft.faces = faces;
     draft.targetFaces = faces;
     if (kind === "draft") draft.draft = 3;
+    if (kind === "moveFace" || kind === "deleteFace") {
+      draft.sketchId = "";
+      draft.distance = kind === "moveFace" ? 1 : 0;
+      draft.delta = { x: 0, y: 0, z: 0 };
+    }
     if (kind === "dome") draft.depth = 5;
     if (kind === "thread") { draft.depth = 15; draft.threadPitch = 1.5; draft.threadOp = "cut"; }
   }

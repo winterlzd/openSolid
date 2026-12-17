@@ -1349,6 +1349,24 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ---
 
+### 使用原有面直接修改实体
+
+用 `inspect(what="faces")` 获取实体索引和面 ID。`create_feature` 或 `build_part.ops` 中的 `type:"feature"` 接受 `faceTopoIds` 或 `faceFilter`，以及可选的 `bodyIndex`。过滤器会选中范围内的所有匹配面。下列参数分别演示加高正面、将孔向右移动 8 mm 并将直径放大 2 mm、补平一个孔。示例面 ID 需要换成当前模型的实际值。
+
+```json
+{"kind":"moveFace","faceFilter":"front","distance":4,"requireExact":true}
+```
+```json
+{"kind":"moveFace","faceTopoIds":["import:face6"],"distance":-1,"delta":[8,-4,0],"requireExact":true}
+```
+```json
+{"kind":"deleteFace","faceTopoIds":["import:face6"],"requireExact":true}
+```
+
+`distance` 的正方向为实体外法向。`delta` 使用模型坐标，单位 mm。平面取法向投影，完整圆柱壁可横移或改变半径。删除并修补仅接受独立直通孔、平底盲孔或实心圆柱凸台的完整圆柱壁。多层沉孔、断开的面、相交孔和含过渡面的端口不能作为一个完整孔删除。指定 `requireExact:true` 时，OCCT 不能验证结果会使操作失败。
+
+`inspect(what="features")` 给出 `faceTopoIds`、移动距离及向量。可用 `manage_feature(action="update",featureId="…",params={"distance":0.5,"delta":[-10,3,0]})` 修改移动面。设计表以 `<featureId>.moveOffset`、`.moveX`、`.moveY`、`.moveZ` 传递带符号的长度。参见[配置驱动孔位](testdata/advanced/direct-faces.json)。
+
 ### W3-A 焊件（Weldments）、结构型材库与工程图切割清单（MCP 扩展）
 
 `structuralMember` 可直接用 `pathPoints3d` 按世界坐标给出连续折线，系统保存其三维草图。下例给出 300 mm 和 200 mm 两段中心线。40×40×3 方管斜接后，最长边分别为 320 mm 和 220 mm，两件总体积为 222000 mm³。运行后可用 `inspect what=cut_list` 查看构件编号，再用 `weldmentTrim` 选择构件。`inspect what=schema` 支持结构构件、剪裁、端盖和角撑板。

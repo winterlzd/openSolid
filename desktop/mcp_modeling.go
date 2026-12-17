@@ -643,7 +643,7 @@ func effectiveFeatureOp(args mcpFeatureArgs) string {
 	switch kind {
 	case cad.FeatHole, cad.FeatFillet, cad.FeatChamfer:
 		return "cut"
-	case cad.FeatShell, cad.FeatDraft, cad.FeatScale, cad.FeatCombine,
+	case cad.FeatMoveFace, cad.FeatDeleteFace, cad.FeatShell, cad.FeatDraft, cad.FeatScale, cad.FeatCombine,
 		cad.FeatSplitLine, cad.FeatSplitBody, cad.FeatMoveCopyBody, cad.FeatDeleteKeepBody,
 		cad.FeatPattern, cad.FeatCircular, cad.FeatCurvePattern, cad.FeatSketchPattern,
 		cad.FeatMirror, cad.FeatThread, cad.FeatDome, cad.FeatWrap,
@@ -2170,6 +2170,23 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
 	}
+	if cur.Kind == string(cad.FeatMoveFace) || cur.Kind == string(cad.FeatMoveCopyBody) {
+		// Support the same delta vector as create_feature and inspect.
+		// Keep object-form patches for clients editing one component.
+		if v := bytes.TrimSpace(fields["delta"]); len(v) > 0 && v[0] == '[' {
+			var delta []float64
+			if err := json.Unmarshal(v, &delta); err != nil || len(delta) != 3 {
+				return fmt.Errorf("delta 需要三个坐标 [x,y,z]")
+			}
+			cur.Delta = parseVec3(delta)
+			delete(fields, "delta")
+			var err error
+			raw, err = json.Marshal(fields)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	if cur.Kind == string(cad.FeatShell) {
 		if fields["bodyIndex"] != nil {
 			return fmt.Errorf("修改封闭抽壳时请用 bodyIndices 指定实体列表")
@@ -2648,7 +2665,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		} else if hasTarget {
 			return "", fmt.Errorf("指定终止面时请使用 upToSurface 或 offsetFromSurface")
 		}
-	} else if args.TargetFaceTopoID != "" && kind != cad.FeatWrap && kind != cad.FeatSplitLine && kind != cad.FeatDome && kind != cad.FeatThread {
+	} else if args.TargetFaceTopoID != "" && kind != cad.FeatWrap && kind != cad.FeatSplitLine && kind != cad.FeatDome && kind != cad.FeatThread && kind != cad.FeatMoveFace && kind != cad.FeatDeleteFace {
 		return "", fmt.Errorf("此特征不支持 targetFaceTopoId")
 	}
 	switch kind {
@@ -3145,7 +3162,15 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		buildWeldmentFeatureFromMCP(kind, &args, &in)
 
 	// port-part-adv: face-based & sketch-based advanced features
-	case cad.FeatSplitLine, cad.FeatWrap, cad.FeatDome, cad.FeatThread:
+	case cad.FeatMoveFace, cad.FeatDeleteFace, cad.FeatSplitLine, cad.FeatWrap, cad.FeatDome, cad.FeatThread:
+		if kind == cad.FeatMoveFace || kind == cad.FeatDeleteFace {
+			if len(args.Delta) != 0 && len(args.Delta) != 3 || args.Op != "" || args.SketchID != "" || args.Profile != nil {
+				return "", fmt.Errorf("直接编辑只需要面选择和可选的 distance、delta:[x,y,z]")
+			}
+			if args.FaceFilter != "" && (len(args.FaceTopoIDs) > 0 || args.TargetFaceTopoID != "" || args.FaceTopoID != "") {
+				return "", fmt.Errorf("请按面编号或 faceFilter 选择，不能同时使用")
+			}
+		}
 		ids := slices.Clone(args.FaceTopoIDs)
 		if args.TargetFaceTopoID != "" {
 			ids = append(ids, args.TargetFaceTopoID)

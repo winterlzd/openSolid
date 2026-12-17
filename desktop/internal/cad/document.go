@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 38
+const DocumentVersion = 39
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -35,6 +35,8 @@ const (
 	FeatDraft    FeatureKind = "draft"
 	FeatCombine  FeatureKind = "combine"
 	// port-part-adv: advanced part features & body operations
+	FeatMoveFace       FeatureKind = "moveFace"
+	FeatDeleteFace     FeatureKind = "deleteFace"
 	FeatBoundary       FeatureKind = "boundary"
 	FeatSplitLine      FeatureKind = "splitLine"
 	FeatThread         FeatureKind = "thread"
@@ -596,7 +598,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			} else if srcOp != "" {
 				ops = srcOp
 			}
-		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatCombine,
+		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatMoveFace, FeatDeleteFace, FeatCombine,
 			FeatSplitLine, FeatThread, FeatDome, FeatWrap, FeatSplitBody, FeatMoveCopyBody, FeatDeleteKeepBody, // port-part-adv
 			FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset: // port-weldments
 			ops = "detail"
@@ -1040,6 +1042,8 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return out, nil
 	case FeatRib:
 		return buildRib(d.Sketch(f.SketchID), f, res)
+	case FeatMoveFace, FeatDeleteFace:
+		return directFaces(f, res)
 	case FeatDraft:
 		newBodies, changed, err := draftFaces(res.Bodies, d.resolveMirrorPlane(f), f.TargetFaces, f.Draft, res, f.ID)
 		if err != nil {
@@ -1220,6 +1224,9 @@ func (d *Document) forStorage() *Document {
 		cp.Version = 12
 	}
 	for _, f := range d.Features {
+		if f.Kind == FeatMoveFace || f.Kind == FeatDeleteFace {
+			cp.Version = max(cp.Version, 39)
+		}
 		if f.Sheet != nil && len(f.Sheet.Cutouts) > 0 {
 			cp.Version = max(cp.Version, 38)
 		}
@@ -1365,6 +1372,9 @@ func (d *Document) validateLoaded() error {
 		return err
 	}
 	for i, f := range d.Features {
+		if d.Version < 39 && (f.Kind == FeatMoveFace || f.Kind == FeatDeleteFace) {
+			return fmt.Errorf("移动面与删除补面需要版本 39 或更高的文档")
+		}
 		if d.Version < 38 && f.Sheet != nil && len(f.Sheet.Cutouts) > 0 {
 			return fmt.Errorf("钣金槽孔和矩形开孔要求版本 38 或更高的文档")
 		}
