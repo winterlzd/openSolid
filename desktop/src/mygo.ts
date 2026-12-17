@@ -1450,6 +1450,16 @@ export interface DrawingWeld {
   pos: Vec2;
 }
 
+/**
+ * DrillMount binds the fixed axis of a concentric mate to an assembly
+ * machining operation. RefA.TopoID identifies the individual cylindrical
+ * wall and ComponentID identifies the physical plate that must contain it.
+ */
+export interface DrillMount {
+  featureId: string;
+  componentId: string;
+}
+
 export interface DriveReadout {
   /** degrees */
   angleA: number;
@@ -1734,6 +1744,73 @@ export interface FaceRef {
   topoId?: TopoID;
   point: Vec3;
   normal: Vec3;
+}
+
+export interface FastenerBore {
+  componentId: string;
+  boreId: TopoID;
+  diameter: number;
+  thickness: number;
+}
+
+export interface FastenerItem {
+  role: string;
+  spec: ToolboxSpec;
+  id?: string;
+}
+
+/**
+ * FastenerOptions selects the pilot component and optional cylindrical face
+ * IDs. HeadDirection is a world vector pointing to the desired head side.
+ */
+export interface FastenerOptions {
+  componentId: string;
+  boreIds?: TopoID[];
+  headDirection?: Vec3;
+  kind?: ToolboxKind;
+  washers?: string;
+  size?: string;
+  length?: number;
+  extraThreads?: number;
+}
+
+export interface FastenerPlan {
+  componentId: string;
+  sets: FastenerSet[];
+  skipped?: FastenerSkip[];
+  partCount: number;
+}
+
+export interface FastenerRequest {
+  docId?: string;
+  revision?: number;
+  fastener: FastenerOptions;
+  requireExact?: boolean;
+}
+
+export interface FastenerResult {
+  docId: string;
+  revision: number;
+  plan: FastenerPlan;
+  kernel?: string;
+  createdId?: string;
+}
+
+export interface FastenerSet {
+  boreId: TopoID;
+  headPoint: Vec3;
+  headDirection: Vec3;
+  /** head to nut */
+  stack: FastenerBore[];
+  grip: number;
+  requiredLength: number;
+  protrusion: number;
+  parts: FastenerItem[];
+}
+
+export interface FastenerSkip {
+  boreId: TopoID;
+  reason: string;
 }
 
 /** Feature is one entry of the part's ordered history. */
@@ -2380,6 +2457,7 @@ export interface MassResult {
 
 /** Mate defines a 3D geometric constraint between components or assembly reference geometry. */
 export interface Mate {
+  drillMount?: DrillMount;
   motion?: TransmissionReference;
   id: string;
   name: string;
@@ -3731,6 +3809,8 @@ export type ToolboxKind = "hex_bolt" | "socket_cap_screw" | "hex_nut" | "plain_w
 
 /** ToolboxSpec selects a standard fastener or bearing size and optional length. */
 export interface ToolboxSpec {
+  /** nut simplified to nominal shank diameter for assembly fit */
+  nominalBore?: boolean;
   /** hex_bolt | socket_cap_screw | hex_nut | plain_washer | ball_bearing */
   kind: ToolboxKind;
   /** e.g. "GB/T 5782 / ISO 4014" */
@@ -4399,6 +4479,11 @@ export const Solid = {
   insertComponent: bind<[InsertComponentInput], Snapshot>("Solid.InsertComponent", (in_: InsertComponentInput) => [in_]),
   /** InsertComponentDialog accepts both parts and rigid subassemblies. */
   insertComponentDialog: bind<[], Snapshot>("Solid.InsertComponentDialog", () => []),
+  /**
+   * InsertSmartFasteners regenerates the selection from the current revision,
+   * never trusting geometry or IDs from a serialized plan.
+   */
+  insertSmartFasteners: bind<[FastenerRequest], FastenerResult>("Solid.InsertSmartFasteners", (req: FastenerRequest) => [req]),
   /** InsertToolboxComponent generates an ISO/GB standard fastener or bearing and inserts it into the active assembly. */
   insertToolboxComponent: bind<[InsertToolboxInput], Snapshot>("Solid.InsertToolboxComponent", (in_: InsertToolboxInput) => [in_]),
   /**
@@ -4484,6 +4569,11 @@ export const Solid = {
   pickDocumentPath: bind<[], string>("Solid.PickDocumentPath", () => []),
   /** PickSolidWorksPath limits the native picker to local part files. */
   pickSolidWorksPath: bind<[], string>("Solid.PickSolidWorksPath", () => []),
+  /**
+   * PlanFasteners does not modify the assembly. With requireExact, also run
+   * the full trial solve and B-Rep collision check used for insertion.
+   */
+  planFasteners: bind<[FastenerRequest], FastenerResult>("Solid.PlanFasteners", (req: FastenerRequest) => [req]),
   /** PlanWeldmentStock returns a purchase and saw plan in mm for the current part. */
   planWeldmentStock: bind<[WeldmentStockOptions], WeldmentStockPlan | null>("Solid.PlanWeldmentStock", (options: WeldmentStockOptions) => [options]),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */

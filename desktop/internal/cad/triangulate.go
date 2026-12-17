@@ -318,11 +318,25 @@ func earClip(poly []Vec2) []Tri {
 // candidate ear (ignoring duplicate bridge vertices unless diagonal crosses an edge).
 func splitsPolygon(poly []Vec2, idx []int, a, b, c int) bool {
 	pa, pb, pc := poly[a], poly[b], poly[c]
+	// A panel may contain thousands of circular rim samples. Cull remote
+	// vertices before distance and cross-product tests. Each barycentric
+	// coordinate can be as small as -1e-9/area in pointInTriangle.
+	minX, maxX, minY, maxY := min(pa.X, pc.X), max(pa.X, pc.X), min(pa.Y, pc.Y), max(pa.Y, pc.Y)
+	x0, x1, y0, y1 := min(minX, pb.X), max(maxX, pb.X), min(minY, pb.Y), max(maxY, pb.Y)
+	if area := math.Abs(pb.Sub(pa).Cross(pc.Sub(pa))); area > 3e-9 {
+		dx, dy := 2e-9*(x1-x0)/area+1e-9, 2e-9*(y1-y0)/area+1e-9
+		x0, x1, y0, y1 = x0-dx, x1+dx, y0-dy, y1+dy
+	} else {
+		x0, x1, y0, y1 = math.Inf(-1), math.Inf(1), math.Inf(-1), math.Inf(1)
+	}
 	for _, k := range idx {
 		if k == a || k == b || k == c {
 			continue
 		}
 		p := poly[k]
+		if p.X < x0 || p.X > x1 || p.Y < y0 || p.Y > y1 {
+			continue
+		}
 		if p.Dist(pa) < 1e-10 || p.Dist(pb) < 1e-10 || p.Dist(pc) < 1e-10 {
 			continue
 		}
@@ -337,7 +351,11 @@ func splitsPolygon(poly []Vec2, idx []int, a, b, c int) bool {
 		if u == a || u == c || v == a || v == c {
 			continue
 		}
-		if segmentsProperlyIntersect(pa, pc, poly[u], poly[v]) {
+		x, y := poly[u], poly[v]
+		if x.X < minX && y.X < minX || x.X > maxX && y.X > maxX || x.Y < minY && y.Y < minY || x.Y > maxY && y.Y > maxY {
+			continue
+		}
+		if segmentsProperlyIntersect(pa, pc, x, y) {
 			return true
 		}
 	}

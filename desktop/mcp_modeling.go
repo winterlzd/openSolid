@@ -5416,3 +5416,32 @@ func surfaceQuery(t *docTab, report map[string]any, args mcpInspectArgs) error {
 	report["evaluation"], report["patch"], report["patchCount"], report["uv"] = q, patch, n, args.UV
 	return nil
 }
+
+// The existing catalog/insert actions also accept a placement request. Keep
+// detailed fastener options in the on-demand schema rather than tools/list.
+func (a *mcpAdapter) smartFastenerTool(args mcpAssemblyArgs, commit bool) (*mcp.ToolResult, error) {
+	req := FastenerRequest{DocID: args.DocID, Revision: args.Revision, RequireExact: args.RequireExact}
+	if args.Toolbox != nil || len(args.Pos) > 0 || args.Fixed || args.Name != "" || bytes.Equal(bytes.TrimSpace(args.Fastener), []byte("null")) {
+		return nil, mcp.InvalidParamsError("fastener requires an object and cannot be combined with manual placement")
+	}
+	dec := json.NewDecoder(bytes.NewReader(args.Fastener))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req.Fastener); err != nil {
+		return nil, mcp.InvalidParamsError("fastener: %v", err)
+	}
+	if req.Fastener.ComponentID != "" && args.ComponentID != "" && req.Fastener.ComponentID != args.ComponentID {
+		return nil, mcp.InvalidParamsError("conflicting componentId")
+	}
+	if req.Fastener.ComponentID == "" {
+		req.Fastener.ComponentID = args.ComponentID
+	}
+	run := a.svc.PlanFasteners
+	if commit {
+		run = a.svc.InsertSmartFasteners
+	}
+	result, err := run(req)
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	return mcp.JSONResult(result), nil
+}

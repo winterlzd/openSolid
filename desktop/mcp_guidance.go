@@ -922,6 +922,12 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example: `{"action":"interference","params":{"requireExact":true,"includeCoincidence":true}}`,
 		Notes:   "For assembly mass, use action=mass with requireExact and the same componentIds. Hidden components participate, suppressed ones do not.",
 	},
+	"fastener": {
+		Tool: "assembly", Kind: "fastener", Summary: "Match ISO clearance through-holes, stack thickness, washers and a hex nut. Preview with toolbox_catalog. Change to insert_toolbox and pass docId and revision to commit.",
+		Required: []string{"action", "componentId", "params.fastener"}, Optional: map[string]any{"boreIds": "cylindrical face IDs on the selected component (default all matching)", "kind": "hex_bolt (default) or socket_cap_screw", "headDirection": "world {x,y,z}, default positive dominant axis", "washers": "both (default), head, nut or none", "length": "override shank length, mm", "size": "ISO size filter", "extraThreads": "minimum protrusion in pitches, default 2", "requireExact": "sibling of fastener, reject new interferences with OCCT"},
+		Example: `{"action":"toolbox_catalog","componentId":"c1","params":{"fastener":{"kind":"socket_cap_screw","washers":"both","headDirection":{"y":1}},"requireExact":true}}`,
+		Notes:   "Use the same params for commit. Contiguous coaxial plates only. Simplified nominal nut bore, no thread flank or load verification. Explicit boreIds must all be usable.",
+	},
 	"assembly_cut": {
 		Tool: "assembly", Kind: "assembly_cut", Summary: "Extruded assembly cut with a circle, rectangle or polygon in the workplane.",
 		Required: []string{"action", "params"}, Optional: map[string]any{"featureId": "patch the existing cut", "docId": "active assembly", "revision": "from assembly inspect", "requireExact": "verify OCCT material removal"},

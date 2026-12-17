@@ -324,6 +324,15 @@ func (s *Solid) verifyAssemblyFeature(trial *cad.AssemblyDoc, build *cad.Assembl
 		return fmt.Errorf("装配对照模型不可用")
 	}
 	without.AssemblyFeatureByID(id).Suppressed = true
+	// Compare at the already solved positions. A drill axis only exists
+	// with its feature enabled. Retain its world datum for this baseline.
+	for _, m := range without.Mates {
+		if mount := m.DrillMount; mount != nil && mount.FeatureID == id {
+			m.DrillMount = nil
+			m.RefA.TopoID = ""
+			m.RefA.SourceClass = ""
+		}
+	}
 	before, err := evaluate(without, without.Rebuild(s.ws))
 	if err != nil {
 		return err
@@ -453,6 +462,12 @@ func (s *Solid) applyAssemblyFeature(id string, in AssemblyFeatureInput, docID s
 		if item != nil && !item.Suppressed && item.Error != "" {
 			s.mu.Unlock()
 			return Snapshot{}, fmt.Errorf("%s 加工失败，%s", item.Name, item.Error)
+		}
+	}
+	for _, m := range trial.Mates {
+		if !m.Suppressed && m.DrillMount != nil && m.DrillMount.FeatureID == id && m.Error != "" {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("装配加工会破坏扣件配合 %s，%s", m.Name, m.Error)
 		}
 	}
 	if in.RequireExact {
@@ -589,23 +604,11 @@ func (s *Solid) InsertToolboxComponent(in InsertToolboxInput) (Snapshot, error) 
 		s.mu.Unlock()
 		return snap, err
 	}
-	partDoc, desc, err := cad.BuildToolboxPart(in.Spec)
-	if err != nil {
-		s.mu.Unlock()
-		return Snapshot{}, err
-	}
-	partName := partDoc.Title
-	if strings.TrimSpace(in.Name) != "" {
-		partName = strings.TrimSpace(in.Name)
-		partDoc.Title = partName
-	}
-
 	trial := cloneAssemblyDoc(t.asmDoc)
 	if trial == nil {
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("无法创建标准件插入试算")
 	}
-	instName, instNum := trial.NextInstanceName(partName)
 	isFirst := len(trial.Components) == 0
 	fixed := in.Fixed || isFirst
 	pos := in.Pos
@@ -613,30 +616,12 @@ func (s *Solid) InsertToolboxComponent(in InsertToolboxInput) (Snapshot, error) 
 		pos = nextInsertPosition(t.asmBuild, len(trial.Components))
 	}
 
-	matName := "碳钢 8.8级"
-	col := "#8f9aa6"
-	if in.Spec.Kind == cad.ToolboxBallBearing {
-		matName = "轴承钢 GCr15"
-		col = "#b8c4d0"
-	} else if in.Spec.Kind == cad.ToolboxPlainWasher {
-		col = "#c7cfd8"
+	comp, err := trial.AddToolboxComponent(in.Spec, in.Name, cad.Pose{Pos: pos, Rot: cad.IdentityQuat()}, fixed)
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
 	}
-	specCopy := in.Spec
-	comp := &cad.AssemblyComponent{
-		ID:           trial.NewID("tb"),
-		Name:         instName,
-		PartName:     partName,
-		InstanceNum:  instNum,
-		EmbeddedPart: partDoc,
-		Pose:         cad.Pose{Pos: pos, Rot: cad.IdentityQuat()},
-		Fixed:        fixed,
-		Color:        col,
-		Material:     matName,
-		Density:      7850,
-		Description:  desc,
-		ToolboxSpec:  &specCopy,
-	}
-	trial.Components = append(trial.Components, comp)
+	partName := comp.PartName
 	build := trial.Rebuild(s.ws)
 
 	t.pushUndo("插入标准件 " + partName)

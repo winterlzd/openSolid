@@ -10,11 +10,12 @@ import (
 
 // AssemblyVersion is the JSON document format version for .osa assembly files.
 const (
-	nestedAssemblyVersion = 4
-	limitAssemblyVersion  = 5
-	drillAssemblyVersion  = 6
-	sourceAssemblyVersion = 7
-	AssemblyVersion       = sourceAssemblyVersion
+	nestedAssemblyVersion     = 4
+	limitAssemblyVersion      = 5
+	drillAssemblyVersion      = 6
+	sourceAssemblyVersion     = 7
+	drillMountAssemblyVersion = 8
+	AssemblyVersion           = drillMountAssemblyVersion
 )
 
 // Quat is a unit quaternion (x, y, z, w) representing an SO(3) rotation.
@@ -282,6 +283,7 @@ type MateRef struct {
 
 // Mate defines a 3D geometric constraint between components or assembly reference geometry.
 type Mate struct {
+	DrillMount   *DrillMount            `json:"drillMount,omitempty"`
 	Motion       *TransmissionReference `json:"motion,omitempty"`
 	BrokenRefs   []string               `json:"-"`
 	ID           string                 `json:"id"`
@@ -624,7 +626,11 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 		res.ByID[c.ID] = rc
 	}
 	for _, m := range a.Mates {
-		if err := m.RefreshReferences(res.ByID); err != nil {
+		err := m.RefreshReferences(res.ByID)
+		if err == nil {
+			err = a.refreshDrillMount(m)
+		}
+		if err != nil {
 			res.Warnings = append(res.Warnings, m.Name+"："+err.Error())
 		}
 	}
@@ -656,6 +662,7 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 	}
 	// port-assembly-ext: apply assembly-level Extruded Cuts & Hole Series in world space (without mutating source .osd files).
 	applyAssemblyFeatures(a, res)
+	a.verifyDrillMounts(res)
 }
 
 func populateWorldGeometry(rc *ResolvedComponent) {

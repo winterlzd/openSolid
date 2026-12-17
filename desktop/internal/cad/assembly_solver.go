@@ -178,6 +178,15 @@ type asmSolver struct {
 // and damped Levenberg-Marquardt, optionally performing two-stage soft-target dragging
 // and QR-based per-component DOF classification.
 func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveResult {
+	if doc != nil && len(doc.Components) >= 4 && len(doc.Mates) > 0 && !doc.hasTransmission() {
+		if groups := assemblyIslands(doc); len(groups) > 1 {
+			return solveAssemblyIslands(groups, opts)
+		}
+	}
+	return solveMateSystem(doc, opts)
+}
+
+func solveMateSystem(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveResult {
 	res := AssemblySolveResult{
 		Converged:  true,
 		Status:     "fully_defined",
@@ -402,6 +411,9 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 				if !hasUnkept && !sp.mate.Kind.IsLimit() {
 					continue
 				}
+				if nCols >= 36 && sol.addsLocalRank(jHard, sp) {
+					continue
+				}
 				// Build J without span si (and any already-flagged redundant spans).
 				subJ := make([][]float64, 0, len(jHard)-sp.count)
 				for sj, other := range spansDOF {
@@ -477,6 +489,11 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 		}
 	}
 
+	res.setDefinition(hasUnsat, hasOver, hasUnder)
+	return res
+}
+
+func (res *AssemblySolveResult) setDefinition(hasUnsat, hasOver, hasUnder bool) {
 	switch {
 	case hasUnsat || !res.Converged:
 		res.Status = "unsatisfied"
@@ -484,15 +501,13 @@ func SolveAssembly(doc *AssemblyDoc, opts AssemblySolveOptions) AssemblySolveRes
 	case hasOver:
 		res.Status = "over_defined"
 		res.Message = "过定义（存在冗余配合）"
-	case hasUnder || totalDOF > 0:
+	case hasUnder || res.TotalDOF > 0:
 		res.Status = "under_defined"
-		res.Message = fmt.Sprintf("欠定义（剩余 %d 个自由度）", totalDOF)
+		res.Message = fmt.Sprintf("欠定义（剩余 %d 个自由度）", res.TotalDOF)
 	default:
 		res.Status = "fully_defined"
 		res.Message = "完全定义"
 	}
-
-	return res
 }
 
 func markMateComponents(m *Mate, set map[string]bool) {

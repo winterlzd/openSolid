@@ -72,6 +72,15 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 		return
 	}
 	res.toolDigest = a.toolDigest()
+	// Auto scope cuts the stock, not the hardware installed into the hole
+	// after machining. An explicit machining scope remains authoritative.
+	type installedKey struct{ feature, part string }
+	installed := map[installedKey]bool{}
+	for _, m := range a.Mates {
+		if mount := m.DrillMount; mount != nil && m.Kind == MateConcentric {
+			installed[installedKey{mount.FeatureID, m.RefB.ComponentID}] = true
+		}
+	}
 	res.FeatureTargets = map[string][]string{}
 	// A through operation must also reach stock far from the workplane.
 	var asmMin, asmMax Vec3
@@ -136,6 +145,9 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 		}
 		for _, rc := range res.Components {
 			if rc == nil || rc.Comp == nil || rc.Comp.Suppressed || rc.Comp.EmbeddedAssembly != nil || len(rc.WorldMeshes) == 0 {
+				continue
+			}
+			if !useScope && rc.Comp.ToolboxSpec != nil && installed[installedKey{f.ID, rc.Comp.ID}] {
 				continue
 			}
 			if useScope {

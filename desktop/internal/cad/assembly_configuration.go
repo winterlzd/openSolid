@@ -1,6 +1,10 @@
 package cad
 
-import "fmt"
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+)
 
 // ConfigurationChoice is a compact source row for a component or view picker.
 type ConfigurationChoice struct {
@@ -21,8 +25,9 @@ func (d *Document) ConfigurationChoices() []ConfigurationChoice {
 }
 
 type selectionKey struct {
-	doc *Document
-	id  string
+	embedded [32]byte
+	doc      *Document
+	id       string
 }
 
 type configuredPart struct {
@@ -39,7 +44,7 @@ func (cache configurationCache) resolve(doc *Document, build *BuildResult, pin s
 	if doc == nil {
 		return nil, nil, fmt.Errorf("未找到引用的零件")
 	}
-	key := selectionKey{doc, pin}
+	key := selectionKey{doc: doc, id: pin}
 	if item, ok := cache[key]; ok {
 		return item.doc, item.build, item.err
 	}
@@ -92,7 +97,24 @@ func (r *ResolvedComponent) resolvePart(resolver PartResolver, cache configurati
 		}
 	}
 	r.SourcePart = doc
-	doc, build, err = cache.resolve(doc, build, c.ConfigurationID)
+	// Repeated embedded Toolbox parts survive a save/reopen as distinct
+	// pointers. Share only identical serialized definitions for this rebuild,
+	// not just matching sizes, as an individual occurrence may have been edited.
+	if doc != nil && doc == c.EmbeddedPart && c.ToolboxSpec != nil && build == nil {
+		data, e := json.Marshal(doc)
+		if e != nil {
+			return e
+		}
+		key := selectionKey{embedded: sha256.Sum256(data), id: c.ConfigurationID}
+		if hit, ok := cache[key]; ok {
+			doc, build, err = hit.doc, hit.build, hit.err
+		} else {
+			doc, build, err = cache.resolve(doc, build, c.ConfigurationID)
+			cache[key] = configuredPart{doc, build, err}
+		}
+	} else {
+		doc, build, err = cache.resolve(doc, build, c.ConfigurationID)
+	}
 	if err != nil {
 		if c.ConfigurationID != "" {
 			r.ConfigurationError = err.Error()

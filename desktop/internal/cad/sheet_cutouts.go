@@ -91,7 +91,7 @@ func (a cutCore) touches(b cutCore) bool {
 	return closeVertex(a, b) || closeVertex(b, a)
 }
 
-func (p SheetSpec) validateCutouts(counts map[int]int) error {
+func (p SheetSpec) validateCutouts() error {
 	for i, c := range p.Cutouts {
 		if c.Segment < 1 || c.Segment > len(p.Lengths) || !isFinite(c.Offset) || !isFinite(c.Across) ||
 			!isFinite(c.Length) || !isFinite(c.Width) || !isFinite(c.Angle) || !isFinite(c.Radius) ||
@@ -109,10 +109,6 @@ func (p SheetSpec) validateCutouts(counts map[int]int) error {
 			}
 		default:
 			return fmt.Errorf("钣金开孔需要 slot 或 rect")
-		}
-		counts[c.Segment]++
-		if counts[c.Segment] > 16 {
-			return fmt.Errorf("每个直段合计最多 16 个开孔")
 		}
 		b := c.flat(0).core()
 		x, y := b.extent(V2(1, 0))+b.r+1e-5, b.extent(V2(0, 1))+b.r+1e-5

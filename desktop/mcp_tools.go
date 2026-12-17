@@ -3016,6 +3016,7 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 // --- 10. assembly ---
 
 type mcpAssemblyArgs struct {
+	Fastener           json.RawMessage       `json:"fastener,omitempty"`
 	RequireExact       bool                  `json:"requireExact,omitempty"`
 	ComponentIDs       []string              `json:"componentIds,omitempty"`
 	Params             json.RawMessage       `json:"params,omitempty"`
@@ -3091,6 +3092,9 @@ func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mc
 		return nil, err
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if len(args.Fastener) > 0 && (action == "toolbox_catalog" || action == "insert_toolbox") {
+		return a.smartFastenerTool(args, action == "insert_toolbox")
+	}
 	if args.RequireExact && (action == "mass" || action == "clearance" || action == "interference") {
 		if action == "mass" {
 			r, err := a.svc.InspectAssemblyExact(args.ComponentIDs, args.DocID, args.Revision)

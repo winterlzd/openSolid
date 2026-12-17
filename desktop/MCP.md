@@ -751,6 +751,21 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"what":"flat","limit":4}
 ```
 
+#### 孔径选型与智能扣件
+
+先用 `assembly.inspect` 确认零件实例 ID。`assembly` 的 `toolbox_catalog` 带 `params.fastener` 时预览，不带时列出标准件库。通过 `inspect {"what":"schema","kind":"fastener"}` 可读取参数说明。
+
+```jsonl
+{"action":"toolbox_catalog","componentId":"c2","params":{"fastener":{"kind":"socket_cap_screw","washers":"both","headDirection":{"y":-1}},"requireExact":true}}
+{"action":"insert_toolbox","componentId":"c2","docId":"d1","revision":6,"params":{"fastener":{"kind":"socket_cap_screw","washers":"both","headDirection":{"y":-1}},"requireExact":true}}
+```
+
+- 第二行使用预览返回的 `docId` 和 `revision`，保留相同选项。`plan.sets` 按孔返回 `boreId`、从头到螺母的 `stack`、夹持厚度 `grip`、最短长度 `requiredLength`、伸出量 `protrusion` 和 `parts`。提交成功后各零件含 `id`，可整体撤销。`plan.skipped` 列出识别后未采用的孔及原因。
+- `componentId` 为零件或刚性子装配中的零件路径。`fastener.boreIds` 指定该零件上的圆柱面 ID，指定时必须全部可用。省略则搜索可匹配的孔。支持两端有平面支承的 ISO 普通间隙通孔，直径容差 ±0.05 mm。自动叠层要求同轴且紧贴。避开盲孔、螺纹孔、开槽和不完整孔壁。
+- `kind` 选 `hex_bolt` 或 `socket_cap_screw`，`washers` 选 `both`、`head`、`nut` 或 `none`。方向用世界坐标 `headDirection` 指向头侧，默认朝孔轴最大分量的正方向。`size` 可筛选规格，`length` 指定杆长，`extraThreads` 指定最少伸出牙数，默认 2。
+- `requireExact:true` 对试装后的装配做 OCCT 实体干涉检查，新扣件发生重叠会拒绝写入。省略时仅检查选型、轴线和配合。此功能使用简化的公称螺母孔，不评估牙型接触或承载力。修改板厚后重新核对杆长。
+- 手动插入继续使用 `{"action":"insert_toolbox","params":{"kind":"hex_nut","size":"M6","nominalBore":true}}`。`nominalBore` 仅用于螺母，默认按底孔直径建模。
+
 #### 装配实例的配置与明细表
 
 - `assembly` 的 `insert` 可选 `configurationId`，省略则跟随源零件。对已有直接实例调用 `{"action":"set_configuration","componentId":"c2","configurationId":"cfg18"}`。空字符串恢复跟随，未传入标识则拒绝。实例配置不会改变已打开源零件的活动行。阵列继承源实例。

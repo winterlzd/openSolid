@@ -19,10 +19,11 @@ const (
 
 // ToolboxSpec selects a standard fastener or bearing size and optional length.
 type ToolboxSpec struct {
-	Kind     ToolboxKind `json:"kind"`               // hex_bolt | socket_cap_screw | hex_nut | plain_washer | ball_bearing
-	Standard string      `json:"standard,omitempty"` // e.g. "GB/T 5782 / ISO 4014"
-	Size     string      `json:"size"`               // e.g. "M6", "M8", "608", "6204"
-	Length   float64     `json:"length,omitempty"`   // bolt/screw shank length in mm
+	NominalBore bool        `json:"nominalBore,omitempty"` // nut simplified to nominal shank diameter for assembly fit
+	Kind        ToolboxKind `json:"kind"`                  // hex_bolt | socket_cap_screw | hex_nut | plain_washer | ball_bearing
+	Standard    string      `json:"standard,omitempty"`    // e.g. "GB/T 5782 / ISO 4014"
+	Size        string      `json:"size"`                  // e.g. "M6", "M8", "608", "6204"
+	Length      float64     `json:"length,omitempty"`      // bolt/screw shank length in mm
 }
 
 // ToolboxCatalogItem describes one available standard part family and its supported sizes.
@@ -68,6 +69,9 @@ var isoMetricTable = []metricFastenerRow{
 	{size: "M20", nomDia: 20, pitch: 2.5, minorDia: 17.5, hexAF: 30.0, boltHeadH: 12.5, shcsHeadD: 30.0, shcsHeadH: 20.0, shcsHexS: 17.0, shcsHexT: 10.0, nutH: 18.0, washID: 21.0, washOD: 37.0, washH: 3.0, defLen: 60},
 }
 
+// Nominal lengths offered for picking, not an availability or strength rating.
+var preferredBoltLengths = []float64{6, 8, 10, 12, 16, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 90, 100, 110, 120, 130, 140, 150, 160, 180, 200}
+
 type ballBearingRow struct {
 	code  string
 	bore  float64 // inner diameter d (mm)
@@ -103,7 +107,7 @@ func ToolboxCatalog() []ToolboxCatalogItem {
 	for _, b := range isoBearingTable {
 		bearingSizes = append(bearingSizes, b.code)
 	}
-	stdLengths := []float64{10, 12, 16, 20, 25, 30, 35, 40, 50, 60, 80, 100}
+	stdLengths := append([]float64(nil), preferredBoltLengths...)
 	return []ToolboxCatalogItem{
 		{
 			Kind:           ToolboxHexBolt,
@@ -209,6 +213,12 @@ func addCircleToSketch(doc *Document, sk *Sketch, radius float64) {
 func BuildToolboxPart(spec ToolboxSpec) (*Document, string, error) {
 	kind := ToolboxKind(strings.ToLower(strings.TrimSpace(string(spec.Kind))))
 	size := strings.ToUpper(strings.TrimSpace(spec.Size))
+	if !isFinite(spec.Length) || spec.Length < 0 || spec.Length > 1e5 {
+		return nil, "", fmt.Errorf("标准件长度无效")
+	}
+	if spec.NominalBore && kind != ToolboxHexNut {
+		return nil, "", fmt.Errorf("公称直径简化孔仅适用于螺母")
+	}
 
 	switch kind {
 	case ToolboxHexBolt:
@@ -243,7 +253,7 @@ func BuildToolboxPart(spec ToolboxSpec) (*Document, string, error) {
 		addCircleToSketch(doc, skShank, r.nomDia*0.5)
 		doc.Sketches = append(doc.Sketches, skShank)
 		doc.Features = append(doc.Features, &Feature{
-			ID: doc.NewID("f"), Name: "螺杆", Kind: FeatExtrude, SketchID: skShank.ID, Op: "boss", Depth: length, Reverse: true,
+			ID: doc.NewID("f"), Name: "螺杆", Kind: FeatExtrude, SketchID: skShank.ID, Op: "boss", Depth: length, Reverse: true, Merge: true,
 		})
 		return doc, desc, nil
 
@@ -279,7 +289,7 @@ func BuildToolboxPart(spec ToolboxSpec) (*Document, string, error) {
 		addCircleToSketch(doc, skShank, r.nomDia*0.5)
 		doc.Sketches = append(doc.Sketches, skShank)
 		doc.Features = append(doc.Features, &Feature{
-			ID: doc.NewID("f"), Name: "螺杆", Kind: FeatExtrude, SketchID: skShank.ID, Op: "boss", Depth: length, Reverse: true,
+			ID: doc.NewID("f"), Name: "螺杆", Kind: FeatExtrude, SketchID: skShank.ID, Op: "boss", Depth: length, Reverse: true, Merge: true,
 		})
 
 		// Hex socket cut from top face Z=+k down by shcsHexT.
@@ -288,7 +298,7 @@ func BuildToolboxPart(spec ToolboxSpec) (*Document, string, error) {
 		addRegularHexagonToSketch(doc, skSock, r.shcsHexS)
 		doc.Sketches = append(doc.Sketches, skSock)
 		doc.Features = append(doc.Features, &Feature{
-			ID: doc.NewID("f"), Name: "内六角孔", Kind: FeatExtrude, SketchID: skSock.ID, Op: "cut", Depth: r.shcsHexT,
+			ID: doc.NewID("f"), Name: "内六角孔", Kind: FeatExtrude, SketchID: skSock.ID, Op: "cut", Depth: r.shcsHexT, Reverse: true,
 		})
 		return doc, desc, nil
 
@@ -313,10 +323,16 @@ func BuildToolboxPart(spec ToolboxSpec) (*Document, string, error) {
 
 		topPlane := Plane{Origin: V3(0, 0, r.nutH), XDir: V3(1, 0, 0), YDir: V3(0, 1, 0)}
 		skHole := &Sketch{ID: doc.NewID("sk"), Name: "螺纹底孔草图", Plane: topPlane}
-		addCircleToSketch(doc, skHole, r.minorDia*0.5)
+		bore := r.minorDia
+		if spec.NominalBore {
+			bore = r.nomDia
+			skHole.Name = "公称直径简化孔"
+			desc += " · 公称直径简化孔"
+		}
+		addCircleToSketch(doc, skHole, bore*0.5)
 		doc.Sketches = append(doc.Sketches, skHole)
 		doc.Features = append(doc.Features, &Feature{
-			ID: doc.NewID("f"), Name: "内孔切除", Kind: FeatExtrude, SketchID: skHole.ID, Op: "cut", Through: true,
+			ID: doc.NewID("f"), Name: "内孔切除", Kind: FeatExtrude, SketchID: skHole.ID, Op: "cut", Through: true, Reverse: true,
 		})
 		return doc, desc, nil
 
@@ -344,7 +360,7 @@ func BuildToolboxPart(spec ToolboxSpec) (*Document, string, error) {
 		addCircleToSketch(doc, skID, r.washID*0.5)
 		doc.Sketches = append(doc.Sketches, skID)
 		doc.Features = append(doc.Features, &Feature{
-			ID: doc.NewID("f"), Name: "垫圈内孔", Kind: FeatExtrude, SketchID: skID.ID, Op: "cut", Through: true,
+			ID: doc.NewID("f"), Name: "垫圈内孔", Kind: FeatExtrude, SketchID: skID.ID, Op: "cut", Through: true, Reverse: true,
 		})
 		return doc, desc, nil
 
@@ -374,7 +390,7 @@ func BuildToolboxPart(spec ToolboxSpec) (*Document, string, error) {
 		addCircleToSketch(doc, skBore, b.bore*0.5)
 		doc.Sketches = append(doc.Sketches, skBore)
 		doc.Features = append(doc.Features, &Feature{
-			ID: doc.NewID("f"), Name: "轴承内孔", Kind: FeatExtrude, SketchID: skBore.ID, Op: "cut", Through: true,
+			ID: doc.NewID("f"), Name: "轴承内孔", Kind: FeatExtrude, SketchID: skBore.ID, Op: "cut", Through: true, Reverse: true,
 		})
 
 		// Recessed shield grooves on both faces so inner & outer rings are visually distinct.
@@ -383,31 +399,86 @@ func BuildToolboxPart(spec ToolboxSpec) (*Document, string, error) {
 		outerRingR := b.od*0.5 - radialSpan*0.28
 		recessDepth := math.Max(0.4, b.width*0.14)
 		if outerRingR > innerRingR+0.8 {
-			// Cut annular recess on top face using outer ring circle minus inner ring boss restoration.
-			skTopRec := &Sketch{ID: doc.NewID("sk"), Name: "顶面防尘槽草图", Plane: topPlane}
-			addCircleToSketch(doc, skTopRec, outerRingR)
-			doc.Sketches = append(doc.Sketches, skTopRec)
-			doc.Features = append(doc.Features, &Feature{
-				ID: doc.NewID("f"), Name: "顶面凹槽", Kind: FeatExtrude, SketchID: skTopRec.ID, Op: "cut", Depth: recessDepth,
-			})
-			recessPlane := Plane{Origin: V3(0, 0, b.width-recessDepth), XDir: V3(1, 0, 0), YDir: V3(0, 1, 0)}
-			skInnerTop := &Sketch{ID: doc.NewID("sk"), Name: "内圈顶台草图", Plane: recessPlane}
-			addCircleToSketch(doc, skInnerTop, innerRingR)
-			doc.Sketches = append(doc.Sketches, skInnerTop)
-			doc.Features = append(doc.Features, &Feature{
-				ID: doc.NewID("f"), Name: "内圈端面", Kind: FeatExtrude, SketchID: skInnerTop.ID, Op: "boss", Depth: recessDepth,
-			})
-			// Re-cut through bore cleanly after inner ring restoration.
-			skBore2 := &Sketch{ID: doc.NewID("sk"), Name: "精镗内孔草图", Plane: topPlane}
-			addCircleToSketch(doc, skBore2, b.bore*0.5)
-			doc.Sketches = append(doc.Sketches, skBore2)
-			doc.Features = append(doc.Features, &Feature{
-				ID: doc.NewID("f"), Name: "内孔精加工", Kind: FeatExtrude, SketchID: skBore2.ID, Op: "cut", Through: true,
-			})
+			// An annular pocket leaves the bore and both rings intact.
+			// The opposite pocket starts at z=0 and cuts in +Z.
+			for _, side := range []struct {
+				name    string
+				plane   Plane
+				reverse bool
+			}{
+				{"顶面", topPlane, true}, {"底面", PlaneXY(), false},
+			} {
+				sk := &Sketch{ID: doc.NewID("sk"), Name: side.name + "防尘槽草图", Plane: side.plane}
+				addCircleToSketch(doc, sk, outerRingR)
+				addCircleToSketch(doc, sk, innerRingR)
+				doc.Sketches = append(doc.Sketches, sk)
+				doc.Features = append(doc.Features, &Feature{
+					ID: doc.NewID("f"), Name: side.name + "凹槽", Kind: FeatExtrude, SketchID: sk.ID,
+					Op: "cut", Depth: recessDepth, Reverse: side.reverse,
+				})
+			}
 		}
 		return doc, desc, nil
 
 	default:
 		return nil, "", fmt.Errorf("未知的标准件类型：%s（支持 hex_bolt / socket_cap_screw / hex_nut / plain_washer / ball_bearing）", spec.Kind)
 	}
+}
+
+// AddToolboxComponent creates a normal embedded component so that the same
+// part definition, material and BOM metadata are used by both insertion paths.
+func (trial *AssemblyDoc) AddToolboxComponent(spec ToolboxSpec, name string, pose Pose, fixed bool) (*AssemblyComponent, error) {
+	spec.Kind = ToolboxKind(strings.ToLower(strings.TrimSpace(string(spec.Kind))))
+	spec.Size = strings.ToUpper(strings.TrimSpace(spec.Size))
+	if spec.Size == "" {
+		if spec.Kind == ToolboxBallBearing {
+			spec.Size = "6204"
+		} else {
+			spec.Size = "M8"
+		}
+	}
+	if (spec.Kind == ToolboxSocketCapScrew || spec.Kind == ToolboxHexBolt) && spec.Length >= 0 {
+		if r, ok := lookupMetricRow(spec.Size); ok {
+			if spec.Length == 0 {
+				spec.Length = r.defLen
+			}
+			spec.Length = math.Max(spec.Length, r.nomDia)
+		}
+	}
+	partDoc, desc, err := BuildToolboxPart(spec)
+	if err != nil {
+		return nil, err
+	}
+	partName := partDoc.Title
+	if strings.TrimSpace(name) != "" {
+		partName = strings.TrimSpace(name)
+		partDoc.Title = partName
+	}
+
+	instName, instNum := trial.NextInstanceName(partName)
+	matName := "碳钢 8.8级"
+	col := "#8f9aa6"
+	if spec.Kind == ToolboxBallBearing {
+		matName = "轴承钢 GCr15"
+		col = "#b8c4d0"
+	} else if spec.Kind == ToolboxPlainWasher {
+		col = "#c7cfd8"
+	}
+	specCopy := spec
+	comp := &AssemblyComponent{
+		ID:           trial.NewID("tb"),
+		Name:         instName,
+		PartName:     partName,
+		InstanceNum:  instNum,
+		EmbeddedPart: partDoc,
+		Pose:         pose.Normalized(),
+		Fixed:        fixed,
+		Color:        col,
+		Material:     matName,
+		Density:      7850,
+		Description:  desc,
+		ToolboxSpec:  &specCopy,
+	}
+	trial.Components = append(trial.Components, comp)
+	return comp, nil
 }

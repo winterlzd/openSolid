@@ -300,8 +300,8 @@ func TestSheetMultipleHolesPerPanel(t *testing.T) {
 		t.Fatalf("16 hole mesh volume %f, error %v", snap.Volume, err)
 	}
 	in.Sheet.Holes = append(in.Sheet.Holes, cad.SheetHole{Segment: 1, Offset: 27, Across: 41, Diameter: 2})
-	if _, err = s.UpdateFeature(snap.Features[0].ID, in); err == nil {
-		t.Fatal("unexpected 17th hole allowed")
+	if _, err = s.UpdateFeature(snap.Features[0].ID, in); err != nil || !s.CheckGeometry().Valid {
+		t.Fatal("17th panel hole should fit within the shared 64-opening limit", err)
 	}
 }
 

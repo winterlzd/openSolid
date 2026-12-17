@@ -452,7 +452,7 @@ func TestToolboxGeneratorsAllFamilies(t *testing.T) {
 		{Kind: ToolboxHexBolt, Size: "M20", Length: 60},
 		{Kind: ToolboxSocketCapScrew, Size: "M6", Length: 25},
 		{Kind: ToolboxSocketCapScrew, Size: "M12", Length: 40},
-		{Kind: ToolboxHexNut, Size: "M8"},
+		{Kind: ToolboxHexNut, Size: "M8", NominalBore: true},
 		{Kind: ToolboxHexNut, Size: "M16"},
 		{Kind: ToolboxPlainWasher, Size: "M8"},
 		{Kind: ToolboxPlainWasher, Size: "M20"},
@@ -469,8 +469,8 @@ func TestToolboxGeneratorsAllFamilies(t *testing.T) {
 			t.Fatalf("empty title/desc for %+v", sp)
 		}
 		build := doc.Rebuild()
-		if len(build.Bodies) == 0 {
-			t.Fatalf("no bodies built for %+v (warnings=%v)", sp, build.Warnings)
+		if len(build.Bodies) != 1 {
+			t.Fatalf("expected one connected part for %+v (warnings=%v)", sp, build.Warnings)
 		}
 		vol := build.Volume
 		if vol <= 1.0 {

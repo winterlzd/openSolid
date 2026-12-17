@@ -42,6 +42,9 @@ func (a *AssemblyDoc) hasSourceMetadata() bool {
 }
 
 func (a *AssemblyDoc) assemblyMarshalVersion() int {
+	if a.hasDrillMounts() {
+		return drillMountAssemblyVersion
+	}
 	if a.hasSourceMetadata() {
 		return sourceAssemblyVersion
 	}
@@ -124,6 +127,9 @@ func (a *AssemblyDoc) checkVersionLoaded() error {
 				return err
 			}
 		}
+	}
+	if a.Version < drillMountAssemblyVersion && a.hasDrillMounts() {
+		return fmt.Errorf("装配孔系列配合需要版本 %d", drillMountAssemblyVersion)
 	}
 	if a.Version < sourceAssemblyVersion && a.hasSourceMetadata() {
 		return fmt.Errorf("导入实例来源和 BOM 排除标记需要装配版本 %d", sourceAssemblyVersion)

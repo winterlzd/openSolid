@@ -22,19 +22,13 @@ type FlatHole struct {
 }
 
 func (p SheetSpec) validateHoles() error {
-	// Bridge triangulation is quadratic per strip. Bound each individual
-	// panel as well as the number of native booleans in the exchange plan.
+	// Bound native boolean work across the whole blank.
 	if len(p.Holes)+len(p.Cutouts) > 64 {
 		return fmt.Errorf("单个钣金基体合计最多支持 64 个圆孔、槽孔或窗口")
 	}
-	counts := make(map[int]int)
 	for i, h := range p.Holes {
 		if h.Segment < 1 || h.Segment > len(p.Lengths) || !isFinite(h.Offset) || !isFinite(h.Across) || !isFinite(h.Diameter) || h.Diameter < sheetMinDim {
 			return fmt.Errorf("安装孔 %d 的直段、位置或直径无效", i+1)
-		}
-		counts[h.Segment]++
-		if counts[h.Segment] > 16 {
-			return fmt.Errorf("每个直段最多支持 16 个安装孔")
 		}
 		r := h.Diameter/2 + 1e-5
 		if h.Offset <= r || p.panelLength(h.Segment-1)-h.Offset <= r || h.Across <= r || p.Width-h.Across <= r {
@@ -46,7 +40,7 @@ func (p SheetSpec) validateHoles() error {
 			}
 		}
 	}
-	return p.validateCutouts(counts)
+	return p.validateCutouts()
 }
 
 func (p SheetSpec) segmentHasHoles(index int) bool {
