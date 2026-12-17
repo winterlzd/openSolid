@@ -374,7 +374,9 @@ func (d *Document) RemoveFeature(id string) {
 
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
-	nextLimits map[string]*FaceRef
+	FaceHistory    []FaceStep
+	HistoryLimited bool
+	nextLimits     map[string]*FaceRef
 	// Only while building an individual feature. The grouped effect is
 	// retained for future patterns, and each copy becomes a selectable body.
 	instances        []*Mesh
@@ -467,6 +469,10 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			res.Effects["import"] = sheet
 		}
 	}
+	var record faceRecorder
+	if len(res.Bodies) != 0 {
+		record.capture(res, "import")
+	}
 	d.sampleEdgePoints(res, "import")
 	d.updateRefPlanes(res)
 	d.updateCurves3D(res) // port-part-adv
@@ -518,6 +524,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			if hashErr != nil {
 				res.cache.complete = false
 			} else if res.cache.restore(previous, digest, f, res) {
+				record.capture(res, f.ID)
 				d.sampleEdgePoints(res, f.ID)
 				if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
 					rolled = true
@@ -678,6 +685,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			}
 		}
 
+		res.namePlanarBranches(f, ops)
+		record.capture(res, f.ID)
 		d.sampleEdgePoints(res, f.ID)
 		if res.cache != nil && res.cache.complete {
 			// Resolved selectors become part of the saved record. Capture

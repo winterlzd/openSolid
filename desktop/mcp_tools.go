@@ -577,6 +577,16 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
+		if kind == "history" {
+			if failure := args.conflictLocked(t); failure != nil {
+				return failure, nil
+			}
+			start := 0
+			if args.Start != nil {
+				start = max(0, *args.Start)
+			}
+			return compactFaceHistory(t, args.ID, args.FeatureID, start, min(64, limit)), nil
+		}
 		data, err := compactDatums(t, args.ID, args.FrameID, limit)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
@@ -1543,6 +1553,9 @@ func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool,
 }
 
 func faceProperties(item map[string]any, g *cad.FaceGroup) {
+	if g.ParentID != "" {
+		item["parentTopoId"], item["splitBy"] = g.ParentID, g.SplitBy
+	}
 	if g.BRepArea > 0 {
 		item["area"], item["areaBasis"] = g.BRepArea, "occt"
 	} else {

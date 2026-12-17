@@ -842,6 +842,22 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ]}
 ```
 
+### 追踪零件实体面
+
+按 `build_part` 加载 [圆环槽与密封圈](testdata/advanced/ring-clearance.json)，可用下列 `inspect` 请求追踪槽两侧的面。示例中的 ID 来自空白零件，其他文档应从 `faces` 或 `references` 读取实际 ID。
+
+```json
+{"what":"references","kind":"history","id":"f4:cap_top"}
+```
+
+`events` 按特征顺序给出 `generated`、`split`、`deleted`。`featureId` 限定产生变化的特征，`id` 按 TopoID 追踪当前面与后代，`start/limit` 按事件分页，每页最多 64 条。`resolution` 在最终零件上报告 `unchanged`、`support_split` 或 `support_missing`，候选过多时另给 `candidateCount`。即使只剩一个子面也保留分裂提示。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。
+
+```json
+{"what":"select","kind":"face","params":{"parentTopoId":"f4:cap_top","splitBy":"f7","area":{"min":740},"mode":"one"}}
+```
+
+返回面积约 754.768 mm² 的内圆面。可把其 `topoId` 用作 `create_feature.faceTopoId`，或传给 `inspect what=measure`。另一侧环面的面积约 643.241 mm²。`parentTopoId` 只匹配直接父面，多次分裂用历史追踪。`inspect what=references kind=repair` 仍按使用者之前的历史取候选，优先列出匹配原面的直接子面。必须显式确认替换目标。修改文档时用 `docId/ifRevision` 防止错用旧快照。
+
 `inspect` 的 `what=references` 可按 `id`、`limit` 过滤并查看失效原因。`references`、`measure`、`mass` 和三维零件 `export` 允许传 `frameId` 指定输出坐标系，直接输入的点仍为全局坐标。距离查询只返回一对最近点 `closest`。平面取无限延伸的支撑平面，圆弧对仅支持法线平行的情况。以下 `inspect` 示例使用[装夹样件](testdata/r3/fixture-frame.osd)的 ID，最短距离为 20 mm。
 
 ```json

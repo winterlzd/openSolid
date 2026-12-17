@@ -61,6 +61,9 @@ func (set topologySet) face(id TopoID) (FaceGroup, int, error) {
 			continue
 		}
 		for _, face := range tess.FaceGroups {
+			if id != "" && face.ParentID == id {
+				return FaceGroup{}, -1, fmt.Errorf("面 %s 已分裂，请选择子面", id)
+			}
 			if face.ID != id || id == "" {
 				continue
 			}

@@ -97,9 +97,12 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 	// of the IDs of both adjacent faces followed by its chain index.
 	topo := func(child string, id TopoID) {
 		for _, face := range strings.Split(strings.TrimPrefix(string(id), "edge:"), "|") {
-			owner, _, ok := strings.Cut(face, ":")
-			if ok {
-				link(child, owner)
+			// A split preserves its producing face and appends #feature:branch.
+			// A trailing edge chain number is not a producer.
+			for _, part := range strings.Split(face, "#") {
+				if owner, _, ok := strings.Cut(part, ":"); ok {
+					link(child, owner)
+				}
 			}
 		}
 	}

@@ -71,13 +71,13 @@ struct Product {
         if (mate) {
             const auto &g = faces[mate-1];
             const auto s = analyticSupport(BRepAdaptor_Surface(f));
-            check(s.kind == 2 && s.matches(analyticSupport(BRepAdaptor_Surface(g))), "圆柱面支撑不一致");
+            check(s.kind >= 2 && s.kind <= 5 && s.matches(analyticSupport(BRepAdaptor_Surface(g))), "周期曲面支撑不一致");
             TopTools_IndexedMapOfShape edges;
             TopExp::MapShapes(f,TopAbs_EDGE,edges);
             bool adjacent = false;
             for (TopExp_Explorer it(g,TopAbs_EDGE); it.More(); it.Next())
                 if (edges.Contains(it.Current()) && !BRep_Tool::Degenerated(TopoDS::Edge(it.Current()))) adjacent = true;
-            check(adjacent, "圆柱面没有连续的公共边");
+            check(adjacent, "周期曲面没有连续的公共边");
             actual += area(g);
         }
         check(expected > 0 && std::isfinite(expected) &&
@@ -134,14 +134,17 @@ double edgeLength(const TopoDS_Edge &e) {
 }
 
 // Include hole rims. Exclude parametric seams, collapsed pole edges and
-// shared generators between the two semicylinders of a circular loop.
+// shared edges between a pair of adjacent periodic patches.
 double perimeter(const TopoDS_Shape &boundary) {
     TopTools_IndexedMapOfShape edges;
     std::vector<unsigned> counts(1);
     for (TopExp_Explorer f(boundary,TopAbs_FACE); f.More(); f.Next()) {
         for (TopExp_Explorer it(f.Current(),TopAbs_EDGE); it.More(); it.Next()) {
             const auto &e = TopoDS::Edge(it.Current());
-            if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e,TopoDS::Face(f.Current()))) continue;
+            // A trim can run exactly along a former parametric seam.
+            // Count actual uses in these wires. IsClosed(edge,face)
+            // also accepts two pcurves with only one surviving use.
+            if (BRep_Tool::Degenerated(e)) continue;
             const int id = edges.Add(e);
             if (id >= static_cast<int>(counts.size())) counts.push_back(0);
             ++counts[id];

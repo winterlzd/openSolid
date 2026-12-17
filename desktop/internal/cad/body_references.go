@@ -202,6 +202,7 @@ func distinguishSplitFaces(pos, neg *Mesh, id string, slot int) {
 			if sf, ok := m.Faces[key]; ok {
 				delete(m.Faces, key)
 				sf.ID, sf.FeatureID = prefix+key, id
+				sf.ParentID, sf.SplitBy = key, id
 				m.Faces[sf.ID] = sf
 			}
 		}

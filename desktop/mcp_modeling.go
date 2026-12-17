@@ -1209,6 +1209,9 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 	if id := strings.TrimSpace(spec.FaceTopoID); id != "" {
 		fg, ok := findFaceOnBodiesOrSurfaces(t.partBuild, id, bodyIdx)
 		if !ok {
+			if outcome := t.partBuild.FaceDescendants(cad.TopoID(id)); outcome.Status == cad.TopoRefSplit {
+				return cad.Plane{}, "", nil, fmt.Errorf("faceTopoId %q split. Use inspect what=references kind=history id=%s to choose a live face", id, id)
+			}
 			return cad.Plane{}, "", nil, fmt.Errorf("faceTopoId %q not found", id)
 		}
 		if !fg.Planar {
@@ -5547,4 +5550,70 @@ func (a *mcpAdapter) smartFastenerTool(args mcpAssemblyArgs, commit bool) (*mcp.
 		return mcp.ErrorResult(err.Error()), nil
 	}
 	return mcp.JSONResult(result), nil
+}
+
+// One row per changed name (including each branch of a split) keeps large
+// feature and hole patterns pageable without exposing triangle buffers.
+func compactFaceHistory(t *docTab, id, feature string, start, limit int) *mcp.ToolResult {
+	b := t.partBuild
+	if b == nil || t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
+		return mcp.ErrorResult("请先结束当前编辑并重建零件")
+	}
+	type event struct {
+		FeatureID string     `json:"featureId"`
+		Kind      string     `json:"kind"`
+		TopoID    cad.TopoID `json:"topoId"`
+		Parent    cad.TopoID `json:"parentTopoId,omitempty"`
+	}
+	rows := []event{}
+	total := 0
+	related := map[cad.TopoID]bool{cad.TopoID(id): true}
+	add := func(row event) {
+		if feature != "" && feature != row.FeatureID {
+			return
+		}
+		if total >= start && len(rows) < limit {
+			rows = append(rows, row)
+		}
+		total++
+	}
+	for _, step := range b.FaceHistory {
+		for _, v := range step.Generated {
+			if id == "" || related[v] {
+				add(event{step.FeatureID, "generated", v, ""})
+			}
+		}
+		for _, change := range step.Modified {
+			for _, child := range change.NewTopoIDs {
+				if id != "" && !related[change.OldTopoID] && !related[child] {
+					continue
+				}
+				add(event{step.FeatureID, "split", child, change.OldTopoID})
+				if id != "" {
+					related[child] = true
+				}
+			}
+		}
+		for _, v := range step.Deleted {
+			if id == "" || related[v] {
+				add(event{step.FeatureID, "deleted", v, ""})
+			}
+		}
+	}
+	result := map[string]any{"docId": t.id, "revision": t.rev, "basis": "featureHistory", "start": min(start, total), "total": total, "events": rows, "truncated": start < total-len(rows)}
+	if b.HistoryLimited {
+		result["historyLimited"] = true
+	}
+	if b.Retained {
+		result["retained"] = true
+	}
+	if id != "" && !b.Retained && !b.HistoryLimited {
+		outcome := b.FaceDescendants(cad.TopoID(id))
+		if len(outcome.Candidates) > limit {
+			result["candidateCount"] = len(outcome.Candidates)
+			outcome.Candidates = outcome.Candidates[:limit]
+		}
+		result["resolution"] = outcome
+	}
+	return mcp.JSONResult(result)
 }

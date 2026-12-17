@@ -829,6 +829,16 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 					"bounds":           mcpBounds{Min: vec3Arr(bMin), Max: vec3Arr(bMax)},
 				})
 			}
+			splits := 0
+			for _, step := range t.partBuild.FaceHistory {
+				splits += len(step.Modified)
+			}
+			if splits > 0 {
+				out["faceSplits"] = splits
+			}
+			if t.partBuild.HistoryLimited {
+				out["historyLimited"] = true
+			}
 			out["bodyCount"] = len(bodies)
 			out["volume"] = round4(t.partBuild.ReportedVolume())
 			out["kernel"] = t.partBuild.Kernel

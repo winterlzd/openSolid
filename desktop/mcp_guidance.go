@@ -404,6 +404,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "Read inspect(what=rebuild) for the last committed rebuild, exact steps, reusedSteps, firstEvaluated feature, retried flag and issues. False restores automatic mode. New primitives, features and batches also accept requireExact:true. A retained display cannot be exported.",
 		Example:  `{"action":"set_kernel","requireExact":true}`,
 	},
+	"history": {
+		Tool: "inspect", Kind: "history", Summary: "Follow solid face names across successful feature boundaries.",
+		Required: []string{"what=references", "kind=history"},
+		Optional: map[string]any{"id": "face topoId including a former parent", "featureId": "filter events by modifying feature", "start|limit": "page events, max 64"},
+		Notes:    "Generated, split and deleted authoring names. A split remains ambiguous even if only one child survives. Use inspect what=select kind=face params.parentTopoId and explicit repair. historyLimited or retained suppresses resolution.",
+		Example:  `{"what":"references","kind":"history","id":"f4:cap_top"}`,
+	},
 	"repair": {
 		Tool: "manage_feature", Kind: "repair", Summary: "Preview or commit simultaneous topology replacements on one owner.",
 		Required: []string{"action=repair", "featureId", "params:{docId,revision,replacements}"},
@@ -674,6 +681,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{
 			"params.geometry":                 "face: plane|cylinder|cone|sphere|torus|general, edge: line|circle|arc|circular|polyline",
 			"params.mode":                     "all (default) or one. one refuses ambiguity, no match or unstable references.",
+			"params.parentTopoId|splitBy":     "faces only, direct parent or splitting feature from inspect references kind=history",
 			"params.adjacentTo":               "1..16 face topoIds, up to 2 for edges. Require every neighbor.",
 			"params.majorRadius|coneAngleDeg": "torus major radius or full included cone angle in degrees. Number or range",
 			"params.radius|length|area":       "nonnegative number or {min,max} with optional lower or upper bound",
@@ -1141,7 +1149,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   feats,
 		"profiles":   profs,
 		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "loop", "tangent"},
-		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "repair", "diagnose", "sldprt", "sldasm", "slddrw"},
+		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair", "diagnose", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,

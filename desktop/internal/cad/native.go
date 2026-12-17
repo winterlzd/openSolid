@@ -466,7 +466,7 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 	names := nativeFaceNames(supports, b.Bodies[0], old, native, repair)
 	old.useNativeAreas(names, areas)
 	if !repair && len(native.Faces) > len(supports) {
-		matchHalfCylinders(supports, b.Bodies[0], native, names)
+		names = matchPairedPatches(supports, b.Bodies[0], old, native, names)
 	}
 	if len(names) != len(native.Faces) {
 		return false
@@ -479,7 +479,7 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 			return false
 		}
 		if prior, exists := faces[found]; exists {
-			if n.Kind != SurfaceCylinder || !sameSupport(n, prior) {
+			if n.Kind == SurfacePlane || !sameSupport(n, prior) {
 				return false
 			}
 			continue
@@ -496,6 +496,7 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 			n.Normal = sf.Normal
 		}
 		n.ID, n.FeatureID = found, sf.FeatureID
+		n.ParentID, n.SplitBy = sf.ParentID, sf.SplitBy
 		n.profileCap, n.profileSource, n.splineWall = sf.profileCap, sf.profileSource, sf.splineWall
 		faces[found] = n
 	}

@@ -1,6 +1,10 @@
 package cad
 
-import "math"
+import (
+	"maps"
+	"math"
+	"slices"
+)
 
 // The tag and optional scalar are shared with OAF1 and the body selector in
 // geometry/analytic_support.hpp. In particular the half angle is signed.
@@ -238,22 +242,23 @@ func (t *Tessellation) useNativeAreas(names map[TopoID]TopoID, areas map[TopoID]
 	}
 }
 
-// An analytic circle in a multi-loop sketch is encoded as two semicircles.
-// A single authoring cylinder can therefore correspond to two B-Rep patches.
-// Stage the pair only when no other active face has this support. The caller
-// still checks connectedness and the complete external edge graph before use.
-func matchHalfCylinders(groups []FaceGroup, source, native *Mesh, names map[TopoID]TopoID) {
-	if names == nil {
-		return
+// Periodic surfaces can be split at an OCCT parameter seam. A circular
+// sketch with two arcs likewise produces a pair of semicylinders. Collapse
+// at most two uniquely supported patches for the neighbour comparison only.
+// The caller still checks connectedness and the complete external edge graph
+// before exposing either occurrence for measurement.
+func matchPairedPatches(groups []FaceGroup, source *Mesh, old *Tessellation, native *Mesh, singles map[TopoID]TopoID) map[TopoID]TopoID {
+	if singles == nil {
+		return nil
 	}
 	pairs := map[TopoID][]TopoID{}
 	for id, n := range native.Faces {
-		if n.Kind != SurfaceCylinder || names[id] != "" {
+		if n.Kind == SurfacePlane || n.Kind == SurfaceGeneral || singles[id] != "" {
 			continue
 		}
 		var found TopoID
 		for _, g := range groups {
-			if g.SurfaceKind != SurfaceCylinder || !sameSupport(source.Faces[g.ID], n) {
+			if g.SurfaceKind != n.Kind || !sameSupport(source.Faces[g.ID], n) {
 				continue
 			}
 			if g.Disconnected || found != "" {
@@ -266,9 +271,98 @@ func matchHalfCylinders(groups []FaceGroup, source, native *Mesh, names map[Topo
 			pairs[found] = append(pairs[found], id)
 		}
 	}
-	for id, pair := range pairs {
+	remap := map[TopoID]TopoID{}
+	for _, pair := range pairs {
 		if len(pair) == 2 {
-			names[pair[0]], names[pair[1]] = id, id
+			remap[max(pair[0], pair[1])] = min(pair[0], pair[1])
 		}
 	}
+	if len(remap) == 0 || len(native.Faces)-len(remap) != len(groups) {
+		return nil
+	}
+	folded := *native
+	folded.Faces = maps.Clone(native.Faces)
+	folded.FaceIDs = slices.Clone(native.FaceIDs)
+	for id := range remap {
+		delete(folded.Faces, id)
+	}
+	for i, id := range folded.FaceIDs {
+		if alt := remap[id]; alt != "" {
+			folded.FaceIDs[i] = alt
+		}
+	}
+	names := nativeFaceNames(groups, source, old, &folded, false)
+	if len(names) != len(folded.Faces) {
+		return nil
+	}
+	for id, alt := range remap {
+		names[id] = names[alt]
+	}
+	return names
+}
+
+// A plane cuts a sphere in a circle. For cones and tori this is also
+// true for a section normal to the axis. A torus gives TWO circles; use
+// samples only to prove which branch covers the entire chain. The radius
+// and centre come from the intersecting supports, never a three-point fit.
+func sectionRing(pts []Vec3, plane, wall FaceSurface) (Vec3, Vec3, float64, bool) {
+	if !plane.Planar {
+		plane, wall = wall, plane
+	}
+	if !plane.Planar || wall.splineWall || len(pts) < 4 || pts[0].Dist(pts[len(pts)-1]) > 1e-6 {
+		return Vec3{}, Vec3{}, 0, false
+	}
+	switch wall.Kind {
+	case SurfaceSphere, SurfaceTorus, SurfaceCone:
+	default:
+		return Vec3{}, Vec3{}, 0, false
+	}
+	n := plane.Normal.Unit()
+	if n.Len() < .99 || (wall.Kind != SurfaceSphere && math.Abs(n.Dot(wall.Normal.Unit())) < 1-1e-12) {
+		return Vec3{}, Vec3{}, 0, false
+	}
+	z := plane.Origin.Sub(wall.Origin).Dot(n)
+	center := wall.Origin.Add(n.Scale(z))
+	r := wall.Radius
+	limit := math.Inf(1)
+	if wall.Kind == SurfaceCone {
+		r -= center.Sub(wall.Origin).Dot(wall.Normal.Unit()) * math.Tan(wall.HalfAngle)
+	} else {
+		if r <= math.Abs(z)+1e-7 {
+			return Vec3{}, Vec3{}, 0, false
+		}
+		r = math.Sqrt((r - z) * (r + z))
+		if wall.Kind == SurfaceTorus {
+			if wall.MajorRadius <= wall.Radius {
+				return Vec3{}, Vec3{}, 0, false
+			}
+			limit = r * .25
+			if pts[0].Dist(center) < wall.MajorRadius {
+				r = wall.MajorRadius - r
+			} else {
+				r = wall.MajorRadius + r
+			}
+		}
+	}
+	if !(r > 1e-6) || math.IsInf(r, 0) {
+		return Vec3{}, Vec3{}, 0, false
+	}
+	tol := min(limit, max(1e-6, r*.02))
+	var turn float64
+	var last Vec3
+	for i, p := range pts {
+		v := p.Sub(center)
+		if math.Abs(v.Dot(n)) > 1e-5 || math.Abs(v.Len()-r) > tol {
+			return Vec3{}, Vec3{}, 0, false
+		}
+		if i > 0 {
+			angle := math.Atan2(last.Cross(v).Dot(n), last.Dot(v))
+			if math.Abs(angle) > math.Pi/2 || turn*angle < -1e-7 {
+				return Vec3{}, Vec3{}, 0, false
+			}
+			turn += angle
+		}
+		last = v
+	}
+	return center, n, r, math.Abs(math.Abs(turn)-2*math.Pi) < 1e-5
 }

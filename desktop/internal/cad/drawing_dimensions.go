@@ -26,6 +26,7 @@ type dimensionAnchor struct {
 	pos           Vec2
 	depth, radius float64
 	ambiguous     bool
+	inherited     bool
 }
 
 func (p *ProjectedViewResult) addAnchor(key string, a dimensionAnchor) {
@@ -41,6 +42,7 @@ func (p *ProjectedViewResult) addAnchor(key string, a dimensionAnchor) {
 // Use incident face identities rather than vertex indices, edge winding, or a
 // rounded pixel position. Multiple vertices with identical lineage are unsafe.
 func (p *ProjectedViewResult) indexDimensionAnchors(component string, tess *Tessellation, project func(Vec3) (Vec2, float64), normal Vec3) {
+	lineage := drawingFaces(tess)
 	corners := map[Vec3]map[TopoID]bool{}
 	for _, e := range tess.EdgeGroups {
 		if e.FaceIDs[0] == "" || e.FaceIDs[1] == "" {
@@ -49,6 +51,15 @@ func (p *ProjectedViewResult) indexDimensionAnchors(component string, tess *Tess
 		if (e.CurveKind == "circle" || e.CurveKind == "arc") && e.Radius > 1e-4 && math.Abs(e.Normal.Unit().Dot(normal)) > 0.995 {
 			pos, z := project(e.Center)
 			p.addAnchor(fmt.Sprintf("%q/c/%q", component, e.FaceIDs), dimensionAnchor{pos: pos, depth: z, radius: e.Radius})
+			if len(lineage) > 0 && lineage.circle(e) {
+				lineage.previous(e.FaceIDs[:], func(pair []TopoID) {
+					a, b := pair[0], pair[1]
+					if a > b {
+						a, b = b, a
+					}
+					p.addAnchor(fmt.Sprintf("%q/c/%q", component, [2]TopoID{a, b}), dimensionAnchor{pos: pos, depth: z, radius: e.Radius, inherited: true})
+				})
+			}
 		}
 		if e.CurveKind == "circle" {
 			continue
@@ -72,6 +83,16 @@ func (p *ProjectedViewResult) indexDimensionAnchors(component string, tess *Tess
 		sort.Strings(ids)
 		pos, z := project(pt)
 		p.addAnchor(fmt.Sprintf("%q/v/%q", component, ids), dimensionAnchor{pos: pos, depth: z})
+		if len(lineage) > 0 && len(ids) == 3 {
+			corner := []TopoID{TopoID(ids[0]), TopoID(ids[1]), TopoID(ids[2])}
+			if lineage.vertex(corner) {
+				lineage.previous(corner, func(old []TopoID) {
+					names := []string{string(old[0]), string(old[1]), string(old[2])}
+					sort.Strings(names)
+					p.addAnchor(fmt.Sprintf("%q/v/%q", component, names), dimensionAnchor{pos: pos, depth: z, inherited: true})
+				})
+			}
+		}
 	}
 }
 
@@ -83,6 +104,9 @@ func (p *ProjectedViewResult) matchAnchor(pos Vec2, radius float64) string {
 	best, depth := math.Inf(1), math.Inf(-1)
 	ambiguous := false
 	for id, a := range p.anchors {
+		if a.inherited {
+			continue
+		}
 		if (radius > 0) != (a.radius > 0) {
 			continue
 		}

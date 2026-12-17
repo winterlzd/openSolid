@@ -18,6 +18,8 @@ type ReferenceBinding struct {
 	Problem  string `json:"problem,omitempty"`
 }
 type ReferenceTarget struct {
+	ParentID  TopoID `json:"parentTopoId,omitempty"`
+	SplitBy   string `json:"splitBy,omitempty"`
 	ID        TopoID `json:"id"`
 	Geometry  string `json:"geometry"`
 	Point     Vec3   `json:"point"`
@@ -223,7 +225,7 @@ func (s repairSlot) resolve(ix repairIndex, id TopoID, apply bool) (ReferenceTar
 		if s.planar && !f.Planar || s.Geometry != "" && string(f.SurfaceKind) != s.Geometry {
 			return choice, fmt.Errorf("目标面的几何类型不匹配")
 		}
-		choice = ReferenceTarget{id, string(f.SurfaceKind), f.Origin, f.Normal}
+		choice = ReferenceTarget{ID: id, Geometry: string(f.SurfaceKind), Point: f.Origin, Direction: f.Normal, ParentID: f.ParentID, SplitBy: f.SplitBy}
 		if apply {
 			s.face.TopoID = id
 			refreshFaceRef(s.face, f)
@@ -241,7 +243,7 @@ func (s repairSlot) resolve(ix repairIndex, id TopoID, apply bool) (ReferenceTar
 		if s.Geometry != "" && e.CurveKind != s.Geometry {
 			return choice, fmt.Errorf("目标边的几何类型不匹配")
 		}
-		choice = ReferenceTarget{id, e.CurveKind, e.Start, e.End.Sub(e.Start).Unit()}
+		choice = ReferenceTarget{ID: id, Geometry: e.CurveKind, Point: e.Start, Direction: e.End.Sub(e.Start).Unit()}
 		if e.CurveKind == "circle" {
 			choice.Point, choice.Direction = e.Center, e.Normal.Unit()
 		}
@@ -282,7 +284,15 @@ func (d *Document) ReferenceTargets(owner string, from TopoID, b *BuildResult) (
 				add(id)
 			}
 		}
-		slices.SortFunc(out, func(a, b ReferenceTarget) int { return cmp.Compare(a.ID, b.ID) })
+		slices.SortFunc(out, func(a, b ReferenceTarget) int {
+			if (a.ParentID == from) != (b.ParentID == from) {
+				if a.ParentID == from {
+					return -1
+				}
+				return 1
+			}
+			return cmp.Compare(a.ID, b.ID)
+		})
 		return out, nil
 	}
 	return nil, fmt.Errorf("找不到原始拓扑引用")

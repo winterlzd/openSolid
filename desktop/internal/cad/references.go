@@ -105,6 +105,16 @@ func ResolvePlanarFace(bodies []*Mesh, id TopoID) (FaceSurface, error) {
 		result, found = sf, true
 	}
 	if !found {
+		for _, b := range bodies {
+			if b == nil {
+				continue
+			}
+			for _, child := range b.FaceIDs {
+				if b.Faces[child].ParentID == id {
+					return result, fmt.Errorf("支撑面 %s 已分裂，请选择子面", id)
+				}
+			}
+		}
 		return result, fmt.Errorf("找不到支撑面 %s，请重新选择草图平面", id)
 	}
 	return result, nil

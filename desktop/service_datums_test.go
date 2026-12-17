@@ -314,7 +314,11 @@ func TestTopologicalMeasurementHandlesCirclesNotChords(t *testing.T) {
 			continue
 		}
 		face := MeasureRef{Kind: "face", Face: cad.FaceRef{TopoID: fg.ID}}
-		if got, err := s.Measure([]MeasureRef{face}); err != nil || math.Abs(got.Area-fg.Area) > 1e-6 || got.Area == 0 {
+		want, basis := fg.Area, "mesh"
+		if fg.BRepArea > 0 {
+			want, basis = 2*math.Pi*10*12, "occt"
+		}
+		if got, err := s.Measure([]MeasureRef{face}); err != nil || got.AreaBasis != basis || math.Abs(got.Area-want) > 1e-6 || got.Area == 0 {
 			t.Fatal("area", err, got)
 		}
 		if _, err := s.Measure([]MeasureRef{face, p}); err == nil {

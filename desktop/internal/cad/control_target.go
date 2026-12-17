@@ -55,6 +55,7 @@ type controlEdge struct {
 	za, zb    float64
 	radius    float64 // unscaled model radius for circles
 	ambiguous bool
+	inherited bool
 }
 
 func controlEdgeKey(component, kind string, faceIDs [2]TopoID) string {
@@ -141,6 +142,15 @@ func (p *ProjectedViewResult) indexControlEdges(component string, tess *Tessella
 		return
 	}
 	viewNorm := normal.Unit()
+	faces := drawingFaces(tess)
+	index := func(e EdgeGroup, edge controlEdge) {
+		p.addControlEdge(controlEdgeKey(component, edge.kind, e.FaceIDs), edge)
+		faces.previous(e.FaceIDs[:], func(pair []TopoID) {
+			edge.inherited = true
+			edge.ambiguous = !faces.circle(e)
+			p.addControlEdge(controlEdgeKey(component, edge.kind, [2]TopoID(pair)), edge)
+		})
+	}
 	corners := make(map[Vec3]map[TopoID]bool)
 	for _, e := range tess.EdgeGroups {
 		if e.FaceIDs[0] == "" || e.FaceIDs[1] == "" || e.CurveKind == "circle" {
@@ -176,8 +186,7 @@ func (p *ProjectedViewResult) indexControlEdges(component string, tess *Tessella
 			if !isFiniteVec2(c2) || !isFinite(z) {
 				continue
 			}
-			key := controlEdgeKey(component, "circle", e.FaceIDs)
-			p.addControlEdge(key, controlEdge{
+			index(e, controlEdge{
 				kind:   "circle",
 				a:      c2,
 				za:     z,
@@ -196,8 +205,7 @@ func (p *ProjectedViewResult) indexControlEdges(component string, tess *Tessella
 				continue
 			}
 			a2, b2, za, zb = canonicalLineOrder(a2, b2, za, zb, corners[e.Start], corners[e.End])
-			key := controlEdgeKey(component, "line", e.FaceIDs)
-			p.addControlEdge(key, controlEdge{
+			index(e, controlEdge{
 				kind: "line",
 				a:    a2,
 				b:    b2,
@@ -230,6 +238,9 @@ func (p *ProjectedViewResult) BindControlTarget(at Vec2, tolerance float64) (Con
 	var bestPt Vec2
 
 	for key, edge := range p.controlEdges {
+		if edge.inherited {
+			continue
+		}
 		var (
 			ref      ControlTarget
 			pt       Vec2
@@ -316,6 +327,9 @@ func (p *ProjectedViewResult) ResolveControlTarget(ref ControlTarget) (Vec2, err
 		return Vec2{}, fmt.Errorf("控制引用目标缺失")
 	}
 	if edge.ambiguous {
+		if edge.inherited {
+			return Vec2{}, fmt.Errorf("控制引用目标已分裂，请重新选择边线")
+		}
 		return Vec2{}, fmt.Errorf("控制引用目标存在歧义")
 	}
 

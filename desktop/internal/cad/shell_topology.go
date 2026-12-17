@@ -186,6 +186,7 @@ func retagShellInnerFaces(m *Mesh, featureID string) {
 		remap[oldID] = newID
 		sf.ID = newID
 		sf.FeatureID = prefix
+		sf.ParentID, sf.SplitBy = "", ""
 		newFaces[newID] = sf
 	}
 	for i, oldID := range m.FaceIDs {

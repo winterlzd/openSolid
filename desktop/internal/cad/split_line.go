@@ -54,6 +54,7 @@ func imprintMesh(body, tool *Mesh, selected map[TopoID]bool, id string, sides [2
 			face := body.Faces[parent]
 			face.ID = splitFaceID(parent, id+":"+suffix)
 			face.FeatureID = id
+			face.ParentID, face.SplitBy = parent, id
 			out.Faces[face.ID] = face
 			pair[k] = face.ID
 		}

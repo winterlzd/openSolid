@@ -34,6 +34,8 @@ type FaceSurface struct {
 
 	splineWall  bool
 	profileCap  bool
+	ParentID    TopoID      `json:"parentTopoId,omitempty"`
+	SplitBy     string      `json:"splitBy,omitempty"`
 	ID          TopoID      `json:"id"`
 	FeatureID   string      `json:"featureId"`
 	Kind        SurfaceKind `json:"kind"`
@@ -47,10 +49,12 @@ type FaceSurface struct {
 
 // FaceGroup describes a contiguous range of triangles belonging to one logical B-Rep face.
 type FaceGroup struct {
-	kernelMate   TopoID      // second half of a certified two-patch cylinder
+	kernelMate   TopoID      // other patch on a certified periodic surface
 	kernelID     TopoID      // ephemeral face occurrence in this exact checkpoint only
 	PlanarRegion TopoID      `json:"planarRegion,omitempty"`
 	Disconnected bool        `json:"disconnected,omitempty"`
+	ParentID     TopoID      `json:"parentTopoId,omitempty"`
+	SplitBy      string      `json:"splitBy,omitempty"`
 	ID           TopoID      `json:"id"`
 	FeatureID    string      `json:"featureId"`
 	SurfaceKind  SurfaceKind `json:"surfaceKind"`
@@ -367,6 +371,7 @@ func retagMeshFeature(m *Mesh, featureID, subPrefix string) {
 		remap[oldID] = newID
 		sf.ID = newID
 		sf.FeatureID = featureID
+		sf.ParentID, sf.SplitBy = "", ""
 		newFaces[newID] = sf
 	}
 	for i, oldID := range m.FaceIDs {
@@ -532,12 +537,13 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 		}
 		out.FaceGroups = append(out.FaceGroups, FaceGroup{
 			Disconnected: !connectedFace(m, indices),
-			ID:           fid,
-			FeatureID:    sf.FeatureID,
-			SurfaceKind:  sf.Kind,
-			Normal:       normal,
-			Origin:       origin,
-			Radius:       radius, HalfAngle: sf.HalfAngle, MajorRadius: sf.MajorRadius,
+			ParentID:     sf.ParentID, SplitBy: sf.SplitBy,
+			ID:          fid,
+			FeatureID:   sf.FeatureID,
+			SurfaceKind: sf.Kind,
+			Normal:      normal,
+			Origin:      origin,
+			Radius:      radius, HalfAngle: sf.HalfAngle, MajorRadius: sf.MajorRadius,
 			Area:     areaSum,
 			TriStart: triStart,
 			TriCount: len(indices),
@@ -724,6 +730,8 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 			first, second := m.Faces[pk.f1], m.Faces[pk.f2]
 			if first.splineWall && second.profileCap || second.splineWall && first.profileCap {
 				kind, center, norm, radius = "polyline", Vec3{}, Vec3{}, 0
+			} else if c, axis, r, ok := sectionRing(pts, first, second); ok {
+				kind, center, norm, radius, length = "circle", c, axis, r, 2*math.Pi*r
 			} else if k, c, axis, r, ok := cylinderRim(pts, first, second); ok {
 				kind, center, norm, radius = k, c, axis, r
 				exactArc = k == "arc"
@@ -996,6 +1004,7 @@ func (m *Mesh) renamePatternFaces(featureID, key string) {
 	faces := make(map[TopoID]FaceSurface, len(m.Faces))
 	for id, sf := range m.Faces {
 		sf.ID, sf.FeatureID = prefix+id, featureID
+		sf.ParentID, sf.SplitBy = "", ""
 		faces[sf.ID] = sf
 	}
 	m.Faces = faces

@@ -44,6 +44,8 @@ func (r *selectionRange) includes(x, tol float64) bool {
 }
 
 type topologyQuery struct {
+	ParentID cad.TopoID `json:"parentTopoId,omitempty"`
+	SplitBy  string     `json:"splitBy,omitempty"`
 	mcpRevisionGuard
 	What           string          `json:"what,omitempty"`
 	Kind           string          `json:"kind"`
@@ -100,7 +102,7 @@ func readTopologyFilter(raw json.RawMessage) (topologyFilter, error) {
 	}
 	for name, v := range fields {
 		switch name {
-		case "what", "kind", "mode", "geometry", "docId", "ifRevision", "featureId", "bodyIndex", "adjacentTo", "start", "limit":
+		case "what", "kind", "mode", "geometry", "parentTopoId", "splitBy", "docId", "ifRevision", "featureId", "bodyIndex", "adjacentTo", "start", "limit":
 		case "normal", "axis", "axisPoint", "center", "furthest", "radius", "length", "area", "majorRadius", "coneAngleDeg", "angleTolerance", "tolerance", "convex", "cylinderRoot":
 			if bytes.Contains(v, []byte("null")) {
 				return f, fmt.Errorf("null in geometric filter %q", name)
@@ -135,6 +137,12 @@ func readTopologyFilter(raw json.RawMessage) (topologyFilter, error) {
 	if f.Start < 0 || f.Limit < 1 || f.Limit > 24 || f.Mode == "one" && f.Start != 0 {
 		return f, fmt.Errorf("use start>=0 and limit 1..24, mode=one always starts at zero")
 	}
+	if _, ok := fields["parentTopoId"]; ok && strings.TrimSpace(string(f.ParentID)) == "" {
+		return f, fmt.Errorf("parentTopoId requires a face ID")
+	}
+	if _, ok := fields["splitBy"]; ok && strings.TrimSpace(f.SplitBy) == "" {
+		return f, fmt.Errorf("splitBy requires a feature ID")
+	}
 	switch f.Kind {
 	case "face":
 		if f.Length != nil || f.Convex != nil || f.CylinderRoot != nil {
@@ -146,6 +154,9 @@ func readTopologyFilter(raw json.RawMessage) (topologyFilter, error) {
 			return f, fmt.Errorf("unsupported face geometry %q", f.Geometry)
 		}
 	case "edge":
+		if f.ParentID != "" || f.SplitBy != "" {
+			return f, fmt.Errorf("parentTopoId and splitBy apply to faces")
+		}
 		if f.Area != nil || f.Normal != nil || f.MajorRadius != nil || f.ConeAngle != nil {
 			return f, fmt.Errorf("area, normal, majorRadius and coneAngleDeg apply to faces")
 		}
@@ -367,6 +378,9 @@ func (f *topologyFilter) find(ctx context.Context, bodies []*cad.Tessellation, p
 				return nil, ctx.Err()
 			}
 			g := &t.FaceGroups[i]
+			if f.ParentID != "" && g.ParentID != f.ParentID || f.SplitBy != "" && g.SplitBy != f.SplitBy {
+				continue
+			}
 			if neighbors[g.ID] != full || f.FeatureID != "" && g.FeatureID != f.FeatureID {
 				continue
 			}

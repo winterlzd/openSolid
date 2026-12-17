@@ -205,6 +205,8 @@ type FeatureInput struct {
 
 // FaceGroupView describes a logical B-Rep face group on a tessellated body.
 type FaceGroupView struct {
+	ParentID     string   `json:"parentTopoId,omitempty"`
+	SplitBy      string   `json:"splitBy,omitempty"`
 	BRepArea     float64  `json:"brepArea,omitempty"`
 	MajorRadius  float64  `json:"majorRadius,omitempty"`
 	HalfAngle    float64  `json:"halfAngle,omitempty"`
@@ -4550,16 +4552,17 @@ func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 			}
 			fgs[i] = FaceGroupView{
 				PlanarRegion: string(fg.PlanarRegion),
-				FaceID:       i,
-				TopoID:       string(fg.ID),
-				FeatureID:    fg.FeatureID,
-				SurfaceKind:  string(fg.SurfaceKind),
-				Normal:       fg.Normal,
-				Center:       fg.Origin,
-				Origin:       fg.Origin,
-				Radius:       fg.Radius,
-				Area:         fg.Area,
-				BRepArea:     fg.BRepArea, MajorRadius: fg.MajorRadius, HalfAngle: fg.HalfAngle,
+				ParentID:     string(fg.ParentID), SplitBy: fg.SplitBy,
+				FaceID:      i,
+				TopoID:      string(fg.ID),
+				FeatureID:   fg.FeatureID,
+				SurfaceKind: string(fg.SurfaceKind),
+				Normal:      fg.Normal,
+				Center:      fg.Origin,
+				Origin:      fg.Origin,
+				Radius:      fg.Radius,
+				Area:        fg.Area,
+				BRepArea:    fg.BRepArea, MajorRadius: fg.MajorRadius, HalfAngle: fg.HalfAngle,
 				TriStart: fg.TriStart,
 				TriCount: fg.TriCount,
 				Planar:   fg.Planar,
