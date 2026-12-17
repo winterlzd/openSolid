@@ -5,6 +5,7 @@
 #include "operations.hpp"
 #include "analytic_support.hpp"
 #include "assembly.hpp"
+#include "measure.hpp"
 #include "step_writer.hpp"
 
 #include <BRepTools.hxx>
@@ -539,11 +540,22 @@ void execute(const std::string &mode) {
         display(imported.data, shape, out, areas);
     } else {
         const bool assembly = mode == "inspect-assembly" || mode == "export-assembly";
-        require(assembly || mode == "check-assembly" || mode == "compare" || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
+        require(assembly || mode == "measure" || mode == "check-assembly" || mode == "compare" || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
         std::ifstream in("request.bin", std::ios::binary | std::ios::ate);
         in.exceptions(std::ios::badbit | std::ios::failbit);
         require(in.tellg() <= (224 << 20), "Request exceeds limit");
         in.seekg(0);
+        if (mode == "measure") {
+            opensolid_desktop::measureSelections(in, out, [](std::istream &request) {
+                History part;
+                part.load(request);
+                require(part.steps.empty() && part.size, "Measurement needs a B-Rep checkpoint");
+                return part.evaluate();
+            }, [](const TopoDS_Face &f) { return faceArea(f, BRepAdaptor_Surface(f)); },
+               [](const TopoDS_Shape &s) { return moments(s)[0]; });
+            out.close();
+            return;
+        }
         if (mode == "check-assembly") {
             opensolid_desktop::checkAssembly(in, out, [](std::istream &request) {
                 History part;

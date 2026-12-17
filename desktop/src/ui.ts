@@ -4542,6 +4542,7 @@ export function renderPlanePickPanel(host: HTMLElement, onPickPlane: (plane: Sta
 }
 
 export interface MeasureResultUI {
+  perimeter?: number;
   areaBasis?: string;
   majorRadius?: number;
   coneAngle?: number;
@@ -4610,6 +4611,7 @@ export function renderMeasurePanel(
           ${result.majorRadius !== undefined ? `<span>主半径</span><span>${toUserUnit(result.majorRadius, units)} ${u}</span>` : ""}
           ${result.coneAngle !== undefined ? `<span>锥角</span><span>${result.coneAngle.toFixed(3)}°</span>` : ""}
           ${result.radius !== undefined ? `<span>${result.majorRadius ? "管半径" : result.coneAngle ? "参考截面半径" : "半径"}</span><span>${toUserUnit(result.radius, units)} ${u}</span>` : ""}
+          ${result.perimeter !== undefined ? `<span>周长（含内孔）</span><span>${toUserUnit(result.perimeter, units)} ${u}</span>` : ""}
           ${result.area !== undefined ? `<span>${result.areaBasis === "occt" ? "OCCT 面积" : "网格面积"}</span><span>${Number(area!.toPrecision(7))} ${u}²</span>` : ""}
         </div>` : ""}
     </div>`;

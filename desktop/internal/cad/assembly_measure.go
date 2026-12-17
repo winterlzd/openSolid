@@ -32,7 +32,7 @@ func (b *AssemblyBuildResult) ResolveMeasurement(componentID string, target Meas
 	target.nonplanar = false
 
 	build := rc.PartBuild
-	if len(build.BodyTess) == 0 && len(rc.LocalTess) > 0 {
+	if (len(build.BodyTess) == 0 || rc.Comp.Mirrored || len(rc.assemblyOps) > 0) && len(rc.LocalTess) > 0 {
 		build = &BuildResult{BodyTess: rc.LocalTess}
 	}
 	return target.Resolve(build, rc.Comp.Pose.ToMat4())

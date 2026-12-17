@@ -217,12 +217,58 @@ func (t *Tessellation) useNativeAreas(names map[TopoID]TopoID, areas map[TopoID]
 	for i, f := range t.FaceGroups {
 		index[f.ID] = i
 	}
+	first := map[TopoID]TopoID{}
 	for id, name := range names {
 		i, ok := index[name]
 		area, valid := areas[id]
-		if ok && valid && !t.FaceGroups[i].Disconnected {
-			t.FaceGroups[i].BRepArea = area
-			t.FaceGroups[i].kernelID = id
+		if !ok || !valid || t.FaceGroups[i].Disconnected {
+			continue
+		}
+		g := &t.FaceGroups[i]
+		if first[name] == "" {
+			first[name] = id
+			g.kernelID, g.kernelMate, g.BRepArea = id, "", area
+		} else {
+			g.kernelMate = id
+			if id < g.kernelID {
+				g.kernelID, g.kernelMate = id, g.kernelID
+			}
+			g.BRepArea = areas[g.kernelID] + areas[g.kernelMate]
+		}
+	}
+}
+
+// An analytic circle in a multi-loop sketch is encoded as two semicircles.
+// A single authoring cylinder can therefore correspond to two B-Rep patches.
+// Stage the pair only when no other active face has this support. The caller
+// still checks connectedness and the complete external edge graph before use.
+func matchHalfCylinders(groups []FaceGroup, source, native *Mesh, names map[TopoID]TopoID) {
+	if names == nil {
+		return
+	}
+	pairs := map[TopoID][]TopoID{}
+	for id, n := range native.Faces {
+		if n.Kind != SurfaceCylinder || names[id] != "" {
+			continue
+		}
+		var found TopoID
+		for _, g := range groups {
+			if g.SurfaceKind != SurfaceCylinder || !sameSupport(source.Faces[g.ID], n) {
+				continue
+			}
+			if g.Disconnected || found != "" {
+				found = ""
+				break
+			}
+			found = g.ID
+		}
+		if found != "" {
+			pairs[found] = append(pairs[found], id)
+		}
+	}
+	for id, pair := range pairs {
+		if len(pair) == 2 {
+			names[pair[0]], names[pair[1]] = id, id
 		}
 	}
 }

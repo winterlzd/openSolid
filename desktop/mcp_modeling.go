@@ -4608,9 +4608,6 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		}
 		name, hidden := surfaceIdentity(t.partDoc, s.ID)
 		item := map[string]any{"area": round4(area), "areaBasis": source, "boundaryLoops": s.BoundaryLoops, "boundaryLength": round4(s.BoundaryLength)}
-		if source == "occt" {
-			item["area"] = area
-		}
 		if !trial {
 			item["id"], item["name"] = s.ID, name
 		}
@@ -4669,10 +4666,9 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 	if m := b.Kernel.Metrics; id == "" && m != nil && m.SurfaceArea > 0 && !b.Retained {
 		areas, basis = m.SurfaceArea, "occt"
 	}
-	if basis != "occt" {
-		areas = round4(areas)
-	}
-	return map[string]any{"surfaces": rows, "count": count, "area": areas, "areaBasis": basis, "truncated": len(rows) < count}
+	// Keep the same compact precision for list and trial responses.
+	// what=measure and what=exact expose unrounded integrated results.
+	return map[string]any{"surfaces": rows, "count": count, "area": round4(areas), "areaBasis": basis, "truncated": len(rows) < count}
 }
 
 func describeNet(item map[string]any, n *cad.SurfaceNet) {
@@ -5114,6 +5110,13 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 // Two instances can share every TopoID but have different world poses.
 func (r mcpMeasureRefArg) measureRef() (MeasureRef, error) {
 	m := MeasureRef{Kind: strings.ToLower(strings.TrimSpace(r.Kind)), Mode: strings.ToLower(strings.TrimSpace(r.Mode)), ComponentID: r.ComponentID, ID: r.ID}
+	if r.BodyIndex != nil {
+		if *r.BodyIndex < 0 || r.FaceTopoID != "" || r.EdgeTopoID != "" || len(r.Point)+len(r.A)+len(r.B) != 0 || m.Kind != "" && m.Kind != "body" {
+			return m, fmt.Errorf("bodyIndex 需要非负实体索引且不能与点、面、边混用")
+		}
+		m.Kind, m.BodyIndex = "body", r.BodyIndex
+		return m, nil
+	}
 	if r.FaceTopoID != "" && r.EdgeTopoID != "" {
 		return m, fmt.Errorf("同一测量对象只能选择面或边之一")
 	}

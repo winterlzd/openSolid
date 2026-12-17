@@ -868,6 +868,24 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 圆锥面支持 `mode="apex"` 提取锥顶。`halfAngleDeg` 为有符号半角，沿轴向前进 z 后半径为 `radius − z × tan(半角)`。筛选时 `params.coneAngleDeg` 用无符号的完整夹角。
 - 旋转轮廓的外环允许以直线沿旋转轴闭合。精确重建检查线段、圆弧、椭圆与三次样条的极值，内孔不能触轴。
 
+#### 按实际边界量取距离
+
+`inspect` 使用 `what="measure"` 和 `params.requireExact=true`。也可在面或边引用中使用 `mode="trimmed"`。输入 `bodyIndex` 自动启用此方式。可带 `docId`、`ifRevision` 防止引用过期，计算期间编辑或切换文档会废弃结果。
+
+- 单选面返回 `area` 和 `perimeter`，包含内孔边，不计周期接缝。单选边返回 `length`，可识别弧段和样条。单选实体返回 `area` 与 `volume`。
+- 两个引用可组合零件面、边、实体、点坐标、参考点或中心、锥顶。`distance` 和 `closest` 是实际边界的最短距离及一对最近点，保留 OCCT 返回的数值精度。实体视作包含内部的闭集，相交或内含时距离为零。需判断重叠体积时使用装配干涉检查。
+- `basis="occt"` 的测量需要当前版本的 OCCT 组件和可验证的引用。公共边必须能通过相邻面唯一确定。来自同一圆环的两段半圆柱，只有验证支撑、连通性和外部边界后才合计。无唯一对应时返回错误。无限轴、延长线和无限平面沿用普通 `geometry` 或 `axis`，请省略精确边界选项。
+
+在空白零件上把[圆环槽与密封圈](testdata/advanced/ring-clearance.json)传给 `build_part`。该样件有一个 R2.5 的半圆截面环槽和独立的 R2 圆环，两者主半径均为 18 mm，设计间隙为 0.5 mm。接着分别调用 `inspect`。
+
+```jsonl
+{"what":"measure","refs":[{"bodyIndex":0},{"bodyIndex":1}]}
+{"what":"select","kind":"face","params":{"geometry":"torus","majorRadius":18}}
+{"what":"measure","params":{"requireExact":true},"refs":[{"faceTopoId":"f7:rev:0:0:0"},{"faceTopoId":"f10:rev:0:0:0"}]}
+```
+
+面 ID 为新建样件的示例。实际使用时以 `select` 结果为准。装配中在各引用内增加 `componentId`，取已求解的实际实例路径。零件坐标系可用 `frameId` 指定，输入坐标仍按世界坐标，返回的最近点和分量使用所选坐标系。
+
 #### 轴线与实例测量
 
 `inspect.what=measure` 接受一或两个 `refs`。每项的 `mode` 默认为 `geometry`。圆或圆弧的 `center` 表示圆心，`axis` 表示过圆心的法轴。圆柱、圆锥和圆环面可选 `axis` 量轴线，直边可选 `axis` 量延长线。平面及轴线无限延伸，边线按实际有限段取最近点。轴与平面的夹角以平面为准，轴与直线、另一轴或平面的夹角范围均为 0–90°。

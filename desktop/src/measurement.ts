@@ -12,7 +12,7 @@ export function measurementFields(r: MeasureResult): MeasureResultUI {
     case "point": return { ...base, position };
     case "edge": return { ...base, length:r.length };
     case "arc": return { ...base, length:r.length, radius:r.radius, position, showCenter:true };
-    case "face": return { ...base, area:r.area, areaBasis:r.areaBasis, radius:r.radius || undefined, majorRadius:r.majorRadius || undefined, coneAngle:r.halfAngleDeg ? 2*Math.abs(r.halfAngleDeg) : undefined };
+    case "face": return { ...base, area:r.area, areaBasis:r.areaBasis, perimeter:r.basis==="occt" ? r.perimeter ?? 0 : undefined, radius:r.radius || undefined, majorRadius:r.majorRadius || undefined, coneAngle:r.halfAngleDeg ? 2*Math.abs(r.halfAngleDeg) : undefined };
     case "plane": return { ...base, position };
     case "face-angle": return { ...base, angle:r.angle };
     case "axis-axis":
@@ -54,19 +54,21 @@ export function sameMeasureTarget(a: MeasureRef, b: MeasureRef) {
 }
 
 export function measurementRows(items: MeasureChoice[]): MeasureRow[] {
+  const trimmed = items.some(({ref}) => ref.mode === "trimmed");
   return items.map(({label, ref}) => {
     const curve = ref.edge?.curveKind;
     const round = curve === "arc" || curve === "circle";
     const surface = ref.face?.surfaceKind;
     const axial = surface === "cylinder" || surface === "cone" || surface === "torus";
-    const options = [{id:"geometry", label: axial || surface === "sphere" ? "曲面" : round ? "圆边" : "线段"}];
+    const options = [{id:"geometry", label: ref.kind === "face" ? (surface === "plane" ? "支撑平面" : "面") : round ? "圆边" : "边线"}];
     if (surface === "sphere" || surface === "torus") options.push({id:"center",label:surface === "sphere" ? "球心" : "圆环中心"});
     if (surface === "cone") options.push({id:"apex",label:"锥顶"});
     if (round) options.push({id:"center",label:"圆心"});
     if (round || curve === "line" || axial) options.push({id:"axis",label:curve === "line" ? "延长线" : "轴线"});
-    // The single face still reports its area and radius. For a pair
-    // show the chosen construction explicitly in the selectors.
-    const mode = ref.mode || (items.length === 2 && axial ? "axis" : "geometry");
+    if (ref.face?.topoId || ref.edge?.topoId && (!round || items.length === 2 || trimmed)) {
+      options.push({id:"trimmed", label:"实际边界 (OCCT)"});
+    }
+    const mode = ref.mode || (items.length === 2 && axial && !trimmed ? "axis" : "geometry");
     return {label,mode,options};
   });
 }

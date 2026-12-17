@@ -216,7 +216,7 @@ func (a *mcpAdapter) registerTools() {
 				"direction":  vecT,
 				"density":    numT,
 				"angle":      numT,
-				"refs":       objArr,
+				"refs":       map[string]any{"type": "array", "items": objT, "minItems": 1, "maxItems": 2},
 				"limit":      intT,
 				"params":     objT,
 			},

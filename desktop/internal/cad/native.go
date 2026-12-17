@@ -298,8 +298,8 @@ func (b *BuildResult) SolidCheck() CheckGeometryResult {
 // it only if all analytical supports are unambiguous.
 func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 	// The aggregate sheet area is safe for one active open body only.
+	active := -1
 	if cp.metrics.SurfaceFaces > 0 {
-		active := -1
 		for i, s := range b.Surfaces {
 			if s.ConsumedBy != "" {
 				continue
@@ -312,14 +312,22 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 		}
 		if active >= 0 {
 			b.Surfaces[active].BRepArea = cp.metrics.SurfaceArea
+			if cp.metrics.Faces == 1 {
+				b.Surfaces[active].kernelID = "import:face0"
+			}
 		}
 	}
 	if cp.metrics.Solids == 0 || int(cp.metrics.Solids) != len(b.Bodies) {
 		return false
 	}
-	_, parts, _, _, areas, err := cp.body.decodeParts(true)
+	_, parts, sheet, _, areas, err := cp.body.decodeParts(true)
 	if err != nil || len(parts) != len(b.Bodies) {
 		return false
+	}
+	if active >= 0 && sheet != nil && len(sheet.Faces) == 1 {
+		for id := range sheet.Faces {
+			b.Surfaces[active].kernelID = id
+		}
 	}
 	if len(parts) > 1 {
 		parts = matchNativeParts(b.Bodies, parts)
@@ -457,6 +465,9 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 	}
 	names := nativeFaceNames(supports, b.Bodies[0], old, native, repair)
 	old.useNativeAreas(names, areas)
+	if !repair && len(native.Faces) > len(supports) {
+		matchHalfCylinders(supports, b.Bodies[0], native, names)
+	}
 	if len(names) != len(native.Faces) {
 		return false
 	}
@@ -464,8 +475,14 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 	for id, n := range native.Faces {
 		found := names[id]
 		sf, ok := b.Bodies[0].Faces[found]
-		if !ok || found == "" || faces[found].ID != "" {
+		if !ok || found == "" {
 			return false
+		}
+		if prior, exists := faces[found]; exists {
+			if n.Kind != SurfaceCylinder || !sameSupport(n, prior) {
+				return false
+			}
+			continue
 		}
 		// Preserve directed datum, mate and measurement axes even if OCCT
 		// chose an equivalent but oppositely oriented parameter system.
@@ -497,7 +514,7 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 	candidate.Faces = faces
 	view := candidate.BuildTessellation(old.BodyID)
 	view.useNativeAreas(names, areas)
-	if !repair && len(view.EdgeGroups) != len(old.EdgeGroups) || len(view.FaceGroups) != int(metrics.Faces) {
+	if !repair && len(view.EdgeGroups) != len(old.EdgeGroups) || len(view.FaceGroups) != len(faces) {
 		return false
 	}
 	for _, f := range view.FaceGroups {
@@ -533,6 +550,7 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 		}
 	}
 	view.Volume, view.Area = metrics.Volume, metrics.Area
+	old.useNativeAreas(names, areas)
 	if repair {
 		// The raw mesh can lack whole faces. Keep analytic picking and
 		// ray queries on the same named surface as the repaired display.

@@ -398,6 +398,7 @@ type CheckGeometryResult struct {
 
 // MeasureRef identifies a picked item for Evaluate -> Measure.
 type MeasureRef struct {
+	BodyIndex   *int        `json:"bodyIndex,omitempty"`
 	ComponentID string      `json:"componentId,omitempty"`
 	Mode        string      `json:"mode,omitempty"`
 	Kind        string      `json:"kind"`
@@ -412,6 +413,9 @@ type MeasureRef struct {
 
 // MeasureResult summarizes a measurement between 1 or 2 geometric entities.
 type MeasureResult struct {
+	Basis        string     `json:"basis,omitempty"`
+	Perimeter    float64    `json:"perimeter,omitempty"`
+	Volume       float64    `json:"volume,omitempty"`
 	AreaBasis    string     `json:"areaBasis,omitempty"`
 	MajorRadius  float64    `json:"majorRadius,omitempty"`
 	HalfAngleDeg float64    `json:"halfAngleDeg,omitempty"`
@@ -3861,9 +3865,7 @@ func (s *Solid) massPropertiesLocked(densityKgM3 float64, frameID string) MassRe
 
 // Measure resolves topological references in the active part or assembled model.
 func (s *Solid) Measure(refs []MeasureRef) (MeasureResult, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.measureInFrameLocked(refs, "")
+	return s.MeasureInFrame(refs, "")
 }
 
 func measureRefs(refs []MeasureRef, build *cad.BuildResult, assembly *cad.AssemblyBuildResult, m cad.Mat4) (MeasureResult, error) {

@@ -1,0 +1,9 @@
+{
+  "strict": true,
+  "requireExact": true,
+  "ops": [
+    {"type":"primitive","kind":"cylinder","from":[0,0,0],"to":[0,0,10],"radius":25},
+    {"type":"primitive","kind":"torus","worldCenter":[0,0,10],"normal":[0,0,1],"majorRadius":18,"radius":2.5,"op":"cut"},
+    {"type":"primitive","kind":"torus","worldCenter":[0,0,10],"normal":[0,0,1],"majorRadius":18,"radius":2,"merge":false}
+  ]
+}

@@ -47,6 +47,7 @@ type FaceSurface struct {
 
 // FaceGroup describes a contiguous range of triangles belonging to one logical B-Rep face.
 type FaceGroup struct {
+	kernelMate   TopoID      // second half of a certified two-patch cylinder
 	kernelID     TopoID      // ephemeral face occurrence in this exact checkpoint only
 	PlanarRegion TopoID      `json:"planarRegion,omitempty"`
 	Disconnected bool        `json:"disconnected,omitempty"`

@@ -242,6 +242,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 // --- 2. inspect ---
 
 type mcpMeasureRefArg struct {
+	BodyIndex   *int      `json:"bodyIndex,omitempty"`
 	ComponentID string    `json:"componentId,omitempty"`
 	Mode        string    `json:"mode,omitempty"`
 	ID          string    `json:"id,omitempty"`
@@ -268,6 +269,7 @@ func (args mcpInspectArgs) hasSurfaceProbe() bool {
 }
 
 type mcpInspectArgs struct {
+	RequireExact      bool                      `json:"requireExact,omitempty"`
 	Stock             *cad.WeldmentStockOptions `json:"stock,omitempty"`
 	Boundary          json.RawMessage           `json:"boundary,omitempty"`
 	ThroughPoint      []int                     `json:"throughPoint,omitempty"`
@@ -1030,7 +1032,22 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			}
 			mRefs = append(mRefs, ref)
 		}
-		mRes, merr := a.svc.MeasureInFrame(mRefs, args.FrameID)
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		if failure := args.conflictLocked(t); failure != nil {
+			a.svc.mu.Unlock()
+			return failure, nil
+		}
+		id, rev := t.id, t.rev
+		var mRes MeasureResult
+		var merr error
+		if args.RequireExact || trimmedMode(mRefs) {
+			a.svc.mu.Unlock()
+			mRes, merr = a.svc.measureTrimmed(mRefs, args.FrameID, id, &rev)
+		} else {
+			mRes, merr = a.svc.measureInFrameLocked(mRefs, args.FrameID)
+			a.svc.mu.Unlock()
+		}
 		if merr != nil {
 			return mcp.ErrorResult(merr.Error()), nil
 		}
@@ -1068,6 +1085,24 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		if w := measureWitnesses(mRes.Closest); len(w) > 0 {
 			res["closest"] = w
+		}
+		if mRes.Basis == "occt" {
+			res["docId"], res["revision"], res["basis"] = id, rev, mRes.Basis
+			switch mRes.Kind {
+			case "distance":
+				res["distance"], res["dx"], res["dy"], res["dz"] = mRes.Distance, mRes.Dx, mRes.Dy, mRes.Dz
+				witness := make([][3]float64, 0, 2)
+				for _, p := range mRes.Closest {
+					witness = append(witness, [3]float64{p.X, p.Y, p.Z})
+				}
+				res["closest"] = witness
+			case "edge":
+				res["length"] = mRes.Length
+			case "face":
+				res["perimeter"] = mRes.Perimeter
+			case "body":
+				res["volume"] = mRes.Volume
+			}
 		}
 		if args.FrameID != "" {
 			res["frameId"] = args.FrameID

@@ -134,8 +134,11 @@ func TestSurfaceExchange(t *testing.T) {
 					t.Fatal(err)
 				}
 				cp, err = cad.UnmarshalDocument(data)
-				if err != nil || cp.Version != 13 {
+				if err != nil || cp.Version != 13 && cp.Version != 41 {
 					t.Fatal("reopen osd", err)
+				}
+				if cp.Version == 41 && cp.Rebuild().SurfaceDisplay("import").FaceGroups[0].BRepArea <= 0 {
+					t.Fatal("lost B-Rep face area on reopen")
 				}
 				if kind == "mixed" || kind == "cylinder" || kind == "doubleMiter" {
 					cut := &cad.Feature{ID: "again", Kind: cad.FeatSurfaceTrim, TrimPlane: "Front", TrimOffset: 10, SourceFeature: "import"}

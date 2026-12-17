@@ -113,6 +113,9 @@ func (s *Solid) ApplyDatum(in cad.DatumInput, docID string, revision int) (Snaps
 
 // Resolve reference points on the current revision, never from stale UI positions.
 func (s *Solid) MeasureInFrame(refs []MeasureRef, frameID string) (MeasureResult, error) {
+	if trimmedMode(refs) {
+		return s.measureTrimmed(refs, frameID, "", nil)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.measureInFrameLocked(refs, frameID)

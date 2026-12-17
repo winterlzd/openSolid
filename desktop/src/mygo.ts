@@ -2629,6 +2629,7 @@ export interface MaterialSpec {
 
 /** MeasureRef identifies a picked item for Evaluate -> Measure. */
 export interface MeasureRef {
+  bodyIndex?: number;
   componentId?: string;
   mode?: string;
   kind: string;
@@ -2643,6 +2644,9 @@ export interface MeasureRef {
 
 /** MeasureResult summarizes a measurement between 1 or 2 geometric entities. */
 export interface MeasureResult {
+  basis?: string;
+  perimeter?: number;
+  volume?: number;
   areaBasis?: string;
   majorRadius?: number;
   halfAngleDeg?: number;

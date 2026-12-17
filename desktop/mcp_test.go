@@ -7084,6 +7084,9 @@ func TestMCPMassMeasurementBasisAndGuards(t *testing.T) {
 	if _, bad, msg := c.callTool("inspect", obj{"what": "mass", "docId": d["docId"], "ifRevision": d["revision"]}); !bad || !strings.Contains(msg, "revision_conflict") {
 		t.Fatal("accepted stale mass", msg)
 	}
+	if _, bad, msg := c.callTool("inspect", obj{"what": "measure", "ifRevision": d["revision"], "refs": []obj{{"bodyIndex": 0}}}); !bad || !strings.Contains(msg, "revision_conflict") {
+		t.Fatal("stale measurement", msg)
+	}
 	x := c.mustTool("inspect", obj{"what": "mass", "docId": mat["docId"], "ifRevision": mat["revision"]})
 	v := num(x, "volume")
 	if x["materialId"] != "aluminum_6061_t6" || x["boundsBasis"] != "mesh" || x["revision"] != mat["revision"] || math.Abs(num(x, "density")-2700) > 1e-9 || math.Abs(num(x, "mass")-v*2700e-9) > 1e-10 {

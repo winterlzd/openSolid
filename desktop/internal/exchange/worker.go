@@ -123,6 +123,8 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 		valid = header == "OSI1"
 	case "check-assembly":
 		valid = header == "OSC1"
+	case "measure":
+		valid = header == "OMD1"
 	}
 	if !valid {
 		return fmt.Errorf("精确建模组件协议不匹配")

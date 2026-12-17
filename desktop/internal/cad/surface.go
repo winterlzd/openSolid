@@ -42,6 +42,7 @@ func (f *Feature) IsOpenSurface() bool {
 // Mesh data lives once in Effects[ID]. A trim consumes its input without
 // mutating the original, so rollback and preview can still use that input.
 type SurfaceBody struct {
+	kernelID             TopoID
 	PatchCount           int
 	Seams                []SurfaceSeamCheck
 	InternalSeams        *SurfaceSeamCheck
@@ -123,11 +124,19 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 	t.Volume = 0
 	if id == "import" {
 		t.applyFaceAreas(b.importedAreas)
+		if b.pristineImport() == nil {
+			for i := range t.FaceGroups {
+				t.FaceGroups[i].kernelID = ""
+			}
+		}
 	}
 	if a := b.Surface(id).BRepArea; a > 0 {
 		t.Area = a
 		if len(t.FaceGroups) == 1 {
 			t.FaceGroups[0].BRepArea = a
+			if src := b.Surface(id); src.kernelID != "" {
+				t.FaceGroups[0].kernelID = src.kernelID
+			}
 		}
 	}
 	t.Center = m.Center()
