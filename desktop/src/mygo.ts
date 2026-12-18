@@ -4856,12 +4856,15 @@ export const Solid = {
   updateFeature: bind<[string, FeatureInput], Snapshot>("Solid.UpdateFeature", (id: string, in_: FeatureInput) => [id, in_]),
   /** UpdateMate edits an existing mate's parameters and re-solves the assembly. */
   updateMate: bind<[string, MateInput], Snapshot>("Solid.UpdateMate", (mateID: string, in_: MateInput) => [mateID, in_]),
+  /** WorkspaceSync accepts command metadata and model state, never browser layout. */
+  workspaceSync: bind<[string, string], void>("Solid.WorkspaceSync", (channel: string, data: string) => [channel, data]),
 } as const;
 
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  workspaceInput: event<string>("workspace:input"),
   /** Command is sent to the page when a menu item runs a workspace command. */
   command: event<string>("command"),
   /** Changed is sent after any document change, so every window can refresh. */

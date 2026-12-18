@@ -13,6 +13,7 @@ export default defineConfig({
   }],
   build: {
     rolldownOptions: {
+      input: ["index.html", "canvas.html"],
       output: {
         codeSplitting: {
           groups: [

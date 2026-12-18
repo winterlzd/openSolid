@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { standardPlanes, planeName } from "./standard_planes";
 import { Solid, type DatumInput, type DatumView, type Snapshot, type Vec3 } from "./mygo";
 import type { SelectionItem } from "./viewport";
@@ -19,7 +20,7 @@ function triple(v: Vec3, units?: UnitSystem) {
 }
 
 export class DatumEditor {
-  private readonly root = document.createElement("div");
+  private readonly root = nativeCanvas ? null! : document.createElement("div");
   private readonly input: DatumInput;
   private readonly frame: boolean;
   private version = 0;
@@ -46,6 +47,7 @@ export class DatumEditor {
         if (picked) this.readPick(picked);
       }
     }
+    if(nativeCanvas){this.draw();return}
     this.root.className = "property datum-editor";
     this.draw();
   }
@@ -125,7 +127,13 @@ export class DatumEditor {
       return field("ref"+i,(axis ? "轴 " : "面 ") + (i+1),axis ? axes : planes,value);
     }).join("");
   }
+  nativeFields(){return {...this.input}}
+  updateNative(patch:Partial<DatumInput>){
+    if(patch.kind)this.setMethod(patch.kind);
+    else {Object.assign(this.input,patch);this.queue()}
+  }
   private draw() {
+    if(nativeCanvas){this.queue();return}
     const d = this.input, name = this.frame ? "坐标系" : "参考点";
     this.root.innerHTML = `<div class="pm-head"><div class="pm-title-row">
       <strong>${icon(this.frame ? "refCsys" : "refPoint")} ${d.id ? "编辑" : ""}${name}</strong>
@@ -163,6 +171,7 @@ export class DatumEditor {
     this.queue();
   }
   private report(text:string, error = false) {
+    if(nativeCanvas){if(error)void syncNative("notice",text);return}
     const panel = this.root.querySelector(".datum-report")!;
     panel.textContent = text;
     panel.classList.toggle("error",error);
@@ -171,7 +180,7 @@ export class DatumEditor {
     clearTimeout(this.timer);
     this.preview(null);
     const stamp = ++this.version;
-    if (this.root.querySelector(":invalid")) { this.report("请输入有效数值",true); return; }
+    if (this.root?.querySelector(":invalid")) { this.report("请输入有效数值",true); return; }
     if ((this.input.kind === "edge" || this.input.kind === "center") && !this.input.edgeId) {
       this.report("请在视口或下拉列表选择参考边"); return;
     }
@@ -188,7 +197,7 @@ export class DatumEditor {
   }
   async accept() {
     if (this.closed || this.saving) return;
-    const invalid = this.root.querySelector<HTMLInputElement>(":invalid");
+    const invalid = this.root?.querySelector<HTMLInputElement>(":invalid");
     if (invalid) { invalid.reportValidity(); return; }
     this.saving = true;
     this.version++;
@@ -214,6 +223,7 @@ export function addFrameSelector(host:HTMLElement, snap:Snapshot, id:string, upd
 export function selectOutputFrame(snap: Snapshot): Promise<string | null> {
   const list: Option[] = (snap.datums ?? []).filter(d => d.kind === "refFrame" && !d.error).map(d => [d.id,d.name]);
   if (!list.length || snap.docType !== "part") return Promise.resolve("");
+  if(nativeCanvas)return nativeDialog("输出坐标系","",[{id:"global",label:"全局坐标系"},...list.map(([id,label])=>({id,label}))]).then(r=>r.id==="global"?"":r.id||null);
   return new Promise(resolve => {
     const dialog = document.createElement("dialog");
     dialog.className = "datum-output";

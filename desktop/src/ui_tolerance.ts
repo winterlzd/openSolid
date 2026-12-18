@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import type { DimensionTolerance, DrawingDimension } from "./mygo";
 import { showContextMenu } from "./ui";
 
@@ -25,6 +26,20 @@ export function showToleranceEditor(
   commit: (rule: DimensionTolerance) => Promise<void>,
 ) {
   if (document.querySelector(".tolerance-dialog[open]")) return;
+  if(nativeCanvas){
+    void (async()=>{
+      const choice=await nativeDialog("公差与精度","",["none","precision","symmetric","deviation","limits"].map((id,i)=>({id,label:["无公差","仅精度","对称公差","上下偏差","极限尺寸"][i]!})));
+      if(!choice.id)return;
+      const rule:DimensionTolerance={kind:choice.id,upper:0};
+      for(const field of ["precision","upper","lower"] as const){
+        if(choice.id==="none"||field==="upper"&&choice.id==="precision"||field==="lower"&&!["deviation","limits"].includes(choice.id))continue;
+        const result=await nativeDialog({precision:"小数位数",upper:"上偏差",lower:"下偏差"}[field],"",undefined,field==="precision"?"2":"0");
+        if(!result.id||!Number.isFinite(+result.value))return;
+        rule[field]=+result.value;
+      }
+      if((await nativeDialog("确认公差",await preview(rule))).id)await commit(rule);
+    })().catch(e=>syncNative("notice",String(e)));return;
+  }
   const dialog = document.createElement("dialog");
   dialog.className = "design-dialog tolerance-dialog";
   dialog.setAttribute("aria-label", "公差与精度");

@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import type { HistoryImpact, HistoryNode } from "./mygo";
 import { escapeHTML, icon } from "./ui";
 
@@ -8,6 +9,8 @@ export function showHistory(impact: HistoryImpact, action: "inspect" | "delete" 
   const title = inspect ? "父子关系" : action === "delete" ? "确认一并删除" : "确认一并压缩";
   const { node, parents, dependents } = impact;
   const targets = action === "suppress" ? dependents.filter(d => d.kind === "feature" && !d.suppressed) : dependents;
+  if(nativeCanvas)return nativeDialog(title+" · "+node.name,inspect?node.problem??"":targets.map(x=>x.name).join("、"),
+    inspect?[...parents,...targets].map(x=>({id:x.id,label:(parents.includes(x)?"父项 · ":"子项 · ")+x.name})):[{id:"confirm",label:title}]).then(r=>r.id||null);
   const group = (heading: string, list: HistoryNode[]) => `
     <div class="design-subtitle"><strong>${heading}（${list.length}）</strong></div>
     ${list.length ? list.map(item => `<button type="button" class="history-row" data-id="${escapeHTML(item.id)}" ${inspect ? "" : "disabled"}>

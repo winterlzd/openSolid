@@ -283,7 +283,7 @@ func (a *mcpAdapter) captureLiveViewport(ctx context.Context, req snapshotReques
 		}
 	})()`, string(optsJSON))
 
-	res, err := w.Page().EvalContext(evalCtx, js)
+	res, err := canvasPage(w).EvalContext(evalCtx, js)
 	if err != nil || res == nil {
 		return decodedLiveCapture{}, false
 	}

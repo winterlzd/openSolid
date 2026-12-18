@@ -1,7 +1,6 @@
-// openSolid is a parametric 3D CAD part modeler in Go, shown in the
-// system's webview through mygo. The kernel (sketch solver, extrusions,
-// revolutions, holes, patterns and mesh booleans) is in internal/cad; the
-// page in src/ is the SolidWorks-style workspace.
+// openSolid is a parametric 3D CAD part modeler in Go, with native MyGo controls
+// around an embedded drawing and 3D canvas. The kernel (sketch solver, extrusions,
+// revolutions, holes, patterns and mesh booleans) is in internal/cad; src/ provides the command controllers and canvas renderers.
 //
 //	bun run dev    # live reload, Vite frontend
 //	bun run build  # a packaged app in build/
@@ -120,8 +119,8 @@ func main() {
 				return
 			}
 			if w != nil {
-				_ = Opening.Emit(w, true)
-				defer Opening.Emit(w, false)
+				_ = Opening.EmitPage(canvasPage(w), true)
+				defer Opening.EmitPage(canvasPage(w), false)
 			}
 			_, err := svc.OpenPath(path)
 			if err != nil {
@@ -316,7 +315,7 @@ var openingPages sync.Map // *mygo.Window -> time.Time
 
 func observeInitialPage(w *mygo.Window) {
 	openingPages.Store(w, time.Now())
-	page := w.Page()
+	page := canvasPage(w)
 	retried := false // all navigation callbacks run on the main thread
 	retry := func() {
 		if _, loading := openingPages.Load(w); !loading || retried || w.IsDestroyed() {
@@ -325,7 +324,7 @@ func observeInitialPage(w *mygo.Window) {
 		retried = true
 		// The first document never loaded. Re-enter only our own app
 		// route and leave the Go workspace and its MCP session intact.
-		if err := page.LoadURL("/"); err != nil {
+		if err := page.LoadURL("/canvas.html"); err != nil {
 			log.Printf("openSolid: loading startup page: %v", err)
 		}
 	}
@@ -346,7 +345,7 @@ func observeInitialPage(w *mygo.Window) {
 func openWindow(svc *Solid, initialCommand string) *mygo.Window {
 	snap := svc.State()
 	title := windowTitle(snap)
-	w := mygo.NewWindow(platformWindowOptions(title))
+	w := newWorkspaceWindow(platformWindowOptions(title))
 	configurePlatformWindow(w)
 	if runtime.GOOS == "windows" {
 		observeInitialPage(w)
@@ -385,7 +384,7 @@ func openWindow(svc *Solid, initialCommand string) *mygo.Window {
 	})
 
 	if initialCommand != "" {
-		_ = Command.Emit(w, initialCommand)
+		_ = Command.EmitPage(canvasPage(w), initialCommand)
 	}
 	return w
 }
@@ -459,7 +458,7 @@ func syncUI(snap Snapshot, emitChanged bool) {
 		w.SetDocumentEdited(snap.Dirty)
 		w.SetRepresentedFile(snap.Path)
 		if emitChanged {
-			_ = Changed.Emit(w, snap.Revision)
+			_ = Changed.EmitPage(canvasPage(w), snap.Revision)
 		}
 	}
 }
@@ -474,7 +473,11 @@ func run(w *mygo.Window, command string) {
 		}
 		return
 	}
-	_ = Command.Emit(w, command)
+	if value, ok := workspaces.Load(w); ok && (command == "app:settings" || command == "newDialog") {
+		w.Update(func() { value.(*nativeWorkspace).run(command) })
+		return
+	}
+	_ = Command.EmitPage(canvasPage(w), command)
 }
 
 func platformName() string { return runtime.GOOS }

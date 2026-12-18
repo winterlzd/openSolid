@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { Solid, type ControlEdit, type ControlView, type DrawingControl, type Snapshot, type Vec2 } from "./mygo";
 import { escapeHTML as esc, icon, showContextMenu } from "./ui";
 
@@ -32,7 +33,7 @@ const option=(key:string,name:string,current?:string) =>
 // Pick an edge, place the box, then confirm one command. Keep the live paper
 // coordinates in this tool session. Only the service can bind the reference.
 export class ControlEditor {
-  private root=document.createElement("div");
+  private root=nativeCanvas?null!:document.createElement("div");
   private phase:"edge"|"place"|"ready"="edge";
   private viewId="";
   private anchor?:Vec2;
@@ -43,10 +44,10 @@ export class ControlEditor {
   private closed=false;
   private valid=false;
   private bound=false;
-  private readonly ok:HTMLButtonElement;
-  private readonly message:HTMLElement;
-  private readonly prompt:HTMLElement;
-  private readonly place:HTMLButtonElement;
+  private readonly ok!:HTMLButtonElement;
+  private readonly message!:HTMLElement;
+  private readonly prompt!:HTMLElement;
+  private readonly place!:HTMLButtonElement;
   constructor(private snap:Snapshot,private mode:ControlMode, private old:DrawingControl|undefined,
     reattach:boolean, private draw:(v?:ControlView,mark?:Vec2)=>void,private finish:(s?:Snapshot)=>void){
     const items=snap.drawing!.controls.filter(x=>!!x.item.label).map(x=>x.item);
@@ -54,6 +55,12 @@ export class ControlEditor {
     const spec=old?.spec;
     const datum=mode==="datumTag", surface=mode==="surfaceFinish";
     const title=datum?"基准特征符号":surface?"表面粗糙度":"形位公差";
+    if(nativeCanvas){
+      this.data=datum?{label:old?.label??next}:surface?{finish:old?.finish??{removal:"required",parameter:"Ra",value:3.2,precision:1}}:
+        {spec:{kind:"flatness",value:0.1,precision:2,diameter:false,modifier:"",...spec,datums:[...(spec?.datums??[]),"","",""].slice(0,3)}};
+      if(old){this.pos=old.pos;this.viewId=old.viewId;if(!reattach){this.anchor=old.anchor;this.phase="ready"}}
+      this.refresh();return;
+    }
     this.root.className="property pmi-editor gdt-editor";
     this.root.innerHTML=`<div class="pm-head"><div class="pm-title-row">
       <strong>${icon(mode)} ${title}</strong><div class="pm-actions">
@@ -122,8 +129,12 @@ export class ControlEditor {
     this.field("modifier").disabled=!["position","parallelism","perpendicularity","angularity","straightness","flatness"].includes(kind);
     this.root.querySelector<HTMLElement>("#gdt-datums")!.hidden=["straightness","flatness","circularity","cylindricity"].includes(kind);
   }
+  private data:Partial<ControlEdit>={};
+  nativeFields(){return {...this.data}}
+  updateNative(patch:Partial<ControlEdit>){Object.assign(this.data,patch);this.refresh()}
   private value():ControlEdit {
     const in_:ControlEdit={action:"set",id:this.old?.id,viewId:this.viewId,pos:this.pos,anchor:this.bound?this.anchor:undefined};
+    if(nativeCanvas)return {...in_,...this.data,spec:this.data.spec?{...this.data.spec,datums:this.data.spec.datums?.filter(Boolean)}:undefined};
     if(this.mode==="surfaceFinish"){in_.finish=finishInput(this.root);return in_;}
     if(this.mode==="datumTag"){in_.label=this.field("label").value.trim().toUpperCase();return in_;}
     const val=this.field("value").valueAsNumber;
@@ -136,6 +147,7 @@ export class ControlEditor {
     return in_;
   }
   private feedback(msg:string,error=false){
+    if(nativeCanvas){if(error)void syncNative("notice",msg);return}
     this.message.textContent=msg;
     this.message.classList.toggle("invalid",error);
   }
@@ -173,6 +185,16 @@ export class ControlEditor {
     clearTimeout(this.timer);
     this.timer=undefined;
     const seq=++this.request;
+    if(nativeCanvas){
+      this.valid=false;
+      if(!this.anchor||!this.pos){this.draw(undefined,this.anchor);void syncNative("notice",this.anchor?"单击放置标注":"选择视图中的直线或整圆");return}
+      this.timer=setTimeout(async()=>{
+        this.timer=undefined;
+        try{const result=await Solid.previewDrawingControl(this.value(),this.snap.docId,this.snap.revision);
+          if(seq===this.request&&!this.closed){this.draw(result);this.valid=this.phase==="ready"}
+        }catch(e){if(seq===this.request)this.feedback(String(e),true)}
+      },moving?30:0);return;
+    }
     this.valid=false;this.ok.disabled=true;
     this.place.disabled=!this.anchor;
     const view=this.snap.drawing!.views.find(v=>v.view.id===this.viewId)?.view.name??"";
@@ -197,11 +219,11 @@ export class ControlEditor {
   async accept(fromInput=false){
     if(this.phase!=="ready" || (!fromInput && !this.valid) || this.saving || this.closed)return;
     clearTimeout(this.timer);++this.request;
-    this.saving=true;this.ok.disabled=true;
+    this.saving=true;if(this.ok)this.ok.disabled=true;
     try{
       const st=await Solid.applyDrawingControl(this.value(),this.snap.docId,this.snap.revision);
       if(!this.closed)this.finish(st);
-    }catch(e){this.feedback(String(e),true);this.saving=false;this.ok.disabled=!this.valid;}
+    }catch(e){this.feedback(String(e),true);this.saving=false;if(this.ok)this.ok.disabled=!this.valid;}
   }
   mount(panel:HTMLElement){panel.replaceChildren(this.root);}
   dispose(){this.closed=true;++this.request;clearTimeout(this.timer);this.draw();}

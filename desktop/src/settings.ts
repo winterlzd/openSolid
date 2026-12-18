@@ -1,3 +1,4 @@
+import {nativeCanvas,syncNative} from "./native_workspace";
 // Application settings for openSolid Desktop.
 // UI chrome always uses the system font (--font) and is intentionally not configurable.
 // 3D viewport and engineering drawings default to the bundled FangSong font (openSolidFangSong)
@@ -137,7 +138,7 @@ export interface AppSettings {
 
 const STORAGE_KEY = "openSolid.settings.v1";
 
-function defaultSettings(): AppSettings {
+export function defaultSettings(): AppSettings {
   return {
     adaptiveNavigation: true,
     controls: sanitizeControls(),
@@ -327,6 +328,7 @@ export function closeSettingsModal(): void {
 }
 
 export function openSettingsModal(): void {
+  if(nativeCanvas){void syncNative("openSettings");return}
   const host = ensureSettingsModalHost();
   const s = getAppSettings();
 

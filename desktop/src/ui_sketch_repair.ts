@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { Solid, type Constraint, type ConstraintRepair, type SketchView, type Snapshot, type SolveResult } from "./mygo";
 import { constraintsOf } from "./doc";
 import { escapeHTML as esc, constraintLabel, dimensionLabel, isSketchDimension, type UnitSystem } from "./ui";
@@ -28,6 +29,21 @@ export function showSketchRepair(snapshot: Snapshot, units: UnitSystem,
   const {docId,sketchRev} = snapshot;
   const internal = new Set(sk.corners?.flatMap(c => [...c.relations,...c.dimensions]));
   const items = constraintsOf(sk);
+  if(nativeCanvas){
+    void (async()=>{
+      const choice=focusId??(await nativeDialog("草图约束诊断",sk.name,items.filter(c=>!internal.has(c.id)).map(c=>({id:c.id,label:c.id+" · "+c.kind+" "+diagnostic(c,sk)})))).id;
+      const c=items.find(c=>c.id===choice);
+      if(!c||internal.has(c.id))return;
+      highlight(c);
+      const options=[{id:"remove",label:"删除"}];
+      if(c.value!==undefined)options.unshift({id:c.driving?"reference":"driving",label:c.driving?"改为参考":"改为驱动"});
+      const action=await nativeDialog("调整约束",c.id,options);
+      if(!action.id)return;
+      const plan=[{id:c.id,action:action.id}];
+      await Solid.previewSketchRepair(plan,docId,sketchRev);
+      if((await nativeDialog("应用试算结果",c.id)).id)commit(await Solid.applySketchRepair(plan,docId,sketchRev));
+    })().catch(e=>syncNative("notice",String(e))).finally(()=>highlight(null));return
+  }
   const dialog = document.createElement("dialog");
   dialog.className = "design-dialog sketch-repair";
   dialog.setAttribute("aria-label", "草图约束诊断");

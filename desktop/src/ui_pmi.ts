@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { Solid, type ModelDimensionEdit, type ModelMeasurement, type Snapshot, type ModelItemView } from "./mygo";
 import { escapeHTML as esc, icon, showContextMenu } from "./ui";
 import type { SelectionItem } from "./viewport";
@@ -8,7 +9,7 @@ const message=(e:unknown)=>e instanceof Error?e.message:String(e);
 const modelPick=(s:SelectionItem)=>s.kind==="edge"||s.kind==="face"?s.topoId:undefined;
 
 export class ModelDimensionEditor {
-  private readonly root=document.createElement("div");
+  private readonly root=nativeCanvas?null!:document.createElement("div");
   private refs:string[]=[];
   private readonly choices=new Map<string,string>();
   private pending?:ModelDimensionEdit;
@@ -36,6 +37,10 @@ export class ModelDimensionEditor {
       }
     }
     const limits=current?.limits;
+    if(nativeCanvas){
+      this.data={...(auto?{locations:false}:{kind:current?.kind??""}),limits:{kind:"none",upper:0,lower:0,precision:2,...limits}};
+      this.refresh();return;
+    }
     this.root.className="property pmi-editor";
     this.root.innerHTML=`<div class="pm-head"><div class="pm-title-row">
       <strong>${icon("dimxpert")} ${auto?"自动尺寸方案":current?"编辑三维尺寸":"三维尺寸"}</strong>
@@ -88,7 +93,8 @@ export class ModelDimensionEditor {
       button.title="移除 "+id;
       button.onclick=()=>{
         this.refs=this.refs.filter(r=>r!==id);
-        this.q<HTMLSelectElement>("pmi-kind").value="";
+        if(nativeCanvas){this.data.kind="";this.refresh();return}
+    this.q<HTMLSelectElement>("pmi-kind").value="";
         this.drawRefs();this.refresh();
       };
       wrap.append(button);
@@ -97,6 +103,7 @@ export class ModelDimensionEditor {
   private add(id:string){
     if(this.refs.includes(id))return;
     this.refs=this.refs.slice(-1).concat(id);
+    if(nativeCanvas){this.data.kind="";this.refresh();return}
     this.q<HTMLSelectElement>("pmi-kind").value="";
     this.drawRefs();this.refresh();
   }
@@ -105,7 +112,15 @@ export class ModelDimensionEditor {
     const id=modelPick(item);
     if(id)this.add(id);
   }
+  private data:Partial<ModelDimensionEdit>={};
+  nativeFields(){return {...this.data,...(this.auto?{}:{refs:this.refs})}}
+  updateNative(patch:Partial<ModelDimensionEdit>){
+    if(patch.refs)this.refs=patch.refs;
+    Object.assign(this.data,patch);this.refresh()
+  }
   private read():ModelDimensionEdit{
+    if(nativeCanvas)return {...this.data,action:this.auto?"auto":"set",id:this.original?.spec.id,
+      refs:this.auto?undefined:this.refs.slice(),limits:this.data.limits?.kind==="none"?undefined:this.data.limits};
     const field=(key:string)=>this.q<HTMLInputElement>("pmi-"+key);
     const kind=field("tol").value,upper=field("upper"),lower=field("lower");
     const decimals=this.q<HTMLSelectElement>("pmi-precision");
@@ -138,6 +153,15 @@ export class ModelDimensionEditor {
   private refresh(){
     const seq=++this.version;
     clearTimeout(this.timer);
+    if(nativeCanvas){
+      this.pending=undefined;
+      const edit=this.read();
+      this.timer=setTimeout(async()=>{
+        try{const rows=await Solid.previewModelDimensions(edit,this.snap.docId,this.snap.revision);
+          if(seq===this.version&&!this.closed){this.preview(rows);this.pending=edit}
+        }catch(e){if(seq===this.version)void syncNative("notice",String(e))}
+      },80);return;
+    }
     const ok=this.q<HTMLButtonElement>("pm-ok"),info=this.q("pmi-feedback");
     ok.disabled=true;
     info.textContent="正在计算…";
@@ -167,12 +191,12 @@ export class ModelDimensionEditor {
   async accept(){
     if(!this.pending || this.saving || this.closed)return;
     this.saving=true;
-    this.root.inert=true;
+    if(this.root)this.root.inert=true;
     try{
       const next=await Solid.applyModelDimensions(this.pending,this.snap.docId,this.snap.revision);
       if(!this.closed)this.finish(next);
     } catch(e) {
-      this.root.inert=false;this.saving=false;
+      this.saving=false;if(nativeCanvas){void syncNative("notice",String(e));return}this.root.inert=false;
       this.q("pmi-feedback").textContent=message(e);
       this.q("pmi-feedback").classList.add("bad");
     }
@@ -218,17 +242,18 @@ export function appendSizeManager(panel:HTMLElement,snap:Snapshot,actions:SizeAc
 }
 
 export class ModelItemsEditor {
-  private readonly root=document.createElement("div");
-  private readonly view:HTMLSelectElement;
-  private readonly id:HTMLInputElement;
-  private readonly info:HTMLElement;
-  private readonly ok:HTMLButtonElement;
+  private readonly root=nativeCanvas?null!:document.createElement("div");
+  private readonly view!:HTMLSelectElement;
+  private readonly id!:HTMLInputElement;
+  private readonly info!:HTMLElement;
+  private readonly ok!:HTMLButtonElement;
   private version=0;
   private saving=false;
   private closed=false;
   private timer?:ReturnType<typeof setTimeout>;
   constructor(private readonly snap:Snapshot,private readonly preview:(rows:ModelItemView[])=>void,
     private readonly finish:(next?:Snapshot)=>void){
+    if(nativeCanvas){this.refresh();return}
     this.root.className="property pmi-editor model-items";
     const views=snap.drawing!.views.filter(v=>v.view.sourceKind!=="assembly" && !["detail","section"].includes(v.view.kind));
     this.root.innerHTML=`<div class="pm-head"><div class="pm-title-row">
@@ -252,9 +277,19 @@ export class ModelItemsEditor {
     this.root.querySelector<HTMLButtonElement>("#pm-cancel")!.onclick=()=>this.finish();
     this.refresh();
   }
+  private data={viewId:"",filter:""};
+  nativeFields(){return {...this.data}}
+  updateNative(patch:Partial<typeof this.data>){Object.assign(this.data,patch);this.refresh()}
   private refresh(){
     const seq=++this.version;
     clearTimeout(this.timer);
+    if(nativeCanvas){
+      this.timer=setTimeout(async()=>{
+        try{const rows=await Solid.previewModelItems(this.data.viewId,this.data.filter,this.snap.docId,this.snap.revision);
+          if(seq===this.version&&!this.closed)this.preview(rows)
+        }catch(e){if(seq===this.version)void syncNative("notice",String(e))}
+      },80);return;
+    }
     this.ok.disabled=true;
     this.info.textContent="正在排布…";
     this.info.classList.remove("bad");
@@ -276,13 +311,13 @@ export class ModelItemsEditor {
   mount(host:HTMLElement){if(this.root.parentElement!==host)host.replaceChildren(this.root);}
   dispose(){this.closed=true;this.version++;clearTimeout(this.timer);this.preview([]);}
   async accept(){
-    if(this.closed||this.saving||this.ok.disabled)return;
-    this.saving=true;this.root.inert=true;
+    if(this.closed||this.saving||this.ok?.disabled)return;
+    this.saving=true;if(this.root)this.root.inert=true;
     try{
-      const next=await Solid.importModelItems(this.view.value,this.id.value.trim(),this.snap.docId,this.snap.revision);
+      const next=await Solid.importModelItems(this.view?.value??this.data.viewId,this.id?.value.trim()??this.data.filter,this.snap.docId,this.snap.revision);
       if(!this.closed)this.finish(next);
     }catch(e){
-      this.root.inert=false;this.saving=false;
+      this.saving=false;if(nativeCanvas){void syncNative("notice",String(e));return}this.root.inert=false;
       this.info.textContent=message(e);this.info.classList.add("bad");
     }
   }

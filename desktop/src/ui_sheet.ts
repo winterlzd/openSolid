@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { Solid, type FlatPattern, type SheetSpec } from "./mygo";
 import { bendModeLabel, bendRows, openBendImport } from "./ui_bend";
 import { fromUserUnit, unitLabel, type FeaturePanelHandlers, type UnitSystem } from "./ui";
@@ -224,6 +225,10 @@ export function refreshSheetPreview(flat: FlatPattern | undefined, units: UnitSy
 }
 
 export function showFlatDialog(flat: FlatPattern, units: UnitSystem, save: (format: "flat-dxf" | "bend-csv") => Promise<void>) {
+  if(nativeCanvas){
+    void nativeDialog("展开预览",sizeLabel(flat.length,units)+" × "+sizeLabel(flat.width,units)+" · "+flat.bends.length+" 处折弯",[{id:"flat-dxf",label:"导出 DXF"},{id:"bend-csv",label:"折弯表 CSV"}]).then(r=>{if(r.id==="flat-dxf"||r.id==="bend-csv")return save(r.id)});
+    return
+  }
   const dialog = document.createElement("dialog");
   dialog.className = "design-dialog flat-dialog";
   dialog.setAttribute("aria-label", "钣金展开图");

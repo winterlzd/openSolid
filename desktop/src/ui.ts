@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, nativeToolbar } from "./native_workspace";
 import type { LineSettings } from "./sketch_size";
 import { quickSnapNames, type QuickSnap } from "./sketch_snaps";
 import { gbViewsEnabled, viewControls } from "./settings";
@@ -172,7 +173,7 @@ export function formatUnitValue(mm: number, units: UnitSystem): string {
 
 // ---- Multi-Tone SolidWorks CAD SVG Icons ----------------------------------
 
-const ICON_SVG: Record<string, string> = {
+export const ICON_SVG: Record<string, string> = {
   selectLoop: `<path d="M3 9l10-5 8 4v9l-10 5-8-4Z" fill="#e5eef9" stroke="#647d92" stroke-width="1.3"/><path d="m3 9 8 4 10-5-8-4Z" fill="#c2dcf4" stroke="#1062ae" stroke-width="2"/><path d="M11 14v7" stroke="#647d92"/><path d="M12 1l3 3-3 3" stroke="#1062ae" stroke-width="1.7" fill="none"/>`,
   selectTangent: `<path d="M3 4h6a11 11 0 0 1 11 11v6" stroke="#1062ae" stroke-width="2" fill="none"/><circle cx="9" cy="4" r="2.1" fill="#d98519"/><circle cx="20" cy="15" r="2.1" fill="#d98519"/>`,
   flipLoop: `<path d="M3 10a9 9 0 0 1 16-4l2 4m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-4m0 6v-6h6" fill="none" stroke="#1062ae" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`,
@@ -1101,6 +1102,7 @@ const activeFloatingCleanups = new Map<HTMLElement, () => void>();
 let globalDismissBound = false;
 
 export function hideAllPopups() {
+  if(nativeCanvas) nativeToolbar([],()=>{});
   const els = [...activeFloatingEls];
   activeFloatingEls = [];
   for (const el of els) {
@@ -1659,7 +1661,7 @@ export function renderCommandBar(
   }
 }
 
-function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
+export function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
   if (spec.id === "drw:datumTag" || spec.id === "drw:geometric" || spec.id === "drw:surfaceFinish") {
     const ready = opts.snapshot.drawing?.views.some(v => !["section", "detail"].includes(v.view.kind));
     return { disabled: !ready, reason: ready ? "" : "请先添加普通投影视图" };
@@ -1741,7 +1743,7 @@ function activeFlyoutVariant(spec: CommandSpec, opts: UIOptions): CommandFlyoutI
   return null;
 }
 
-function isCommandActive(spec: CommandSpec, opts: UIOptions): boolean {
+export function isCommandActive(spec: CommandSpec, opts: UIOptions): boolean {
   if (opts.activeTool && (spec.id === `sketch:${opts.activeTool}` || spec.id === `drw:${opts.activeTool}` || spec.id === opts.activeTool)) return true;
   if (opts.propertyPanel && (spec.id === `feature:${opts.propertyPanel}` || spec.id === `asm:${opts.propertyPanel}` || spec.id === `drw:${opts.propertyPanel}` || spec.id === opts.propertyPanel)) return true;
   if (activeFlyoutVariant(spec, opts)) return true;
@@ -4864,7 +4866,7 @@ export function renderHeadsUpToolbar(
       if (menuItems) {
         hideAllPopups();
         const r = btn.getBoundingClientRect();
-        showContextMenu(menuItems(), r.left, r.bottom + 4, onCommand);
+        showContextMenu(menuItems(), r.left, r.bottom + 4, onCommand, "menu-dropdown");
       } else {
         onCommand(cmd);
       }
@@ -5075,6 +5077,7 @@ export function dimensionInputValue(value: number): string {
 }
 
 export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ value: number; flip?: boolean } | null> {
+  if(nativeCanvas){return nativeDialog(opts.label,opts.unit??"",opts.allowFlip?[{id:"ok",label:"确定"},{id:"flip",label:"反向"}]:undefined,String(opts.value)).then(r=>r.id&&r.value.trim()&&Number.isFinite(+r.value)?{value:+r.value,flip:r.id==="flip"}:null);}
   return new Promise((resolve) => {
     hideAllPopups();
     const box = document.createElement("div");
@@ -5216,6 +5219,7 @@ export function showShortcutBar(opts: {
     { id: "evaluate:measure", label: "测量", icon: "measure" },
   ];
 
+  if(nativeCanvas){void nativeDialog("快捷命令","",items.filter(a=>!opts.disabledReasons?.[a.id])).then(r=>{if(r.id)opts.onCommand(r.id)});return;}
   const bar = document.createElement("div");
   bar.className = "shortcut-bar";
   bar.innerHTML = `<div class="sb-title"><span>${opts.mode === "sketch" ? "草图快捷栏 (S)" : "零件快捷栏 (S)"}</span><span>Esc 关闭</span></div><div class="sb-grid"></div>`;
@@ -5241,6 +5245,7 @@ export function showViewOrientationPopup(opts: {
   y: number;
   onCommand: (cmd: string) => void;
 }) {
+  if(nativeCanvas){void nativeDialog("视图定向","",["front","back","left","right","top","bottom","iso","normalTo"].map((k,i)=>({id:"view:"+k,label:["前视","后视","左视","右视","上视","下视","等轴测","正视于"][i]!}))).then(r=>{if(r.id)opts.onCommand(r.id)});return;}
   hideAllPopups();
   const pop = document.createElement("div");
   pop.className = "orient-popover";
@@ -5273,6 +5278,7 @@ export function showViewOrientationPopup(opts: {
 }
 
 export function showContextToolbar(items: ContextAction[], x: number, y: number, onAction: (id: string) => void) {
+  if(nativeCanvas){nativeToolbar(items.filter(a=>!a.disabled),onAction);return;}
   document.querySelectorAll(".context-toolbar").forEach((el) => el.remove());
   if (items.length === 0) return;
   const bar = document.createElement("div");
@@ -5457,6 +5463,15 @@ export function showContextMenu(
     menu.appendChild(b);
   }
   mountPopup(menu, x, y);
+  // A web context menu must remain inside the exposed canvas, including
+  // when it was requested from the native feature tree.
+  if (extraCls === "ctx-menu" && nativeCanvas) {
+    const area = document.getElementById("viewport")!.getBoundingClientRect();
+    menu.style.maxHeight = Math.max(1, area.height - 12) + "px";
+    menu.style.overflowY = "auto";
+    menu.style.left = Math.max(area.left, Math.min(x, area.right - menu.offsetWidth)) + "px";
+    menu.style.top = Math.max(area.top, Math.min(y, area.bottom - menu.offsetHeight)) + "px";
+  }
 }
 
 // ---- Right Task Pane ------------------------------------------------------
@@ -5629,6 +5644,7 @@ export function renderTaskPane(
 // ---- Fallback Modal & Toast -----------------------------------------------
 
 export function askNumber(title: string, label: string, initial: number): Promise<number | null> {
+  if(nativeCanvas){return nativeDialog(title,label,undefined,String(initial)).then(r=>r.id&&r.value.trim()&&Number.isFinite(+r.value)?+r.value:null);}
   return new Promise((resolve) => {
     const back = document.createElement("div");
     back.className = "modal-back";
@@ -5767,6 +5783,7 @@ export function confirmStepIgesExport(snap: SnapshotEx, format: string): Promise
     return Promise.resolve("proceed");
   }
 
+  if(nativeCanvas){return nativeDialog("导出确认",r.warning||r.summary,[{id:"mesh-step",label:"导出网格 STEP"}]).then(a=>a.id?"mesh-step":"cancel");}
   return new Promise((resolve) => {
     const back = document.createElement("div");
     back.className = "modal-back";
@@ -5823,6 +5840,7 @@ export function confirmStepIgesExport(snap: SnapshotEx, format: string): Promise
 export function showExactReadinessDialog(snap: SnapshotEx, onExportMeshStep?: () => void) {
   const r = snap.exactReadiness;
   if (!r) return;
+  if(nativeCanvas){void nativeDialog("精确 B-Rep 状态",r.warning||r.summary,onExportMeshStep?[{id:"step",label:"导出网格 STEP"}]:[]).then(a=>{if(a.id)onExportMeshStep?.()});return;}
   const back = document.createElement("div");
   back.className = "modal-back";
   const hasIssues = r.meshOnlyCount > 0 || (snap.docType === "assembly" && !!r.hasOpenSurface);
@@ -5864,6 +5882,7 @@ export function showExactReadinessDialog(snap: SnapshotEx, onExportMeshStep?: ()
  * Prompts the user to pick 3MF or STL when sending the active model to a local 3D-printing slicer.
  */
 export function chooseSlicerFormat(): Promise<"3mf" | "stl" | null> {
+  if(nativeCanvas){return nativeDialog("发送到切片软件","选择格式",[{id:"3mf",label:"3MF"},{id:"stl",label:"STL"}]).then(r=>r.id==="3mf"||r.id==="stl"?r.id:null);}
   return new Promise((resolve) => {
     const back = document.createElement("div");
     back.className = "modal-back";

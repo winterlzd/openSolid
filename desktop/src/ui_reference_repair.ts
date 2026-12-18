@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { Solid, type Snapshot, type Vec3 } from "./mygo";
 
 const geometryNames: Record<string, string> = {
@@ -15,6 +16,21 @@ export async function showReferenceRepair(apply: (state: Snapshot) => void) {
   if (document.querySelector(".reference-repair")) return;
   const { bindings = [], docId, revision } = await Solid.repairOptions("", "");
   if (!bindings.length) throw new Error("当前零件没有可替换的实体面或边引用");
+  if(nativeCanvas){
+    const choice=await nativeDialog("修复拓扑引用","选择原始引用",bindings.map((b,i)=>({id:String(i),label:b.name+" · "+b.role+" · "+b.from})));
+    if(!choice.id)return;
+    const b=bindings[+choice.id]!;
+    const list=await Solid.repairOptions(b.owner,b.from);
+    if(list.docId!==docId||list.revision!==revision)throw new Error("文档已更改，请重新打开修复窗口");
+    const target=await nativeDialog("替换为",b.problem??"",list.targets?.map(t=>({id:t.id,label:t.geometry+" · "+t.id}))??[]);
+    if(!target.id)return;
+    const input={docId,revision,owner:b.owner,replacements:{[b.from]:target.id}};
+    const report=await Solid.repairReference({...input,preview:true});
+    if((await nativeDialog("试算结果",`影响 ${report.dependents} 个下游节点，剩余 ${report.remaining} 个问题`,[{id:"apply",label:"应用"}])).id){
+      await Solid.repairReference({...input,preview:false});apply(await Solid.state())
+    }
+    return;
+  }
   const dialog = document.createElement("dialog");
   dialog.className = "nd-dialog reference-repair";
   dialog.setAttribute("aria-label", "修复拓扑引用");

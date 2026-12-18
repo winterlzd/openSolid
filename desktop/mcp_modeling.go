@@ -3966,7 +3966,7 @@ func compactDriveResult(snap Snapshot, id string) map[string]any {
 // from a hidden tree or a drawing that is still cached behind a part.
 func compactRuntimeInfo(info map[string]any) map[string]any {
 	out := make(map[string]any, 12)
-	keys := []string{"platform", "arch", "occt", "viewport", "boot", "visible", "width", "height", "dpr", "revision", "docId", "docType"}
+	keys := []string{"platform", "arch", "occt", "workspaceUI", "canvasOnly", "viewport", "boot", "visible", "width", "height", "dpr", "revision", "docId", "docType"}
 	switch info["docType"] {
 	case "drawing":
 		keys = append(keys, "views", "dimensions", "controls", "finishes")

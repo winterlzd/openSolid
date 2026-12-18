@@ -1312,6 +1312,18 @@ func TestMCPNavigationSummary(t *testing.T) {
 	}
 }
 
+func TestMCPWorkspaceDiagnostics(t *testing.T) {
+	c := referenceClient(t, newSolid())
+	got := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "workspace"})
+	if len(got) != 3 || got["canvasOnly"] != nil || got["workspaceUI"] != nil || got["viewport"] != "headless" {
+		t.Fatal(got)
+	}
+	info := compactRuntimeInfo(map[string]any{"workspaceUI": "mygo", "canvasOnly": true, "layers": []string{"private"}, "viewport": "svg"})
+	if len(info) != 3 || info["canvasOnly"] != true || info["workspaceUI"] != "mygo" || info["viewport"] != "svg" {
+		t.Fatal(info)
+	}
+}
+
 func TestMCPRuntimeWithoutGUI(t *testing.T) {
 	s := newSolid()
 	c := referenceClient(t, s)

@@ -1,0 +1,81 @@
+<!doctype html>
+<html data-native-canvas lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>openSolid</title>
+    <script>
+      (function () {
+        var doc = document.documentElement;
+        var mygo = window.mygo;
+        var plat = "";
+        if (mygo) {
+          if (typeof mygo.platform === "string") {
+            plat = mygo.platform;
+          } else if (typeof mygo.runtime === "function") {
+            try {
+              var rt = mygo.runtime();
+              if (rt && typeof rt.platform === "string") plat = rt.platform;
+            } catch (_) {}
+          }
+          if (!plat) {
+            var ua = (navigator.platform || "") + " " + (navigator.userAgent || "");
+            if (/mac/i.test(ua)) plat = "darwin";
+            else if (/win/i.test(ua)) plat = "win32";
+          }
+        }
+        if (plat === "darwin" || plat === "win32") {
+          doc.dataset.platform = plat;
+        }
+        if (plat === "darwin") {
+          var reduced = false;
+          try {
+            reduced = !!(
+              (window.matchMedia && window.matchMedia("(prefers-reduced-transparency: reduce)").matches) ||
+              (window.matchMedia && window.matchMedia("(prefers-contrast: more)").matches)
+            );
+          } catch (_) {}
+          doc.dataset.macVibrancy = reduced ? "none" : "sidebar";
+          if (reduced) doc.classList.add("mac-reduce-transparency");
+        }
+        if (plat === "win32") {
+          doc.dataset.winVersion = "11";
+          doc.dataset.winBackdrop = "mica";
+          var uaData = navigator.userAgentData;
+          if (uaData && typeof uaData.getHighEntropyValues === "function") {
+            uaData
+              .getHighEntropyValues(["platformVersion"])
+              .then(function (v) {
+                var major = parseInt(((v && v.platformVersion) || "").split(".")[0], 10);
+                if (isFinite(major) && major > 0) {
+                  doc.dataset.winVersion = major < 13 ? "10" : "11";
+                  if (major < 15) doc.dataset.winBackdrop = "none";
+                }
+              })
+              .catch(function () {});
+          }
+        }
+        var dark = false;
+        try {
+          dark = !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        } catch (_) {}
+        doc.dataset.theme = dark ? "dark" : "light";
+      })();
+    </script>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <section id="viewport" class="viewport" style="position:fixed;inset:0">
+      <canvas id="canvas" tabindex="0"></canvas>
+      <div class="overlay" id="overlay"></div>
+      <div class="drawing-stage" id="drawing-stage" style="bottom:0" hidden></div>
+      <div class="ui-overlays" id="ui-overlays">
+        <div class="marquee" id="box-marquee" hidden></div>
+      </div>
+      <div class="view-hud"><div class="triad" id="triad">
+        <canvas id="triad-canvas" width="76" height="76" style="width:76px;height:76px"></canvas>
+      </div></div>
+    </section>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

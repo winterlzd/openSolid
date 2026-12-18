@@ -379,7 +379,7 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 					match = false
 				}
 			}
-			if match && status["boot"] == "ready" && status["docType"] == kind && status["viewport"] == renderer &&
+			if match && status["workspaceUI"] == "mygo" && status["canvasOnly"] == true && status["boot"] == "ready" && status["docType"] == kind && status["viewport"] == renderer &&
 				status["docId"] == doc["docId"] && status["revision"] == doc["revision"] &&
 				num(status, "width") > 100 && num(status, "height") > 100 {
 				t.Logf("native viewport %v", status)

@@ -1,3 +1,4 @@
+import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { sectionPlaneNormal } from "./section_math";
 import { sidePlane, standardPlanes, type StandardPlaneID } from "./standard_planes";
 import type {
@@ -1199,6 +1200,7 @@ export function showQuickMatesBar(opts: {
   hideAllPopups();
 
   let selectedKind = opts.inference.defaultKind || opts.inference.availableKinds[0] || "coincident";
+  if(nativeCanvas){opts.onOpenFullPM(selectedKind,selectedKind==="coincident"?"antiAligned":"aligned",0,false,false);return}
   let alignment: "aligned" | "antiAligned" = selectedKind === "coincident" ? "antiAligned" : "aligned";
   let value = selectedKind === "angle" ? 45 : 10;
   let flip = false;

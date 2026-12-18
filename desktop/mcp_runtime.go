@@ -27,6 +27,9 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 	if w == nil {
 		return info
 	}
+	if item, ok := workspaces.Load(w); ok && item.(*nativeWorkspace).ready.Load() {
+		info["workspaceUI"] = "mygo"
+	}
 	// Leave the native event loop free to install the initial scripts.
 	// Bound the gate so a failed navigation still has diagnostics.
 	if start, ok := openingPages.Load(w); ok {
@@ -38,7 +41,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	status, err := w.Page().EvalContext(ctx, `
+	status, err := canvasPage(w).EvalContext(ctx, `
 		(() => {
 			const canvas = document.getElementById("canvas");
 			const stage = document.getElementById("drawing-stage");
@@ -50,6 +53,8 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 				docType: svg ? "drawing" : state?.kind || "",
 				boot: document.documentElement.dataset.boot || "loading",
 				visible: !document.hidden,
+                canvasOnly: document.documentElement.hasAttribute("data-native-canvas") &&
+                    !document.querySelector("#app,#tabs,#commands,#panel-tree,#panel-props,#settings-modal,#statusbar"),
 				width: svg ? stage.clientWidth : canvas?.width || 0,
 				height: svg ? stage.clientHeight : canvas?.height || 0,
                 projection: svg ? null : state?.projection,
@@ -59,18 +64,18 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 				revision: Number(state?.revision || 0),
                 visibleSurfaces: Number(state?.surfaces || 0),
 				docId: state?.doc || "",
-				features: count('#panel-tree .node[data-kind="feature"]'),
+				features: Number(canvas?.dataset.features || 0),
 				datumPoints: count('.datum-marker.point:not(.trial)'),
                 datumFrames: count('.datum-marker.frame:not(.trial)'),
                 modelDimensions: count('.pmi-label:not(.trial)'),
-                sketchCorners: count('#panel-props [data-restore-corner]'),
-                cornerDimensions: count('#panel-props [data-corner-dimension]'),
-                sketchIssues: Number(document.getElementById("sk-diagnose")?.dataset.issues || 0),
-                sketchDimensions: count('#panel-props [data-toggle-dimension]'),
-                components: count('#panel-tree .node[data-kind="component"]'),
+                sketchCorners: Number(canvas?.dataset.sketchCorners || 0),
+                cornerDimensions: Number(canvas?.dataset.cornerDimensions || 0),
+                sketchIssues: Number(canvas?.dataset.sketchIssues || 0),
+                sketchDimensions: Number(canvas?.dataset.sketchDimensions || 0),
+                components: Number(canvas?.dataset.components || 0),
                 assemblyLeaves: Number(state?.assemblyLeaves || 0),
                 instancedCopies: Number(state?.instancedCopies || 0),
-				mates: count('#panel-tree .node[data-kind="mate"]'),
+				mates: Number(canvas?.dataset.mates || 0),
 				views: count('#drawing-stage .drw-view'),
 				dimensions: count('#drawing-stage .drw-dimension'),
 				controls: count('#drawing-stage .drw-control'),
@@ -94,7 +99,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		}
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "instancedCopies", "mates", "views", "dimensions", "controls", "finishes"} {
+		for _, key := range []string{"width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "canvasOnly", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "instancedCopies", "mates", "views", "dimensions", "controls", "finishes"} {
 			info[key] = frame[key]
 		}
 	}
@@ -130,7 +135,7 @@ func (a *mcpAdapter) startNavigationProbe(ctx context.Context, source string) bo
 	default:
 		return false
 	}
-	ok, err := w.Page().EvalContext(ctx, `
+	ok, err := canvasPage(w).EvalContext(ctx, `
         (() => {
             const canvas = document.getElementById("canvas");
             if (!canvas) return false;

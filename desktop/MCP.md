@@ -162,6 +162,8 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 
 ### 读出界面性能
 
+只查窗口和画布类型可调用 `inspect {"what":"runtime","kind":"workspace"}`。桌面窗口收到文档和命令状态后，`workspaceUI` 为 `"mygo"`。画布页带有 `data-native-canvas` 标记且未检测到旧工作区根节点时，`canvasOnly` 为 `true`。无窗口时这两个字段为 `null`，`viewport` 为 `"headless"`。诊断不包含控件树、输入值或网格。快照继续来自嵌入的画布页。
+
 桌面模式中，`inspect` 的 `{"what":"runtime"}` 可读 `projection`、物理缓冲区 `width/height`、像素比 `dpr` 和生效中的 `selectionFilters`。装配体的 `instancedCopies` 表示参与合并绘制的实例数。连续中键或滚轮操作结束后，静止帧提交时才发布 `navigation`。它给出手势 `gesture`、运动中和静止时的宽高、`adaptive`、最后一帧场景绘制调用数 `calls`、帧间隔数量、均值、中位数及 P95（毫秒）。`fps` 来自平均提交间隔，`submitP95Ms` 是视口向 WebGL 提交绘制所花时间的 P95，包含可能的驱动等待。二者均不能直接测得 GPU 完成时间。至多保留 180 个间隔，少于 3 个时跳过。切换文档、修订号或视口投影后会清除上一次结果。
 
 只查导航可用 `inspect {"what":"runtime","kind":"navigation"}`，仅返回 `viewport` 与 `navigation`，无样本时后者为 `null`。`over24Ms` 统计最近至多 180 个提交间隔中超过 24 ms 的次数，包含输入停顿，不能直接换算成丢帧数。`fallback` 表示本次手势有帧进入 macOS 持续慢帧处理模式，允许延后稠密曲面轮廓重算。该标志与导航开始时的缓冲区降采样独立。`displayLink` 表示最后一个移动帧是否由 macOS 原生显示时钟触发，`blurredFrames` 是该手势实际提交动态模糊绘制的帧数。停手后的清晰重绘不计入移动帧。macOS 可请求 120 Hz，`fps` 只统计视口提交节奏，无法证明显示器实际呈现了每一帧。诊断不返回原始采样序列或网格。

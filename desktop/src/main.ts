@@ -1,6 +1,9 @@
+import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction } from "./native_workspace";
+import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive } from "./ui";
+import { defaultSettings } from "./settings";
 import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model_selection";
 import "./macos.css";
-import { filterKeys, renderFilterBar } from "./selection_filters";
+import { filterKeys, filterLabels, renderFilterBar } from "./selection_filters";
 import { cellAt, defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
 import "./windows.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
@@ -236,6 +239,7 @@ let externalOpens = 0;
 
 function showOpening() {
   const busy = !!openingDocument || externalOpens > 0;
+  if(nativeCanvas){void syncNative("busy",busy);return}
   $("#document-opening").hidden = !busy;
   $("#app").inert = busy;
 }
@@ -593,6 +597,7 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySe
 
 function fatal(msg: string) {
   document.documentElement.dataset.boot = "error";
+  if(nativeCanvas){void syncNative("notice",msg);return}
   const el = document.createElement("pre");
   el.style.cssText =
     "position:fixed;left:0;right:0;bottom:0;z-index:99;margin:0;padding:10px;background:#fff3f3;color:#a00;font-size:12px;white-space:pre-wrap";
@@ -877,7 +882,7 @@ const vp = new Viewport(canvas, overlay, {
 
   onGestureDrag(phase, startX, startY, curX, curY) {
     if (phase === "end" || phase === "cancel") {
-      showMouseGestureWheel(null);
+      if(nativeCanvas)void syncNative("gesture",{});else showMouseGestureWheel(null);
       return;
     }
     const rect = canvas.getBoundingClientRect();
@@ -903,11 +908,12 @@ const vp = new Viewport(canvas, overlay, {
           { label: "等轴测", icon: "viewOrient" },
           { label: "上视", icon: "plane" },
         ];
+    if(nativeCanvas){void syncNative("gesture",{x:cx,y:cy,active:activeSector??-1,sectors});return}
     showMouseGestureWheel({ visible: true, centerX: cx, centerY: cy, activeSector, sectors });
   },
 
   onGestureDirection(direction) {
-    showMouseGestureWheel(null);
+    if(nativeCanvas)void syncNative("gesture",{});else showMouseGestureWheel(null);
     if (!snap) return;
     if (snap.sketch) {
       const cmdMap = { up: "sketch:line", right: "sketch:circle", down: "sketch:rect", left: "sketch:dimension" };
@@ -972,6 +978,7 @@ const vp = new Viewport(canvas, overlay, {
 
   onViewChange({ name }) {
     currentViewName = name;
+    if(nativeCanvas)scheduleNative();
     const el = document.querySelector("#view-name");
     if (el) el.textContent = name.startsWith("*") ? name : `*${name}`;
   },
@@ -1884,6 +1891,10 @@ async function syncInitialViews() {
 }
 
 async function boot() {
+  if(nativeCanvas){
+    listenNative(nativeAction,showToast);
+    await syncNative("catalog",{groups:COMMAND_GROUPS,labels:TAB_LABELS,icons:ICON_SVG,defaults:defaultSettings()});
+  }
   document.documentElement.dataset.boot = "preferences";
   initMacOSUI({
     onThemeChange(theme) {
@@ -1918,9 +1929,11 @@ async function boot() {
     },
   });
   applyAppSettings();
+  if(nativeCanvas) await syncNative("settings",getAppSettings());
   let preferredSide = sidePlane();
   await syncInitialViews();
   onAppSettingsChange(() => {
+    if(nativeCanvas) void syncNative("settings",getAppSettings());
     sketch.resetInputSize();
     const next = sidePlane();
     if (next === preferredSide) return;
@@ -1945,8 +1958,7 @@ async function boot() {
     vp.syncStandardSide();
     render();
   });
-  initManagerResizer();
-  bindChrome();
+  if(!nativeCanvas){initManagerResizer(); bindChrome();}
   window.addEventListener("keydown", onKey);
   const modifiers = (e: KeyboardEvent) => {
     if (snap?.sketch && ["Control","Meta","Shift"].includes(e.key)) {
@@ -2104,7 +2116,7 @@ async function boot() {
   if (recovery.some((entry) => !entry.backup)) {
     showToast("发现自动恢复副本，可在「文件 → 恢复文档」中打开");
   } else if (snap.docType === "part" && snap.sketches.length === 0 && snap.features.length === 0 && snap.bodies.length === 0 && !snap.surfaces?.length) {
-    toast($("#toast"), "选择基准面绘制草图，或从「钣金」创建折弯件", false);
+    showToast("选择基准面绘制草图，或从「钣金」创建折弯件", false);
   }
 }
 
@@ -2265,6 +2277,7 @@ function apply(nextRaw: Snapshot) {
 
 function showToast(err: unknown, warn = true) {
   const text = err instanceof Error ? err.message : String(err);
+  if(nativeCanvas){void syncNative("notice",text);return}
   toast($("#toast"), text, warn);
 }
 
@@ -2334,7 +2347,7 @@ function currentUIOptions() {
     selected: selectedTreePrimary,
     selectedKeys: selectedTreeKeys,
     expandedKeys: Array.from(expandedKeys),
-    filter: $<HTMLInputElement>("#tree-filter")?.value ?? "",
+    filter: nativeCanvas?"":$<HTMLInputElement>("#tree-filter")?.value ?? "",
     sketchTools: docType === "part" && !!snap?.sketch,
     activeTool: activeCmdTool,
     propertyPanel: activePropPanel,
@@ -2374,6 +2387,7 @@ function render() {
   const units = currentUnits();
   const docType = snap.docType || "part";
 
+  if(!nativeCanvas){
   renderTopBar(
     {
       snapshot: snap,
@@ -2476,6 +2490,7 @@ function render() {
     },
   );
 
+  }else{syncFilterBar();renderProps();scheduleNative()}
   const drwStage = $("#drawing-stage");
   const sheetTabsEl = $("#sheet-tabs");
   const viewHud = document.querySelector<HTMLElement>(".view-hud");
@@ -2487,7 +2502,7 @@ function render() {
     if (viewHud) viewHud.hidden = true;
     if (headsupEl) headsupEl.hidden = true;
     drwStage.hidden = false;
-    sheetTabsEl.hidden = false;
+    if(sheetTabsEl) sheetTabsEl.hidden = false;
 
     const dc = ensureDrawingCanvas();
     dc.setSheet(snap.drawing ?? null);
@@ -2496,7 +2511,7 @@ function render() {
     drwStage.dataset.doc = snap.docId;
     drwStage.dataset.revision = String(snap.revision);
 
-    if (snap.drawing) {
+    if (snap.drawing && sheetTabsEl) {
       renderSheetTabs(sheetTabsEl, snap.drawing, {
         switchSheet(sheetId) {
           void Solid.switchDrawingSheet(sheetId).then(apply).catch((err) => showToast(err, true));
@@ -2518,7 +2533,7 @@ function render() {
     if (viewHud) viewHud.hidden = false;
     if (headsupEl) headsupEl.hidden = false;
     drwStage.hidden = true;
-    sheetTabsEl.hidden = true;
+    if(sheetTabsEl) sheetTabsEl.hidden = true;
 
     vp.setSnapshot(snap);
     vp.setVisibility({
@@ -2554,10 +2569,11 @@ function render() {
     }
     renderDimLabels();
   }
-  $("#sketch-hud").hidden = true;
+  if(!nativeCanvas) $("#sketch-hud").hidden = true;
 }
 
 function renderTopCommandBar() {
+  if(nativeCanvas){scheduleNative();return}
   if (!snap) return;
   const cmdRoot = $("#commands");
   const tabsRoot = $("#tabs");
@@ -2567,6 +2583,7 @@ function renderTopCommandBar() {
 }
 
 function renderLeftPanels() {
+  if(nativeCanvas){renderProps();scheduleNative();return}
   if (!snap) return;
   renderTreePanel();
   renderProps();
@@ -2614,6 +2631,7 @@ async function editDimFromDimXpert(sketchId: string, dimId: string, val: number)
 }
 
 function renderTreePanel() {
+  if(nativeCanvas){scheduleNative();return}
   if (!snap) return;
   const filter = $<HTMLInputElement>("#tree-filter")?.value ?? "";
 
@@ -3276,6 +3294,10 @@ function currentLabelForNode(id: string, kind: string): string {
 function startInlineRenameForNode(id: string, kind: string) {
   const key = canonicalTreeKey(kind, id);
   const currentName = currentLabelForNode(id, kind);
+  if(nativeCanvas){
+    void nativeDialog("重命名","",undefined,currentName).then(async r=>{if(r.id&&r.value.trim())apply(await Solid.renameItem(kind,id,r.value.trim()))}).catch(showToast);
+    return;
+  }
   startInlineTreeRename($("#tree"), key, currentName, (newName) => {
     void Solid.renameItem(kind, id, newName).then(apply).catch((err) => showToast(err, true));
   });
@@ -3381,7 +3403,8 @@ async function inspectExact(density: number, frame: string, indices?: number[]) 
 
 function renderProps() {
   if (!snap) return;
-  const panel = $("#panel-props");
+  if(nativeCanvas){nativeHandlers={};scheduleNative()}
+  const panel = nativeCanvas ? null! : $("#panel-props");
   const units = currentUnits();
 
   vp.preferMateAxis = snap.docType === "assembly" && asmPanel === "mate" &&
@@ -3396,7 +3419,7 @@ function renderProps() {
   if (wmDraft) { // port-weldments
     managerTab = "props";
     renderManagerTabsOnly();
-    renderWeldmentPropertyManager(panel, snap, wmDraft, weldmentCatalogCache, units, {
+    bindProperties(renderWeldmentPropertyManager,panel, snap, wmDraft, weldmentCatalogCache, units, {
       update(patch) {
         if (!wmDraft) return;
         wmDraft = { ...wmDraft, ...patch };
@@ -3416,7 +3439,7 @@ function renderProps() {
 
   if (evalPanel === "profile" && profileResult) {
     const id = profileResult.sketchId!;
-    renderProfileReport(panel, profileResult,
+    bindProperties(renderProfileReport,panel, profileResult,
       issue => void selectProfileIssue(id, issue).catch(err => showToast(err)),
       () => {
         profileResult = null;
@@ -3427,7 +3450,7 @@ function renderProps() {
     return;
   }
   if (evalPanel === "exact" && exactResult) {
-    renderExactPanel(panel, snap, exactResult, {
+    bindProperties(renderExactPanel,panel, snap, exactResult, {
       inspect: inspectExact,
       export: (format, indices) => {
         if (indices?.length) {
@@ -3450,7 +3473,7 @@ function renderProps() {
   if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderPlanePickPanel(
+    bindProperties(renderPlanePickPanel,
       panel,
       (plane) => void selectSketchPlane(planeSupport(plane)),
       () => {
@@ -3466,7 +3489,7 @@ function renderProps() {
   if (evalPanel === "measure") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderMeasurePanel(
+    bindProperties(renderMeasurePanel,
       panel,
       measurementRows(measureItems),
       measureResult,
@@ -3500,7 +3523,7 @@ function renderProps() {
       snap?.assembly ? (snap.assembly.explodeFactor > 0 ? "按未爆炸位置测量。收拢后显示测量线。" : "按装配坐标测量。") : "",
       measureError,
     );
-    addFrameSelector(panel,snap,measureFrameId,id => {
+    if(!nativeCanvas)addFrameSelector(panel,snap,measureFrameId,id => {
       measureFrameId = id;
       measureResult = null;
       void runMeasureEvaluation();
@@ -3511,12 +3534,12 @@ function renderProps() {
   if (evalPanel === "mass" && massResult) {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderMassPanel(panel, massResult, units, () => {
+    bindProperties(renderMassPanel,panel, massResult, units, () => {
       evalPanel = null;
       managerTab = snap?.sketch ? "props" : "tree";
       render();
     });
-    addFrameSelector(panel,snap,measureFrameId,id => {
+    if(!nativeCanvas)addFrameSelector(panel,snap,measureFrameId,id => {
       measureFrameId = id;
       void runCommand("evaluate:mass");
     });
@@ -3531,6 +3554,7 @@ function renderProps() {
       managerTab = snap?.sketch ? "props" : "tree";
       render();
     };
+    if(nativeCanvas)return;
     panel.replaceChildren();
     const wrap = document.createElement("div");
     wrap.className = "property";
@@ -3562,7 +3586,7 @@ function renderProps() {
   if (evalPanel === "curve3d" && curve3DDraft && snap) {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderCurve3DPanel(panel, snap, curve3DDraft, {
+    bindProperties(renderCurve3DPanel,panel, snap, curve3DDraft, {
       update(patch) {
         if (!curve3DDraft) return;
         curve3DDraft = { ...curve3DDraft, ...patch };
@@ -3593,7 +3617,7 @@ function renderProps() {
     managerTab = "props";
     renderManagerTabsOnly();
     const list = materialsCache ?? [];
-    renderMaterialLibraryPanel(panel, snap, list, selectedMaterialId || snap.material?.id || list[0]?.id || "", materialTargetBodyId, {
+    bindProperties(renderMaterialLibraryPanel,panel, snap, list, selectedMaterialId || snap.material?.id || list[0]?.id || "", materialTargetBodyId, {
       select(id) {
         selectedMaterialId = id;
         renderProps();
@@ -3631,7 +3655,7 @@ function renderProps() {
   if (evalPanel === "draftAnalysis") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderDraftAnalysisPanel(panel, draftPullDir, draftReqAngle, draftAnalysisResult, {
+    bindProperties(renderDraftAnalysisPanel,panel, draftPullDir, draftReqAngle, draftAnalysisResult, {
       update(pdir, ang) {
         draftPullDir = pdir;
         draftReqAngle = ang;
@@ -3663,7 +3687,7 @@ function renderProps() {
       sectionCfg.plane === "Top" || sectionCfg.plane === "Right" || sectionCfg.plane === "Left"
         ? sectionCfg.plane
         : "Front";
-    renderSectionPanel(
+    bindProperties(renderSectionPanel,
       panel,
       { plane: presetPlane, offset: sectionCfg.offset, flip: sectionCfg.flipped },
       units,
@@ -3718,21 +3742,21 @@ function renderProps() {
   if (evalPanel === "pmi" && pmiEditor) {
     managerTab="props";
     renderManagerTabsOnly();
-    pmiEditor.mount(panel);
+    if(!nativeCanvas)pmiEditor.mount(panel);
     return;
   }
 
   if (evalPanel === "datum" && datumEditor) {
     managerTab = "props";
     renderManagerTabsOnly();
-    datumEditor.mount(panel);
+    if(!nativeCanvas)datumEditor.mount(panel);
     return;
   }
 
   if (evalPanel === "refPlane") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderRefPlanePanel(
+    bindProperties(renderRefPlanePanel,
       panel,
       { base: refPlaneDraft.base, offset: refPlaneDraft.offset, flip: refPlaneDraft.flip, count: refPlaneDraft.count },
       units,
@@ -3811,8 +3835,8 @@ function renderProps() {
         else schedulePreview();
       },
     };
-    const scroll = panel.querySelector("#pm-f-body")?.scrollTop;
-    renderFeaturePanel(panel, snap, draft, handlers);
+    const scroll = panel?.querySelector("#pm-f-body")?.scrollTop;
+    bindProperties(renderFeaturePanel,panel, snap, draft, handlers);
     if (draft.kind === "extrude" && scroll) panel.querySelector("#pm-f-body")?.scrollTo(0, scroll);
     return;
   }
@@ -3821,7 +3845,7 @@ function renderProps() {
   if (snap.sketch3d) {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderSketch3DPanel(panel, snap.sketch3d, {
+    bindProperties(renderSketch3DPanel,panel, snap.sketch3d, {
       activeTool: sketch3d.tool,
       activePlane: sketch3d.plane,
       selectedIds: sketch3d.selection,
@@ -3867,7 +3891,7 @@ function renderProps() {
     }
     // port-sketch3d: 2D Advanced Sketch PropertyManagers (Text / Transform / Block / FullyDefine / Patterns)
     if (activeSketchAdvPM) {
-      renderSketchAdvPM(panel, activeSketchAdvPM, snap, snap.sketch, {
+      bindProperties(renderSketchAdvPM,panel, activeSketchAdvPM, snap, snap.sketch, {
         selectedIds: sketch.selection,
         onClose() {
           activeSketchAdvPM = null;
@@ -3886,7 +3910,7 @@ function renderProps() {
       });
       return;
     }
-    renderSketchPanel(panel, snap, snap.sketch, {
+    bindProperties(renderSketchPanel,panel, snap, snap.sketch, {
       quickSnaps: sketch.canQuickSnap ? {
         mode:sketch.quickSnap, locked:sketch.quickSnapLocked,
         set: (mode,locked) => sketch.setQuickSnap(mode,locked),
@@ -3991,6 +4015,7 @@ function renderProps() {
     return;
   }
 
+  if(nativeCanvas)return;
   panel.replaceChildren();
   const hint = document.createElement("div");
   hint.className = "property";
@@ -4001,6 +4026,7 @@ function renderProps() {
 }
 
 function renderManagerTabsOnly() {
+  if(nativeCanvas){scheduleNative();return}
   renderManagerTabs(managerTab, displayPaneOpen, {
     switchTab(panel) {
       managerTab = panel;
@@ -4030,6 +4056,7 @@ function syncFilterBar() {
   canvas.classList.toggle("filtering",on);
   if (on) canvas.dataset.filters = filters!.chosen.join(" ");
   else delete canvas.dataset.filters;
+  if(nativeCanvas){scheduleNative();return}
   renderFilterBar($("#filter-bar"),filters,filterBarOpen,suspended,
     () => { filterBarOpen = !filterBarOpen; }, refreshFilters);
 }
@@ -4046,6 +4073,7 @@ function refreshFilters() {
 
 function renderHeadsUp() {
   syncFilterBar();
+  if(nativeCanvas)return;
   renderHeadsUpToolbar(
     $("#headsup-bar"),
     {
@@ -4060,6 +4088,7 @@ function renderHeadsUp() {
 }
 
 function renderConfirmCornerOverlay() {
+  if(nativeCanvas){scheduleNative();return}
   const mode: "none" | "sketch" | "feature" = snap?.sketch || snap?.sketch3d // port-sketch3d
     ? "sketch"
     : draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi"
@@ -4109,6 +4138,7 @@ function renderConfirmCornerOverlay() {
 }
 
 function renderBreadcrumbBar() {
+  if(nativeCanvas){scheduleNative();return}
   if (!snap) return;
   const docType = snap.docType || "part";
   if (docType === "drawing" && snap.drawing) {
@@ -4165,6 +4195,7 @@ function renderBreadcrumbBar() {
 }
 
 function renderStatusBarUI(units: UnitSystem) {
+  if(nativeCanvas){scheduleNative();return}
   if (!snap) return;
   renderStatusBar(
     {
@@ -4198,7 +4229,7 @@ function renderStatusBarUI(units: UnitSystem) {
 }
 
 function updateCursorStatusOnly() {
-  const coords = document.querySelector<HTMLElement>("#stat-coords");
+  const coords = nativeCanvas ? {set textContent(value:string){void syncNative("coords",value)}} : document.querySelector<HTMLElement>("#stat-coords");
   if (!coords) return;
   if (snap?.docType === "drawing" && cursorSheet) {
     coords.textContent = `图纸 X: ${cursorSheet.x.toFixed(1)}  Y: ${cursorSheet.y.toFixed(1)} mm`;
@@ -4458,7 +4489,8 @@ async function runLivePreview() {
         handle: buildHandleForDraft(current),
       });
     }
-    const pmHost = document.querySelector<HTMLElement>("#panel-props");
+    const pmHost = nativeCanvas?null:document.querySelector<HTMLElement>("#panel-props");
+    if(nativeCanvas){nativePreview=prev.error??"";scheduleNative()}
     if (pmHost) showError(pmHost, prev.error ?? "");
   } catch (err) {
     if (seq !== previewReqSeq || current !== draft) return;
@@ -4467,7 +4499,8 @@ async function runLivePreview() {
     if (current.kind === "sheet") refreshSheetPreview(undefined, currentUnits());
     if (current.kind === "hole") refreshHolePreview(undefined, currentUnits());
     vp.clearGhostPreview();
-    const pmHost = document.querySelector<HTMLElement>("#panel-props");
+    const pmHost = nativeCanvas?null:document.querySelector<HTMLElement>("#panel-props");
+    if(nativeCanvas){nativePreview=String(err);scheduleNative()}
     if (pmHost) showError(pmHost, err instanceof Error ? err.message : String(err));
   }
 }
@@ -4606,7 +4639,7 @@ async function commitFeature() {
       showToast("特征重建失败，详见特征树", true);
     }
   } catch (err) {
-    const pmHost = document.querySelector<HTMLElement>("#panel-props");
+    const pmHost = nativeCanvas?null:document.querySelector<HTMLElement>("#panel-props");
     if (pmHost?.querySelector("#pm-error") && managerTab === "props") {
       showError(pmHost, err instanceof Error ? err.message : String(err));
     } else showToast(err, true);
@@ -4859,6 +4892,11 @@ async function showRecoveryDialog() {
     showToast("没有可恢复的文档");
     return;
   }
+  if(nativeCanvas){
+    const choice=await nativeDialog("恢复文档","作为未保存的副本打开",entries.map(e=>({id:e.id,label:e.title+" · "+new Date(e.savedAt).toLocaleString()})));
+    if(choice.id){apply(await Solid.recoverDocument(choice.id));vp.fit()}
+    return;
+  }
   const dialog = document.createElement("dialog");
   dialog.className = "nd-dialog recovery-dialog";
   dialog.setAttribute("aria-label", "恢复文档");
@@ -4956,6 +4994,7 @@ async function runCommand(id: string) {
       return;
     }
     if (id.startsWith("taskpane:")) {
+      if(nativeCanvas){void syncNative("task",id.slice(9));return}
       taskPaneTab = id.slice("taskpane:".length) as TaskPaneTab;
       render();
       return;
@@ -5689,6 +5728,7 @@ async function runCommand(id: string) {
       }
 
       case "help:shortcuts":
+        if(nativeCanvas){void syncNative("task","help");return}
         taskPaneTab = "help";
         render();
         break;
@@ -6244,7 +6284,7 @@ function onKey(e: KeyboardEvent) {
 
   if (key === "w") {
     e.preventDefault();
-    focusCommandSearch();
+    if(nativeCanvas)void syncNative("search");else focusCommandSearch();
     return;
   }
   if (e.key === " ") {
@@ -6308,6 +6348,7 @@ function onKey(e: KeyboardEvent) {
 // ---- Multi-Document, Assembly & Drawing Orchestration Helpers -------------
 
 function openNewDocModal() {
+  if(nativeCanvas){void syncNative("new");return}
   const curType = ((snap?.docType as DocKind) || "part");
   showNewDocDialog({
     currentDocType: curType,
@@ -6515,7 +6556,7 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent, chosen?: ViewportPick) 
 function applyFastAssemblyPose(previewSnap: Snapshot) {
   if (!previewSnap.assembly) return;
   vp.setSnapshot(previewSnap as SnapshotEx);
-  if (asmPanel === "move") refreshMoveLimits($("#panel-props"), [...previewSnap.assembly.mates, ...previewSnap.assembly.joints ?? []], currentUnits());
+  if (!nativeCanvas && asmPanel === "move") refreshMoveLimits($("#panel-props"), [...previewSnap.assembly.mates, ...previewSnap.assembly.joints ?? []], currentUnits());
 }
 
 async function drainAsmDragQueue() {
@@ -6591,7 +6632,7 @@ async function previewActiveMate() {
     if (seq !== asmMatePreviewSeq || asmPanel !== "mate") return;
     const limit = prev.assembly?.mates.find(m => m.id === (input.editId ?? "preview_mate"))?.limit;
     mateDraft = { ...mateDraft, previewError: undefined, limit };
-    const host = document.querySelector<HTMLElement>("#panel-props");
+    const host = nativeCanvas?null:document.querySelector<HTMLElement>("#panel-props");
     if (host) {
       showError(host, "");
       if (isLimit(input.kind)) renderTravel(host, limit, currentUnits());
@@ -6601,7 +6642,7 @@ async function previewActiveMate() {
     if (seq !== asmMatePreviewSeq || asmPanel!=="mate") return;
     if (snap) vp.setSnapshot(snap);
     mateDraft = { ...mateDraft, limit: undefined, previewError: err instanceof Error ? err.message : String(err) };
-    const pmHost = document.querySelector<HTMLElement>("#panel-props");
+    const pmHost = nativeCanvas?null:document.querySelector<HTMLElement>("#panel-props");
     if (pmHost) {
       showError(pmHost, mateDraft.previewError ?? "");
       if (isLimit(input.kind)) renderTravel(pmHost, undefined, currentUnits(), true);
@@ -6996,7 +7037,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
     managerTab = "props";
     renderManagerTabsOnly();
     const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly" && t.id !== snap?.docId);
-    renderInsertComponentPM(panel, openParts, insertDraft, units, asm.components.length === 0, {
+    bindProperties(renderInsertComponentPM,panel, openParts, insertDraft, units, asm.components.length === 0, {
       update(patch) {
         if (patch.sourceDocId && patch.sourceDocId !== insertDraft.sourceDocId) patch.configurationId = "";
         insertDraft = { ...insertDraft, ...patch };
@@ -7052,7 +7093,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "mate") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderMatePM(panel, mateDraft, units, {
+    bindProperties(renderMatePM,panel, mateDraft, units, {
       update(patch) {
         mateDraft = { ...mateDraft, ...patch };
         // Replacing the form on a number input blur loses the following click.
@@ -7094,7 +7135,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
     const documentId = snap!.docId, revision = snap!.revision;
     ++positionRequest;
     const members = (asm.leaves ?? []).filter(c => c.movableMember).map(c => ({ ...c, name: `${c.id} · ${c.name}` }));
-    renderMoveRotateComponentPM(panel, [...asm.components, ...members], asm.mates, moveDraft, units, {
+    bindProperties(renderMoveRotateComponentPM,panel, [...asm.components, ...members], asm.mates, moveDraft, units, {
       joints: asm.joints,
       async position(id, target, preview) {
         if (asmDragStarted || asmPanel !== "move") return;
@@ -7173,7 +7214,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "explode") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderExplodedViewPM(panel, asm, explodeDraft, units, {
+    bindProperties(renderExplodedViewPM,panel, asm, explodeDraft, units, {
       update(patch) {
         explodeDraft = { ...explodeDraft, ...patch };
         if (patch.selectedCompIds) {
@@ -7243,7 +7284,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "pattern") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderComponentPatternPM(panel, asm.components, patternDraft, units, {
+    bindProperties(renderComponentPatternPM,panel, asm.components, patternDraft, units, {
       update(patch) {
         patternDraft = { ...patternDraft, ...patch };
         renderProps();
@@ -7272,7 +7313,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "interference") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderInterferencePM(
+    bindProperties(renderInterferencePM,
       panel,
       asm.interference ?? null,
       {
@@ -7326,7 +7367,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "asmMass" && asmMassResult) {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderAssemblyMassPM(panel, asmMassResult, units, () => closeAssemblyPanel(false));
+    bindProperties(renderAssemblyMassPM,panel, asmMassResult, units, () => closeAssemblyPanel(false));
     return true;
   }
 
@@ -7334,7 +7375,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "mirror") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderMirrorComponentPM(panel, asm.components, mirrorDraft, {
+    bindProperties(renderMirrorComponentPM,panel, asm.components, mirrorDraft, {
       update(patch) {
         mirrorDraft = { ...mirrorDraft, ...patch };
         renderProps();
@@ -7366,7 +7407,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
     managerTab = "props";
     renderManagerTabsOnly();
     const openParts = (snap?.tabs ?? []).filter((t) => t.kind === "part");
-    renderReplaceComponentPM(panel, asm.components, openParts, replaceDraft, {
+    bindProperties(renderReplaceComponentPM,panel, asm.components, openParts, replaceDraft, {
       update(patch) {
         replaceDraft = { ...replaceDraft, ...patch };
         renderProps();
@@ -7395,7 +7436,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "copyWithMates") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderCopyWithMatesPM(panel, asm, copyWithMatesDraft, units, {
+    bindProperties(renderCopyWithMatesPM,panel, asm, copyWithMatesDraft, units, {
       update(patch) {
         copyWithMatesDraft = { ...copyWithMatesDraft, ...patch };
         renderProps();
@@ -7424,7 +7465,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "asmFeature") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderAssemblyFeaturePM(panel, asm.components, asmFeatureDraft, units, {
+    bindProperties(renderAssemblyFeaturePM,panel, asm.components, asmFeatureDraft, units, {
       update(patch) {
         asmFeatureDraft = { ...asmFeatureDraft, ...patch };
         renderProps();
@@ -7449,7 +7490,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "clearance") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderClearancePM(panel, clearanceResult, { minClearance: clearanceMin, ignoreTouching: clearanceIgnoreTouching, running: clearanceRunning }, units, {
+    bindProperties(renderClearancePM,panel, clearanceResult, { minClearance: clearanceMin, ignoreTouching: clearanceIgnoreTouching, running: clearanceRunning }, units, {
       setMinClearance(v) {
         clearanceMin = v;
         renderProps();
@@ -7481,7 +7522,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "holeAlignment") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderHoleAlignmentPM(panel, holeAlignResult, { maxDeviation: holeAlignMaxDev, running: holeAlignRunning }, units, {
+    bindProperties(renderHoleAlignmentPM,panel, holeAlignResult, { maxDeviation: holeAlignMaxDev, running: holeAlignRunning }, units, {
       setMaxDeviation(v) {
         holeAlignMaxDev = v;
         renderProps();
@@ -7509,7 +7550,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
   if (asmPanel === "toolbox") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderToolboxBrowser(panel, toolboxCatalogCache, toolboxDraft, {
+    bindProperties(renderToolboxBrowser,panel, toolboxCatalogCache, toolboxDraft, {
       update(patch) {
         toolboxDraft = { ...toolboxDraft, ...patch };
         renderProps();
@@ -8301,20 +8342,21 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
   if (controlEditor && (drwPanel === "geometric" || drwPanel === "datumTag" || drwPanel === "surfaceFinish")) {
     managerTab = "props";
     renderManagerTabsOnly();
-    controlEditor.mount(panel);
+    if(!nativeCanvas)controlEditor.mount(panel);
     return true;
   }
   if(drwPanel==="modelItems" && modelItems){
     managerTab="props";
     renderManagerTabsOnly();
-    modelItems.mount(panel);
+    if(!nativeCanvas)modelItems.mount(panel);
     return true;
   }
   if (drwPanel === "sheetFormat") {
     managerTab = "props";
     renderManagerTabsOnly();
     const docId = snap!.docId, revision = snap!.revision;
-    renderSheetFormatPM(panel, drw, {
+    if(nativeCanvas)nativeSheet={sheetId:drw.activeSheetId,name:drw.name,paperSize:drw.paperSize,orientation:drw.orientation,scale:drw.scale,standard:drw.standard,projectionMethod:drw.projectionMethod,titleBlock:drw.titleBlock};
+    bindProperties(renderSheetFormatPM,panel, drw, {
       async apply(input: DrawingSheetInput) {
         try {
           const res = await Solid.updateDrawingSheet({ ...input, docId, revision });
@@ -8339,7 +8381,7 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
     managerTab = "props";
     renderManagerTabsOnly();
     const openModels = (snap?.tabs ?? []).filter((t) => t.kind === "part" || t.kind === "assembly");
-    renderDrawingViewPM(panel, openModels, drwViewDraft, {
+    bindProperties(renderDrawingViewPM,panel, openModels, drwViewDraft, {
       update(patch) {
         drwViewDraft = { ...drwViewDraft, ...patch };
         renderProps();
@@ -8389,7 +8431,7 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
     managerTab = "props";
     renderManagerTabsOnly();
     const { docId, revision } = snap!;
-    renderBOMPM(panel, drw, drwSelected?.kind === "view" ? drwSelected.id : "", {
+    bindProperties(renderBOMPM,panel, drw, drwSelected?.kind === "view" ? drwSelected.id : "", {
       async insertBOM(viewId) {
         try {
           const bomW = 160;
@@ -8433,7 +8475,7 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
   if (drwPanel === "tool") {
     managerTab = "props";
     renderManagerTabsOnly();
-    renderDrawingToolPM(panel, drw, drwToolOpts, {
+    bindProperties(renderDrawingToolPM,panel, drw, drwToolOpts, {
       update(patch) {
         drwToolOpts = { ...drwToolOpts, ...patch };
         renderProps();
@@ -8479,7 +8521,7 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
     managerTab = "props";
     renderManagerTabsOnly();
     const selVid = drwSelected?.kind === "view" ? drwSelected.id : (drw.views[0]?.view.id ?? "");
-    renderDrawingViewsExtPM(panel, drw, drwViewsExtTool, selVid, drwWeldDraft, {
+    bindProperties(renderDrawingViewsExtPM,panel, drw, drwViewsExtTool, selVid, drwWeldDraft, {
       close() {
         drwTool = "select";
         drwPanel = null;
@@ -8803,9 +8845,231 @@ async function commitWeldmentDraft() {
   }
 }
 
+// The browser development entry and the native shell share CAD operations.
+// In the desktop entry we only bind the operations, without mounting a form.
+let nativeSheet:DrawingSheetInput={};
+let nativePreview="";
+let nativeHandlers: Record<string,any> = {};
+function bindProperties<A extends unknown[]>(renderWeb:(...args:A)=>unknown,...args:A){
+  if(!nativeCanvas){renderWeb(...args);return}
+  const last=args.slice().reverse().find(a=>a&&typeof a==="object"&&Object.values(a).some(v=>typeof v==="function"))??args.at(-1);
+  if(last && typeof last==="object")nativeHandlers=last;
+  else if(typeof last==="function")nativeHandlers={close:last};
+}
+const nativeActions:Record<string,string>={
+  ok:"确定",finish:"完成",commit:"确定",commitAndClose:"确定",insert:"插入",browseFile:"浏览",run:"运行",
+  calculate:"计算",applyMove:"移动",applyRotate:"旋转",createView:"创建",addStep:"添加步骤",
+  cancel:"取消",close:"关闭"
+};
+function panelState(){
+  const editor=controlEditor||modelItems||pmiEditor||datumEditor;
+  if(editor)return {panel:({pmi:"三维尺寸",datum:"参考几何",modelItems:"模型项目",geometric:"形位公差",surfaceFinish:"表面粗糙度",datumTag:"基准特征符号"} as Record<string,string>)[evalPanel||drwPanel||""],fields:editor.nativeFields() as Record<string,unknown>,actions:[{id:"acceptEditor",label:"确定"},{id:"dismiss",label:"取消"}],preview:""};
+  const kind = asmPanel||drwPanel||evalPanel||draft?.kind||(wmDraft?"焊件":snap?.sketch||snap?.sketch3d?"草图":"");
+  const models:Record<string,object|null>={
+    insert:insertDraft,mate:mateDraft,move:moveDraft,explode:explodeDraft,pattern:patternDraft,
+    mirror:mirrorDraft,replace:replaceDraft,copyWithMates:copyWithMatesDraft,asmFeature:asmFeatureDraft,toolbox:toolboxDraft,
+    standard3:drwViewDraft,editView:drwViewDraft,modelView:drwViewDraft,tool:drwToolOpts,
+    section:{plane:sectionCfg.plane,offset:sectionCfg.offset,flip:sectionCfg.flipped},
+    sheetFormat:nativeSheet, draftAnalysis:{direction:draftPullDir,angle:draftReqAngle}, material:{materialId:selectedMaterialId||materialsCache?.[0]?.id||""},refPlane:refPlaneDraft,curve3d:curve3DDraft,草图:{...sketchOpts,slotWidth:sketch.slotWidth},
+  };
+  const fields:Record<string,unknown>={...(draft||wmDraft||models[kind])};
+  if(kind==="bom")fields.viewId=drwSelected?.kind==="view"?drwSelected.id:snap?.drawing?.views[0]?.view.id;
+  if(draft||wmDraft||evalPanel==="curve3d")delete fields.kind;
+  if(draft){
+    const params:Record<string,string>={
+      extrude:"op sketchId depth depth2 reverse midplane both through draft merge",
+      revolve:"op sketchId angle axis reverse both angle2 merge",
+      hole:"sketchId holeType diameter depth through reverse counterbore counterboreDepth countersink countersinkAngle",
+      fillet:"radius tangentPropagation edges",chamfer:"distance distance2 chamferAngle tangentPropagation edges",
+      shell:"thickness shellOutward faces",pattern:"sourceFeature count spacing dir2Count dir2Spacing",
+      circular:"sourceFeature count axis angle",mirror:"sourceFeature mirrorPlane",scale:"scaleFactor",
+      pipe:"pathSketchId radius thickness merge",sweep:"op sketchId pathSketchId merge",loft:"op sketchId secondSketchId merge",
+    };
+    const allowed=params[draft.kind];
+    for(const key of Object.keys(fields))if(allowed&&!allowed.split(" ").includes(key)&&key!=="previewVisible")delete fields[key];
+  }
+  for(const key of ["mesh","bodies","embeddedPart","embeddedAssembly","preview","surfaceInvalid","sheetInvalid"])delete fields[key];
+  const actions=Object.entries(nativeActions).filter(([id])=>typeof nativeHandlers[id]==="function").map(([id,label])=>({id,label}));
+  if(kind==="bom")actions.unshift({id:"insertBOM",label:"插入明细表"});
+  if(kind==="sheetFormat"||kind==="material")actions.unshift({id:"apply",label:"应用"});
+  if(kind==="pickPlane"||kind==="relinkPlane")actions.push({id:"dismiss",label:"取消"});
+  if(kind==="草图"&&snap?.sketch)actions.push({id:"diagnose",label:"诊断"});
+  if(kind&&!actions.length)actions.push({id:"dismiss",label:"关闭"});
+  const result=({mass:massResult,asmMass:asmMassResult,check:checkResult,measure:measureResult,exact:exactResult?.massProperties} as Record<string,unknown>)[kind];
+  const currentPanel=currentUIOptions().propertyPanel;
+  const title=Object.values(COMMAND_GROUPS).flatMap(gs=>gs.flatMap(g=>g.items.flatMap(a=>"stack" in a?a.stack:[a]))).find(a=>a.id===currentPanel)?.label;
+  const preview=result?Object.entries(result).filter(([,v])=>typeof v==="string"||typeof v==="number").map(([k,v])=>k+"  "+v).join("\n"):"";
+  const labels:Record<string,string>={pickPlane:"选择草图基准面",relinkPlane:"替换草图基准面",curve3d:"三维曲线",section:"剖面视图",refPlane:"基准面",sheetFormat:"图纸属性",material:"材质",mass:"质量属性",check:"检查几何体",measure:"测量",draftAnalysis:"拔模分析",mate:"配合",move:"移动零部件",insert:"插入零部件"};
+  return {panel:labels[kind]||title||kind,fields,actions,preview:draft?nativePreview:preview};
+
+}
+let queued=false;
+let sending=false;
+function scheduleNative(){
+  if(!nativeCanvas||!snap||queued)return;
+  queued=true;
+  if(!sending)requestAnimationFrame(sendNativeState);
+}
+async function sendNativeState(){
+  queued=false;
+  if(!snap)return;
+  const opts=currentUIOptions();
+  const disabled:Record<string,string>={},active:Record<string,boolean>={};
+  for(const groups of Object.values(COMMAND_GROUPS))for(const g of groups)for(const item of g.items){
+    for(const a of "stack" in item?item.stack:[item]){
+      const d=resolveCommandDisabled(a,opts);
+      if(d.disabled)disabled[a.id]=d.reason||"当前不可用";
+      if(isCommandActive(a,opts))active[a.id]=true;
+    }
+  }
+  const tree:{id:string;label:string;kind:string;icon:string;selected:boolean}[]=[];
+  function add(kind:string,id:string,label:string,icon=kind){
+    tree.push({kind,id,label,icon,selected:selectedTreeKeys.includes(canonicalTreeKey(kind,id))||drwSelected?.id===id});
+  }
+  add("part","part",snap.title,"logo");
+  if(snap.assembly){
+    for(const a of snap.assembly.components??[])add("component",a.id,a.name,"logo");
+    for(const a of snap.assembly.mates??[])add("mate",a.id,a.name);
+  }else if(snap.drawing){
+    for(const {view} of snap.drawing.views)add("view",view.id,view.name,"viewOrient");
+  }else{
+    add("annotations","annotations","注解","folder");
+    add("material","material",snap.material?.name||"材质〈未指定〉");
+    add("plane","Front","前视基准面");add("plane","Top","上视基准面");add("plane",sidePlane(),sidePlane()==="Left"?"左视基准面":"右视基准面");
+    add("origin","origin","原点");
+    for(const p of snap.refPlanes??[])add("refPlane",p.id,p.name,"plane");
+    for(const p of snap.datums??[])add(p.kind,p.id,p.name,"origin");
+    for(const a of snap.sketches??[])add("sketch",a.id,a.name);
+    for(const a of snap.sketches3d??[])add("sketch3d",a.id,a.name,"sketch");
+    for(const a of snap.refAxes??[])add("refAxis",a.id,a.name,"origin");
+    for(const a of snap.curves3d??[])add("curve3d",a.id,a.name,"spline");
+    for(const a of snap.features??[])add("feature",a.id,(a.error?"⚠ ":"")+a.name,a.kind);
+    for(const a of snap.bodies??[])add("body",a.id,a.name||a.id,"logo");
+  }
+  active["view:section"]=sectionCfg.enabled;
+  if(!vp.canPreviousView())disabled["view:prev"]="没有上一视图";
+  const sk=snap.sketch, corners=sk?.corners??[],generated=new Set(corners.flatMap(c=>c.dimensions));
+  const dims=sk?constraintsOf(sk).filter(a=>isSketchDimension(a)&&!generated.has(a.id)):[];
+  Object.assign(canvas.dataset,{features:snap.features?.length??0,components:snap.assembly?.components.filter(c=>!c.patternId).length??0,mates:snap.assembly?.mates.length??0,
+    sketchCorners:corners.length,cornerDimensions:corners.reduce((n,c)=>n+c.dimensions.length,0),sketchDimensions:dims.length,
+    sketchIssues:(sk?.conflictingIds?.length??0)+(sk?.redundantIds?.length??0)+(sk?.partialIds?.length??0)});
+  const filters=activeFilterSet();
+  const dimensions=snap.sketches?.flatMap(sketch=>constraintsOf(sketch).filter(isSketchDimension).map(d=>({id:d.id,kind:sketch.id,label:sketch.name+" · "+d.id+"  "+d.value})))??[];
+  const state={
+    filters:filterBarOpen?filters?.kinds.map(id=>({id,label:filterLabels[id],selected:filters.has(id)})):[],
+    configs:snap.design?.configurations?.map(a=>({id:a.id,label:a.name,selected:a.id===snap?.design?.activeId})),
+    dimensions:[...dimensions,...(snap.modelDimensions??[]).map(a=>({id:a.spec.id,kind:"model",label:a.label}))],
+    materials:evalPanel==="material"?materialsCache?.map(m=>({id:m.id,label:m.name})):[],
+    style:displayStyle,side:sidePlane(),platform:snap.platform,docID:snap.docId,docType:snap.docType,title:snap.title,tab,manager:managerTab,units:currentUnits(),view:currentViewName,
+    tabs:snap.tabs?.map(t=>({id:t.id,label:(t.dirty&&!t.title.startsWith("*")?"*":"")+t.title,icon:t.kind==="part"?"logo":t.kind+"Doc",selected:t.active})),tree,disabled,active,
+    sheets:snap.drawing?.sheets?.map(t=>({id:t.id,label:t.name,selected:t.active})),
+    selection:tree.filter(t=>t.selected).map(t=>t.label).join(" › "),canUndo:snap.canUndo,canRedo:snap.canRedo,dirty:snap.dirty,
+    status:snap.exactReadiness?.summary||snap.message,tool:sk?.name||"",
+    ...panelState()};
+  sending=true;
+  try{await syncNative("state",state)}finally{sending=false;if(queued)requestAnimationFrame(sendNativeState)}
+}
+async function nativeAction({kind,id,value}:NativeAction){
+  if(!snap||openingDocument||externalOpens)return;
+  switch(kind){
+    case "settings":applyAppSettings(value);return;
+    case "tab":tab=id as Tab;break;
+    case "filter":{const f=activeFilterSet();const k=f?.kinds.find(k=>k===id);if(k)f?.toggle(k);else f?.clear();refreshFilters();break}
+    case "config":apply(await Solid.configure({action:"activate",id},snap.docId,snap.revision));break;
+    case "dimension":{
+      if(value==="model")openSizeEditor(false,id);
+      else {const sk=snap.sketches.find(sk=>sk.id===value);const dim=sk&&constraintsOf(sk).find(c=>c.id===id);if(dim)void editDimFromDimXpert(value,id,dim.value??0)}
+      break;
+    }
+    case "manager":managerTab=id as ManagerTab;break;
+    case "command":await runCommand(id);break;
+    case "new":apply(await Solid.newDoc(id));break;
+    case "switch":await sketch.finishDrag(true);apply(await Solid.switchTab(id));break;
+    case "close":if(await Solid.confirmCloseTab(id))apply(await Solid.closeTab(id));break;
+    case "units":apply(await Solid.setUnits(unitSystemToUnitTag(id as UnitSystem)));break;
+    case "sheet":if(id)apply(await Solid.switchDrawingSheet(id));else await runCommand("drw:addSheet");break;
+    case "context":{
+      const {type,y}=value;
+      const comp=snap.assembly?.components.find(a=>a.id===id);
+      if(type==="component"&&comp){
+        showContextMenu([{id:"fixed",label:comp.fixed?"浮动":"固定"},{id:"visible",label:comp.hidden?"显示":"隐藏"},
+          {id:"suppress",label:comp.suppressed?"解除压缩":"压缩"},{id:"rename",label:"重命名"}],4,y,cmd=>{
+            if(cmd==="rename"){startInlineRenameForNode(id,type);return}
+            const op=cmd==="fixed"?Solid.toggleComponentFixed(id):cmd==="visible"?Solid.setVisible("component",id,comp.hidden):Solid.toggleComponentSuppress(id);
+            void op.then(apply).catch(showToast);
+          });
+      }else if(type==="mate"){
+        showContextMenu([{id:"edit",label:"编辑配合"},{id:"flip",label:"翻转对齐"},{id:"suppress",label:"切换压缩"}],4,y,cmd=>{
+          const m=snap?.assembly?.mates.find(a=>a.id===id);
+          if(cmd==="edit"&&m)openEditMatePM(m);
+          else void (cmd==="flip"?Solid.flipMateAlignment(id):Solid.toggleMateSuppress(id)).then(apply).catch(showToast)
+        });
+      }else if(type==="view"){
+        showContextMenu([{id:"edit",label:"编辑视图"},{id:"delete",label:"删除视图",danger:true}],4,y,cmd=>{
+          if(cmd==="edit")openEditDrawingViewPM(id);
+          else void Solid.deleteDrawingView(id).then(apply).catch(showToast);
+        });
+      }else openTreeContextMenu(id,type,4,y);
+      break;
+    }
+    case "activate":
+      if(value==="plane"||value==="refPlane")await selectSketchPlane(planeSupport(id));
+      if(value==="feature")await openEditFeature(id);
+      if(value==="sketch3d")apply(await Solid.editSketch3D(id));
+      if(value==="sketch")apply(await Solid.editSketch(id));
+      if(value==="mate"){const mate=snap.assembly?.mates.find(a=>a.id===id);if(mate)openEditMatePM(mate)}
+      if(value==="view")openEditDrawingViewPM(id);
+      break;
+    case "add":case "select":{
+      const key=canonicalTreeKey(value,id);
+      selectedTreeKeys=kind==="add"?(selectedTreeKeys.includes(key)?selectedTreeKeys.filter(k=>k!==key):[...selectedTreeKeys,key]):[key];
+      selectedTreePrimary=key;
+      if(snap.assembly){
+        selectedAsmCompIds=selectedTreeKeys.filter(k=>k.startsWith("component:")).map(k=>k.slice(10));
+        vp.highlightComponents(selectedAsmCompIds);
+      }else if(snap.drawing){drwSelected={kind:value,id};drawingCanvas?.setSelected(value,id)}
+      else if(value==="plane"&&(evalPanel==="pickPlane"||evalPanel==="relinkPlane"))await selectSketchPlane(planeSupport(id));
+      else syncTreeSelectionToViewport(id,value);
+      break;
+    }
+    case "field":{
+      const fields=panelState().fields;
+      const path=id.split(".");
+      if(path.some(k=>["__proto__","prototype","constructor"].includes(k)))return;
+      const key=path[0]!;
+      const patch:any=structuredClone(fields);
+      let obj=patch;
+      for(const k of path.slice(0,-1))obj=obj[k];
+      obj[path.at(-1)!]=value;
+      const editor=controlEditor||modelItems||pmiEditor||datumEditor;
+      if(editor){editor.updateNative({[key]:patch[key]});break}
+      if(drwPanel==="sheetFormat"){nativeSheet=patch;break}
+      if(drwPanel==="bom"){drwSelected={kind:"view",id:value};break}
+      if(evalPanel==="draftAnalysis"){nativeHandlers.update(patch.direction,patch.angle);break}
+      if(evalPanel==="material"){selectedMaterialId=value;break}
+      const update=nativeHandlers.update??nativeHandlers.updateToolOptions;
+      if(update)update({[key]:patch[key]},true);
+      if(key==="previewVisible")nativeHandlers.togglePreview?.(value);
+      break;
+    }
+    case "action":
+      if(id==="acceptEditor")await (controlEditor||modelItems||pmiEditor||datumEditor)?.accept();
+      else if(id==="commit"&&evalPanel==="curve3d")await nativeHandlers.commit(curve3DDraft);
+      else if(id==="insert"&&asmPanel==="toolbox")await nativeHandlers.insert({...toolboxDraft,standard:toolboxCatalogCache.find(a=>a.kind===toolboxDraft.kind)?.standard});
+      else if(id==="insertBOM")await nativeHandlers.insertBOM(panelState().fields.viewId);
+      else if(id==="apply"&&drwPanel==="sheetFormat")await nativeHandlers.apply(nativeSheet);
+      else if(id==="apply"&&evalPanel==="material")await nativeHandlers.apply(selectedMaterialId||materialsCache?.[0]?.id,materialTargetBodyId);
+      else if(id==="dismiss"){if(asmPanel)closeAssemblyPanel(true);drwPanel=null;evalPanel=null;managerTab="tree";render()}
+      else await nativeHandlers[id]?.();
+      break;
+  }
+  scheduleNative();
+}
+
 boot().catch((err) => {
   dismissLaunchSplash();
   document.documentElement.dataset.boot = "error";
+  if(nativeCanvas){fatal(String(err));return}
   document.body.insertAdjacentHTML(
     "beforeend",
     `<pre style="position:fixed;bottom:0;left:0;right:0;background:#fff;color:#a00;z-index:99;margin:0;padding:8px">${escapeHTML(String(err))}</pre>`,

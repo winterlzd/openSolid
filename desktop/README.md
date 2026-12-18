@@ -1,6 +1,12 @@
 # openSolid Desktop
 
-跨平台（macOS / Windows / Linux）原生桌面参数化 CAD 原型，支持 **零件（`.osd`）、3D 装配体（`.osa`）与 2D 工程图（`.osdrw`）** 多文档工作区。应用使用 **Go + mygo (`v0.11.0`)** 作为原生窗口、菜单、文件对话框与 IPC 服务层，**TypeScript (`^7`) + Three.js (`^0.180.0`)** 构建工作区、草图交互、3D 零件/装配视口与 2D 工程图画布，并由自研 Go 混合几何内核 (`internal/cad`) 提供建模、2D/3D 约束求解、HLR 消隐投影、评估与多格式导出。
+跨平台（macOS / Windows / Linux）原生桌面参数化 CAD 原型，支持 **零件（`.osd`）、3D 装配体（`.osa`）与 2D 工程图（`.osdrw`）** 多文档工作区。应用使用 **Go + mygo (`v0.11.0`)** 提供原生工作区、系统菜单、文件对话框与 IPC 服务，**TypeScript (`^7`) + Three.js (`^0.180.0`)** 处理 CAD 命令、草图交互、3D 零件/装配视口与 2D 工程图画布，并由自研 Go 混合几何内核 (`internal/cad`) 提供建模、2D/3D 约束求解、HLR 消隐投影、评估与多格式导出。
+
+## 原生工作区与画布
+
+桌面窗口以 mygo/ui 的 `ui.View` 为根。工具栏、文档标签、管理器、任务窗格、视口浮动工具、状态栏、设置和文档弹窗由 Go 创建和绘制，输入框、选择框和滚动容器使用 mygo 控件。嵌入的 `ui.WebView` 继续运行 Three.js、工程图 SVG、画布内标注及右键菜单。侧栏右键菜单限制在可见画布范围内，避免被原生面板挡住。
+
+桌面版加载独立的 `canvas.html`，不创建隐藏的工作区 DOM。Go 负责标题栏及快捷按钮、命令分组、面板布局与控件交互，按系统窗口按钮的位置预留空间。设置中的字体预览使用原生字体，3D 与工程图可分别选择字体。`src/native_workspace.ts` 按窗口传递文档、命令和表单状态，TypeScript 控制器仍处理 CAD 命令、画布交互和部分表单回调。部分高级属性使用通用字段编辑器，曲面网格、工程图视图、配合与配置的专用编辑流程尚未全部覆盖。浏览器开发和回归仍使用独立的 `index.html`。
 
 ## 零件命名、打开与孔内阴影
 
@@ -22,6 +28,7 @@
 
 ```text
 desktop/
+├── native_workspace.go      # mygo/ui 工作区、嵌入画布和控件输入
 ├── main.go                  # mygo 窗口启动、原生菜单、Dirty 状态、快捷键绑定与默认本地 MCP 生命周期
 ├── service.go               # Solid Go RPC 服务（零件建模/评估/导出、文件与对话框操作）
 ├── service_workspace.go     # 多文档工作区管理（.osd/.osa/.osdrw 标签页、独立撤销栈、关联刷新）
@@ -95,6 +102,7 @@ desktop/
     ├── ui_tabs.ts           # 多文档顶部标签栏与 SolidWorks 风格新建文档弹窗（零件 / 装配体 / 工程图）
     ├── ui_assembly.ts       # 装配体特征树、快捷配合浮动栏与配合/插件/移动旋转/阵列/爆炸/干涉/质量属性面板
     ├── ui_drawing.ts        # 工程图特征树、图纸标签栏、视图调色板（Task Pane）与视图/BOM/标注属性面板
+    ├── native_workspace.ts  # 工作区状态同步与命令分发
     ├── mygo.ts              # mygo generate 生成的 TypeScript RPC 绑定
     └── style.css            # SolidWorks 风格桌面工作区样式
 ```
