@@ -72,6 +72,15 @@ jobs:
       - name: 构建前端资源
         run: bun run build:web
 
+      - name: 准备 Linux 显示环境，验证 GTK 4 设置窗口
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus-x11 libgtk-4-1 libwebkitgtk-6.0-4 libgl1-mesa-dri libegl1
+          xvfb-run -a dbus-run-session -- env OPEN_SOLID_TEST_GTK=1 G_DEBUG=fatal-criticals go test -count=1 -timeout 60s -v -run '^TestGTKSettings$' .
+
       - name: 验证 Python SDK 与临时 MCP 服务的纯文本建模流程
         if: runner.os == 'Linux'
         env:
@@ -151,13 +160,12 @@ jobs:
         timeout-minutes: 6
         run: ./scripts/test-setup.ps1
 
-      - name: 准备 Linux 虚拟显示器和 WebKitGTK，解包 Debian 产物
+      - name: 检查 GTK 4 和 WebKitGTK 6 依赖并解包 Debian 产物
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends xvfb xauth dbus-x11 libwebkit2gtk-4.1-0 libgl1-mesa-dri libegl1
+          dpkg-deb -f build/linux-amd64/*.deb Depends | grep 'libgtk-4-1' | grep 'libwebkitgtk-6.0-4'
           dpkg-deb -x build/linux-amd64/*.deb "$RUNNER_TEMP/opensolid-deb"
 
       - name: 检查 macOS 应用签名和磁盘映像

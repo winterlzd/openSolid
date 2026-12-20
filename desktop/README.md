@@ -28,7 +28,7 @@
 | 性能 | 高分屏导航加速、视图过渡动画、macOS 视口动态模糊 |
 | 备份与恢复 | 自动恢复间隔和覆盖保存前备份 |
 
-macOS 标准构建使用 AppKit，关闭 cgo 的开发构建使用 mygo 控件。Windows 和 Linux 分别接入 Win32 对话框与 GTK 3，待对应平台验收。窗口背景默认开启，macOS 使用系统侧栏材质，Windows 11 22H2 及以上使用 Acrylic。系统减少透明度或高对比度优先。Linux 和不支持此效果的 Windows 版本使用不透明背景，开关禁用。窗口背景与导航时的动态模糊相互独立。
+macOS 标准构建使用 AppKit，关闭 cgo 的开发构建使用 mygo 控件。Windows 和 Linux 分别使用 Win32 对话框与 GTK 4。Linux 需要 GTK 4.14 及以上版本和 WebKitGTK 6.0，在 Ubuntu 24.04 上对应 `libgtk-4-1` 和 `libwebkitgtk-6.0-4`。窗口背景默认开启，macOS 使用系统侧栏材质，Windows 11 22H2 及以上使用 Acrylic。系统减少透明度或高对比度优先。Linux 和不支持此效果的 Windows 版本使用不透明背景，开关禁用。窗口背景与导航时的动态模糊相互独立。
 
 ## 零件命名、打开与孔内阴影
 
