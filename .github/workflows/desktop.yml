@@ -132,26 +132,6 @@ jobs:
           OPEN_SOLID_E2E_FOCUS: sldprt
         run: go test -count=1 -timeout=180s -v -run '^(TestBrowserInteractions|TestPythonMCPInteractions)$' .
 
-      - name: 验证精确交换、求解器和 MCP
-        run: go test -count=1 ./...
-
-      - name: 竞态检查
-        if: runner.os == 'Linux' || runner.os == 'macOS'
-        env:
-          CGO_ENABLED: "1"
-        run: go test -race -count=1 ./...
-
-      - name: Go 静态检查
-        run: go vet ./...
-
-      - name: 三个桌面平台交叉编译检查
-        shell: bash
-        run: |
-          set -euo pipefail
-          GOOS=windows GOARCH=amd64 go build ./internal/... ./...
-          GOOS=darwin  GOARCH=arm64 go build ./internal/... ./...
-          GOOS=linux   GOARCH=amd64 go build ./internal/... ./...
-
       - name: 打包本机应用
         run: bun run build
 
@@ -160,13 +140,14 @@ jobs:
         timeout-minutes: 6
         run: ./scripts/test-setup.ps1
 
-      - name: 检查 GTK 4 和 WebKitGTK 6 依赖并解包 Debian 产物
+      - name: 安装 Debian 包并验证 WebKitGTK 沙箱所需的应用权限
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           dpkg-deb -f build/linux-amd64/*.deb Depends | grep 'libgtk-4-1' | grep 'libwebkitgtk-6.0-4'
-          dpkg-deb -x build/linux-amd64/*.deb "$RUNNER_TEMP/opensolid-deb"
+          sudo dpkg -i build/linux-amd64/*.deb
+          sudo grep '^opensolid ' /sys/kernel/security/apparmor/profiles
 
       - name: 检查 macOS 应用签名和磁盘映像
         if: runner.os == 'macOS'
@@ -187,10 +168,30 @@ jobs:
           native=()
           if [[ "$RUNNER_OS" == Linux ]]; then
             export LIBGL_ALWAYS_SOFTWARE=1
-            export OPEN_SOLID_TEST_ROOT="$RUNNER_TEMP/opensolid-deb/opt/opensolid"
+            export OPEN_SOLID_TEST_ROOT=/opt/opensolid
             native=(xvfb-run -a -s "-screen 0 1920x1160x24 +extension GLX" dbus-run-session --)
           fi
           ${native[@]+"${native[@]}"} go test -count=1 -timeout 240s -v -run '^TestPackagedDesktopSmoke$' .
+
+      - name: 验证精确交换、求解器和 MCP
+        run: go test -count=1 ./...
+
+      - name: 竞态检查
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 ./...
+
+      - name: Go 静态检查
+        run: go vet ./...
+
+      - name: 三个桌面平台交叉编译检查
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOOS=windows GOARCH=amd64 go build ./internal/... ./...
+          GOOS=darwin  GOARCH=arm64 go build ./internal/... ./...
+          GOOS=linux   GOARCH=amd64 go build ./internal/... ./...
 
       - name: 收集产物
         uses: actions/upload-artifact@v4

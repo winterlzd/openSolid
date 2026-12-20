@@ -135,6 +135,8 @@ desktop/
 
 Windows x64 的 `opensolid-setup-*.exe` 按当前用户安装，默认路径为 `%LOCALAPPDATA%\Programs\openSolid`。旧版记录的路径不可写时，安装程序回到默认目录。请使用普通用户可写的专用目录，升级前关闭正在运行的 openSolid。
 
+Ubuntu 24.04 推荐安装 `.deb`。WebKitGTK 6.0 使用用户命名空间隔离画布进程。Debian 包通过 `dpkg-deb` 加入 `/etc/apparmor.d/opensolid`，在启用 AppArmor 4 的系统上为 `/opt/opensolid/opensolid` 声明 `userns` 权限。直接解压 `.tar.gz` 不会安装该配置，在限制用户命名空间的系统上可能无法启动画布。
+
 ### 开发与构建命令
 
 本机仅构建与打包 macOS。Windows 和 Linux 的编译、交叉编译和打包只在 [GitHub Actions](../.github/workflows/desktop.yml) 执行。 Linux x64 打包固定使用 Ubuntu 24.04，并按 runner 镜像区分 OCCT 缓存，避免滚动镜像将精确内核的 glibc 依赖抬高。产物仍沿用 `openSolid-ubuntu-latest` 名称；实际发行兼容性以打包后在目标系统的测试为准。

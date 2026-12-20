@@ -10,6 +10,7 @@
 - 首轮 Actions 的 macOS 图标编译、签名及打包运行通过。Ubuntu 启动时缺少 `libgtk-4.so.1`，同步更新 GTK 4.14 与 WebKitGTK 6.0 运行依赖，设置窗口改用 GTK 4 控件和响应信号。新增虚拟显示下的设置确认、重置、取消和窗口关闭测试，实际 Linux 结果以新一轮 Actions 为准。
 - Actions 50587764048 中，Windows 普通账户实际安装 setup、同版本覆盖、从受保护的旧路径回退、OCCT 加载、主程序哈希核对及已安装应用启动回归通过。50588373433 的 Ubuntu GTK 4 对话框回归通过。
 - macOS arm64 本机在 4×4 插值点阵预览时复现曲面参数越界，用 `TestMCPNetworkPreviewAtThirds` 独立复现。对分片索引和局部参数使用同一个舍入后的坐标，保留 `[0,1]` 校验。修复后本机浏览器全套交互、带 OCCT 的 MCP 曲线网测试、`go test -race ./...`、类型检查、175 项前端测试、打包应用启动、签名和 DMG 验证均通过。MCP 沿用既有 `network.points`、`build_part` 和 `inspect` 协议。
+- Ubuntu 24.04 在 WebKitGTK 6 创建沙箱时报告 `bwrap: setting up uid map: Permission denied`。Debian 包加入仅匹配 `/opt/opensolid/opensolid` 的 AppArmor 用户命名空间声明，保持 WebKit 沙箱与系统全局策略。Actions 改为实际安装 Debian 包后检查配置和运行视口测试，验证结果以该提交构建为准。
 
 ## 2026-12-19 desktop v2.6.1 发行候选
 
