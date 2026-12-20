@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "2.6.0"
+	mcpServerVersion = "2.6.1"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"

@@ -67,10 +67,20 @@ async function waitForDocument(page, check) {
 }
 const reset = () => fetch(url + "/__e2e/reset", { method: "POST" });
 
+const settingsButton = (page, name) => page.getByRole("dialog", {name:"设置", exact:true}).getByRole("button", {name, exact:true});
+async function openSettings(page, category) {
+  await page.locator("#tb-settings").click();
+  await settingsButton(page, category).click();
+}
+async function confirmSettings(page) {
+  await settingsButton(page, "确定").click();
+  await page.locator("#settings-modal").waitFor({state:"detached"});
+}
+
 async function settings() {
   await reset();
   const page = await open("darwin");
-  const settingsButton = name => page.locator("#settings-modal").getByRole("button", { name, exact:true });
+  const button = name => settingsButton(page, name);
   const has = key => page.locator('[data-key="plane:' + key + '"]').first().isVisible();
   const side = async label => {
     await page.keyboard.press("Control+4");
@@ -84,21 +94,21 @@ async function settings() {
   await page.evaluate(() => window.trigger("command","view:prev"));
   await page.waitForFunction(() => document.getElementById("view-name").innerText.includes("前视"));
   await page.locator("#tb-settings").click();
-  await settingsButton("外观").waitFor();
+  await button("外观").waitFor();
   assert.equal(await page.locator("#settings-modal nav button").count(),9);
   await page.locator("#set-windowBlur").uncheck();
   await page.locator("#set-controls-triad").uncheck();
-  await settingsButton("工程图").click();
+  await button("工程图").click();
   assert.equal(await page.locator("#set-gbViews").isChecked(), false);
   await page.locator("#set-gbViews").check();
-  await settingsButton("关系与捕捉").click();
+  await button("关系与捕捉").click();
   assert.equal(await page.locator("#set-sketch-gridSnap").isChecked(), false);
   await page.locator("#set-sketch-gridSnap").check();
-  await settingsButton("视图").click();
+  await button("视图").click();
   await page.locator("#set-controls-reverseWheel").check();
   await page.locator("#set-controls-arrowDegrees").selectOption("30");
   await page.locator("#set-controls-fitStandard").check();
-  await settingsButton("确定").click();
+  await confirmSettings(page);
   assert.ok(await page.locator("#triad-canvas").isHidden());
   assert.equal(await page.locator("html").getAttribute("data-mac-vibrancy"), "none");
   assert.ok(await has("Left") && !(await has("Right")));
@@ -118,20 +128,19 @@ async function settings() {
   assert.equal(doc.sketch.plane.xdir.z, 1);
   await page.locator("#tb-settings").click();
   assert.ok(!(await page.locator("#set-windowBlur").isChecked()));
-  await settingsButton("视图").click();
+  await button("视图").click();
   assert.equal(await page.locator("#set-controls-arrowDegrees").inputValue(), "30");
   assert.ok(await page.locator("#set-controls-reverseWheel").isChecked());
-  await settingsButton("重置本页").click();
+  await button("重置本页").click();
   assert.equal(await page.locator("#set-controls-arrowDegrees").inputValue(), "15");
   assert.ok(!(await page.locator("#set-controls-reverseWheel").isChecked()));
-  await settingsButton("关系与捕捉").click();
+  await button("关系与捕捉").click();
   assert.ok(await page.locator("#set-sketch-gridSnap").isChecked());
   await page.keyboard.press("Escape");
-  await page.locator("#tb-settings").click();
-  await settingsButton("视图").click();
+  await openSettings(page, "视图");
   assert.equal(await page.locator("#set-controls-arrowDegrees").inputValue(), "30");
-  await settingsButton("全部重置").click();
-  await settingsButton("确定").click();
+  await button("全部重置").click();
+  await confirmSettings(page);
   assert.equal(await page.locator("html").getAttribute("data-mac-vibrancy"), "sidebar");
   assert.ok(await page.locator("#triad-canvas").isVisible());
   await page.reload();
@@ -439,9 +448,9 @@ async function selectOther() {
   await page.keyboard.press("Escape");
   await rows.first().waitFor({state:"detached"});
   assert.equal((await state()).revision, part.revision);
-  await page.locator("#tb-settings").click();
-  await page.locator("#set-perspective").check();
-  await page.keyboard.press("Escape");
+  await openSettings(page, "视图");
+  await page.locator("#set-controls-perspective").check();
+  await confirmSettings(page);
   await page.locator('#canvas[data-projection="perspective"]').waitFor();
   await openAt(x+45,y-28);
   assert.notDeepEqual(await xy(rows.nth(0)),await xy(rows.nth(1)), "perspective should converge");
@@ -696,16 +705,18 @@ async function navigate() {
   page.on("console", msg => {
     if (/Shader Error|INVALID_FRAMEBUFFER|GL_INVALID|Framebuffer is incomplete/.test(msg.text())) errors.push(msg.text());
   });
-  await page.locator("#tb-settings").click();
-  assert.ok(await page.locator("#set-motion-blur").isChecked());
-  await page.locator("#set-motion-blur").uncheck();
+  await openSettings(page, "性能");
+  const motionBlur = page.locator("#set-controls-motionBlur");
+  assert.ok(await motionBlur.isChecked());
+  await motionBlur.uncheck();
+  await confirmSettings(page);
   await page.reload();
   await ready(page);
-  await page.locator("#tb-settings").click();
-  assert.ok(!await page.locator("#set-motion-blur").isChecked());
-  await page.locator("#set-reset-btn").click();
-  assert.ok(await page.locator("#set-motion-blur").isChecked());
-  await page.keyboard.press("Escape");
+  await openSettings(page, "性能");
+  assert.ok(!await motionBlur.isChecked());
+  await settingsButton(page, "重置本页").click();
+  assert.ok(await motionBlur.isChecked());
+  await confirmSettings(page);
   const canvas = page.locator("#canvas");
   const bb = await canvas.boundingBox();
   const x = bb.x + bb.width / 2, y = bb.y + bb.height / 2;
@@ -756,10 +767,10 @@ async function navigate() {
   for (let i=0; i<trials; i++) {
     // Alternate which mode runs first to reduce warm-up bias.
     for (const accelerated of i%2 ? [false,true] : [true,false]) {
-      await page.locator("#tb-settings").click();
-      await page.locator("#set-adaptive-navigation").setChecked(accelerated);
-      await page.locator("#set-motion-blur").setChecked(accelerated);
-      await page.keyboard.press("Escape");
+      await openSettings(page, "性能");
+      await page.locator("#set-adaptiveNavigation").setChecked(accelerated);
+      await motionBlur.setChecked(accelerated);
+      await confirmSettings(page);
       await run(accelerated);
     }
   }
@@ -810,21 +821,28 @@ async function openPart() {
   await page.emulateMedia({colorScheme:"dark"});
   assert.equal(await page.locator("#doc-name").textContent(), "*零件");
   await page.locator("#tb-settings").click();
-  const resetButton = page.locator("#set-reset-btn");
+  const resetButton = settingsButton(page, "全部重置");
   await resetButton.waitFor();
   await page.waitForSelector('html[data-theme="dark"]');
   for (const hover of [false, true]) {
     if (hover) await resetButton.hover();
     const contrast = await resetButton.evaluate(button => {
-      const rgb = css => css.match(/[\d.]+/g).map(Number);
-      const [r,g,b,a=1] = rgb(getComputedStyle(button).backgroundColor);
-      const footer = rgb(getComputedStyle(button.parentElement).backgroundColor);
+      // Canvas resolves both rgb() and the color(srgb ...) from color-mix().
+      const ctx = new OffscreenCanvas(1,1).getContext("2d");
+      const paint = color => {
+        ctx.fillStyle = color;
+        ctx.fillRect(0,0,1,1);
+        return ctx.getImageData(0,0,1,1).data;
+      };
+      paint(getComputedStyle(button.closest("dialog")).backgroundColor);
+      paint(getComputedStyle(button.parentElement).backgroundColor);
+      const background = paint(getComputedStyle(button).backgroundColor);
+      const foreground = paint(getComputedStyle(button).color);
       const luminance = channels => channels.slice(0,3).reduce((sum,c,i) => {
         const v = c / 255;
         return sum + [0.2126,0.7152,0.0722][i] * (v <= .04045 ? v / 12.92 : ((v + .055) / 1.055)**2.4);
       },0);
-      return (luminance(rgb(getComputedStyle(button).color)) + .05) /
-        (luminance([r,g,b].map((c,i)=>c*a+footer[i]*(1-a))) + .05);
+      return (luminance(foreground) + .05) / (luminance(background) + .05);
     });
     assert.ok(contrast >= 4.5, "dark mode reset contrast " + contrast);
   }
@@ -1375,8 +1393,12 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "settings") await settings();
-  else if (process.env.OPEN_SOLID_E2E_FOCUS !== "sldprt") await coreInteractions();
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "settings") {
+    await openPart();
+    await settings();
+    await selectOther();
+    await navigate();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS !== "sldprt") await coreInteractions();
   if (process.env.OPEN_SOLID_E2E_SLDPRT === "1" || process.env.OPEN_SOLID_E2E_FOCUS === "sldprt") {
     await solidWorksSketches();
     await curveNetworkDefinition();
