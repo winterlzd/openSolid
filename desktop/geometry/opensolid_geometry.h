@@ -222,6 +222,7 @@ typedef struct OSImportedBRepResult {
     size_t brep_size;
     int32_t solid_count;
     int32_t shell_count;
+    uint32_t *face_rgb; /* optional sRGB by face occurrence, 0xffffffff = unset */
 } OSImportedBRepResult;
 
 int32_t os_geometry_evaluate_history(

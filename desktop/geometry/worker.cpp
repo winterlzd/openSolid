@@ -434,6 +434,10 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
     require(areas.size() == data.face_descriptor_count, "Missing face area measurements");
     out.write("OAF1",4);
     displayBodies(shape,sheets,out);
+    if (data.face_rgb) {
+        out.write("OSC1", 4);
+        for (size_t i = 0; i < data.face_descriptor_count; ++i) write(out, data.face_rgb[i]);
+    }
     uint32_t id = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next(), ++id) {
         require(id < data.face_descriptor_count && data.face_descriptors[id].face_id == id,

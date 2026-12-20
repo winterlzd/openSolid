@@ -514,6 +514,7 @@ type mcpBounds struct {
 func limitedIssues(issues []cad.RebuildIssue) []cad.RebuildIssue { return issues[:min(8, len(issues))] }
 
 type mcpMutationSummary struct {
+	ColoredFaces int                `json:"coloredFaces,omitempty"`
 	Kernel       string             `json:"kernel,omitempty"`
 	RequireExact bool               `json:"requireExact,omitempty"`
 	Issues       []cad.RebuildIssue `json:"issues,omitempty"`

@@ -148,7 +148,11 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 		if opened.Imported != nil && exchange.IsPartFormat(exchangeFormat(args.Path)) {
 			return mcp.JSONResult(compactImportedPart(opened)), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		summary := a.mutationSummary("")
+		if opened.Imported != nil && exchangeFormat(args.Path) == "step" {
+			summary.ColoredFaces = importedColoredFaces(opened)
+		}
+		return mcp.JSONResult(summary), nil
 	case "save":
 		path := strings.TrimSpace(args.Path)
 		if path == "" {
@@ -1580,6 +1584,9 @@ func collectCompactFaces(tess []*cad.Tessellation, bodyIdx int, planarOnly bool,
 }
 
 func faceProperties(item map[string]any, g *cad.FaceGroup) {
+	if g.Color != "" {
+		item["color"] = g.Color
+	}
 	if g.ParentID != "" {
 		item["parentTopoId"], item["splitBy"] = g.ParentID, g.SplitBy
 	}

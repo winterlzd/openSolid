@@ -289,3 +289,115 @@ func TestPlatformWindowLifecycle(t *testing.T) {
 		}
 	})
 }
+
+func TestFitWindowOptionsToWorkArea(t *testing.T) {
+	base := defaultWindowOptions("openSolid")
+
+	// 1920×1080 at 150% scaling: 1280×693 DIPs of work area. The default
+	// 1440×840 window would be centered above the screen without clamping.
+	got := fitWindowOptionsToWorkArea(base, 1280, 693)
+	if got.Width != 1280 || got.Height != 693 {
+		t.Fatalf("clamped size = %dx%d, want 1280x693", got.Width, got.Height)
+	}
+	if got.MinWidth != 1020 || got.MinHeight != 640 {
+		t.Fatalf("clamped min size = %dx%d, want 1020x640", got.MinWidth, got.MinHeight)
+	}
+
+	// A small scaled display can be narrower or shorter than the default
+	// minimum too; otherwise Windows would still enforce the oversized size.
+	small := fitWindowOptionsToWorkArea(base, 900, 500)
+	if small.Width != 900 || small.Height != 500 || small.MinWidth != 900 || small.MinHeight != 500 {
+		t.Fatalf("small work area fit = %+v", small)
+	}
+
+	// Larger work areas keep the requested size and minimums.
+	large := fitWindowOptionsToWorkArea(base, 2560, 1400)
+	if !reflect.DeepEqual(large, base) {
+		t.Fatalf("large work area changed options: %+v", large)
+	}
+
+	// Unknown work area leaves the request untouched.
+	if unknown := fitWindowOptionsToWorkArea(base, 0, 0); !reflect.DeepEqual(unknown, base) {
+		t.Fatalf("unknown work area changed options: %+v", unknown)
+	}
+}
+
+func TestFitWindowBoundsToWorkArea(t *testing.T) {
+	work := mygo.Rectangle{X: 0, Y: 0, Width: 1280, Height: 693}
+
+	// Restored bad state from a 1440×840 window centered on a 1280×693
+	// work area: bring the title bar and whole window back on screen.
+	got := fitWindowBoundsToWorkArea(mygo.Rectangle{X: -80, Y: -74, Width: 1440, Height: 840}, work)
+	want := mygo.Rectangle{X: 0, Y: 0, Width: 1280, Height: 693}
+	if got != want {
+		t.Fatalf("fitted bounds = %+v, want %+v", got, want)
+	}
+
+	// A window partly off the bottom/right edge moves back without resizing.
+	bounds := mygo.Rectangle{X: 900, Y: 500, Width: 600, Height: 500}
+	got = fitWindowBoundsToWorkArea(bounds, work)
+	want = mygo.Rectangle{X: 680, Y: 193, Width: 600, Height: 500}
+	if got != want {
+		t.Fatalf("edge-fitted bounds = %+v, want %+v", got, want)
+	}
+
+	// A fully visible window is untouched.
+	inside := mygo.Rectangle{X: 100, Y: 80, Width: 800, Height: 500}
+	if got := fitWindowBoundsToWorkArea(inside, work); got != inside {
+		t.Fatalf("inside bounds changed to %+v", got)
+	}
+}
+
+func TestWorkAreaForBoundsSelectsMostOverlappingDisplay(t *testing.T) {
+	primary := mygo.Display{Bounds: mygo.Rectangle{Width: 1280, Height: 720}, WorkArea: mygo.Rectangle{Width: 1280, Height: 680}, Primary: true}
+	secondary := mygo.Display{Bounds: mygo.Rectangle{X: 1280, Width: 1920, Height: 1080}, WorkArea: mygo.Rectangle{X: 1280, Width: 1920, Height: 1032}}
+	displays := []mygo.Display{primary, secondary}
+
+	if got := workAreaForBounds(mygo.Rectangle{X: 100, Y: 100, Width: 800, Height: 500}, displays); got != primary.WorkArea {
+		t.Fatalf("primary work area = %+v, want %+v", got, primary.WorkArea)
+	}
+	if got := workAreaForBounds(mygo.Rectangle{X: 1400, Y: 100, Width: 800, Height: 500}, displays); got != secondary.WorkArea {
+		t.Fatalf("secondary work area = %+v, want %+v", got, secondary.WorkArea)
+	}
+	if got := workAreaForBounds(mygo.Rectangle{}, nil); got != (mygo.Rectangle{}) {
+		t.Fatalf("empty displays returned %+v", got)
+	}
+}
+
+func TestPixelsToDIPs(t *testing.T) {
+	for _, tc := range []struct {
+		px, dpi, want int
+	}{
+		{1920, 96, 1920},
+		{1920, 144, 1280},
+		{1040, 144, 693},
+		{1039, 144, 692},
+		{1366, 120, 1092},
+		{0, 144, 0},
+		{100, 0, 0},
+	} {
+		if got := pixelsToDIPs(tc.px, tc.dpi); got != tc.want {
+			t.Errorf("pixelsToDIPs(%d, %d) = %d, want %d", tc.px, tc.dpi, got, tc.want)
+		}
+	}
+}
+
+func TestWindowsBrowserArgumentsDefaultToHardware(t *testing.T) {
+	env := map[string]string{}
+	getenv := func(key string) string { return env[key] }
+	if got := windowsBrowserArguments(getenv); got != "" {
+		t.Fatalf("default browser arguments = %q, want empty for GPU/ANGLE default", got)
+	}
+	env["OPEN_SOLID_GPU"] = "1"
+	if got := windowsBrowserArguments(getenv); got != "" {
+		t.Fatalf("hardware path arguments = %q, want empty", got)
+	}
+	env["OPEN_SOLID_SOFTWARE"] = "1"
+	if got := windowsBrowserArguments(getenv); got != windowsSoftwareWebGLArguments {
+		t.Fatalf("software path arguments = %q, want %q", got, windowsSoftwareWebGLArguments)
+	}
+	env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--user-arg"
+	if got := windowsBrowserArguments(getenv); got != "" {
+		t.Fatalf("custom WebView2 arguments were overridden with %q", got)
+	}
+}

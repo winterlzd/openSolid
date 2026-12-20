@@ -5353,6 +5353,20 @@ func compactReconstructedPart(s Snapshot) any {
 
 // Keep metrics tied to the newly opened tab even if another client switches
 // tabs during a vendor conversion. Never expose archives or display caches.
+func importedColoredFaces(s Snapshot) int {
+	coloredFaces := 0
+	for _, views := range [][]BodyView{s.Bodies, s.Surfaces} {
+		for _, body := range views {
+			for _, face := range body.FaceGroups {
+				if face.Color != "" {
+					coloredFaces++
+				}
+			}
+		}
+	}
+	return coloredFaces
+}
+
 func compactImportedPart(s Snapshot) any {
 	var sketches map[string]any
 	if len(s.Sketches) > 0 {

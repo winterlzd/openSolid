@@ -28,6 +28,7 @@ const (
 
 // FaceSurface carries analytic surface metadata and feature lineage for a FaceID.
 type FaceSurface struct {
+	Color string `json:"color,omitempty"`
 	// Source markers on the generated mesh, retained through face splits.
 	// A sampled spline is never proven circular by a chord fit alone.
 	profileSource string
@@ -50,6 +51,7 @@ type FaceSurface struct {
 
 // FaceGroup describes a contiguous range of triangles belonging to one logical B-Rep face.
 type FaceGroup struct {
+	Color        string      `json:"color,omitempty"`
 	kernelMate   TopoID      // other patch on a certified periodic surface
 	kernelID     TopoID      // ephemeral face occurrence in this exact checkpoint only
 	PlanarRegion TopoID      `json:"planarRegion,omitempty"`
@@ -537,6 +539,7 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 			origin = sf.Origin
 		}
 		out.FaceGroups = append(out.FaceGroups, FaceGroup{
+			Color:        sf.Color,
 			Disconnected: !connectedFace(m, indices),
 			ParentID:     sf.ParentID, SplitBy: sf.SplitBy,
 			ID:          fid,

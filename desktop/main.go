@@ -55,16 +55,16 @@ func main() {
 	}
 	app.SetOpenFileExtensions(formats...)
 
-	// WebView2 draws the viewport through ANGLE. On machines without a
-	// usable GPU (VMs, remote sessions) its D3D11 path fails and the page
-	// gets no WebGL context at all, so the app asks for SwiftShader instead
-	// unless the user chose their own browser arguments or openSolid's
-	// hardware path (OPEN_SOLID_GPU=1). macOS and Linux need nothing here.
-	if runtime.GOOS == "windows" &&
-		os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") == "" &&
-		os.Getenv("OPEN_SOLID_GPU") != "1" {
-		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-			"--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist")
+	// WebView2 uses ANGLE on the system GPU by default. Do not force a
+	// software WebGL backend here: current WebView2 runtimes deprecate or
+	// disable SwiftShader, which leaves the embedded viewport without a
+	// drawable WebGL context even on machines with working GPUs. Users who
+	// need the legacy software renderer (for example GPU-less VMs) can opt
+	// in explicitly, or pass their own WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS.
+	if runtime.GOOS == "windows" {
+		if args := windowsBrowserArguments(os.Getenv); args != "" {
+			os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args)
+		}
 	}
 
 	svc := newSolid()

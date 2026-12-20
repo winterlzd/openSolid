@@ -1728,6 +1728,7 @@ export interface ExplodedView {
 
 /** FaceGroupView describes a logical B-Rep face group on a tessellated body. */
 export interface FaceGroupView {
+  color?: string;
   parentTopoId?: string;
   splitBy?: string;
   brepArea?: number;

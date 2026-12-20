@@ -316,6 +316,8 @@ export interface ViewportHost extends PMIEvents {
 }
 
 interface BuiltBody {
+  importedColors?: THREE.BufferAttribute;
+  curvatureColors?: THREE.BufferAttribute;
   pickCache?: PickCache;
   surfaceId?: string;
   id: string;
@@ -3887,9 +3889,8 @@ export class Viewport {
       if (this.evalShadingMode === "zebra") {
         b.mesh.material = this.ensureZebraMaterial();
       } else if (this.evalShadingMode === "curvature") {
-        if (!b.mesh.geometry.getAttribute("color")) {
-          b.mesh.geometry.setAttribute("color", this.buildCurvatureColors(b.mesh.geometry));
-        }
+        b.curvatureColors ??= this.buildCurvatureColors(b.mesh.geometry);
+        b.mesh.geometry.setAttribute("color", b.curvatureColors);
         b.mesh.material = new THREE.MeshStandardMaterial({
           vertexColors: true,
           roughness: 0.4,
@@ -3897,6 +3898,7 @@ export class Viewport {
           side: THREE.DoubleSide,
         });
       } else {
+        if (b.importedColors) b.mesh.geometry.setAttribute("color", b.importedColors);
         b.mesh.material = base;
       }
     }
@@ -3964,6 +3966,19 @@ export class Viewport {
 
   private buildBodyObject(b: BodyViewEx): BuiltBody {
     const topo = buildBodyTopology(b);
+    // Uniform STEP colors already use the normal body material.
+    let importedColors: THREE.BufferAttribute | undefined;
+    if (b.faceGroups?.some(f => f.color && f.color !== b.color)) {
+      const colors = new Float32Array(topo.positions.length);
+      const fallback = b.color || SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)].bodyColor;
+      const rgb = new THREE.Color();
+      for (const face of b.faceGroups) {
+        rgb.set(face.color || fallback);
+        const end = (face.triStart + face.triCount) * 9;
+        for (let i = face.triStart * 9; i < end; i += 3) rgb.toArray(colors, i);
+      }
+      importedColors = new THREE.BufferAttribute(colors, 3);
+    }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(topo.positions, 3));
     geo.setAttribute("normal", new THREE.BufferAttribute(topo.smoothNormals, 3));
@@ -4059,6 +4074,7 @@ export class Viewport {
 
     return {
       id: b.id,
+      importedColors,
       surfaceId: b.surface ? b.featureId : undefined,
       mesh,
       stencilBack,
@@ -4123,6 +4139,12 @@ export class Viewport {
 
       const wasTransparent = mat.transparent;
       const wasClipped = !!mat.clippingPlanes;
+      const useColors = !!b.importedColors && !this.bodyAppearances.get(b.id)?.color
+        && this.style !== "hlv" && this.style !== "hidden";
+      if (mat.vertexColors !== useColors) {
+        mat.vertexColors = useColors;
+        mat.needsUpdate = true;
+      }
       if (this.style === "hlv" || this.style === "hidden") {
         // Pure paper-white fill (no light shading) so HLV/Hidden look like crisp CAD drawings
         mat.color.set(hlvFillColor);
@@ -4133,7 +4155,7 @@ export class Viewport {
         mat.transparent = false;
         mat.opacity = 1;
       } else {
-        mat.color.set(app?.color ?? defaultBodyColor);
+        mat.color.set(useColors ? "#ffffff" : app?.color ?? defaultBodyColor);
         mat.emissive.set("#000000");
         mat.emissiveIntensity = 0;
         mat.metalness = b.appearance?.metalness ?? 0.22;

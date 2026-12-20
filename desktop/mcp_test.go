@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -2966,6 +2967,88 @@ func TestMCPAssemblyExactExport(t *testing.T) {
 	if got := c.mustTool("inspect", obj{"what": "exact"}); num(got, "instances") != 2 || num(got["model"].(obj), "solids") != 2 {
 		t.Fatal(got)
 	}
+}
+
+func TestMCPStepPartColors(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	if _, err := s.OpenPath("testdata/r5/rigid-guide.osa"); err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	file := filepath.Join(t.TempDir(), "彩色.STP")
+	c.mustTool("export", obj{"format": "step-exact", "path": file})
+	opened := c.mustTool("workspace", obj{"action": "open", "path": file})
+	if num(opened, "coloredFaces") == 0 {
+		t.Fatal(opened)
+	}
+	check := func(state Snapshot) {
+		t.Helper()
+		counts := map[string]int{}
+		for _, b := range state.Bodies {
+			counts[b.Color]++
+			for _, f := range b.FaceGroups {
+				if f.Color != b.Color {
+					t.Fatalf("face color %q, body %q", f.Color, b.Color)
+				}
+			}
+		}
+		for _, color := range []string{"#829ab0", "#c9d3d8", "#d4a45f"} {
+			if counts[color] != 2 {
+				t.Fatalf("STEP colors: %v", counts)
+			}
+		}
+	}
+	check(s.State())
+	faces := c.mustTool("inspect", obj{"what": "faces"})
+	if faces["faces"].([]any)[0].(obj)["color"] == nil {
+		t.Fatal(faces)
+	}
+	path := filepath.Join(t.TempDir(), "彩色.osd")
+	c.mustTool("workspace", obj{"action": "save", "path": path})
+	state, err := newSolid().OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(state)
+
+	// Move the first solid's style onto just its first face. Other faces
+	// must remain unset, including when the definition is reused.
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	face := regexp.MustCompile(`(#\d+)\s*=\s*ADVANCED_FACE\s*\(`).FindSubmatch(data)
+	solid := regexp.MustCompile(`(#\d+)\s*=\s*MANIFOLD_SOLID_BREP\s*\(`).FindSubmatch(data)
+	if face == nil || solid == nil {
+		t.Fatal("missing STEP face or solid")
+	}
+	style := regexp.MustCompile(`STYLED_ITEM\s*\([^;]*,\s*(` + string(solid[1]) + `)\s*\)\s*;`).FindSubmatchIndex(data)
+	if style == nil {
+		t.Fatal("missing STEP face or style")
+	}
+	partial := filepath.Join(t.TempDir(), "面色.step")
+	data = bytes.Join([][]byte{data[:style[2]], face[1], data[style[3]:]}, nil)
+	if err := os.WriteFile(partial, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mixed, err := newSolid().OpenPath(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range mixed.Bodies {
+		colored := 0
+		for _, f := range b.FaceGroups {
+			if f.Color != "" {
+				colored++
+			}
+		}
+		if b.Color == "" && colored == 1 && len(b.FaceGroups) > 1 {
+			return
+		}
+	}
+	t.Fatal("individual STEP face color lost or applied to the entire body")
 }
 
 func TestMCPStepAssemblyImport(t *testing.T) {

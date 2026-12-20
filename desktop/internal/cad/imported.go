@@ -176,6 +176,12 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 		extra += 4
 		stride = 76
 	}
+	// Optional OSC1 table follows the body map in face occurrence order.
+	colorOffset := header + 4 + extra
+	colored := measured && colorOffset+4 <= len(data) && string(data[colorOffset:colorOffset+4]) == "OSC1"
+	if colored {
+		extra += 4 + int(m.Faces)*4
+	}
 	end := header + 4 + extra + int(m.Faces)*stride + n*76
 	if end+4 > len(data) {
 		return invalid()
@@ -232,6 +238,9 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 		}
 		parts = []displayPart{{mesh: &Mesh{Faces: map[TopoID]FaceSurface{}}, metrics: solid}}
 	}
+	if colored {
+		cursor += 4 + int(m.Faces)*4
+	}
 	sheet := &Mesh{Faces: map[TopoID]FaceSurface{}}
 	ids := make([]TopoID, m.Faces)
 	owners := make([]*Mesh, m.Faces)
@@ -275,6 +284,14 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 			return invalid()
 		}
 		sf := FaceSurface{ID: id, FeatureID: "import", Origin: p, Kind: SurfaceGeneral}
+		if colored {
+			rgb := le.Uint32(data[colorOffset+4+i*4:])
+			if rgb <= 0xffffff {
+				sf.Color = fmt.Sprintf("#%06x", rgb)
+			} else if rgb != 0xffffffff {
+				return invalid()
+			}
+		}
 		if k == 1 {
 			sf.Planar = true
 			sf.Kind = SurfacePlane

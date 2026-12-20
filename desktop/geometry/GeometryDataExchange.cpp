@@ -10,7 +10,13 @@
 #include <IGESControl_Reader.hxx>
 #include <IGESControl_Writer.hxx>
 #include <Interface_Static.hxx>
-#include <STEPControl_Reader.hxx>
+#include <STEPCAFControl_Reader.hxx>
+#include <STEPConstruct_ExternRefs.hxx>
+#include <TDocStd_Document.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
+#include <XCAFPrs.hxx>
 #include <STEPControl_StepModelType.hxx>
 #include <STEPControl_Writer.hxx>
 #include <ShapeFix_Shape.hxx>
@@ -149,6 +155,30 @@ void populateImportedResult(const TopoDS_Shape &shape, double linearDeflection, 
     }
 }
 
+// Traverse in the same occurrence order as TopExp_Explorer(TopAbs_FACE).
+// Locations distinguish repeated uses of the same part in an assembly.
+void collectFaceColors(const TopoDS_Shape &shape, const XCAFPrs_IndexedDataMapOfShapeStyle &styles,
+                       uint32_t inherited, OSImportedBRepResult &result, size_t &index) {
+    const auto slot = styles.FindIndex(shape);
+    if (slot && styles(slot).IsSetColorSurf()) {
+        const auto hex = Quantity_Color::ColorToHex(styles(slot).GetColorSurf(), false);
+        inherited = static_cast<uint32_t>(std::stoul(hex.ToCString(), nullptr, 16));
+    }
+    if (shape.ShapeType() == TopAbs_FACE) {
+        if (index >= result.face_descriptor_count) throw std::runtime_error("STEP 面颜色索引越界");
+        if (inherited != 0xffffffffu && !result.face_rgb) {
+            result.face_rgb = static_cast<uint32_t *>(std::malloc(result.face_descriptor_count * sizeof(uint32_t)));
+            if (!result.face_rgb) throw std::bad_alloc();
+            std::fill_n(result.face_rgb, index, 0xffffffffu);
+        }
+        if (result.face_rgb) result.face_rgb[index] = inherited;
+        ++index;
+    } else if (shape.ShapeType() < TopAbs_FACE) {
+        for (TopoDS_Iterator it(shape); it.More(); it.Next())
+            collectFaceColors(it.Value(), styles, inherited, result, index);
+    }
+}
+
 } // namespace
 
 extern "C" int32_t os_geometry_import_step(
@@ -166,18 +196,38 @@ extern "C" int32_t os_geometry_import_step(
         }
         configureSTEPUnits();
 
-        STEPControl_Reader reader;
+        STEPCAFControl_Reader reader;
+        reader.SetColorMode(true);
+        reader.SetNameMode(false);
+        reader.SetLayerMode(false);
+        reader.SetPropsMode(false);
+        reader.SetMatMode(false);
+        reader.SetGDTMode(false);
+        reader.SetViewMode(false);
         const IFSelect_ReturnStatus status = reader.ReadFile(path);
         if (status != IFSelect_RetDone) {
             throw std::runtime_error("无法读取 STEP 文件，请检查文件是否损坏或路径有效。");
         }
-        reader.SetSystemLengthUnit(1.0); // 1.0 = MM when xstep.cascade.unit is MM
-        const Standard_Integer transferred = reader.TransferRoots();
-        if (transferred <= 0) {
+        reader.ChangeReader().SetSystemLengthUnit(1.0);
+        STEPConstruct_ExternRefs refs(reader.Reader().WS());
+        refs.LoadExternRefs();
+        if (refs.NbExternRefs()) throw std::runtime_error("请先将外部引用打包为自包含的 STEP 文件");
+        Handle(TDocStd_Document) doc = new TDocStd_Document("BinXCAF");
+        if (!reader.Transfer(doc)) {
             throw std::runtime_error("STEP 文件中没有可转换的根节点实体。");
         }
-        TopoDS_Shape shape = cleanAndHealImportedShape(reader.OneShape());
+        TDF_LabelSequence roots;
+        XCAFDoc_DocumentTool::ShapeTool(doc->Main())->GetFreeShapes(roots);
+        XCAFPrs_IndexedDataMapOfShapeStyle styles;
+        for (int i = 1; i <= roots.Length(); ++i)
+            XCAFPrs::CollectStyleSettings(roots.Value(i), TopLoc_Location(), styles);
+        TopoDS_Shape shape = cleanAndHealImportedShape(reader.Reader().OneShape());
         populateImportedResult(shape, linear_deflection, output);
+        if (!styles.IsEmpty()) {
+            size_t index = 0;
+            collectFaceColors(shape, styles, 0xffffffffu, *output, index);
+            if (index != output->face_descriptor_count) throw std::runtime_error("STEP 面颜色数量不匹配");
+        }
         return 0;
     } catch (const Standard_Failure &failure) {
         opensolid_internal::setErrorMessage(error_message, error_capacity, failure.GetMessageString());
@@ -354,5 +404,6 @@ extern "C" void os_geometry_imported_free(OSImportedBRepResult *result) {
     os_geometry_mesh_free(&result->mesh);
     std::free(result->face_descriptors);
     std::free(result->brep_data);
+    std::free(result->face_rgb);
     *result = {};
 }

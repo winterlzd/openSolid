@@ -35,7 +35,9 @@ func surfaceView(d *cad.Document, b *cad.BuildResult, info cad.SurfaceBody) Body
 	view := tessellationsToBodyViews([]*cad.Tessellation{b.SurfaceDisplay(info.ID)})[0]
 	view.Name, view.Hidden = surfaceIdentity(d, info.ID)
 	view.FeatureID = info.ID
-	view.Color = "#7bb7bd"
+	if view.Color == "" {
+		view.Color = "#7bb7bd"
+	}
 	view.Surface = &SurfaceInfo{InternalSeams: info.InternalSeams, PatchCount: info.PatchCount, Seams: slices.Clone(info.Seams), BoundaryLoops: info.BoundaryLoops, BoundaryLength: info.BoundaryLength, ApproxInput: info.ApproxInput}
 	return view
 }

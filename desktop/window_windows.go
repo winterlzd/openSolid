@@ -34,9 +34,67 @@ type rtlOSVersionInfoExW struct {
 }
 
 var (
-	ntdllDLL          = syscall.NewLazyDLL("ntdll.dll")
-	procRtlGetVersion = ntdllDLL.NewProc("RtlGetVersion")
+	ntdllDLL             = syscall.NewLazyDLL("ntdll.dll")
+	procRtlGetVersion    = ntdllDLL.NewProc("RtlGetVersion")
+	windowsUser32DLL     = syscall.NewLazyDLL("user32.dll")
+	windowsShcoreDLL     = syscall.NewLazyDLL("shcore.dll")
+	procMonitorFromPt    = windowsUser32DLL.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW  = windowsUser32DLL.NewProc("GetMonitorInfoW")
+	procGetDpiForSystem  = windowsUser32DLL.NewProc("GetDpiForSystem")
+	procGetDpiForMonitor = windowsShcoreDLL.NewProc("GetDpiForMonitor")
 )
+
+type windowsRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type windowsMonitorInfo struct {
+	Size    uint32
+	Monitor windowsRect
+	Work    windowsRect
+	Flags   uint32
+}
+
+const monitorDefaultToPrimary = 1
+
+// windowsPrimaryWorkAreaDIPs returns the primary monitor's work area in
+// DIPs, matching the coordinates MyGo uses for centered windows. It returns
+// zeros when the work area cannot be queried, leaving the requested window
+// size untouched.
+func windowsPrimaryWorkAreaDIPs() (int, int) {
+	mon, _, _ := procMonitorFromPt.Call(0, monitorDefaultToPrimary)
+	if mon == 0 {
+		return 0, 0
+	}
+	var info windowsMonitorInfo
+	info.Size = uint32(unsafe.Sizeof(info))
+	if ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&info))); ok == 0 {
+		return 0, 0
+	}
+	workWidth := int(info.Work.Right - info.Work.Left)
+	workHeight := int(info.Work.Bottom - info.Work.Top)
+	if workWidth <= 0 || workHeight <= 0 {
+		return 0, 0
+	}
+	dpi := 0
+	if err := procGetDpiForMonitor.Find(); err == nil {
+		var dx, dy uint32
+		if hr, _, _ := procGetDpiForMonitor.Call(mon, 0, uintptr(unsafe.Pointer(&dx)), uintptr(unsafe.Pointer(&dy))); hr == 0 && dx != 0 {
+			dpi = int(dx)
+		}
+	}
+	if dpi <= 0 {
+		if err := procGetDpiForSystem.Find(); err == nil {
+			if d, _, _ := procGetDpiForSystem.Call(); d != 0 {
+				dpi = int(d)
+			}
+		}
+	}
+	if dpi <= 0 {
+		dpi = 96
+	}
+	return pixelsToDIPs(workWidth, dpi), pixelsToDIPs(workHeight, dpi)
+}
 
 // windowsBuildNumber queries the real Windows build number via RtlGetVersion
 // (unaffected by compatibility manifests), matching mygo's internal check.
@@ -88,7 +146,8 @@ func platformWindowOptionsForWindows(title string, supportsBackdrop, reduceTrans
 		opts.Transparent = false
 		opts.Vibrancy = mygo.VibrancyNone
 	}
-	return opts
+	workWidth, workHeight := windowsPrimaryWorkAreaDIPs()
+	return fitWindowOptionsToWorkArea(opts, workWidth, workHeight)
 }
 
 func platformWindowOptionsForPrefs(title string, reduceTransparency bool) mygo.WindowOptions {
@@ -189,10 +248,28 @@ func attachPlatformWindowLifecycle(lc platformWindowLifecycle) {
 	})
 }
 
+// fitPlatformWindowBounds corrects a window restored from saved state that
+// lies partly outside its display, such as a high-DPI window saved with a
+// negative top before the initial size was fitted to the work area.
+func fitPlatformWindowBounds(w *mygo.Window) {
+	if w == nil || w.IsDestroyed() || !mygo.App.IsReady() || w.IsMaximized() || w.IsFullScreen() {
+		return
+	}
+	bounds := w.Bounds()
+	if bounds.Width <= 0 || bounds.Height <= 0 {
+		return
+	}
+	work := workAreaForBounds(bounds, mygo.Screen.Displays())
+	if fitted := fitWindowBoundsToWorkArea(bounds, work); fitted != bounds {
+		w.SetBounds(fitted)
+	}
+}
+
 func configurePlatformWindow(w *mygo.Window) {
 	if w == nil {
 		return
 	}
+	fitPlatformWindowBounds(w)
 	attachPlatformWindowLifecycle(platformWindowLifecycle{
 		isDestroyed:        w.IsDestroyed,
 		show:               w.Show,

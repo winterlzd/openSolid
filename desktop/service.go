@@ -205,6 +205,7 @@ type FeatureInput struct {
 
 // FaceGroupView describes a logical B-Rep face group on a tessellated body.
 type FaceGroupView struct {
+	Color        string   `json:"color,omitempty"`
 	ParentID     string   `json:"parentTopoId,omitempty"`
 	SplitBy      string   `json:"splitBy,omitempty"`
 	BRepArea     float64  `json:"brepArea,omitempty"`
@@ -4541,12 +4542,19 @@ func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 			continue
 		}
 		fgs := make([]FaceGroupView, len(t.FaceGroups))
+		color := ""
 		featID := ""
 		for i, fg := range t.FaceGroups {
+			if i == 0 {
+				color = fg.Color
+			} else if color != fg.Color {
+				color = ""
+			}
 			if featID == "" && fg.FeatureID != "" {
 				featID = fg.FeatureID
 			}
 			fgs[i] = FaceGroupView{
+				Color:        fg.Color,
 				PlanarRegion: string(fg.PlanarRegion),
 				ParentID:     string(fg.ParentID), SplitBy: fg.SplitBy,
 				FaceID:      i,
@@ -4595,6 +4603,7 @@ func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 			edges = []float64{}
 		}
 		out = append(out, BodyView{
+			Color:      color,
 			ID:         t.BodyID,
 			Name:       fmt.Sprintf("实体%d", idx+1),
 			FeatureID:  featID,
