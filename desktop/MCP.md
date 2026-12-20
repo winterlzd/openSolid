@@ -8,6 +8,8 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 
 首次保存必须提供带文件名的目标路径，例如 `{"action":"save","path":"/work/支板.osd"}`。标题可为桌面另存为对话框提供建议，保存后的标题以文件名为准。首次保存会拒绝空白名称、仅扩展名以及 `*零件` 占位名。后续保存可省略路径。
 
+使用 `workspace` 的 `{"action":"settings"}` 只读查询当前会话的投影习惯 `gbViews`、恢复目录可用状态 `recoveryAvailable`、自动恢复间隔 `recoveryMinutes` 和覆盖保存前备份 `backup`。独立进程未启动恢复服务时，`recoveryAvailable` 为 `false`。查询不修改偏好或文档，不返回本机字体和路径。
+
 ## 1. 服务概览与生命周期
 
 - **默认监听地址**：`http://127.0.0.1:1206/mcp`（应用启动时默认自动开启）
@@ -307,7 +309,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
-| `workspace` | 多文档标签、文件读写、单位、撤销/重做与重建 | `action`: `status` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`；可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
+| `workspace` | 系统设置查询、多文档标签、文件读写、单位、撤销/重做与重建 | `action` 支持 `status` \| `settings` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`。可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
 | `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `ray` \| `holes` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`direction`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `torus` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`majorRadius`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
@@ -1392,7 +1394,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - **贴面切除默认向实体内部延伸**：在 `create_primitive` / `create_feature` 中，当 `op: "cut"` 作用在已有实体面（`faceTopoId` / `faceIndex` 或基于实体面的草图）且未显式指定 `reverse`（且非 `midplane`）时，默认 `reverse = true`（朝面法向反方向切入实体）。
 - **`through: true` 自动推导终止条件**：`create_feature(kind="extrude", through=true)` 无需重复传入 `endCondition: "through"` 或 `depth`。
 - **边/面选择器与特征过滤**：`edgeFilter` 支持 `all`、`top`、`bottom`、`vertical`、`convex`、`concave`；`faceFilter` 支持 `top`、`bottom`、`side`；亦可先用 `inspect(what="faces"|"edges", featureId="...")` 按特征精确过滤后获取 `topoId` 传入 `faceTopoIds` / `edgeTopoIds`。`inspect(what="sketches")` 同时返回 `planeXDir` 与 `planeYDir`。
-- **文档恢复**：`workspace(action="list_recovery")` 返回本机恢复副本的 `entries`，每项含 `id/title/kind/savedAt/backup`。`workspace(action="recover", recoveryId="…")` 在未保存标签中打开选定副本。保存时请指定新路径。标签 ID 为不透明字符串，请使用返回值，跨会话引用依靠源文件路径或嵌入文档。
+- **文档恢复**　桌面版默认每分钟写入恢复副本，覆盖保存时备份上一版本。用 `workspace(action="settings")` 查询当前间隔和备份开关。`workspace(action="list_recovery")` 返回本机恢复副本的 `entries`，每项含 `id/title/kind/savedAt/backup`。关闭覆盖保存前备份不会删除已有副本。`workspace(action="recover", recoveryId="…")` 在未保存标签中打开选定副本。保存时请指定新路径。标签 ID 为不透明字符串，请使用返回值，跨会话引用依靠源文件路径或嵌入文档。
 - **尺寸检查**：`drawing(action="inspect")` 按当前图纸返回视图有效比例与纸面包围框 `bounds=[xmin,ymin,xmax,ymax]`，以及 `dimensions` 摘要，可用 `viewId` 或 `dimensionId` 过滤尺寸。`linked` 随可识别几何更新，`local` 仅跟随视图，`dangling` 表示引用失效，此时省略失效尺寸的数值并返回 `dimensionError`，当前图纸无法导出 SVG/DXF。
 - **添加与修复**：`add_dimension` 的 `dimension` 传入 `viewId`、`kind`、点对 `p1/p2` 或圆的 `center/radius`，可选 `textPos`。位置用纸面毫米坐标对象 `{"x":10,"y":20}`。只有捕捉到可识别顶点或圆边才建立模型关联。用 `reattach_dimension` 传入顶层 `dimensionId` 和新的 `dimension`，匹配失败时原标注保持不变。用 `delete_dimension` 和顶层 `dimensionId` 删除标注。无需返回网格或投影线段。
 

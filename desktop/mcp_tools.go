@@ -75,6 +75,8 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 		return mcp.JSONResult(map[string]any{"configurationId": state.Design.ActiveID, "revision": state.Revision, "volume": round4(state.reportedVolume())}), nil
 	case "status":
 		return mcp.JSONResult(a.compactWorkspace()), nil
+	case "settings":
+		return mcp.JSONResult(a.workspaceSettings()), nil
 	case "list_recovery":
 		entries, err := a.svc.ListRecovery()
 		if err != nil {

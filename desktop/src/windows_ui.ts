@@ -1,3 +1,4 @@
+import { onAppSettingsChange, windowBlurEnabled } from "./settings";
 import { isMyGo, onPreferences, preferences, runtime, type ThemePreferences } from "mygo-runtime";
 import { isUserScenePresetOverridden } from "./macos_ui";
 
@@ -15,7 +16,7 @@ export interface WindowsUIOptions {
    */
   onThemeChange?: (theme: "dark" | "light") => void;
   /**
-   * Called on Windows whenever translucent Mica backdrop availability changes
+   * Called on Windows whenever translucent Acrylic backdrop availability changes
    * (Windows 11 22H2+ with transparency enabled vs Windows 10 or Reduce Transparency).
    */
   onBackdropChange?: (enabled: boolean) => void;
@@ -24,7 +25,7 @@ export interface WindowsUIOptions {
 export interface WindowsVersionInfo {
   /** "11" for Windows 11 (21H2+), "10" for Windows 10. */
   generation: "11" | "10";
-  /** True on Windows 11 22H2+ (platformVersion major >= 15, build >= 22621) where Mica is supported. */
+  /** True on Windows 11 22H2+ (platformVersion major >= 15, build >= 22621) where Acrylic is supported. */
   supportsBackdrop: boolean;
 }
 
@@ -71,10 +72,10 @@ interface NavigatorUAData {
 
 /**
  * Initializes Windows 10 & Windows 11 Fluent UI integration:
- * - Ensures `[data-platform="win32"]`, `[data-win-version="11"|"10"]`, `[data-win-backdrop="mica"|"none"]`
+ * - Ensures `[data-platform="win32"]`, `[data-win-version="11"|"10"]`, `[data-win-backdrop="acrylic"|"none"]`
  * - Syncs live `[data-theme="dark"|"light"]` and default 3D viewport scenePreset with Windows Dark/Light Mode
  * - Subscribes to `mygo` desktop preferences (`reduceTransparency`, `highContrast`)
- * - Enables translucent Mica styling + translucent 3D canvas on Windows 11 22H2+,
+ * - Enables translucent Acrylic styling + translucent 3D canvas on Windows 11 22H2+,
  *   and cleanly falls back to opaque Fluent surfaces on Windows 10 or Reduce Transparency
  */
 export function initWindowsUI(options: WindowsUIOptions = {}): void {
@@ -116,12 +117,12 @@ export function initWindowsUI(options: WindowsUIOptions = {}): void {
   let lastBackdropState: boolean | null = null;
 
   const syncSurfaceState = () => {
-    const reduceTransparency = mygoReduceTransparency || reduceTransparencyMQ.matches;
+    const reduceTransparency = !windowBlurEnabled() || mygoReduceTransparency || reduceTransparencyMQ.matches;
     const highContrast = mygoHighContrast || highContrastMQ.matches || forcedColorsMQ.matches;
     const hasBackdrop = osSupportsBackdrop && !reduceTransparency && !highContrast;
 
     root.dataset.winVersion = generation;
-    root.dataset.winBackdrop = hasBackdrop ? "mica" : "none";
+    root.dataset.winBackdrop = hasBackdrop ? "acrylic" : "none";
     root.classList.toggle("win-reduce-transparency", reduceTransparency || !osSupportsBackdrop);
     root.classList.toggle("win-high-contrast", highContrast);
 
@@ -152,6 +153,7 @@ export function initWindowsUI(options: WindowsUIOptions = {}): void {
   }
 
   reduceTransparencyMQ.addEventListener("change", syncSurfaceState);
+  onAppSettingsChange(syncSurfaceState);
   highContrastMQ.addEventListener("change", syncSurfaceState);
   forcedColorsMQ.addEventListener("change", syncSurfaceState);
   syncSurfaceState();

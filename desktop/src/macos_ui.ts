@@ -1,3 +1,4 @@
+import { onAppSettingsChange, windowBlurEnabled } from "./settings";
 import { isMyGo, onPreferences, preferences, runtime, type ThemePreferences } from "mygo-runtime";
 
 export interface MacOSUIOptions {
@@ -141,7 +142,7 @@ export function initMacOSUI(options: MacOSUIOptions = {}): void {
   let lastVibrancyState: boolean | null = null;
 
   const syncAccessibilityClasses = () => {
-    const reduceTransparency = mygoReduceTransparency || reduceTransparencyMQ.matches;
+    const reduceTransparency = !windowBlurEnabled() || mygoReduceTransparency || reduceTransparencyMQ.matches;
     const highContrast = mygoHighContrast || highContrastMQ.matches;
     const hasVibrancy = !reduceTransparency && !highContrast;
 
@@ -176,6 +177,7 @@ export function initMacOSUI(options: MacOSUIOptions = {}): void {
   }
 
   reduceTransparencyMQ.addEventListener("change", syncAccessibilityClasses);
+  onAppSettingsChange(syncAccessibilityClasses);
   highContrastMQ.addEventListener("change", syncAccessibilityClasses);
   syncAccessibilityClasses();
 }

@@ -2,6 +2,12 @@
 
 更新日期：2026-12-19。开发、构建、缓存和平台约定继续以 [AGENTS.md](AGENTS.md) 为准；本文件记录当前能力、实际验证和剩余问题，不将规划视为已实现功能。
 
+## 2026-12-19 desktop 分类设置与窗口背景
+
+- 设置窗口采用左侧九个分类、右侧选项的布局。macOS 使用 AppKit，Windows 使用 Win32，Linux 使用 GTK 3。设置在确认后应用并保留，支持取消、重置本页和全部重置。窗口背景模糊与视口动态模糊独立，视图、选择、草图捕捉、工程图、字体、性能和恢复选项已接入。MCP `workspace(action="settings")` 可只读查询投影及备份恢复偏好。
+- macOS 已通过 AppKit 独立窗口明暗两种外观切页、修改、确认、重置与取消检查，浏览器设置专项、173 个前端测试、类型检查、`go test -race ./...` 和关闭 cgo 的工作区专项通过。arm64 打包、签名校验、DMG 校验与 `TestPackagedDesktopSmoke` 通过，打包应用可加载暂存的 OCCT 组件。
+- Windows 和 Linux 原生窗口待平台验证。Linux 和旧版 Windows 不提供背景模糊。当前环境缺少 `actool`，打包跳过 `AppIcon.icon` 编译。完整浏览器交互套件在曲面网格预览等待「曲面面积」超时，未修改的同一提交也可复现。
+
 ## 2026-12-19 desktop 普通 STEP 导入颜色
 
 - 通过 OCCT XDE 读取自包含 STEP 的表面样式，在导入缓存可选的 `OSC1` 表中按面保存 sRGB。统一色沿用实体材质，混色按面显示。MCP 打开摘要增加 `coloredFaces`，`inspect faces` 可读 `color`。

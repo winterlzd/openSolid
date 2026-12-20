@@ -116,7 +116,7 @@ var windowsBuildNumber = sync.OnceValue(func() uint32 {
 })
 
 // windowsSupportsBackdrop reports whether this Windows version supports
-// DWMWA_SYSTEMBACKDROP_TYPE (Mica / Acrylic), available on Windows 11 22H2+ (build 22621+).
+// DWMWA_SYSTEMBACKDROP_TYPE (Acrylic), available on Windows 11 22H2+ (build 22621+).
 func windowsSupportsBackdrop(build uint32) bool {
 	return build >= windows11BackdropBuild
 }
@@ -125,7 +125,7 @@ func windowsVibrancy(supportsBackdrop, reduceTransparency bool) mygo.Vibrancy {
 	if !supportsBackdrop || reduceTransparency {
 		return mygo.VibrancyNone
 	}
-	return mygo.VibrancyMica
+	return mygo.VibrancyAcrylic
 }
 
 func platformWindowOptionsForWindows(title string, supportsBackdrop, reduceTransparency bool) mygo.WindowOptions {
@@ -137,11 +137,11 @@ func platformWindowOptionsForWindows(title string, supportsBackdrop, reduceTrans
 	// light-dark Fluent surface prevents startup white flash in both Light and Dark Mode
 	// on Windows 10 and whenever ReduceTransparency is enabled. On Windows 11 22H2+ with
 	// Vibrancy active, mygo skips painting the background brush and uses transparent WebView2
-	// so Mica shows through, while retaining this brush if vibrancy is toggled off at runtime.
+	// so Acrylic shows through, while retaining this brush if vibrancy is toggled off at runtime.
 	opts.BackgroundColor = windowsBackgroundColor
 	if supportsBackdrop && !reduceTransparency {
 		opts.Transparent = true
-		opts.Vibrancy = mygo.VibrancyMica
+		opts.Vibrancy = mygo.VibrancyAcrylic
 	} else {
 		opts.Transparent = false
 		opts.Vibrancy = mygo.VibrancyNone
@@ -155,8 +155,11 @@ func platformWindowOptionsForPrefs(title string, reduceTransparency bool) mygo.W
 }
 
 func platformWindowOptions(title string) mygo.WindowOptions {
-	return platformWindowOptionsForPrefs(title, mygo.Theme.Preferences().ReduceTransparency)
+	return platformWindowOptionsForPrefs(title, reduceWindowTransparency())
 }
+
+func supportsWindowBlur() bool                 { return windowsSupportsBackdrop(windowsBuildNumber()) }
+func windowBackdrop(reduce bool) mygo.Vibrancy { return windowsVibrancy(supportsWindowBlur(), reduce) }
 
 type platformWindowLifecycle struct {
 	isDestroyed        func() bool
@@ -273,11 +276,11 @@ func configurePlatformWindow(w *mygo.Window) {
 	attachPlatformWindowLifecycle(platformWindowLifecycle{
 		isDestroyed:        w.IsDestroyed,
 		show:               w.Show,
-		setVibrancy:        w.SetVibrancy,
+		setVibrancy:        func(v mygo.Vibrancy) { setWorkspaceBackdrop(w, v) },
 		onReadyToShow:      w.OnReadyToShow,
 		onClosed:           w.OnClosed,
 		onThemeUpdated:     mygo.Theme.OnUpdated,
-		reduceTransparency: func() bool { return mygo.Theme.Preferences().ReduceTransparency },
+		reduceTransparency: reduceWindowTransparency,
 		supportsBackdrop:   windowsSupportsBackdrop(windowsBuildNumber()),
 		fallbackDelay:      windowsRevealFallbackDelay,
 	})

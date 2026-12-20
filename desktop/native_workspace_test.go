@@ -15,7 +15,14 @@ func TestNativeWorkspace(t *testing.T) {
 	var sent string
 	s.emit = func(data string) { sent = data }
 	tt := ui.NewTester(s.view, 1240, 850)
-	for _, label := range []string{"逆时针 (CCW)", "反向", "确定", "视图", "设置", "透视图（默认使用正交投影）", "完成"} {
+	s.settings = []settingsPage{{Title: "视图", Rows: []settingRow{{Key: "controls.perspective", Value: "false"}}}}
+	s.showSettings = func(pages []settingsPage) map[string]string {
+		if !s.settingsOpen || pages[0].Title != "视图" {
+			t.Fatal("wrong preferences")
+		}
+		return map[string]string{"controls.perspective": "true"}
+	}
+	for _, label := range []string{"逆时针 (CCW)", "反向", "确定", "视图", "设置"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("%v %v", err, tt.Texts())
 		}
@@ -25,7 +32,7 @@ func TestNativeWorkspace(t *testing.T) {
 		if label == "反向" && !strings.Contains(sent, "reverse") {
 			t.Error(sent)
 		}
-		if label == "透视图（默认使用正交投影）" && (!s.settings.Controls.Perspective || !strings.Contains(sent, "settings")) {
+		if label == "设置" && (!strings.Contains(sent, `"controls.perspective":"true"`) || !strings.Contains(sent, "settings")) {
 			t.Error(sent)
 		}
 	}
@@ -53,12 +60,15 @@ func TestNativeTreeAndModal(t *testing.T) {
 	if err := tt.Click("前视基准面"); err != nil || !strings.Contains(sent, "Front") {
 		t.Fatalf("tree: %v %s", err, sent)
 	}
+	s.settings = []settingsPage{{Title: "外观", Rows: []settingRow{{Key: "windowBlur", Value: "true"}}}}
+	called := false
+	s.showSettings = func([]settingsPage) map[string]string { called = true; return nil }
+	sent = ""
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Key(0, ui.KeyEscape)
-	if s.settingsOpen {
-		t.Error("settings swallowed Escape")
+	if !called || s.settingsOpen || sent != "" {
+		t.Error("cancel changed settings")
 	}
 	if err := tt.Click("设计库"); err != nil || s.task != "设计库" {
 		t.Fatalf("task button %v", err)

@@ -69,7 +69,8 @@ const reset = () => fetch(url + "/__e2e/reset", { method: "POST" });
 
 async function settings() {
   await reset();
-  const page = await open();
+  const page = await open("darwin");
+  const settingsButton = name => page.locator("#settings-modal").getByRole("button", { name, exact:true });
   const has = key => page.locator('[data-key="plane:' + key + '"]').first().isVisible();
   const side = async label => {
     await page.keyboard.press("Control+4");
@@ -83,13 +84,23 @@ async function settings() {
   await page.evaluate(() => window.trigger("command","view:prev"));
   await page.waitForFunction(() => document.getElementById("view-name").innerText.includes("前视"));
   await page.locator("#tb-settings").click();
-  assert.equal(await page.locator("#set-gb-views").isChecked(), false);
-  assert.equal(await page.locator("#set-sketch-grid").isChecked(), false);
-  await page.locator("#set-gb-views").check();
-  await page.locator("#set-sketch-grid").check();
-  await page.locator("#set-reverse-wheel").check();
-  await page.locator("#set-arrow-degrees").selectOption("30");
-  await page.locator(".settings-footer [data-settings-close]").click();
+  await settingsButton("外观").waitFor();
+  assert.equal(await page.locator("#settings-modal nav button").count(),9);
+  await page.locator("#set-windowBlur").uncheck();
+  await page.locator("#set-controls-triad").uncheck();
+  await settingsButton("工程图").click();
+  assert.equal(await page.locator("#set-gbViews").isChecked(), false);
+  await page.locator("#set-gbViews").check();
+  await settingsButton("关系与捕捉").click();
+  assert.equal(await page.locator("#set-sketch-gridSnap").isChecked(), false);
+  await page.locator("#set-sketch-gridSnap").check();
+  await settingsButton("视图").click();
+  await page.locator("#set-controls-reverseWheel").check();
+  await page.locator("#set-controls-arrowDegrees").selectOption("30");
+  await page.locator("#set-controls-fitStandard").check();
+  await settingsButton("确定").click();
+  assert.ok(await page.locator("#triad-canvas").isHidden());
+  assert.equal(await page.locator("html").getAttribute("data-mac-vibrancy"), "none");
   assert.ok(await has("Left") && !(await has("Right")));
   await page.keyboard.press("Control+1");
   await side("左视");
@@ -106,13 +117,23 @@ async function settings() {
   assert.equal(doc.sketch.supportRef.id, "Left");
   assert.equal(doc.sketch.plane.xdir.z, 1);
   await page.locator("#tb-settings").click();
-  assert.ok(await page.locator("#set-sketch-grid").isChecked());
-  assert.equal(await page.locator("#set-arrow-degrees").inputValue(), "30");
-  assert.ok(await page.locator("#set-reverse-wheel").isChecked());
-  await page.locator("#set-reset-btn").click();
-  assert.equal(await page.locator("#set-arrow-degrees").inputValue(), "15");
-  assert.ok(!(await page.locator("#set-reverse-wheel").isChecked()));
+  assert.ok(!(await page.locator("#set-windowBlur").isChecked()));
+  await settingsButton("视图").click();
+  assert.equal(await page.locator("#set-controls-arrowDegrees").inputValue(), "30");
+  assert.ok(await page.locator("#set-controls-reverseWheel").isChecked());
+  await settingsButton("重置本页").click();
+  assert.equal(await page.locator("#set-controls-arrowDegrees").inputValue(), "15");
+  assert.ok(!(await page.locator("#set-controls-reverseWheel").isChecked()));
+  await settingsButton("关系与捕捉").click();
+  assert.ok(await page.locator("#set-sketch-gridSnap").isChecked());
   await page.keyboard.press("Escape");
+  await page.locator("#tb-settings").click();
+  await settingsButton("视图").click();
+  assert.equal(await page.locator("#set-controls-arrowDegrees").inputValue(), "30");
+  await settingsButton("全部重置").click();
+  await settingsButton("确定").click();
+  assert.equal(await page.locator("html").getAttribute("data-mac-vibrancy"), "sidebar");
+  assert.ok(await page.locator("#triad-canvas").isVisible());
   await page.reload();
   await ready(page);
   await page.locator('.mtab[data-panel="tree"]').click();
@@ -1354,7 +1375,8 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS !== "sldprt") await coreInteractions();
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "settings") await settings();
+  else if (process.env.OPEN_SOLID_E2E_FOCUS !== "sldprt") await coreInteractions();
   if (process.env.OPEN_SOLID_E2E_SLDPRT === "1" || process.env.OPEN_SOLID_E2E_FOCUS === "sldprt") {
     await solidWorksSketches();
     await curveNetworkDefinition();

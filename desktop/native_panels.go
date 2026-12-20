@@ -18,7 +18,7 @@ func commands(pairs ...string) []commandSpec {
 }
 
 var orientations = commands("view:iso", "等轴测", "view:front", "前视", "view:back", "后视", "view:top", "上视", "view:bottom", "下视", "view:left", "左视", "view:right", "右视", "view:normalTo", "正视于")
-var styles = commands("style:shadedEdges", "带边线上色", "style:shaded", "上色", "style:hidden", "消除隐藏线", "style:hlv", "隐藏线可见", "style:wire", "线架图")
+var styles = commands("style:shadedEdges", "带边线上色", "style:shaded", "上色", "style:hlv", "消除隐藏线", "style:hidden", "隐藏线可见", "style:wire", "线架图")
 var visibilityItems = commands("vis:planes", "基准面", "vis:origin", "原点", "vis:sketches", "草图", "vis:dimensions", "尺寸", "vis:relations", "几何关系")
 var appearances = commands("appearance:steel", "钢", "appearance:aluminum", "铝", "appearance:brass", "黄铜", "appearance:blue", "蓝色", "appearance:orange", "橙色")
 var scenes = commands("scene:studio", "工作室", "scene:plain", "纯色", "scene:dark", "深色", "scene:blueprint", "蓝图")

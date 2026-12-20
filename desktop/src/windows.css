@@ -1,5 +1,5 @@
 /* ==========================================================================
-   openSolid — Windows 10 & Windows 11 Native Fluent UI, Mica Backdrop & Dark Mode
+   openSolid — Windows 10 & Windows 11 Native Fluent UI, Acrylic Backdrop & Dark Mode
    Strictly scoped to :root[data-platform="win32"] so macOS & Linux remain
    100% untouched.
    ========================================================================== */
@@ -43,7 +43,7 @@
   --ok: #0f7b0f;
   --gold: #9d5d00;
 
-  /* Translucent Chrome Tints over Windows 11 Native Mica Backdrop */
+  /* Translucent Chrome Tints over Windows 11 Native Acrylic Backdrop */
   --win-titlebar-bg: rgba(243, 243, 243, 0.28);
   --win-doctabs-bg: rgba(238, 240, 244, 0.30);
   --win-commandbar-bg: rgba(249, 249, 249, 0.54);
@@ -169,7 +169,7 @@
   --win-radius-overlay: 4px;
 }
 
-/* ---- Inactive Window State (Fluent Mica Inactive Fallback) ---- */
+/* ---- Inactive Window State (Fluent Acrylic Inactive Fallback) ---- */
 :root[data-platform="win32"][data-mygo-window-inactive] {
   --win-titlebar-bg: #f3f3f3;
   --win-doctabs-bg: #ebebeb;
@@ -580,7 +580,7 @@ html[data-platform="win32"] body {
   opacity: 0.38;
 }
 
-/* ---- Left Manager Pane (Translucent Fluent Sidebar over Mica) ---- */
+/* ---- Left Manager Pane (Translucent Fluent Sidebar over Acrylic) ---- */
 :root[data-platform="win32"] .workspace {
   background: transparent;
 }
@@ -830,13 +830,13 @@ html[data-platform="win32"] body {
   accent-color: var(--win-accent);
 }
 
-/* ---- Translucent 3D Viewport (Win11 Mica) & 2D Drawing Stage ---- */
+/* ---- Translucent 3D Viewport (Win11 Acrylic) & 2D Drawing Stage ---- */
 :root[data-platform="win32"] .viewport-wrap {
   background: var(--win-viewport-bg);
 }
 
-:root[data-platform="win32"][data-win-backdrop="mica"] .viewport-wrap #viewport,
-:root[data-platform="win32"][data-win-backdrop="mica"] #viewport {
+:root[data-platform="win32"][data-win-backdrop="acrylic"] .viewport-wrap #viewport,
+:root[data-platform="win32"][data-win-backdrop="acrylic"] #viewport {
   background: transparent;
 }
 

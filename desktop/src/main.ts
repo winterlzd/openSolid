@@ -1,6 +1,6 @@
 import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction } from "./native_workspace";
 import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive } from "./ui";
-import { defaultSettings } from "./settings";
+import { applySettingsEdits, settingsPages } from "./settings";
 import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model_selection";
 import "./macos.css";
 import { filterKeys, filterLabels, renderFilterBar } from "./selection_filters";
@@ -265,7 +265,7 @@ let sketchOpts: SketchToolOptions = {
   construction: false,
 };
 
-let displayStyle: DisplayStyle = "shadedEdges";
+let displayStyle: DisplayStyle = getAppSettings().displayStyle;
 let scenePreset: ScenePreset = "studio";
 let visibility: VisibilityFlags = {
   planes: true,
@@ -1893,7 +1893,7 @@ async function syncInitialViews() {
 async function boot() {
   if(nativeCanvas){
     listenNative(nativeAction,showToast);
-    await syncNative("catalog",{groups:COMMAND_GROUPS,labels:TAB_LABELS,icons:ICON_SVG,defaults:defaultSettings()});
+    await syncNative("catalog",{groups:COMMAND_GROUPS,labels:TAB_LABELS,icons:ICON_SVG});
   }
   document.documentElement.dataset.boot = "preferences";
   initMacOSUI({
@@ -1929,14 +1929,15 @@ async function boot() {
     },
   });
   applyAppSettings();
-  if(nativeCanvas) await syncNative("settings",getAppSettings());
+  if(nativeCanvas) await syncNative("settings",settingsPages());
   let preferredSide = sidePlane();
   await syncInitialViews();
   onAppSettingsChange(() => {
-    if(nativeCanvas) void syncNative("settings",getAppSettings());
+    if(nativeCanvas) void syncNative("settings",settingsPages());
+    displayStyle = getAppSettings().displayStyle;
     sketch.resetInputSize();
     const next = sidePlane();
-    if (next === preferredSide) return;
+    if (next === preferredSide) { if (snap) render(); return; }
     const old = preferredSide;
     preferredSide = next;
     void Solid.setGBViews(gbViewsEnabled()).catch(error => showToast(error,true));
@@ -2542,6 +2543,7 @@ function render() {
       axes: visibility.axes,
       origin: visibility.origin,
       sketches: visibility.sketches,
+      grid: sketchPreferences().showGrid,
       dimensions: visibility.dimensions,
       relations: visibility.relations,
       hiddenIds: expandHiddenIdsForViewport(snap.hiddenIds),
@@ -4939,10 +4941,7 @@ async function runCommand(id: string) {
   hideAllPopups();
   try {
     if (id.startsWith("style:")) {
-      displayStyle = id.slice("style:".length) as DisplayStyle;
-      vp.setDisplayStyle(displayStyle);
-      renderHeadsUp();
-      renderLeftPanels();
+      applyAppSettings({ ...getAppSettings(), displayStyle: id.slice("style:".length) as DisplayStyle });
       return;
     }
     if (id.startsWith("scene:")) {
@@ -6066,7 +6065,7 @@ function dismissOpenPopups() {
 function onKey(e: KeyboardEvent) {
   if (openingDocument || externalOpens) return;
   if (!snap || e.defaultPrevented) return;
-  if (isNewDocDialogOpen() || document.querySelector("dialog[open], #settings-modal:not([hidden])")) return;
+  if (isNewDocDialogOpen() || document.querySelector("dialog[open]")) return;
   if (isEditableElement(e.target)) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
@@ -8164,7 +8163,7 @@ function renderDrawingViewPaletteInto(body: HTMLElement) {
           displayStyle: orientation === "iso" ? "shadedEdges" : "hlr",
           exploded,
           pos,
-          showLabel: true,
+          showLabel: getAppSettings().viewLabels,
         });
         apply(await deoverlapNewDrawingView(created, prevIds, preferred));
       } catch (err) {
@@ -8970,9 +8969,9 @@ async function sendNativeState(){
   try{await syncNative("state",state)}finally{sending=false;if(queued)requestAnimationFrame(sendNativeState)}
 }
 async function nativeAction({kind,id,value}:NativeAction){
+  if(kind === "settings") { applySettingsEdits(value); return; }
   if(!snap||openingDocument||externalOpens)return;
   switch(kind){
-    case "settings":applyAppSettings(value);return;
     case "tab":tab=id as Tab;break;
     case "filter":{const f=activeFilterSet();const k=f?.kinds.find(k=>k===id);if(k)f?.toggle(k);else f?.clear();refreshFilters();break}
     case "config":apply(await Solid.configure({action:"activate",id},snap.docId,snap.revision));break;

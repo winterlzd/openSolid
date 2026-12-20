@@ -1,0 +1,34 @@
+import { expect, test } from "bun:test";
+import { defaultSettings, normalizeSettings, settingsPages } from "../src/settings";
+
+test("each system setting has one control with a valid reset value", () => {
+  const defaults = defaultSettings();
+  const keys = Object.entries(defaults).flatMap(([k, v]) => typeof v === "object" ? Object.keys(v).map(f => `${k}.${f}`) : [k]);
+  const pages = settingsPages(defaults);
+  expect(pages.flatMap(p => p.rows.map(r => r.key)).sort()).toEqual(keys.sort());
+  for (const {rows} of pages) for (const row of rows) {
+    expect(row.reset).toBe(row.value);
+    expect(row.labels.length).toBe(row.ids.length);
+    if (row.kind === "select") expect(row.ids).toContain(row.reset);
+    if (row.requires) expect(rows.some(r => r.key === row.requires)).toBe(true);
+  }
+});
+
+test("older preferences preserve explicit false and gain defaults, invalid individual fields are ignored", () => {
+  const old = JSON.parse('{"gbViews":true,"controls":{"motionBlur":false,"arrowDegrees":33},"sketch":{"snapping":false},"recoveryMinutes":0}');
+  const result = normalizeSettings(old);
+  expect(result).toMatchObject({gbViews:true, windowBlur:true, recoveryMinutes:1,
+    controls:{motionBlur:false,arrowDegrees:15,rotationSpeed:100}, sketch:{snapping:false, midpoint:true}});
+  expect(normalizeSettings({ ...old, controls:false }).controls).toEqual(defaultSettings().controls);
+});
+
+test("native dialog edits are typed, independent of motion blur and restricted to known options", () => {
+  const edits = { windowBlur:"false", "controls.rotationSpeed":"150", "controls.animate":"false", "sketch.gridStep":"0.5",
+    "viewportFont.customFamily":" A;B\n", "controls.pickRadius":"-2", "backup":"no", unknown:"42" };
+  const result = normalizeSettings(defaultSettings(), edits);
+  expect(result).toMatchObject({ windowBlur:false, backup:true, controls:{ motionBlur:true, rotationSpeed:150, animate:false, pickRadius:100 },
+    sketch:{ gridStep:0.5 }, viewportFont:{ customFamily:"AB" } });
+  expect(result).not.toHaveProperty("unknown");
+  const reset = Object.fromEntries(settingsPages(result).flatMap(p => p.rows.map(row => [row.key,row.reset])));
+  expect(normalizeSettings(result,reset)).toEqual(defaultSettings());
+});

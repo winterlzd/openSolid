@@ -40,7 +40,11 @@ type nativeWorkspace struct {
 	query                                   string
 	filter, task, coords, notice            string
 	noticeSeq                               int
-	settings, defaults                      preferences
+	settings                                []settingsPage
+	fallback                                settingsFallback
+	showSettings                            func([]settingsPage) map[string]string
+	window                                  *mygo.Window
+	blurDisabled                            bool
 	settingsOpen, newOpen, dialogOpen, busy bool
 	dialog                                  prompt
 	edits                                   map[string]string
@@ -56,6 +60,8 @@ func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 
 	opts.Content = ui.View(s.view)
 	w := mygo.NewWindow(opts)
+	s.window = w
+	s.showSettings = s.settingsPresenter(w)
 	web, err := w.NewWebView(mygo.WebViewOptions{URL: "/canvas.html", Page: opts.Page, Transparent: opts.Transparent, BackgroundColor: opts.BackgroundColor})
 	if err != nil {
 		log.Fatalf("openSolid: 无法创建绘图区: %v", err)
@@ -87,7 +93,6 @@ type commandGroup struct {
 type commandCatalog struct {
 	Groups        map[string][]commandGroup
 	Labels, Icons map[string]string
-	Defaults      preferences
 }
 type treeItem struct {
 	ID, Label, Kind, Icon string
@@ -111,7 +116,7 @@ type prompt struct {
 }
 
 // WorkspaceSync accepts command metadata and model state, never browser layout.
-func (*Solid) WorkspaceSync(ctx context.Context, channel, data string) error {
+func (svc *Solid) WorkspaceSync(ctx context.Context, channel, data string) error {
 	w := mygo.CallerWindow(ctx)
 	v, ok := workspaces.Load(w)
 	if !ok || mygo.CallerPage(ctx) != v.(*nativeWorkspace).web.Page() {
@@ -120,7 +125,7 @@ func (*Solid) WorkspaceSync(ctx context.Context, channel, data string) error {
 	s := v.(*nativeWorkspace)
 	var next workspaceState
 	var cat commandCatalog
-	var prefs preferences
+	var prefs []settingsPage
 	var p prompt
 	var toolbar []commandSpec
 	var gesture gestureState
@@ -129,10 +134,10 @@ func (*Solid) WorkspaceSync(ctx context.Context, channel, data string) error {
 	switch channel {
 	case "catalog":
 		target = &cat
-		update = func() { s.catalog = cat; s.defaults = cat.Defaults; clear(s.icons) }
+		update = func() { s.catalog = cat; clear(s.icons) }
 	case "settings":
 		target = &prefs
-		update = func() { s.settings = prefs }
+		update = func() { s.applyPreferences(svc, prefs) }
 	case "state":
 		target = &next
 		update = func() {
@@ -156,7 +161,7 @@ func (*Solid) WorkspaceSync(ctx context.Context, channel, data string) error {
 		target = &p
 		update = func() { s.dialog = p; s.dialogOpen = true }
 	case "openSettings":
-		update = func() { s.settingsOpen = true }
+		update = s.openSettings
 	case "search":
 		update = func() { s.searchOpen = true }
 	case "new":
@@ -207,7 +212,7 @@ func (s *nativeWorkspace) run(id string) {
 	case "search":
 		s.searchOpen = true
 	case "app:settings":
-		s.settingsOpen = true
+		s.openSettings()
 	case "newDialog":
 		s.newOpen = true
 	default:
@@ -335,7 +340,11 @@ func (s *nativeWorkspace) titleBar(c *ui.Context) {
 			s.run(id)
 		}
 	}
-	row(c).Height(height).Shrink(0).Padding(0, right, 0, left).Gap(4).Background(t.Surface).DragWindow().Children(func() {
+	barColor := t.Surface
+	if c.Vibrancy() && !s.blurDisabled {
+		barColor = barColor.Alpha(.58)
+	}
+	row(c).Height(height).Shrink(0).Padding(0, right, 0, left).Gap(4).Background(barColor).DragWindow().Children(func() {
 		s.icon(c, "logo", 19)
 		if !narrow {
 			ui.Text(c, "openSolid").FontSize(12.5).FontWeight(600).NoWrap().Padding(0, 7, 0, 0)
@@ -489,7 +498,11 @@ func (s *nativeWorkspace) ribbon(c *ui.Context) {
 }
 func (s *nativeWorkspace) view(c *ui.Context) {
 	workspaceTheme(c)
-	ui.Column(c).Fill().Background(c.Theme().Background).Children(func() {
+	root := ui.Column(c).Fill()
+	if !c.Vibrancy() || s.blurDisabled {
+		root.Background(c.Theme().Background)
+	}
+	root.Children(func() {
 		s.titleBar(c)
 		if s.ready.Load() {
 			s.ribbon(c)

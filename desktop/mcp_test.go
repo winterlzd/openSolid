@@ -917,6 +917,44 @@ func TestMCPDrawingAssociativity(t *testing.T) {
 	}
 }
 
+func TestMCPSystemSettings(t *testing.T) {
+	s := newSolid()
+	s.recoveryDir = t.TempDir()
+	c := referenceClient(t, s)
+	read := func() map[string]any { return c.mustTool("workspace", map[string]any{"action": "settings"}) }
+	before := read()
+	if num(before, "recoveryMinutes") != 1 || before["backup"] != true || before["recoveryAvailable"] != true {
+		t.Fatal(before)
+	}
+	ws := newWorkspace()
+	ws.applyPreferences(s, []settingsPage{{Rows: []settingRow{{Key: "backup", Value: "false"}, {Key: "recoveryMinutes", Value: "10"}, {Key: "windowBlur", Value: "false"}}}})
+	s.SetGBViews(true)
+	s.setRecoveryOptions(-1, true)
+	got := read()
+	if !ws.blurDisabled || got["gbViews"] != true || got["backup"] != false || num(got, "recoveryMinutes") != 10 || s.recoveryInterval() != 10*time.Minute {
+		t.Fatal(got)
+	}
+	_, fid := buildPlateInActivePart(t, s, 12)
+	path := filepath.Join(t.TempDir(), "option.osd")
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	in, err := s.GetFeature(fid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Depth = 16
+	if _, err := s.UpdateFeature(fid, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := s.ListRecovery(); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+}
+
 func TestMCPRecoveryCopies(t *testing.T) {
 	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
 	svc := newSolid()

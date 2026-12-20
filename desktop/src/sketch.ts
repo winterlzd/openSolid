@@ -603,12 +603,18 @@ export class SketchController {
   private snap(sk: SketchView, p: Vec2, excludeEntity?: string): SnapResult {
     const wpp = this.worldPerPixel(sk);
     const filter = this.quickSnap;
-    const allow = (kind: QuickSnap) => !filter || kind === filter;
-    const ptTol = wpp * 11;
+    const prefs = sketchPreferences();
+    const allow = (kind: QuickSnap) => {
+      if (filter) return kind === filter;
+      if (kind === "midpoint" || kind === "quadrant" || kind === "intersection" || kind === "tangent") return prefs[kind];
+      return true;
+    };
+    const radius = wpp * prefs.snapRadius / 100;
+    const ptTol = radius * 11;
     const index = this.index(sk);
     const entities = index.near(p,ptTol,excludeEntity);
-    const edgeTol = wpp * 8;
-    const alignTol = wpp * 7;
+    const edgeTol = radius * 8;
+    const alignTol = radius * 7;
     const anchor = this.pending.length > 0 ? this.pending[this.pending.length - 1]! : null;
     const guidelines: SnapGuideline[] = [];
     const inferred: InferredConstraintSpec[] = [];
@@ -838,7 +844,7 @@ export class SketchController {
     // Preserve full model precision. Grid snap is opt-in, independent of
     // the dotted inferencing lines. Round only labels, never stored points.
     if (!hints.length && (filter === "grid" || (!filter && sketchPreferences().gridSnap))) {
-      const step = adaptiveGridStep(wpp);
+      const step = prefs.gridStep || adaptiveGridStep(wpp);
       snapped = { x: Math.round(snapped.x / step) * step, y: Math.round(snapped.y / step) * step };
     }
 

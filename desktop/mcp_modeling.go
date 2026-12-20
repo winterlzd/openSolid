@@ -3704,6 +3704,15 @@ func buildBoundsForIdx(bodies []*cad.Mesh, bodyIdx int) (cad.Vec3, cad.Vec3) {
 	return mn, mx
 }
 
+// Only settings relevant to CAD commands are exposed, never local font names.
+func (a *mcpAdapter) workspaceSettings() map[string]any {
+	s := a.svc
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return map[string]any{"gbViews": s.ws.gbViews, "recoveryAvailable": s.recoveryDir != "",
+		"recoveryMinutes": s.recoveryMinutes, "backup": !s.backupDisabled}
+}
+
 // Return only the measured values and sheet references. Keep projection data,
 // geometric lineage and per-body tessellation internal to the modeling service.
 func compactDimensions(sh *cad.DrawingSheet, build *cad.DrawingBuildResult, viewID, dimensionID string) []map[string]any {

@@ -179,7 +179,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":       map[string]any{"enum": []string{"status", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "set_kernel", "configure"}},
+				"action":       map[string]any{"enum": []string{"status", "settings", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "set_kernel", "configure"}},
 				"title":        strT,
 				"docKind":      map[string]any{"enum": []string{"part", "assembly", "drawing"}},
 				"docId":        strT,

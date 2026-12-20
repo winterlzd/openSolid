@@ -40,7 +40,7 @@
         }
         if (plat === "win32") {
           doc.dataset.winVersion = "11";
-          doc.dataset.winBackdrop = "mica";
+          doc.dataset.winBackdrop = "acrylic";
           var uaData = navigator.userAgentData;
           if (uaData && typeof uaData.getHighEntropyValues === "function") {
             uaData
@@ -69,8 +69,8 @@
       }
       html[data-platform="darwin"],
       html[data-platform="darwin"] body,
-      html[data-platform="win32"][data-win-backdrop="mica"],
-      html[data-platform="win32"][data-win-backdrop="mica"] body {
+      html[data-platform="win32"][data-win-backdrop="acrylic"],
+      html[data-platform="win32"][data-win-backdrop="acrylic"] body {
         background: transparent;
       }
       html[data-platform="win32"][data-win-backdrop="none"],
@@ -522,7 +522,6 @@
     </div>
 
     <div id="new-doc-modal" class="new-doc-modal-host" hidden></div>
-    <div id="settings-modal" class="new-doc-modal-host" hidden></div>
 
     <script type="module" src="./src/main.ts"></script>
   </body>

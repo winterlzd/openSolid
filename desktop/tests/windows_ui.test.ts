@@ -28,7 +28,7 @@ describe("parseWindowsPlatformVersion", () => {
     });
   });
 
-  test("detects Windows 11 22H2+ (major >= 15) with Mica backdrop", () => {
+  test("detects Windows 11 22H2+ (major >= 15) with Acrylic backdrop", () => {
     expect(parseWindowsPlatformVersion("15.0.0")).toEqual({
       generation: "11",
       supportsBackdrop: true,

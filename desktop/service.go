@@ -544,22 +544,27 @@ var saveDialogFunc = mygo.Dialog.Save
 // Solid is the bound service: every method the page calls, and the single
 // owner of the multi-document workspace.
 type Solid struct {
-	activatePart func(*cad.Document, *cad.BuildResult, *cad.BuildResult) error
-	recoveryDir  string
-	slicerDir    string
-	saveDialog   func(mygo.SaveDialogOptions) (string, error)
-	slicerDetect func() []SlicerInfo
-	slicerLaunch func(SlicerInfo, string) error
-	mu           sync.Mutex
-	ws           *WorkspaceManager
-	gui          bool
-	onNotify     func(Snapshot)
-	onChange     func(Snapshot)
+	activatePart    func(*cad.Document, *cad.BuildResult, *cad.BuildResult) error
+	recoveryDir     string
+	recoveryMinutes int
+	backupDisabled  bool
+	recoveryChanged chan struct{}
+	slicerDir       string
+	saveDialog      func(mygo.SaveDialogOptions) (string, error)
+	slicerDetect    func() []SlicerInfo
+	slicerLaunch    func(SlicerInfo, string) error
+	mu              sync.Mutex
+	ws              *WorkspaceManager
+	gui             bool
+	onNotify        func(Snapshot)
+	onChange        func(Snapshot)
 }
 
 func newSolid() *Solid {
 	return &Solid{
-		ws: newWorkspaceManager(),
+		ws:              newWorkspaceManager(),
+		recoveryMinutes: 1,
+		recoveryChanged: make(chan struct{}, 1),
 	}
 }
 

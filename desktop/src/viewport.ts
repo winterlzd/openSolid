@@ -17,7 +17,7 @@ import { MotionBlur } from "./motion_blur";
 import { FrameQueue } from "./frame_queue";
 import { planeName, sidePlane, sideView, standardPlane, standardPlanes } from "./standard_planes";
 import { viewportPixelRatio, NavigationMotion, NavigationStats, viewKey, WheelNavigation, mergeNavigation, type NavigationDelta } from "./navigation";
-import { adaptiveNavigationEnabled, viewControls, getViewportFontFamily, onAppSettingsChange } from "./settings";
+import { adaptiveNavigationEnabled, viewControls, getViewportFontFamily, onAppSettingsChange, sketchPreferences } from "./settings";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -608,7 +608,7 @@ export class Viewport {
     lastDist: number;
   } | null = null;
 
-  // Background gradient scene (skipped when native vibrancy/Mica provides translucent glass)
+  // Background gradient scene (skipped when native vibrancy/Acrylic provides translucent glass)
   private readonly macViewport: boolean;
   private readonly nativeThemeEnabled: boolean;
   private nativeVibrancy: boolean;
@@ -799,6 +799,9 @@ export class Viewport {
     });
     this.renderer.autoClear = false;
     this.offSettings = onAppSettingsChange(() => {
+      this.clearHover();
+      if (this.triadCanvas) this.triadCanvas.hidden = !viewControls().triad;
+      if (!viewControls().animate) this.finishCameraAnimation();
       if (!viewControls().motionBlur) this.motionBlur.releaseTarget();
       if ((this.camera instanceof THREE.PerspectiveCamera) !== viewControls().perspective) {
         this.camera = createCamera(this.cameraAspect());
@@ -1105,6 +1108,7 @@ export class Viewport {
 
   setTriadCanvas(canvas: HTMLCanvasElement) {
     this.triadCanvas = canvas;
+    canvas.hidden = !viewControls().triad;
     canvas.style.pointerEvents = "auto";
     canvas.style.cursor = "pointer";
     canvas.addEventListener("pointermove", (e) => {
@@ -1272,7 +1276,7 @@ export class Viewport {
 
   /**
    * Toggles translucent WebGL canvas clearing (used on macOS vibrancy and
-   * Windows 11 22H2+ Mica; disabled on Windows 10 or Reduce Transparency).
+   * Windows 11 22H2+ Acrylic; disabled on Windows 10 or Reduce Transparency).
    */
   setNativeVibrancy(enabled: boolean) {
     if (!this.nativeThemeEnabled) return;
@@ -1679,7 +1683,7 @@ export class Viewport {
           this.orbitPivot.copy(hit);
           this.orbitPivotMesh.position.copy(this.orbitPivot);
           this.orbitPivotMesh.scale.setScalar(Math.max(0.4, this.distance / 320));
-          this.orbitPivotMesh.visible = true;
+          this.orbitPivotMesh.visible = viewControls().pivot;
         }
         this.invalidate();
         return;
@@ -2188,7 +2192,7 @@ export class Viewport {
 
   private applyNavDrag(dx: number, dy: number, x: number, y: number) {
     if (this.navMode === "orbit") {
-      const s = 0.0065;
+      const s = 0.0065 * viewControls().rotationSpeed / 100;
       const camUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.quat);
       const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(this.quat);
       const yawSign = camUp.y >= -0.05 ? 1 : -1;
@@ -2716,6 +2720,7 @@ export class Viewport {
   }
 
   private pickEdgeDetailed(x: number, y: number, tol = 9, others?: ViewportPick[]): { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number } | null {
+    tol *= viewControls().pickRadius / 100;
     if (this.bodyCache.length === 0) return null;
     const frame = this.currentPickFrame();
     const opaque = this.isOpaqueStyle();
@@ -2768,6 +2773,7 @@ export class Viewport {
   }
 
   private pickVertexDetailed(x: number, y: number, tol = 9, others?: ViewportPick[]): { bodyId: string; id: string; point: Vec3; distance: number } | null {
+    tol *= viewControls().pickRadius / 100;
     const frame = this.currentPickFrame();
     const opaque = this.isOpaqueStyle();
     const candidates: { bodyId: string; id: string; point: Vec3; px: number; py: number; d: number }[] = [];
@@ -3206,7 +3212,7 @@ export class Viewport {
     }
     this.lastHoverKey = nextKey;
     this.host.onHoverChange?.(hit);
-    this.showHover(hit);
+    this.showHover(viewControls().highlight ? hit : null);
   }
 
   hideOtherFace(hit: ViewportPick) {
@@ -5048,7 +5054,7 @@ export class Viewport {
     this.grid.position.copy(this.sketchBasis.origin);
     this.grid.visible = this.visibility.grid;
     this.syncPlaneAndAxisVisibility();
-    if (autoAlign && isNewSketch) {
+    if (autoAlign && isNewSketch && sketchPreferences().normalTo) {
       this.normalTo(sketch.plane, true);
     }
     this.invalidate();
@@ -5188,7 +5194,10 @@ export class Viewport {
     const toQuat = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, trueUp, dir));
     const label = STANDARD_VIEW_NAMES[name];
 
-    if (animate) {
+    if (animate && viewControls().fitStandard) {
+      const { center, dist } = this.fitBounds("all", toQuat);
+      this.animateTo(center, toQuat, dist, label, 260);
+    } else if (animate) {
       this.animateTo(this.target.clone(), toQuat, this.distance, label, 260);
     } else {
       this.quat.copy(toQuat);
@@ -5240,6 +5249,7 @@ export class Viewport {
       durationMs,
     };
     this.setViewName(viewName);
+    if (!viewControls().animate) this.finishCameraAnimation();
     this.invalidate();
   }
 
@@ -5285,9 +5295,7 @@ export class Viewport {
     this.setViewName("自定义");
   }
 
-  fit(scope: "all" | "sketch" | "selection" = "all", animate = true) {
-    // Ctrl+1 then F should fit the requested view, even before its first paint.
-    if (animate) this.finishCameraAnimation();
+  private fitBounds(scope: "all" | "sketch" | "selection", orientation: THREE.Quaternion) {
     const box = new THREE.Box3();
     let any = false;
 
@@ -5357,7 +5365,7 @@ export class Viewport {
       new THREE.Vector3(min.x, max.y, max.z), new THREE.Vector3(max.x, max.y, max.z),
     ];
 
-    const invQuat = this.quat.clone().invert();
+    const invQuat = orientation.clone().invert();
     let maxW = 1, maxH = 1, maxD = 1;
     for (const c of corners) {
       const local = c.sub(center).applyQuaternion(invQuat);
@@ -5369,7 +5377,13 @@ export class Viewport {
     const tanH = halfAngleTan * Math.max(0.25, this.cameraAspect());
     const extra = this.camera instanceof THREE.PerspectiveCamera ? maxD : 0;
     const dist = clamp(Math.max(maxH / halfAngleTan, maxW / tanH) * 1.28 + extra, 35, 8000);
+    return { center, dist };
+  }
 
+  fit(scope: "all" | "sketch" | "selection" = "all", animate = true) {
+    // Ctrl+1 then F should fit the requested view, even before its first paint.
+    if (animate) this.finishCameraAnimation();
+    const { center, dist } = this.fitBounds(scope, this.quat);
     if (animate) {
       this.pushViewHistory();
       this.animateTo(center, this.quat.clone(), dist, this.viewName, 240);

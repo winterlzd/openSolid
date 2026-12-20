@@ -47,8 +47,11 @@ func platformWindowOptionsForPrefs(title string, reduceTransparency bool) mygo.W
 }
 
 func platformWindowOptions(title string) mygo.WindowOptions {
-	return platformWindowOptionsForPrefs(title, mygo.Theme.Preferences().ReduceTransparency)
+	return platformWindowOptionsForPrefs(title, reduceWindowTransparency())
 }
+
+func supportsWindowBlur() bool                 { return true }
+func windowBackdrop(reduce bool) mygo.Vibrancy { return macOSVibrancy(reduce) }
 
 type platformWindowLifecycle struct {
 	isDestroyed        func() bool
@@ -145,11 +148,11 @@ func configurePlatformWindow(w *mygo.Window) {
 	attachPlatformWindowLifecycle(platformWindowLifecycle{
 		isDestroyed:        w.IsDestroyed,
 		show:               w.Show,
-		setVibrancy:        w.SetVibrancy,
+		setVibrancy:        func(v mygo.Vibrancy) { setWorkspaceBackdrop(w, v) },
 		onReadyToShow:      w.OnReadyToShow,
 		onClosed:           w.OnClosed,
 		onThemeUpdated:     mygo.Theme.OnUpdated,
-		reduceTransparency: func() bool { return mygo.Theme.Preferences().ReduceTransparency },
+		reduceTransparency: reduceWindowTransparency,
 		fallbackDelay:      macOSRevealFallbackDelay,
 	})
 }

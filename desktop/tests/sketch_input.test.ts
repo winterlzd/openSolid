@@ -355,6 +355,26 @@ test("line to a circular tangent reports contact and tangency; clockwise arc mid
 
 import { getAppSettings, applyAppSettings } from "../src/settings";
 
+test("fixed snap pitch, midpoint suppression and explicit quick snap", async () => {
+  const saved = getAppSettings();
+  try {
+    const settings = getAppSettings();
+    settings.sketch.gridSnap = true;
+    settings.sketch.gridStep = 5;
+    settings.sketch.midpoint = false;
+    applyAppSettings(settings);
+    const f = fixture("point", [{id:"l",kind:"line",pts:[{x:30,y:50},{x:130,y:50}]}]);
+    await f.click(42,83);
+    expect(f.edits[0]![1][0]).toEqual({x:40,y:85});
+    await f.click(83,51);
+    expect(f.edits[1]![3].some(r => r.kind === "midpoint")).toBeFalse();
+    f.ctrl.setQuickSnap("midpoint");
+    await f.click(83,51);
+    expect(f.edits[2]![1][0]).toEqual({x:80,y:50});
+    expect(f.edits[2]![3].some(r => r.kind === "midpoint")).toBeTrue();
+  } finally { applyAppSettings(saved); }
+});
+
 test("collinear third point and zero radii retain valid earlier points", async () => {
   const f = fixture("perimeterCircle");
   await f.click(10,40); await f.click(10,40); await f.click(70,40);

@@ -34,8 +34,8 @@ func TestPlatformWindowOptionsForWindowsVersions(t *testing.T) {
 	if !win11.Hidden || win11.TitleBarStyle != mygo.TitleBarHidden || win11.TitleBarHeight != 36 {
 		t.Fatalf("win11 chrome = %+v", win11)
 	}
-	if !win11.Transparent || win11.Vibrancy != mygo.VibrancyMica {
-		t.Fatalf("win11 backdrop = Transparent:%v Vibrancy:%q, want true and mica", win11.Transparent, win11.Vibrancy)
+	if !win11.Transparent || win11.Vibrancy != mygo.VibrancyAcrylic {
+		t.Fatalf("win11 backdrop = Transparent:%v Vibrancy:%q, want true and acrylic", win11.Transparent, win11.Vibrancy)
 	}
 	if win11.BackgroundColor != windowsBackgroundColor {
 		t.Fatalf("win11 BackgroundColor = %q, want %q", win11.BackgroundColor, windowsBackgroundColor)
@@ -97,7 +97,7 @@ func TestWindowsWindowLifecycle(t *testing.T) {
 		}
 	})
 
-	t.Run("Win11 ReduceTransparency toggles Mica cleanly", func(t *testing.T) {
+	t.Run("Win11 ReduceTransparency toggles Acrylic cleanly", func(t *testing.T) {
 		var (
 			mu       sync.Mutex
 			reduced  bool
@@ -143,8 +143,8 @@ func TestWindowsWindowLifecycle(t *testing.T) {
 
 		mu.Lock()
 		defer mu.Unlock()
-		if len(history) != 2 || history[0] != mygo.VibrancyNone || history[1] != mygo.VibrancyMica {
-			t.Fatalf("vibrancy history = %v, want [%q %q]", history, mygo.VibrancyNone, mygo.VibrancyMica)
+		if len(history) != 2 || history[0] != mygo.VibrancyNone || history[1] != mygo.VibrancyAcrylic {
+			t.Fatalf("vibrancy history = %v, want [%q %q]", history, mygo.VibrancyNone, mygo.VibrancyAcrylic)
 		}
 	})
 

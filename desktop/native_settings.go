@@ -3,11 +3,13 @@ package main
 import (
 	_ "embed"
 	"log"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,30 +21,6 @@ var registerWorkspaceFonts = sync.OnceFunc(func() {
 	}
 })
 
-type fontChoice struct {
-	Preset string `json:"preset"`
-	Family string `json:"customFamily"`
-}
-type preferences struct {
-	Adaptive bool `json:"adaptiveNavigation"`
-	GB       bool `json:"gbViews"`
-	Controls struct {
-		Blur        bool `json:"motionBlur"`
-		Perspective bool `json:"perspective"`
-		Reverse     bool `json:"reverseWheel"`
-		Center      bool `json:"zoomAboutCenter"`
-		Angle       int  `json:"arrowDegrees"`
-	} `json:"controls"`
-	Sketch struct {
-		Snap      bool `json:"snapping"`
-		Relations bool `json:"relations"`
-		Grid      bool `json:"gridSnap"`
-		Numeric   bool `json:"numericInput"`
-	} `json:"sketch"`
-	Viewport fontChoice `json:"viewportFont"`
-	Drawing  fontChoice `json:"drawingFont"`
-}
-
 var installedFonts = sync.OnceValue(func() map[string]string {
 	m := map[string]string{}
 	for _, f := range ui.FontFamilies() {
@@ -51,24 +29,6 @@ var installedFonts = sync.OnceValue(func() map[string]string {
 	return m
 })
 
-func (f fontChoice) family() string {
-	if f.Preset == "fangsong" {
-		return "openSolidFangSong"
-	}
-	choices := map[string][]string{
-		"songti": {"Songti SC", "宋体-简", "SimSun", "宋体", "Noto Serif CJK SC", "STSong"},
-		"heiti":  {"PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"},
-		"kaiti":  {"Kaiti SC", "楷体-简", "STKaiti", "KaiTi"},
-		"mono":   {"Menlo", "Consolas", "Liberation Mono"},
-		"custom": strings.Split(f.Family, ","),
-	}
-	for _, name := range choices[f.Preset] {
-		if found := installedFonts()[strings.ToLower(strings.Trim(name, " \"'"))]; found != "" {
-			return found
-		}
-	}
-	return ""
-}
 func choose(c *ui.Context, value *string, ids, labels []string) bool {
 	display := *value
 	if i := slices.Index(ids, *value); i >= 0 {
@@ -82,25 +42,105 @@ func choose(c *ui.Context, value *string, ids, labels []string) bool {
 	}
 	return false
 }
-func fontPreview(c *ui.Context, f *fontChoice, label, sample string) {
-	row(c).Children(func() {
-		ui.Text(c, label).Width(94)
-		choose(c, &f.Preset, []string{"fangsong", "system", "songti", "heiti", "kaiti", "mono", "custom"}, []string{"仿宋（内置，默认）", "系统字体", "宋体", "黑体", "楷体", "等宽字体", "自定义字体"})
-	})
-	if f.Preset == "custom" {
-		ui.TextInput(c, &f.Family).Placeholder("输入已安装的字体名称")
+
+type settingsPage struct {
+	Title, Icon, Note string
+	Rows              []settingRow
+}
+
+type settingRow struct {
+	Key, Label, Kind, Value, Reset, Requires, When string
+	IDs, Labels                                    []string
+	Disabled                                       bool
+}
+
+func (s *nativeWorkspace) openSettings() {
+	if s.settingsOpen || len(s.settings) == 0 || s.showSettings == nil {
+		return
 	}
-	family := f.family()
-	if family == "" && f.Preset != "system" {
-		ui.Text(c, "未找到所选字体，预览使用系统字体").TextColor(c.Theme().Danger)
+	s.settingsOpen = true
+	show := func() {
+		defer func() { s.settingsOpen = false }()
+		if s.window != nil && s.window.IsDestroyed() {
+			return
+		}
+		pages := s.settings
+		result := s.showSettings(pages)
+		// Only send edits, preserving unrelated changes from other windows.
+		changes := make(map[string]string)
+		for _, page := range pages {
+			for _, row := range page.Rows {
+				if value, ok := result[row.Key]; ok && !row.Disabled && value != row.Value {
+					changes[row.Key] = value
+				}
+			}
+		}
+		if len(changes) > 0 && (s.window == nil || !s.window.IsDestroyed()) {
+			s.send("settings", "", changes)
+		}
 	}
-	t := ui.Text(c, sample).FontSize(13).Padding(8, 10).Radius(6).Background(c.Theme().Background).Border(1, c.Theme().Border)
-	if family != "" {
-		t.Font(family)
+	// OS dialogs run a nested event loop. Leave the current UI frame first.
+	if s.window != nil {
+		s.window.Update(show)
+	} else {
+		show()
 	}
 }
+
+func reduceWindowTransparency() bool {
+	p := mygo.Theme.Preferences()
+	return p.ReduceTransparency || p.HighContrast
+}
+
+func setWorkspaceBackdrop(w *mygo.Window, v mygo.Vibrancy) {
+	if value, ok := workspaces.Load(w); ok && value.(*nativeWorkspace).blurDisabled {
+		v = mygo.VibrancyNone
+	}
+	w.SetVibrancy(v)
+}
+
+func (s *nativeWorkspace) applyPreferences(svc *Solid, pages []settingsPage) {
+	values := map[string]string{}
+	for i, page := range pages {
+		for j := range page.Rows {
+			r := &page.Rows[j]
+			if len(r.IDs) != len(r.Labels) {
+				return
+			}
+			values[r.Key] = r.Value
+			if r.Key == "windowBlur" && !supportsWindowBlur() {
+				r.Disabled = true
+				r.Value = "false"
+				pages[i].Note = "当前系统不支持窗口背景模糊，工作区使用不透明背景。"
+			}
+		}
+		if runtime.GOOS != "darwin" {
+			pages[i].Rows = slices.DeleteFunc(page.Rows, func(r settingRow) bool { return r.Key == "controls.motionBlur" })
+		}
+	}
+	s.settings = pages
+	appReg.mu.Lock()
+	menu := appReg.menu
+	appReg.mu.Unlock()
+	if menu != nil {
+		if item := menu.ItemByID("style." + values["displayStyle"]); item != nil && !item.IsChecked() {
+			item.SetChecked(true)
+		}
+	}
+	disabled := values["windowBlur"] == "false"
+	if s.blurDisabled != disabled {
+		s.blurDisabled = disabled
+		if s.window != nil {
+			setWorkspaceBackdrop(s.window, windowBackdrop(reduceWindowTransparency()))
+		}
+	}
+	minutes, _ := strconv.Atoi(values["recoveryMinutes"])
+	svc.setRecoveryOptions(minutes, values["backup"] != "false")
+}
+
 func (s *nativeWorkspace) modals(c *ui.Context) {
-	width, height := c.Size()
+	_, height := c.Size()
+	s.fallback.draw(c, s)
 	ui.Modal(c, &s.searchOpen, func() {
 		ui.Column(c).Width(430).Height(min(height-100, 480)).Gap(10).Children(func() {
 			ui.TextInput(c, &s.query).Placeholder("搜索命令…").AutoFocus()
@@ -129,78 +169,6 @@ func (s *nativeWorkspace) modals(c *ui.Context) {
 				}
 			})
 		})
-	})
-	ui.DialogBase(c, &s.settingsOpen, func(back, panel ui.Element) {
-		t := c.Theme()
-		p := &s.settings
-		before := *p
-		back.Background(ui.RGBA(0, 0, 0, .54))
-		panel.Width(min(width-42, 492)).Height(min(height-32, 842)).Radius(11).Border(1, t.Border).Background(t.Surface).Clip().Shadow(0, 12, 35, 0, ui.RGBA(0, 0, 0, .28))
-		row(c).Height(41).Padding(0, 14).Background(t.Background).Children(func() {
-			ui.Text(c, "设置").FontSize(13).FontWeight(600)
-			ui.Spacer(c)
-			if flat(c, "关闭设置").Size(23, 23).Children(func() { ui.Text(c, "×").FontSize(15).TextColor(t.TextMuted) }).Clicked() {
-				s.settingsOpen = false
-			}
-		})
-		line(c)
-		ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-			ui.Column(c).Gap(8).Padding(14, 16).Children(func() {
-				note := func(text string) {
-					ui.Text(c, text).FontSize(11).LineHeight(1.45).TextColor(t.TextMuted).Padding(7, 9).Radius(6).Border(1, t.Border).Background(t.Background)
-				}
-				heading := func(text string) { ui.Text(c, text).FontWeight(600).FontSize(12.5) }
-				heading("视图与投影")
-				ui.Checkbox(c, &p.GB, "国标习惯（左视图 · 第一角法）")
-				if p.GB {
-					note("主视图下方放俯视图，右侧放左视图。适用于新图纸、标准侧视命令、基准面和 MCP 多视图。已有图纸和草图保持原方向。")
-				} else {
-					note("按第三角法布置新图纸，俯视图在主视图上方，右视图在右侧。已有图纸和草图保持原方向。")
-				}
-				ui.Checkbox(c, &p.Controls.Perspective, "透视图（默认使用正交投影）")
-				row(c).Gap(18).Children(func() {
-					ui.Checkbox(c, &p.Controls.Reverse, "反转滚轮缩放方向")
-					ui.Checkbox(c, &p.Controls.Center, "以屏幕中心缩放")
-				})
-				row(c).Children(func() {
-					ui.Text(c, "方向键旋转角度").Width(94)
-					angle := strconv.Itoa(p.Controls.Angle) + "°"
-					if ui.Select(c, &angle, []string{"1°", "5°", "10°", "15°", "30°", "45°", "90°"}).Grow(1).Changed() {
-						p.Controls.Angle, _ = strconv.Atoi(strings.TrimSuffix(angle, "°"))
-					}
-				})
-				ui.Checkbox(c, &p.Controls.Blur, "旋转和平移时启用动态模糊")
-				ui.Checkbox(c, &p.Adaptive, "高分屏导航加速")
-				note("连续旋转、平移或缩放时暂时降低三维视口分辨率。停止操作后恢复，捕捉精度和截图不受影响。")
-				heading("草图")
-				row(c).Gap(18).Children(func() {
-					ui.Checkbox(c, &p.Sketch.Snap, "草图捕捉")
-					ui.Checkbox(c, &p.Sketch.Relations, "自动几何关系")
-					ui.Checkbox(c, &p.Sketch.Grid, "捕捉到网格")
-				})
-				ui.Checkbox(c, &p.Sketch.Numeric, "绘制时在屏幕上输入尺寸")
-				note("放置起点后输入线长与角度、圆直径、圆弧半径或矩形宽高。Tab 切换，Enter 确认。只为输入的数值添加驱动尺寸。")
-				note("绘制时按住 Ctrl（Mac 上也可用 ⌘）临时关闭捕捉。按住 Shift 可画正方形或按增量捕捉线长。")
-				heading("字体设置")
-				note("3D 视图与工程图默认使用内置「朱雀仿宋」。界面控件使用系统字体。")
-				fontPreview(c, &p.Viewport, "3D 视图字体", "3D 视图预览：前视基准面 · Ø28.00 ±0.05 · R10 · 等轴测")
-				line(c)
-				fontPreview(c, &p.Drawing, "工程图字体", "工程图预览：法兰座 比例 1:2 · 剖面 A-A · 4×Ø9 沉头孔")
-			})
-		})
-		line(c)
-		row(c).Height(51).Padding(0, 16).Background(t.Background).Children(func() {
-			if ui.Button(c, "恢复默认设置").Height(28).Clicked() {
-				*p = s.defaults
-			}
-			ui.Spacer(c)
-			if ui.PrimaryButton(c, "完成").Height(28).MinWidth(50).Clicked() {
-				s.settingsOpen = false
-			}
-		})
-		if before != *p {
-			s.send("settings", "", p)
-		}
 	})
 	ui.Modal(c, &s.newOpen, func() {
 		ui.Column(c).Width(340).Padding(16).Gap(10).Children(func() {

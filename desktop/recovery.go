@@ -27,6 +27,30 @@ type RecoveryEntry struct {
 
 var recoveryID = regexp.MustCompile(`^(doc-[A-Z2-7]+|backup-[0-9a-f]{32})$`)
 
+func (s *Solid) setRecoveryOptions(minutes int, backup bool) {
+	switch minutes {
+	case 1, 3, 5, 10, 15, 30:
+	default:
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.backupDisabled = !backup
+	if s.recoveryMinutes != minutes {
+		s.recoveryMinutes = minutes
+		select {
+		case s.recoveryChanged <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *Solid) recoveryInterval() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Duration(max(1, s.recoveryMinutes)) * time.Minute
+}
+
 func (s *Solid) startRecovery() func() {
 	root, err := os.UserConfigDir()
 	if err != nil {
@@ -36,12 +60,14 @@ func (s *Solid) startRecovery() func() {
 	s.recoveryDir = filepath.Join(root, "openSolid", "Recovery")
 	done := make(chan struct{})
 	go func() {
-		tick := time.NewTicker(time.Minute)
+		tick := time.NewTicker(s.recoveryInterval())
 		defer tick.Stop()
 		for {
 			select {
 			case <-done:
 				return
+			case <-s.recoveryChanged:
+				tick.Reset(s.recoveryInterval())
 			case <-tick.C:
 				if err := s.checkpoint(); err != nil {
 					log.Printf("自动恢复副本写入失败：%v", err)
@@ -108,7 +134,7 @@ func (s *Solid) checkpoint() error {
 }
 
 func (s *Solid) backupPrevious(t *docTab, path string) error {
-	if s.recoveryDir == "" || !sameFilePath(path, t.path) {
+	if s.backupDisabled || s.recoveryDir == "" || !sameFilePath(path, t.path) {
 		return nil
 	}
 	full, err := filepath.Abs(path)

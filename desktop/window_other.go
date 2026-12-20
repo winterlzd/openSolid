@@ -30,3 +30,6 @@ type platformWindowLifecycle struct {
 func attachPlatformWindowLifecycle(_ platformWindowLifecycle) {}
 
 func configurePlatformWindow(_ *mygo.Window) {}
+
+func supportsWindowBlur() bool          { return false }
+func windowBackdrop(bool) mygo.Vibrancy { return mygo.VibrancyNone }
