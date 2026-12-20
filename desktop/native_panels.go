@@ -174,17 +174,18 @@ func (s *nativeWorkspace) headsUp() {
 	}
 }
 func (s *nativeWorkspace) status() {
-	st := s.state.Get()
 	line()
 	row().Style(style.Height(24), style.Padding(0, 10), style.Gap(9), style.FontSize(10.5)).Children(func() {
-		doc := map[string]string{"part": "零件", "assembly": "装配体", "drawing": "工程图"}[st.DocType]
-		ui.Text("正在编辑 " + doc).Style(style.NoWrap(true))
+		ui.Text(func() string {
+			return "正在编辑 " + map[string]string{"part": "零件", "assembly": "装配体", "drawing": "工程图"}[s.state.Get().DocType]
+		}).Style(style.NoWrap(true))
 		separator(22)
-		tool := st.Tool
-		if tool == "" {
-			tool = "未编辑草图"
-		}
-		ui.Text(tool).Style(style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
+		ui.Text(func() string {
+			if tool := s.state.Get().Tool; tool != "" {
+				return tool
+			}
+			return "未编辑草图"
+		}).Style(style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
 		separator(22)
 		flat("重建").Children(func() {
 			row().Style(style.Gap(3)).Children(func() { s.icon("rebuild", 13); ui.Text("重建").Style(style.TextColor(style.Palette.Success)) })
@@ -192,7 +193,7 @@ func (s *nativeWorkspace) status() {
 			s.run("rebuild")
 		})
 		ui.Spacer()
-		ui.Text(st.Status).Style(style.NoWrap(true), style.MinWidth(0), style.MaxWidth(style.Percent(36)), style.Overflow(style.Clip), style.TextColor(style.Palette.TextMuted))
+		ui.Text(func() string { return s.state.Get().Status }).Style(style.NoWrap(true), style.MinWidth(0), style.MaxWidth(style.Percent(36)), style.Overflow(style.Clip), style.TextColor(style.Palette.TextMuted))
 		ui.Text(s.coords).Style(style.NoWrap(true))
 		separator(22)
 		flat("单位制").Style(style.Height(22), style.Padding(0, 4)).PopoverMenuButton(func(m *ui.Menu) {
@@ -201,13 +202,14 @@ func (s *nativeWorkspace) status() {
 					s.send("units", id, nil)
 				})
 			}
-		}).Children(func() { ui.Text(st.Units + " ▾").Style(style.TextColor(style.Palette.TextMuted)) })
-		ui.Text(st.Platform).Style(style.TextColor(style.Palette.TextMuted))
+		}).Children(func() {
+			ui.Text(func() string { return s.state.Get().Units + " ▾" }).Style(style.TextColor(style.Palette.TextMuted))
+		})
+		ui.Text(func() string { return s.state.Get().Platform }).Style(style.TextColor(style.Palette.TextMuted))
 	})
 }
-func (s *nativeWorkspace) tasks() {
+func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 	task := s.task.Get()
-	st := s.state.Get()
 	labels := []string{"设计库", "文件", "视图", "外观", "属性", "帮助"}
 	icons := []string{"library", "explorer", "palette", "appearance", "properties", "help"}
 	if task != "" {
@@ -232,13 +234,13 @@ func (s *nativeWorkspace) tasks() {
 					case "设计库":
 						ui.Text("快速建模起手式").Style(style.FontWeight(600), style.TextColor(style.Palette.TextMuted))
 						side := "在右视基准面建草图"
-						if st.Side == "Left" {
+						if sidePlane == "Left" {
 							side = "在左视基准面建草图"
 						}
-						actions = commands("sketch:Front", "在前视基准面建草图", "sketch:Top", "在上视基准面建草图", "sketch:"+st.Side, side)
-						if st.DocType == "assembly" {
+						actions = commands("sketch:Front", "在前视基准面建草图", "sketch:Top", "在上视基准面建草图", "sketch:"+sidePlane, side)
+						if docType == "assembly" {
 							actions = commands("asm:insert", "插入零部件", "asm:toolbox", "标准件库")
-						} else if st.DocType == "drawing" {
+						} else if docType == "drawing" {
 							actions = commands("drw:modelView", "模型视图", "drw:standard3", "标准三视图")
 						}
 					case "文件":
@@ -300,8 +302,76 @@ func (s *nativeWorkspace) actionList(items []commandSpec) {
 		})
 	}
 }
-func (s *nativeWorkspace) manager() {
+
+// The platform counts clicks on the same mounted element. Selection and
+// label changes between presses must not change a row's identity.
+type treeKey struct{ doc, kind, id string }
+
+func (s *nativeWorkspace) featureTree() {
 	c := ui.Current()
+	items := ui.NewMemoFunc(func() map[treeKey]treeItem {
+		st := s.state.Get()
+		byID := make(map[treeKey]treeItem, len(st.Tree))
+		for _, item := range st.Tree {
+			byID[treeKey{st.DocID, item.Kind, item.ID}] = item
+		}
+		return byID
+	}, maps.Equal[map[treeKey]treeItem, map[treeKey]treeItem])
+	ui.For(func() []treeKey {
+		st := s.state.Get()
+		filter := strings.ToLower(s.filter.Get())
+		keys := make([]treeKey, 0, len(st.Tree))
+		for _, item := range st.Tree {
+			if filter == "" || strings.Contains(strings.ToLower(item.Label), filter) {
+				keys = append(keys, treeKey{st.DocID, item.Kind, item.ID})
+			}
+		}
+		return keys
+	}, func(k treeKey) treeKey { return k }, func(k treeKey) {
+		indent := float32(36)
+		if k.kind == "part" {
+			indent = 22
+		}
+		label := func() string { return items.Get()[k].Label }
+		b := ui.ButtonBase().Label(label).Tooltip(label).Selected(func() bool { return items.Get()[k].Selected }).
+			Style(style.Justify(style.Start), style.Radius(5), style.Height(23), style.Padding(0, 6, 0, indent),
+				style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Accent)))
+		b.Children(func() {
+			row().Style(style.Gap(6)).Children(func() {
+				ui.DynamicOn(func() string { return items.Get()[k].Icon }, func(icon string) {
+					ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.icon(icon, 16) })
+				})
+				ui.Text(label).Style(style.FontSize(11.5), style.NoWrap(true), style.MinWidth(0), style.Overflow(style.Clip))
+			})
+		})
+		var press ui.PointerEvent
+		b.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind != ui.PointerPress {
+				return
+			}
+			if ev.Button == 0 {
+				press = ev
+			}
+			if ev.Button == 1 {
+				r := b.Bounds()
+				bar := c.TitleBar().Peek()
+				s.send("context", k.id, map[string]any{"type": k.kind, "y": r.Y - 136 - max(bar.Height, bar.Bottom, 38) + r.H/2})
+			}
+		}).OnClick(func() {
+			switch {
+			case press.Clicks == 2:
+				s.send("activate", k.id, k.kind)
+			case press.Mods&(ui.Ctrl|ui.Super|ui.Shift) != 0:
+				s.send("add", k.id, k.kind)
+			default:
+				s.send("select", k.id, k.kind)
+			}
+			press = ui.PointerEvent{}
+		})
+	})
+}
+
+func (s *nativeWorkspace) manager() {
 	keys := []string{"tree", "props", "config", "dimxpert", "display"}
 	index := ui.NewSignal(0)
 	ui.Watch(func() string { return s.state.Get().Manager }, func(key, _ string) { index.Set(max(0, slices.Index(keys, key))) })
@@ -339,55 +409,7 @@ func (s *nativeWorkspace) manager() {
 				body.Children(func() {
 					switch index {
 					case 0:
-						ui.For(func() []treeItem {
-							items := s.state.Get().Tree
-							filter := strings.ToLower(s.filter.Get())
-							if filter == "" {
-								return items
-							}
-							return slices.DeleteFunc(slices.Clone(items), func(it treeItem) bool { return !strings.Contains(strings.ToLower(it.Label), filter) })
-						}, func(item treeItem) treeItem { return item }, func(item treeItem) {
-							indent := float32(36)
-							if item.Kind == "part" {
-								indent = 22
-							}
-							b := ui.ButtonBase().Label(item.Label).Style(style.Justify(style.Start), style.Radius(5), style.Height(23), style.Padding(0, 6, 0, indent)).Tooltip(item.Label)
-							if item.Selected {
-
-								b.Style(style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText))
-							} else {
-								b.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
-							}
-							b.Children(func() {
-								row().Style(style.Gap(6)).Children(func() {
-									ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.icon(item.Icon, 16) })
-									ui.Text(item.Label).Style(style.FontSize(11.5), style.NoWrap(true), style.MinWidth(0), style.Overflow(style.Clip))
-								})
-							})
-
-							var press ui.PointerEvent
-							b.OnPointer(func(ev ui.PointerEvent) {
-								if ev.Kind != ui.PointerPress {
-									return
-								}
-								press = ev
-								if ev.Button == 1 {
-									r := b.Bounds()
-									bar := c.TitleBar().Peek()
-									s.send("context", item.ID, map[string]any{"type": item.Kind, "y": r.Y - 136 - max(bar.Height, bar.Bottom, 38) + r.H/2})
-								}
-							}).OnClick(func() {
-								switch {
-								case press.Clicks == 2:
-									s.send("activate", item.ID, item.Kind)
-								case press.Mods&(ui.Ctrl|ui.Super|ui.Shift) != 0:
-									s.send("add", item.ID, item.Kind)
-								default:
-									s.send("select", item.ID, item.Kind)
-								}
-								press = ui.PointerEvent{}
-							})
-						})
+						s.featureTree()
 						ui.Show(func() bool {
 							st := s.state.Get()
 							return st.DocType == "part" && len(st.Tree) <= 7 && s.filter.Get() == ""

@@ -297,7 +297,8 @@ func (s *nativeWorkspace) menuItems(items []commandSpec) func(*ui.Menu) {
 func (s *nativeWorkspace) tool(a commandSpec, mode string) {
 	reason := func() string { return s.state.Get().Disabled[a.ID] }
 	b := flat(a.Label).Disabled(func() bool { return reason() != "" }).Tooltip(func() string { return strings.TrimSpace(a.Label + " " + a.Hint + " " + reason()) }).
-		Style(style.When(func() bool { return s.state.Get().Active[a.ID] }, style.Background(style.Palette.Accent.Alpha(.17)), style.BorderWidth(1), style.BorderColor(style.Palette.Accent.Alpha(.7)), style.TextColor(style.Palette.Accent)))
+		Checked(func() bool { return s.state.Get().Active[a.ID] }).
+		Style(style.Checked(style.Background(style.Palette.Accent.Alpha(.17)), style.BorderWidth(1), style.BorderColor(style.Palette.Accent.Alpha(.7)), style.TextColor(style.Palette.Accent)))
 	switch mode {
 	case "icon":
 		b.Style(style.Width(25), style.Height(24)).Children(func() { s.glyph(a.Icon, a.Label, 16) })
@@ -327,19 +328,18 @@ func (s *nativeWorkspace) tool(a commandSpec, mode string) {
 // The window draws the traffic lights / caption buttons over this row.
 // Keep the draggable region clear of the system insets, including on resize
 // and when the window enters or leaves full screen.
-func (s *nativeWorkspace) titleBar() {
+func (s *nativeWorkspace) titleBar(platform string) {
 	c := ui.Current()
 	bar := c.TitleBar().Get()
-	st := s.state.Get()
 	width := c.Size().Get().Width
 	height := max(float32(38), bar.Height, bar.Bottom)
 	left, right := max(bar.Left+6, float32(10)), max(bar.Right+6, float32(10))
-	if st.Platform == "darwin" && bar.Left > 0 {
+	if platform == "darwin" && bar.Left > 0 {
 		left = max(left, 80)
 	}
 	narrow := width-left-right < 820
-	button := func(id, label, icon string, disabled bool) {
-		flat(label).Style(style.Width(25), style.Height(25)).Disabled(disabled).Children(func() { s.glyph(icon, label, 17) }).OnClick(func() {
+	button := func(id, label, icon string) ui.Element {
+		return flat(label).Style(style.Width(25), style.Height(25)).Children(func() { s.glyph(icon, label, 17) }).OnClick(func() {
 			s.run(id)
 		})
 	}
@@ -354,15 +354,15 @@ func (s *nativeWorkspace) titleBar() {
 			ui.Text("openSolid").Style(style.FontSize(12.5), style.FontWeight(600), style.NoWrap(true), style.Padding(0, 7, 0, 0))
 		}
 		separator(16)
-		button("newDialog", "新建", "new", false)
-		button("open", "打开", "open", false)
-		button("save", "保存", "save", false)
+		button("newDialog", "新建", "new")
+		button("open", "打开", "open")
+		button("save", "保存", "save")
 		separator(16)
-		button("undo", "撤销", "undo", !st.CanUndo)
-		button("redo", "重做", "redo", !st.CanRedo)
+		button("undo", "撤销", "undo").Disabled(func() bool { return !s.state.Get().CanUndo })
+		button("redo", "重做", "redo").Disabled(func() bool { return !s.state.Get().CanRedo })
 		separator(16)
-		button("rebuild", "重建模型", "rebuild", false)
-		button("exportStl", "导出模型", "export", false)
+		button("rebuild", "重建模型", "rebuild")
+		button("exportStl", "导出模型", "export")
 		ui.Spacer()
 		if !narrow {
 			flat("搜索命令 (W)").Style(style.Width(162), style.Height(25), style.Padding(0, 8), style.Justify(style.Start), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6)).Children(func() {
@@ -374,10 +374,10 @@ func (s *nativeWorkspace) titleBar() {
 				s.searchOpen.Set(true)
 			})
 		} else {
-			button("search", "搜索命令 (W)", "zoomArea", false)
+			button("search", "搜索命令 (W)", "zoomArea")
 		}
-		button("app:settings", "设置", "settings", false)
-		button("help:shortcuts", "快捷键与帮助", "help", false)
+		button("app:settings", "设置", "settings")
+		button("help:shortcuts", "快捷键与帮助", "help")
 		// Center the title on the window rather than between unequal tool groups.
 		limit := max(float32(100), width-2*max(left+358, right+244))
 		if narrow {
@@ -389,21 +389,27 @@ func (s *nativeWorkspace) titleBar() {
 		}
 
 		row().Style(style.Position(style.Absolute), style.Left(center-limit/2), style.Width(limit), style.Top(0), style.Height(height), style.Justify(style.Center), style.Gap(8), style.Overflow(style.Clip)).PassThrough(true).Children(func() {
-			kind := map[string]string{"assembly": "装配体", "drawing": "工程图", "part": "零件"}[st.DocType]
-			if st.Tool != "" {
-				kind = "草图"
-			}
-			if kind != "" {
+			kind := ui.NewMemo(func() string {
+				st := s.state.Get()
+				if st.Tool != "" {
+					return "草图"
+				}
+				return map[string]string{"assembly": "装配体", "drawing": "工程图", "part": "零件"}[st.DocType]
+			})
+			ui.Show(func() bool { return kind.Get() != "" }, func() {
 				ui.Text(kind).Style(style.NoWrap(true), style.FontSize(10.5), style.TextColor(style.Palette.Accent), style.Padding(3, 7), style.Background(style.Palette.Accent.Alpha(.13)), style.Radius(5))
-			}
-			title := st.Title
-			if title == "" {
-				title = "openSolid"
-			}
-			if st.Dirty && !strings.HasPrefix(title, "*") {
-				title = "*" + title
-			}
-			ui.Text(title).Style(style.NoWrap(true), style.FontSize(12.5), style.FontWeight(500), style.MinWidth(0), style.Overflow(style.Clip))
+			})
+			ui.Text(func() string {
+				st := s.state.Get()
+				title := st.Title
+				if title == "" {
+					title = "openSolid"
+				}
+				if st.Dirty && !strings.HasPrefix(title, "*") {
+					return "*" + title
+				}
+				return title
+			}).Style(style.NoWrap(true), style.FontSize(12.5), style.FontWeight(500), style.MinWidth(0), style.Overflow(style.Clip))
 		})
 	})
 	line()
@@ -496,14 +502,17 @@ func (s *nativeWorkspace) view() {
 	c := ui.Current()
 	c.SetThemes(workspaceTheme(ui.LightTheme()), workspaceTheme(ui.DarkTheme()))
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.When(func() bool { return !c.Vibrancy().Get() || s.blurDisabled.Get() }, style.Background(style.Palette.Background))).Children(func() {
-		ui.Dynamic(func() { s.catalog.Get(); s.titleBar() })
+		platform := ui.NewMemo(func() string { return s.state.Get().Platform })
+		ui.Dynamic(func() { s.catalog.Get(); s.titleBar(platform.Get()) })
 		ui.Dynamic(func() { s.catalog.Get(); s.documents() })
 		ui.DynamicOn(func() string { return s.state.Get().DocType }, func(kind string) {
 			ui.DynamicOn(s.catalog.Get, func(cat *commandCatalog) { s.ribbon(kind, cat) })
 		})
 		ui.Row().Style(style.Align(style.Stretch), style.Grow(1), style.MinHeight(0)).Children(func() {
 			ui.Split(s.width, s.manager, s.canvas).Limits(ui.SplitLimits{FirstMin: 245, FirstMax: 520, SecondMin: 280}).Style(style.Grow(1), style.MinWidth(0))
-			ui.Dynamic(func() { s.catalog.Get(); s.tasks() })
+			type taskContext struct{ docType, side string }
+			context := ui.NewMemo(func() taskContext { st := s.state.Get(); return taskContext{st.DocType, st.Side} })
+			ui.Dynamic(func() { s.catalog.Get(); ctx := context.Get(); s.tasks(ctx.docType, ctx.side) })
 		})
 		ui.Dynamic(func() { s.catalog.Get(); s.status() })
 	})

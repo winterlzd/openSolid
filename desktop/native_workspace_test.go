@@ -141,6 +141,7 @@ func TestNativeSnapshotUpdates(t *testing.T) {
 	disabled("拉伸测试", true)
 	st.Tree = []treeItem{{ID: "a", Label: "新草图", Selected: true}, {ID: "b", Label: "拉伸1"}}
 	st.Disabled = nil
+	st.Active = map[string]bool{"extrude": true}
 	st.CanUndo = true
 	st.Dirty = true
 	st.Title = "零件1"
@@ -151,6 +152,9 @@ func TestNativeSnapshotUpdates(t *testing.T) {
 	visible("*零件1", true)
 	disabled("撤销", false)
 	disabled("拉伸测试", false)
+	if !tt.Checked("拉伸测试") {
+		t.Fatal("command did not become active")
+	}
 	s.filter.Set("草图")
 	tt.Frame()
 	visible("拉伸1", false)
@@ -185,6 +189,7 @@ func TestNativeSnapshotUpdates(t *testing.T) {
 		t.Fatalf("editor lost focus: %v", sent)
 	}
 	st.DocID = "part2"
+	st.Active = nil
 	st.Fields = map[string]any{"depth": 55.0}
 	st.CanUndo = false
 	st.CanRedo = true
@@ -193,4 +198,61 @@ func TestNativeSnapshotUpdates(t *testing.T) {
 	visible("反向", false)
 	disabled("重做", false)
 	disabled("撤销", true)
+	if tt.Checked("拉伸测试") {
+		t.Fatal("command remained active in another document")
+	}
+}
+
+func TestNativeTreeSelectionBetweenClicks(t *testing.T) {
+	s := newWorkspace()
+	item := treeItem{Kind: "feature", ID: "f1", Label: "拉伸1"}
+	var sent []string
+	s.emit = func(message string) { sent = append(sent, message) }
+	s.publish(workspaceState{DocType: "part", Manager: "tree", Tree: []treeItem{item}})
+	tt := ui.NewTester(s.view, 1320, 820)
+	defer checkBindings(t, tt)
+	r, ok := tt.Find(item.Label)
+	if !ok {
+		t.Fatal("missing tree item")
+	}
+	tt.ClickCount(r.Center(), 1)
+	item.Selected = true
+	s.publish(workspaceState{DocType: "part", Manager: "tree", Tree: []treeItem{item}, Selection: item.Label})
+	tt.Frame()
+	if !tt.Checked(item.Label) {
+		t.Fatal("selected row was not highlighted")
+	}
+	tt.ClickCount(r.Center(), 2)
+	tt.RightClickAt(r.Center())
+	if len(sent) != 3 || !strings.Contains(sent[0], `"select"`) || !strings.Contains(sent[1], `"activate"`) || !strings.Contains(sent[2], `"context"`) {
+		t.Fatalf("tree actions: %v", sent)
+	}
+}
+
+func TestNativeDialogsAndSearch(t *testing.T) {
+	s := newWorkspace()
+	var sent []string
+	s.emit = func(message string) { sent = append(sent, message) }
+	tt := ui.NewTester(s.view, 1320, 820)
+	defer checkBindings(t, tt)
+	s.catalog.Set(&commandCatalog{Labels: map[string]string{"features": "特征"}, Groups: map[string][]commandGroup{"features": {{Items: commands("a1", "圆角", "a2", "倒角")}}}})
+	s.searchOpen.Set(true)
+	tt.Frame()
+	tt.Type("a2")
+	if _, ok := tt.Find("特征  ·  圆角"); ok {
+		t.Fatal("search did not filter")
+	}
+	if err := tt.Click("特征  ·  倒角"); err != nil {
+		t.Fatal(err)
+	}
+	s.dialog.Set(&prompt{ID: 23, Title: "重命名", Input: true})
+	tt.Frame()
+	tt.Type("Bracket")
+	tt.Key(0, ui.KeyEnter)
+	s.dialog.Set(&prompt{ID: 24, Title: "确认"})
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	if len(sent) != 3 || !strings.Contains(sent[0], `"id":"a2"`) || !strings.Contains(sent[1], `"Value":"Bracket"`) || !strings.Contains(sent[1], `"id":"ok"`) || !strings.Contains(sent[2], `"ID":24`) || !strings.Contains(sent[2], `"id":""`) {
+		t.Fatalf("replies: %v", sent)
+	}
 }

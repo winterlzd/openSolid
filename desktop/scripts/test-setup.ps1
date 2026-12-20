@@ -9,13 +9,24 @@ if ($AsUser) {
         $principal = [Security.Principal.WindowsPrincipal]::new($identity)
         if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Unexpected elevated token' }
         $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.opensolid.desktop'
-        $root = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\openSolid'
-        $env:TEMP = $env:TMP = [IO.Path]::GetTempPath()
+        # Secondary Logon can inherit the runner's environment on first use.
+        # Resolve this account's profile by SID before expanding shell folders.
+        $sid = $identity.User.Value
+        $profiles = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
+        $env:USERPROFILE = Get-ItemPropertyValue "$profiles\$sid" ProfileImagePath
+        $env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
+        $env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
+        $env:TEMP = $env:TMP = Join-Path $env:LOCALAPPDATA 'Temp'
+        foreach ($folder in $env:APPDATA, $env:TEMP) {
+            [IO.Directory]::CreateDirectory($folder) | Out-Null
+        }
+        $root = Join-Path $env:LOCALAPPDATA 'Programs\openSolid'
         function Test-SetupInstall([string]$scenario) {
             Write-Host "$scenario as $($identity.Name) in $root"
             $proc = Start-Process "$PSScriptRoot\setup.exe" -ArgumentList '/S' -Wait -PassThru
             if ($proc.ExitCode -ne 0) { throw "Setup exited with $($proc.ExitCode)" }
-            if ((Get-ItemPropertyValue $key InstallLocation) -ne $root) { throw 'Unexpected install path' }
+            $actual = Get-ItemPropertyValue $key InstallLocation
+            if ($actual -ne $root) { throw "Expected $root, installed to $actual" }
             foreach ($name in 'openSolid.exe','Uninstall.exe') {
                 if ((Get-Item "$root\$name").Length -le 0) { throw "Invalid $name" }
             }
@@ -29,6 +40,9 @@ if ($AsUser) {
         Set-ItemProperty $key InstallLocation "${env:ProgramFiles(x86)}\openSolid"
         Test-SetupInstall 'Recovery from protected InstallLocation'
         Set-Content "$PSScriptRoot\results\root.txt" $root -Encoding ascii
+    } catch {
+        Write-Host $_.Exception.Message $_.ScriptStackTrace
+        throw
     } finally { Stop-Transcript }
     exit 0
 }
