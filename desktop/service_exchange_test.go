@@ -2,15 +2,71 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
+
+// Use a local model so large or proprietary STEP files stay outside the repo.
+func BenchmarkOpenSTEP(b *testing.B) {
+	path := os.Getenv("OPEN_SOLID_BENCH_STEP")
+	if path == "" {
+		b.Skip("set OPEN_SOLID_BENCH_STEP to a local STEP file")
+	}
+	s := newSolid()
+	for b.Loop() {
+		start := time.Now()
+		snap, err := s.OpenPath(path)
+		if err != nil || snap.Imported == nil {
+			b.Fatalf("STEP import failed: %v", err)
+		}
+		opened := time.Now()
+		data, err := json.Marshal(snap)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Logf("open %v (cache hit %v), snapshot %v (%d bytes), %+v", opened.Sub(start), snap.ImportCacheHit, time.Since(opened), len(data), snap.Imported.Metrics)
+		b.StopTimer()
+		if _, err := s.CloseTab(snap.DocID); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+	}
+}
+
+func TestSTEPReopenChecksContents(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	path := filepath.Join(t.TempDir(), "plate.step")
+	if err := s.ExportPath("step-exact", path); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.OpenPath(path)
+	if err != nil || first.ImportCacheHit || first.Kernel == nil || !first.Kernel.NativeDisplay {
+		t.Fatal(err, first.Kernel)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, st.Size()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenPath(path); err == nil || s.State().DocID != first.DocID {
+		t.Fatal("same-size damaged input reused stale geometry or replaced the active tab")
+	}
+}
 
 func requireOCCT(t *testing.T) {
 	t.Helper()

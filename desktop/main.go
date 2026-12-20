@@ -118,17 +118,15 @@ func main() {
 			if !svc.confirmDiscardWithParent(w) {
 				return
 			}
-			if w != nil {
-				_ = Opening.EmitPage(canvasPage(w), true)
-				defer Opening.EmitPage(canvasPage(w), false)
+			if w == nil {
+				w = openWindow(svc, "")
 			}
+			finish := beginFileOpen(w)
 			_, err := svc.OpenPath(path)
+			finish()
 			if err != nil {
 				_, _ = mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning, Title: "打开零件", Message: "无法打开所选文档", Detail: err.Error(), Buttons: []string{"好"}})
 				return
-			}
-			if w == nil {
-				openWindow(svc, "")
 			}
 		}()
 	})

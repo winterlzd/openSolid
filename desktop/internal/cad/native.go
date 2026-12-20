@@ -240,6 +240,26 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 	b.rememberNative(previous, rejected)
 	metrics := match.metrics
 	b.Kernel.Source, b.Kernel.Metrics = "occt", &metrics
+	// A fresh import uses the very same worker archive as the logical bodies.
+	// Its occurrence order and face IDs are already known, even for coincident
+	// supports. Replaying a saved document returns a different archive.
+	if match.body == d.Imported && match.count == 0 && len(d.Features) == 0 &&
+		b.pristineImport() != nil && len(b.importedMeasures) == len(b.Bodies) &&
+		int(metrics.Solids) == len(b.Bodies) && len(b.BodyTess) == len(b.Bodies) {
+		if sheet := b.Effects["import"]; sheet != nil && len(sheet.Faces) == 1 {
+			for id := range sheet.Faces {
+				b.Surface("import").kernelID = id
+			}
+		}
+		if len(b.Bodies) > 0 && CheckGeometry(b.Bodies).Valid {
+			b.nativeBodies, b.nativeMetrics = b.Bodies, b.importedMeasures
+			for i, view := range b.BodyTess {
+				view.Volume, view.Area = b.nativeMetrics[i].Volume, b.nativeMetrics[i].Area
+			}
+			b.Kernel.NativeDisplay = true
+		}
+		return nil
+	}
 	b.Kernel.NativeDisplay = b.applyNativeDisplay(match)
 	return nil
 }

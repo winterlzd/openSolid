@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -76,6 +78,15 @@ func (b *errorLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 func run(mode string, prepare func(dir string) error, consume func(dir string, data []byte) error) error {
+	return withWorkerDir(func(exe, dir string) error {
+		if err := prepare(dir); err != nil {
+			return err
+		}
+		return runPrepared(exe, dir, mode, consume)
+	})
+}
+
+func withWorkerDir(job func(exe, dir string) error) error {
 	exe, err := WorkerPath()
 	if err != nil {
 		return err
@@ -85,9 +96,10 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 		return err
 	}
 	defer os.RemoveAll(dir)
-	if err = prepare(dir); err != nil {
-		return err
-	}
+	return job(exe, dir)
+}
+
+func runPrepared(exe, dir, mode string, consume func(string, []byte) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, mode)
@@ -95,7 +107,7 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 	cmd.Dir = dir
 	var log errorLog
 	cmd.Stderr = &log
-	if err = cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("精确几何处理超时")
 		}
@@ -134,26 +146,42 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 }
 
 func Import(path, format string) (*cad.ImportedBody, error) {
+	body, _, err := ImportWithCache(path, format, nil)
+	return body, err
+}
+
+// ImportCache keeps one immutable worker archive per workspace. Documents get
+// separate names, visibility, meshes and edit history. Never cache source paths.
+type ImportCache struct {
+	mu      sync.Mutex
+	worker  os.FileInfo
+	mode    string
+	sum     [sha256.Size]byte
+	archive []byte
+}
+
+func ImportWithCache(path, format string, cache *ImportCache) (*cad.ImportedBody, bool, error) {
 	if IsPartFormat(format) {
-		return importForeignPart(path, format)
+		body, err := importForeignPart(path, format)
+		return body, false, err
 	}
 	if format != "step" && format != "iges" {
-		return nil, fmt.Errorf("不支持的交换格式 %q", format)
+		return nil, false, fmt.Errorf("不支持的交换格式 %q", format)
 	}
 	var body *cad.ImportedBody
-	err := importFile(path, format, "import-"+format, func(_ string, data []byte) error {
+	hit, err := importFile(path, format, "import-"+format, cache, func(_ string, data []byte) error {
 		var e error
 		body, e = cad.NewImportedBody(filepath.Base(path), format, data)
 		return e
 	})
-	return body, err
+	return body, hit, err
 }
 
 // ImportAssembly preserves the STEP products and occurrences, with an
 // embedded B-Rep per definition. Normal STEP import remains a single part.
 func ImportAssembly(path string) (*cad.AssemblyDoc, error) {
 	var assembly *cad.AssemblyDoc
-	err := importFile(path, "step", "import-assembly", func(_ string, data []byte) error {
+	_, err := importFile(path, "step", "import-assembly", nil, func(_ string, data []byte) error {
 		var e error
 		assembly, e = decodeAssembly(data)
 		return e
@@ -161,25 +189,32 @@ func ImportAssembly(path string) (*cad.AssemblyDoc, error) {
 	return assembly, err
 }
 
-func importFile(path, format, mode string, consume func(string, []byte) error) error {
+func importFile(path, format, mode string, c *ImportCache, consume func(string, []byte) error) (bool, error) {
 	src, err := os.Open(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer src.Close()
 	st, err := src.Stat()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 128<<20 {
-		return fmt.Errorf("请选择 128 MiB 以内的非空 STEP 或 IGES 文件")
+		return false, fmt.Errorf("请选择 128 MiB 以内的非空 STEP 或 IGES 文件")
 	}
-	return run(mode, func(dir string) error {
+	hit := false
+	err = withWorkerDir(func(exe, dir string) error {
 		f, err := os.Create(filepath.Join(dir, "input."+format))
 		if err != nil {
 			return err
 		}
-		n, err := io.Copy(f, io.LimitReader(src, st.Size()+1))
+		// Hash the exact bytes staged for OCCT, even when size and mtime match.
+		h := sha256.New()
+		var dst io.Writer = f
+		if c != nil {
+			dst = io.MultiWriter(f, h)
+		}
+		n, err := io.Copy(dst, io.LimitReader(src, st.Size()+1))
 		closeErr := f.Close()
 		if err != nil {
 			return err
@@ -187,8 +222,39 @@ func importFile(path, format, mode string, consume func(string, []byte) error) e
 		if n != st.Size() {
 			return fmt.Errorf("导入时源文件发生变化")
 		}
-		return closeErr
-	}, consume)
+		if closeErr != nil {
+			return closeErr
+		}
+		if c == nil {
+			return runPrepared(exe, dir, mode, consume)
+		}
+		worker, err := os.Stat(exe)
+		if err != nil {
+			return err
+		}
+		sum := [sha256.Size]byte(h.Sum(nil))
+		c.mu.Lock()
+		data := c.archive
+		hit = c.worker != nil && c.mode == mode && c.sum == sum && os.SameFile(c.worker, worker) &&
+			c.worker.Size() == worker.Size() && c.worker.ModTime().Equal(worker.ModTime())
+		c.mu.Unlock()
+		if hit {
+			return consume(dir, bytes.Clone(data))
+		}
+		return runPrepared(exe, dir, mode, func(dir string, data []byte) error {
+			if err := consume(dir, data); err != nil {
+				return err
+			}
+			if len(data) <= 64<<20 {
+				archive := bytes.Clone(data)
+				c.mu.Lock()
+				c.worker, c.mode, c.sum, c.archive = worker, mode, sum, archive
+				c.mu.Unlock()
+			}
+			return nil
+		})
+	})
+	return hit, err
 }
 
 // Evaluate reconstructs exact history. Export operations also read the written

@@ -94,12 +94,13 @@ func (s *Solid) OpenSolidWorksHistory(path string) (Snapshot, error) {
 
 func (s *Solid) importModel(path, format, sketchMode, configurationID string) (Snapshot, error) {
 	var doc *cad.Document
+	var cacheHit bool
 	var err error
 	if format == "sldprt" {
 		doc, err = exchange.ImportSolidWorksConfiguration(path, sketchMode, configurationID)
 	} else {
 		doc = cad.NewDocument()
-		doc.Imported, err = exchange.Import(path, format)
+		doc.Imported, cacheHit, err = exchange.ImportWithCache(path, format, &s.importCache)
 	}
 	if err != nil {
 		return Snapshot{}, err
@@ -115,7 +116,11 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (S
 	}
 	// Imported parts have no native save path. Save must never overwrite the
 	// neutral source with openSolid JSON.
-	t := preparePartTab(doc, "")
+	activate := exchange.ActivatePart
+	if format == "step" || format == "iges" {
+		activate = exchange.ActivateFreshImport
+	}
+	t := buildPartTab(doc, "", activate)
 	if err := doc.CheckGeometryHistory(t.partBuild); err != nil {
 		return Snapshot{}, err
 	}
@@ -149,7 +154,9 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (S
 	s.mu.Lock()
 	s.ws.attachPartIdentity(t)
 	s.attachOpenedTabLocked(t)
-	return s.unlockAndNotify(false), nil
+	opened := s.unlockAndNotify(false)
+	opened.ImportCacheHit = cacheHit
+	return opened, nil
 }
 
 type exportTarget struct {
@@ -405,21 +412,30 @@ func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report
 
 // OpenStepAssembly selects a self-contained STEP file for product-tree import.
 func (s *Solid) OpenStepAssembly() (Snapshot, error) {
+	path, err := s.PickStepAssemblyPath()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if path == "" {
+		return s.State(), nil
+	}
+	return s.OpenStepAssemblyPath(path)
+}
+
+// PickStepAssemblyPath separates the dialog from the long-running import.
+func (s *Solid) PickStepAssemblyPath() (string, error) {
 	if !s.gui {
-		return Snapshot{}, fmt.Errorf("无头模式请使用 OpenStepAssemblyPath")
+		return "", fmt.Errorf("无头模式请使用 OpenStepAssemblyPath")
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:  mygo.FocusedWindow(),
 		Title:   "按装配体打开 STEP",
 		Filters: []mygo.FileFilter{{Name: "STEP 装配体", Extensions: []string{"step", "stp"}}},
 	})
-	if err != nil {
-		return Snapshot{}, err
+	if err != nil || len(paths) == 0 {
+		return "", err
 	}
-	if len(paths) == 0 {
-		return s.State(), nil
-	}
-	return s.OpenStepAssemblyPath(paths[0])
+	return paths[0], nil
 }
 
 // OpenStepAssemblyPath imports the product tree as a new unsaved assembly.

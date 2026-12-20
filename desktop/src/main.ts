@@ -238,11 +238,28 @@ let lastBodyRev = 0;
 let openingDocument: Promise<void> | null = null;
 let externalOpens = 0;
 
-function showOpening() {
+async function showOpening() {
   const busy = !!openingDocument || externalOpens > 0;
-  if(nativeCanvas){void syncNative("busy",busy);return}
+  if (nativeCanvas) {
+    $("#viewport").inert = busy;
+    await syncNative("busy", busy);
+    return;
+  }
   $("#document-opening").hidden = !busy;
   $("#app").inert = busy;
+}
+
+// apply() schedules zoom-to-fit, which in turn requests the first model frame.
+// A minimized window may stop receiving animation frames altogether.
+function afterOpeningFrame() {
+  if (document.hidden) return;
+  return new Promise<void>(resolve => {
+    const timeout = window.setTimeout(resolve, 250);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      clearTimeout(timeout);
+      resolve();
+    }));
+  });
 }
 
 let tab: Tab = "features";
@@ -2022,9 +2039,12 @@ async function boot() {
     return docSyncPromise;
   };
   events.documentOpening.on(async started => {
-    if (!started) await docSyncPromise?.catch(() => {});
+    if (!started) {
+      await docSyncPromise?.catch(() => {});
+      await afterOpeningFrame();
+    }
     externalOpens = Math.max(0, externalOpens + (started ? 1 : -1));
-    showOpening();
+    await showOpening();
   });
   events.documentChanged.on(async revision => {
     // OpenPath already returns the full mesh. Wait for its result before
@@ -5086,36 +5106,31 @@ async function runCommand(id: string) {
         await showRecoveryDialog();
         break;
 
-      case "openStepAssembly": {
-        const source = snap?.docId;
-        const next = await Solid.openStepAssembly();
-        if (next.docId === source) break;
-        apply(next);
-        vp.fit();
-        showToast(next.message, false);
-        break;
-      }
-
+      case "openStepAssembly":
       case "openSolidWorksHistory":
       case "open": {
         const reconstruct = id === "openSolidWorksHistory";
-        if (!reconstruct && !(await Solid.confirmDiscard())) return;
-        const path = reconstruct ? await Solid.pickSolidWorksPath() : await Solid.pickDocumentPath();
-        if (!path || openingDocument) return;
-        const load = reconstruct ? Solid.openSolidWorksHistory(path) : Solid.openPath(path);
-        openingDocument = load.then(next => {
+        const assembly = id === "openStepAssembly";
+        if (id === "open" && !(await Solid.confirmDiscard())) return;
+        const path = await (assembly ? Solid.pickStepAssemblyPath() :
+          reconstruct ? Solid.pickSolidWorksPath() : Solid.pickDocumentPath());
+        if (!path || openingDocument || externalOpens) return;
+        // Install the guard before the bridge can publish a change event.
+        openingDocument = Promise.resolve().then(async () => {
+          await showOpening();
+          const next = await (assembly ? Solid.openStepAssemblyPath(path) :
+            reconstruct ? Solid.openSolidWorksHistory(path) : Solid.openPath(path));
           const sameTab = next.docId === snap?.docId;
           if (sameTab) resetTransientWorkspaceState();
           apply(next);
-          if ((reconstruct || sameTab) && next.docType === "part") vp.fit();
-          if (reconstruct) showToast(next.message, false);
+          if (sameTab && next.docType === "part") vp.fit();
+          await afterOpeningFrame();
         });
-        showOpening();
         try {
           await openingDocument;
         } finally {
           openingDocument = null;
-          showOpening();
+          await showOpening();
         }
         break;
       }

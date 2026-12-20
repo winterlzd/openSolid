@@ -5362,6 +5362,20 @@ func compactReconstructedPart(s Snapshot) any {
 
 // Keep metrics tied to the newly opened tab even if another client switches
 // tabs during a vendor conversion. Never expose archives or display caches.
+func (a *mcpAdapter) exchangeOpenSummary(s Snapshot) mcpMutationSummary {
+	out := a.mutationSummary("")
+	if out.DocID != s.DocID || out.Revision != s.Revision {
+		out = mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
+			Revision: s.Revision, BodyCount: len(s.Bodies), SurfaceCount: len(s.Surfaces),
+			Volume: round4(s.Imported.Metrics.Volume), SurfaceArea: round4(s.Imported.Metrics.SurfaceArea), Message: s.Message}
+	}
+	out.ImportCacheHit = s.ImportCacheHit
+	if s.Imported.Format == "step" {
+		out.ColoredFaces = importedColoredFaces(s)
+	}
+	return out
+}
+
 func importedColoredFaces(s Snapshot) int {
 	coloredFaces := 0
 	for _, views := range [][]BodyView{s.Bodies, s.Surfaces} {

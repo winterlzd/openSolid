@@ -3,6 +3,7 @@
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepLib.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
@@ -25,6 +26,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Shell.hxx>
 
@@ -83,7 +85,8 @@ TopoDS_Shape cleanAndHealImportedShape(TopoDS_Shape shape) {
     if (shape.IsNull()) {
         throw std::runtime_error("导入的 CAD 文件不包含任何几何实体。");
     }
-    if (countSubShapes(shape, TopAbs_FACE) == 0) {
+    const auto faceCount = countSubShapes(shape, TopAbs_FACE);
+    if (faceCount == 0) {
         throw std::runtime_error("导入的 CAD 文件中未找到有效曲面或实体面。");
     }
 
@@ -116,7 +119,16 @@ TopoDS_Shape cleanAndHealImportedShape(TopoDS_Shape shape) {
         }
     }
 
-    if (!BRepCheck_Analyzer(shape, Standard_True).IsValid()) {
+    // On perforated planar faces the wire intersection checks otherwise
+    // project the same 3D edges for every pair of wires. OCCT only supplies
+    // missing plane pcurves. Finish updating edges before parallel checks.
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+        const auto &face = TopoDS::Face(it.Current());
+        if (face.NbChildren() < 8) continue;
+        for (TopExp_Explorer edge(face, TopAbs_EDGE); edge.More(); edge.Next())
+            BRepLib::BuildPCurveForEdgeOnPlane(TopoDS::Edge(edge.Current()), face);
+    }
+    if (!BRepCheck_Analyzer(shape, Standard_True, faceCount >= 256).IsValid()) {
         ShapeFix_Shape fixer(shape);
         fixer.Perform();
         const TopoDS_Shape fixed = fixer.Shape();

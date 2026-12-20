@@ -150,11 +150,10 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 		if opened.Imported != nil && exchange.IsPartFormat(exchangeFormat(args.Path)) {
 			return mcp.JSONResult(compactImportedPart(opened)), nil
 		}
-		summary := a.mutationSummary("")
-		if opened.Imported != nil && exchangeFormat(args.Path) == "step" {
-			summary.ColoredFaces = importedColoredFaces(opened)
+		if opened.Imported != nil {
+			return mcp.JSONResult(a.exchangeOpenSummary(opened)), nil
 		}
-		return mcp.JSONResult(summary), nil
+		return mcp.JSONResult(a.mutationSummary("")), nil
 	case "save":
 		path := strings.TrimSpace(args.Path)
 		if path == "" {

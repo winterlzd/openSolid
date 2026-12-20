@@ -1,9 +1,28 @@
 package exchange
 
 import (
+	"bytes"
 	"errors"
+
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
+
+// ActivateFreshImport is only for the result just returned by the STEP/IGES
+// worker. It already checked the serialized B-Rep and produced a display mesh.
+// Saved documents still go through ActivatePart, even for zero-step history.
+func ActivateFreshImport(d *cad.Document, b, previous *cad.BuildResult) error {
+	if d.Imported == nil || len(d.Features) != 0 || previous != nil {
+		return ActivatePart(d, b, previous)
+	}
+	return b.ActivateNative(d, nil, func(plan *cad.ExactPlan) (*cad.ImportedBody, *cad.ExactMetrics, error) {
+		_, raw, err := d.Imported.ExchangeData()
+		if err == nil && len(plan.Steps) == 0 && bytes.Equal(raw, plan.BRep) {
+			return d.Imported, nil, nil
+		}
+		body, err := RebuildPart(plan)
+		return body, nil, err
+	})
+}
 
 // Keep external process management out of the portable Go CAD package.
 func ActivatePart(d *cad.Document, b, previous *cad.BuildResult) error {

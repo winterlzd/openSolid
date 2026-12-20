@@ -3474,6 +3474,7 @@ export interface SlicerExportResult {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  importCacheHit?: boolean;
   localSolidWorks?: boolean;
   reconstruction?: SolidWorksReconstruction;
   kernel?: KernelStatus;
@@ -4494,6 +4495,8 @@ export const Solid = {
   pickDocumentPath: bind<[], string>("Solid.PickDocumentPath", () => []),
   /** PickSolidWorksPath limits the native picker to local part files. */
   pickSolidWorksPath: bind<[], string>("Solid.PickSolidWorksPath", () => []),
+  /** PickStepAssemblyPath separates the dialog from the long-running import. */
+  pickStepAssemblyPath: bind<[], string>("Solid.PickStepAssemblyPath", () => []),
   /**
    * PlanFasteners does not modify the assembly. With requireExact, also run
    * the full trial solve and B-Rep collision check used for insertion.

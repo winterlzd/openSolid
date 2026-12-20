@@ -158,11 +158,15 @@ func (wm *WorkspaceManager) createPartTab(doc *cad.Document, path string) *docTa
 // Native rebuilds can run an external kernel. Prepare the isolated document
 // without holding the workspace mutex, then allocate IDs at publication time.
 func preparePartTab(doc *cad.Document, path string) *docTab {
+	return buildPartTab(doc, path, exchange.ActivatePart)
+}
+
+func buildPartTab(doc *cad.Document, path string, activate func(*cad.Document, *cad.BuildResult, *cad.BuildResult) error) *docTab {
 	if strings.TrimSpace(doc.Title) == "" {
 		doc.Title = cad.DefaultPartTitle
 	}
 	build := doc.RebuildFrom(nil)
-	if err := exchange.ActivatePart(doc, build, nil); err != nil {
+	if err := activate(doc, build, nil); err != nil {
 		build.Warnings = append(build.Warnings, err.Error())
 	}
 	return &docTab{

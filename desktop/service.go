@@ -454,6 +454,7 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
+	ImportCacheHit      bool                          `json:"importCacheHit,omitempty"`
 	LocalSolidWorks     bool                          `json:"localSolidWorks,omitempty"`
 	Reconstruction      *cad.SolidWorksReconstruction `json:"reconstruction,omitempty"`
 	Kernel              *cad.KernelStatus             `json:"kernel,omitempty"`
@@ -544,6 +545,7 @@ var saveDialogFunc = mygo.Dialog.Save
 // Solid is the bound service: every method the page calls, and the single
 // owner of the multi-document workspace.
 type Solid struct {
+	importCache     exchange.ImportCache
 	activatePart    func(*cad.Document, *cad.BuildResult, *cad.BuildResult) error
 	recoveryDir     string
 	recoveryMinutes int

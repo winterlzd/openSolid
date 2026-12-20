@@ -3018,8 +3018,14 @@ func TestMCPStepPartColors(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "彩色.STP")
 	c.mustTool("export", obj{"format": "step-exact", "path": file})
 	opened := c.mustTool("workspace", obj{"action": "open", "path": file})
-	if num(opened, "coloredFaces") == 0 {
+	if num(opened, "coloredFaces") == 0 || opened["importCacheHit"] != nil || opened["kernel"] != "occt" {
 		t.Fatal(opened)
+	}
+	reopened := c.mustTool("workspace", obj{"action": "open", "path": file})
+	if reopened["importCacheHit"] != true || reopened["docId"] == opened["docId"] ||
+		reopened["volume"] != opened["volume"] || reopened["coloredFaces"] != opened["coloredFaces"] ||
+		reopened["bodies"] != nil || reopened["archive"] != nil {
+		t.Fatal("expected an independent compact import", reopened)
 	}
 	check := func(state Snapshot) {
 		t.Helper()

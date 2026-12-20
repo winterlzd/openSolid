@@ -391,6 +391,7 @@ type BuildResult struct {
 	nativeBodies     []*Mesh
 	nativeMetrics    []ExactMetrics
 	importedAreas    map[TopoID]float64
+	importedMeasures []ExactMetrics
 	olderCheckpoints []*nativeCheckpoint
 	pipes            map[string]PipeInfo
 	Surfaces         []SurfaceBody
@@ -456,6 +457,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.importedAreas = areas
 		for _, part := range parts {
 			res.Bodies = append(res.Bodies, part.mesh)
+			if len(d.Features) == 0 {
+				res.importedMeasures = append(res.importedMeasures, part.metrics)
+			}
 		}
 		if sheet != nil {
 			loops, length, err := surfaceBoundary(sheet)

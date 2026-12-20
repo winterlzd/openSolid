@@ -88,11 +88,17 @@ func (s *nativeWorkspace) canvas() {
 				}
 			})
 			ui.Dynamic(func() {
-				msg := s.notice.Get()
-				if s.busy.Get() {
-					msg = "正在打开文档…"
+				if s.busy.Get() || s.fileOpens.Get() > 0 {
+					ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
+						style.Align(style.Center), style.Justify(style.Center), style.Background(style.RGBA(12, 20, 32, .14))).Children(func() {
+						floating().Style(style.Position(style.Relative), style.Padding(12, 18), style.Gap(10)).Children(func() {
+							ui.Spinner().Label("正在打开文档").Style(style.Width(20), style.Height(20), style.TextColor(style.Palette.Accent))
+							ui.Text("正在打开文档…")
+						})
+					})
+					return
 				}
-				if msg != "" {
+				if msg := s.notice.Get(); msg != "" {
 					ui.Text(msg).Style(style.Position(style.Absolute), style.Bottom(54), style.Left(16), style.MaxWidth(style.Percent(85)), style.Padding(10), style.Radius(7), style.Background(style.Palette.Background))
 				}
 			})

@@ -514,6 +514,9 @@ type mcpBounds struct {
 func limitedIssues(issues []cad.RebuildIssue) []cad.RebuildIssue { return issues[:min(8, len(issues))] }
 
 type mcpMutationSummary struct {
+	// Only present on a STEP/IGES part open that reused the worker archive.
+	ImportCacheHit bool `json:"importCacheHit,omitempty"`
+
 	ColoredFaces int                `json:"coloredFaces,omitempty"`
 	Kernel       string             `json:"kernel,omitempty"`
 	RequireExact bool               `json:"requireExact,omitempty"`

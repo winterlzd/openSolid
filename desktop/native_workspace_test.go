@@ -1,11 +1,45 @@
 package main
 
 import (
+	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestNativeDocumentOpening(t *testing.T) {
+	s := newWorkspace()
+	tt := ui.NewTester(s.canvas, 860, 540)
+	defer checkBindings(t, tt)
+	s.fileOpens.Set(1)
+	tt.Frame()
+	label, ok := tt.Find("正在打开文档…")
+	if !ok || label.Y < 220 || label.Y > 310 || label.X < 320 || label.X > 440 {
+		t.Fatalf("missing or misplaced loading indicator: %+v", label)
+	}
+	before := tt.Image()
+	tt.Advance(180 * time.Millisecond)
+	if bytes.Equal(before.Pix, tt.Image().Pix) {
+		t.Fatal("loading indicator did not animate")
+	}
+	s.busy.Set(true)
+	s.fileOpens.Set(0)
+	tt.Frame()
+	if _, ok := tt.Find("正在打开文档…"); !ok {
+		t.Fatal("indicator disappeared before viewport preparation finished")
+	}
+	s.notice.Set("读取失败")
+	s.busy.Set(false)
+	tt.Frame()
+	if _, ok := tt.Find("正在打开文档…"); ok {
+		t.Fatal("loading indicator remained visible")
+	}
+	if _, ok := tt.Find("读取失败"); !ok {
+		t.Fatal("loading indicator hid the error")
+	}
+}
 
 func TestNativeWorkspace(t *testing.T) {
 	s := newWorkspace()

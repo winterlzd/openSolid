@@ -40,6 +40,7 @@ type nativeWorkspace struct {
 	toolbar                                 *ui.Signal[[]commandSpec]
 	width                                   *ui.Signal[float32]
 	searchOpen, newOpen, busy, blurDisabled *ui.Signal[bool]
+	fileOpens                               *ui.Signal[int]
 	query, filter, task, coords, notice     *ui.Signal[string]
 	noticeSeq                               int
 	settings                                []settingsPage
@@ -57,7 +58,8 @@ func newWorkspace() *nativeWorkspace {
 		width: ui.NewSignal(float32(268)), gesture: ui.NewSignal(&gestureState{}),
 		toolbar: ui.NewSignalFunc[[]commandSpec](nil, nil), dialog: ui.NewSignal[*prompt](nil),
 		searchOpen: ui.NewSignal(false), newOpen: ui.NewSignal(false), busy: ui.NewSignal(false), blurDisabled: ui.NewSignal(false),
-		query: ui.NewSignal(""), filter: ui.NewSignal(""), task: ui.NewSignal(""), coords: ui.NewSignal(""), notice: ui.NewSignal(""),
+		fileOpens: ui.NewSignal(0),
+		query:     ui.NewSignal(""), filter: ui.NewSignal(""), task: ui.NewSignal(""), coords: ui.NewSignal(""), notice: ui.NewSignal(""),
 	}
 }
 
@@ -90,6 +92,24 @@ func canvasPage(w *mygo.Window) *mygo.Page {
 		return v.(*nativeWorkspace).web.Page()
 	}
 	return w.Page()
+}
+
+// A Finder open can arrive before the canvas has installed event listeners.
+// Keep the native indicator alive independently until the import completes.
+func beginFileOpen(w *mygo.Window) func() {
+	update := func(delta int) {
+		if v, ok := workspaces.Load(w); ok {
+			count := v.(*nativeWorkspace).fileOpens
+			w.Update(func() { count.Set(count.Peek() + delta) })
+		}
+	}
+	update(1)
+	page := canvasPage(w)
+	_ = Opening.EmitPage(page, true)
+	return func() {
+		_ = Opening.EmitPage(page, false)
+		update(-1)
+	}
 }
 
 type commandSpec struct {

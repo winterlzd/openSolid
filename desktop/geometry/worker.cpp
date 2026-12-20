@@ -28,6 +28,7 @@
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
+#include <OSD_Parallel.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -344,7 +345,12 @@ Moments moments(const TopoDS_Shape &solid) {
 
 Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
                  std::vector<Moments> *mass = nullptr, std::vector<double> *areas = nullptr) {
-    require(!shape.IsNull() && BRepCheck_Analyzer(shape, Standard_True).IsValid(),
+    require(!shape.IsNull(), "Missing B-Rep");
+    std::vector<TopoDS_Face> faces;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next())
+        faces.push_back(TopoDS::Face(it.Current()));
+    const bool parallel = faces.size() >= 256;
+    require(BRepCheck_Analyzer(shape, Standard_True, parallel).IsValid(),
             "B-Rep validation failed");
     Metrics m{};
     m.solids = countShapes(shape, TopAbs_SOLID);
@@ -362,13 +368,22 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
         m.volume = props[0];
         if (mass) mass->push_back(props);
     }
-    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
-        ++m.faces;
-        const auto &face = TopoDS::Face(it.Current());
-        const BRepAdaptor_Surface surface(face);
-        const auto type = surface.GetType();
-        const double area=faceArea(face, surface);
-        if (areas) areas->push_back(area);
+    // Integrate each trimmed face independently. Reduce in traversal order so
+    // rounding and the area/owner/color indices are independent of scheduling.
+    std::vector<double> scratch;
+    auto &values = areas ? *areas : scratch;
+    values.resize(faces.size());
+    std::vector<GeomAbs_SurfaceType> types(faces.size());
+    OSD_Parallel::For(0, static_cast<int>(faces.size()), [&](int i) {
+        const BRepAdaptor_Surface surface(faces[i]);
+        types[i] = surface.GetType();
+        values[i] = faceArea(faces[i], surface);
+    }, !parallel);
+    m.faces = static_cast<uint32_t>(faces.size());
+    for (size_t i = 0; i < faces.size(); ++i) {
+        const auto &face = faces[i];
+        const auto type = types[i];
+        const double area = values[i];
         m.area += area;
         if (sheets.Contains(face)) { ++m.surfaceFaces; m.surfaceArea+=area; }
         if (type == GeomAbs_Plane) ++m.planes;
@@ -388,20 +403,33 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
 // Use occurrence traversal, not a unique face map: a topological face may
 // occur once in each adjacent solid with opposite orientations.
 void displayBodies(const TopoDS_Shape &shape, const TopTools_IndexedMapOfShape &sheets,
-                   std::ostream &out) {
+                   std::ostream &out, const std::vector<double> &areas) {
     const auto solids=countShapes(shape,TopAbs_SOLID);
     if (solids<2) return;
+    // Walk both occurrence orders together. Skip free sheets in the area
+    // table, preserving repeated faces and the orientation checks below.
+    TopExp_Explorer faces(shape, TopAbs_FACE);
+    std::vector<uint32_t> owners(areas.size());
+    size_t n=0;
+    auto skipSheets = [&] {
+        while (faces.More() && sheets.Contains(faces.Current())) {
+            ++n;
+            faces.Next();
+        }
+    };
     out.write("ODB1",4);
-    std::vector<std::pair<TopoDS_Shape,uint32_t>> owners;
     uint32_t index=0;
     for (TopExp_Explorer body(shape,TopAbs_SOLID);body.More();body.Next()) {
         ++index;
         const auto volume=moments(body.Current())[0];
         double area=0;
         for (TopExp_Explorer it(body.Current(),TopAbs_FACE);it.More();it.Next()) {
-            const auto &face=TopoDS::Face(it.Current());
-            owners.emplace_back(face,index);
-            area+=faceArea(face,BRepAdaptor_Surface(face));
+            skipSheets();
+            require(faces.More() && n<areas.size() && faces.Current().IsEqual(it.Current()),
+                    "Inconsistent multi-body face occurrence");
+            owners[n]=index;
+            area+=areas[n++];
+            faces.Next();
         }
         require(std::isfinite(volume) && volume>0 && std::isfinite(area) && area>0,
                 "Invalid solid in multi-body display");
@@ -409,17 +437,9 @@ void displayBodies(const TopoDS_Shape &shape, const TopTools_IndexedMapOfShape &
         write(out,area);
     }
     require(index==solids,"Inconsistent solid occurrence count");
-    size_t n=0;
-    for (TopExp_Explorer it(shape,TopAbs_FACE);it.More();it.Next()) {
-        if (sheets.Contains(it.Current())) {
-            write(out,uint32_t{0});
-        } else {
-            require(n<owners.size() && owners[n].first.IsEqual(it.Current()),
-                    "Inconsistent multi-body face occurrence");
-            write(out,owners[n++].second);
-        }
-    }
-    require(n==owners.size(),"Incomplete solid face coverage");
+    skipSheets();
+    require(!faces.More() && n==owners.size(),"Incomplete solid face coverage");
+    for (auto owner : owners) write(out,owner);
 }
 
 // OAF1 keeps the per-face areas from describe() in the same occurrence
@@ -433,7 +453,7 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
     const auto sheets = freeFaces(shape);
     require(areas.size() == data.face_descriptor_count, "Missing face area measurements");
     out.write("OAF1",4);
-    displayBodies(shape,sheets,out);
+    displayBodies(shape,sheets,out,areas);
     if (data.face_rgb) {
         out.write("OSC1", 4);
         for (size_t i = 0; i < data.face_descriptor_count; ++i) write(out, data.face_rgb[i]);
