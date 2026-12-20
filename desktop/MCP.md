@@ -16,7 +16,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "2.6.1"`
+- **服务标识**：`name: "openSolid"`，`version: "2.7.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程

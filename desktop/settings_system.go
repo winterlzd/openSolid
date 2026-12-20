@@ -4,7 +4,6 @@ package main
 
 import (
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 func (*nativeWorkspace) settingsPresenter(w *mygo.Window) func([]settingsPage) map[string]string {
@@ -13,4 +12,4 @@ func (*nativeWorkspace) settingsPresenter(w *mygo.Window) func([]settingsPage) m
 
 type settingsFallback struct{}
 
-func (*settingsFallback) draw(*ui.Context, *nativeWorkspace) {}
+func (*settingsFallback) draw(*nativeWorkspace) {}

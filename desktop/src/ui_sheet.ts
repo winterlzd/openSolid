@@ -1,6 +1,7 @@
 import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { Solid, type FlatPattern, type SheetSpec } from "./mygo";
 import { bendModeLabel, bendRows, openBendImport } from "./ui_bend";
+import { bendRule } from "./cad_transport";
 import { fromUserUnit, unitLabel, type FeaturePanelHandlers, type UnitSystem } from "./ui";
 
 // The bend allowance, directions and centre positions are produced in Go.
@@ -18,7 +19,7 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
   root.className = "sheet-params";
   const inherited = () => ({ mode: "", value: 0 });
   const current = { ...spec, lengths: [...spec.lengths], angles: [...spec.angles ?? []],
-    bendRules: (spec.angles ?? []).map((_,i) => ({ ...(spec.bendRules?.[i] ?? inherited()) })),
+    bendRules: (spec.angles ?? []).map((_,i) => bendRule(spec.bendRules?.[i] ?? inherited())),
     holes: (spec.holes ?? []).map(h => ({ ...h })) };
   const lastUsed = () => current.holes.some(h => h.segment === current.lengths.length)
     || current.cutouts?.some(c => c.segment === current.lengths.length)
@@ -90,7 +91,7 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
       select.value=current.bendRules[i]!.mode;
       error.textContent="";
       try {
-        const rule=await Solid.changeBendMode(current,i,mode);
+        const rule=bendRule(await Solid.changeBendMode(current,i,mode));
         if (!root.isConnected || seq!==generation) return;
         const rules=current.bendRules.slice();
         rules[i]=rule;

@@ -3,13 +3,14 @@ import { defineConfig } from "mygo-cli";
 export default defineConfig({
   name: "openSolid",
   identifier: "dev.opensolid.desktop",
-  version: "2.6.1",
+  version: "2.7.0",
   devUrl: "http://localhost:5173",
   devCommand: "bun run dev:web",
   buildCommand: "bun run build:web",
   frontendDist: "dist",
   bindings: "src/mygo.ts",
   out: "build",
+  windows: { installerInclude: "scripts/installer.nsh" },
   fileAssociations: process.platform === "darwin" ? [
     { ext: ["osd"], name: "openSolid 零件" },
     { ext: ["osa"], name: "openSolid 装配体" },

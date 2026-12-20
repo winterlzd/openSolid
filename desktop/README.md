@@ -1,8 +1,12 @@
 # openSolid Desktop
 
-跨平台（macOS / Windows / Linux）原生桌面参数化 CAD 原型，支持 **零件（`.osd`）、3D 装配体（`.osa`）与 2D 工程图（`.osdrw`）** 多文档工作区。应用使用 **Go + mygo (`v0.11.0`)** 提供原生工作区、系统菜单、文件对话框与 IPC 服务，**TypeScript (`^7`) + Three.js (`^0.180.0`)** 处理 CAD 命令、草图交互、3D 零件/装配视口与 2D 工程图画布，并由自研 Go 混合几何内核 (`internal/cad`) 提供建模、2D/3D 约束求解、HLR 消隐投影、评估与多格式导出。
+跨平台（macOS / Windows / Linux）原生桌面参数化 CAD 原型，支持 **零件（`.osd`）、3D 装配体（`.osa`）与 2D 工程图（`.osdrw`）** 多文档工作区。应用使用 **Go + mygo (`v1.0.0-beta.14`)** 提供原生工作区、系统菜单、文件对话框与 IPC 服务，**TypeScript (`^7`) + Three.js (`^0.180.0`)** 处理 CAD 命令、草图交互、3D 零件/装配视口与 2D 工程图画布，并由自研 Go 混合几何内核 (`internal/cad`) 提供建模、2D/3D 约束求解、HLR 消隐投影、评估与多格式导出。
 
 ## 原生工作区与画布
+
+每个窗口通过 `Window.Update` 发布工作区快照。特征树和属性行使用 `ui.For`，输入框通过 `ui.Watch` 接收模型值，仅用户编辑触发 `OnChange`。命令可用性、激活样式、撤销和重做随快照更新。切换文档时保留同一个画布 WebView。
+
+`bun run generate` 直接生成 `src/mygo.ts`。MyGo 对自定义 JSON 解码器生成 `unknown`，`src/cad_transport.ts` 在使用折弯、混接和粗糙度数据前校验传输对象。装配界面继续使用 `MateView`，文档读写仍使用 CAD 内核的兼容解码器。
 
 桌面窗口以 mygo/ui 的 `ui.View` 为根。工具栏、文档标签、管理器、任务窗格、视口浮动工具、状态栏和文档弹窗由 Go 创建和绘制，输入框、选择框和滚动容器使用 mygo 控件。嵌入的 `ui.WebView` 继续运行 Three.js、工程图 SVG、画布内标注及右键菜单。侧栏右键菜单限制在可见画布范围内，避免被原生面板挡住。
 
@@ -62,7 +66,7 @@ desktop/
 ├── service_test.go          # Go 零件服务层单测
 ├── service_multi_test.go    # 多文档工作区、装配体与工程图集成单测
 ├── e2e_bridge_test.go       # TestE2EServe HTTP/RPC 桥接（供无头浏览器端到端验证）
-├── go.mod / go.sum          # Go 模块依赖（含 mygo v0.11.0）
+├── go.mod / go.sum          # Go 模块依赖（含 mygo v1.0.0-beta.14）
 ├── package.json             # 前端依赖与脚本（vite ^8, three ^0.180.0, typescript ^7）
 ├── mygo.config.ts           # mygo 构建与原生应用配置
 ├── vite.config.ts           # Vite 构建配置
@@ -126,6 +130,8 @@ desktop/
 ```
 
 ## 快速开始与验证
+
+Windows x64 的 `opensolid-setup-*.exe` 按当前用户安装，默认路径为 `%LOCALAPPDATA%\Programs\openSolid`。旧版记录的路径不可写时，安装程序回到默认目录。请使用普通用户可写的专用目录，升级前关闭正在运行的 openSolid。
 
 ### 开发与构建命令
 

@@ -2,15 +2,15 @@ package main
 
 import (
 	_ "embed"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 	"log"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 //go:embed src/assets/fonts/ZhuqueFangsong-Regular.ttf
@@ -29,18 +29,19 @@ var installedFonts = sync.OnceValue(func() map[string]string {
 	return m
 })
 
-func choose(c *ui.Context, value *string, ids, labels []string) bool {
-	display := *value
-	if i := slices.Index(ids, *value); i >= 0 {
-		display = labels[i]
-	}
-	if ui.Select(c, &display, labels).Grow(1).MinWidth(0).Changed() {
-		if i := slices.Index(labels, display); i >= 0 {
-			*value = ids[i]
-			return true
+func choose(model func() string, ids, labels []string, change func(string)) {
+	display := ui.NewSignal("")
+	ui.Watch(model, func(v, _ string) {
+		if i := slices.Index(ids, v); i >= 0 {
+			v = labels[i]
 		}
-	}
-	return false
+		display.Set(v)
+	})
+	ui.Select(display, labels).Style(style.Grow(1), style.MinWidth(0)).OnChange(func() {
+		if i := slices.Index(labels, display.Peek()); i >= 0 {
+			change(ids[i])
+		}
+	})
 }
 
 type settingsPage struct {
@@ -93,7 +94,7 @@ func reduceWindowTransparency() bool {
 }
 
 func setWorkspaceBackdrop(w *mygo.Window, v mygo.Vibrancy) {
-	if value, ok := workspaces.Load(w); ok && value.(*nativeWorkspace).blurDisabled {
+	if value, ok := workspaces.Load(w); ok && value.(*nativeWorkspace).blurDisabled.Peek() {
 		v = mygo.VibrancyNone
 	}
 	w.SetVibrancy(v)
@@ -128,8 +129,8 @@ func (s *nativeWorkspace) applyPreferences(svc *Solid, pages []settingsPage) {
 		}
 	}
 	disabled := values["windowBlur"] == "false"
-	if s.blurDisabled != disabled {
-		s.blurDisabled = disabled
+	if s.blurDisabled.Peek() != disabled {
+		s.blurDisabled.Set(disabled)
 		if s.window != nil {
 			setWorkspaceBackdrop(s.window, windowBackdrop(reduceWindowTransparency()))
 		}
@@ -138,81 +139,89 @@ func (s *nativeWorkspace) applyPreferences(svc *Solid, pages []settingsPage) {
 	svc.setRecoveryOptions(minutes, values["backup"] != "false")
 }
 
-func (s *nativeWorkspace) modals(c *ui.Context) {
-	_, height := c.Size()
-	s.fallback.draw(c, s)
-	ui.Modal(c, &s.searchOpen, func() {
-		ui.Column(c).Width(430).Height(min(height-100, 480)).Gap(10).Children(func() {
-			ui.TextInput(c, &s.query).Placeholder("搜索命令…").AutoFocus()
-			ui.Scroll(c).Grow(1).MinHeight(0).Children(func() {
-				seen := map[string]bool{}
-				for _, tab := range []string{"features", "sketch", "sheetMetal", "weldments", "evaluate", "dimxpert", "surfaces", "assembly", "drawingLayout", "annotation", "sheetFormat", "view"} {
-					for _, group := range s.catalog.Groups[tab] {
-						for _, item := range group.Items {
-							list := item.Stack
-							if len(list) == 0 {
-								list = []commandSpec{item}
-							}
-							for _, a := range list {
-								if seen[a.ID] || !strings.Contains(strings.ToLower(a.Label+" "+a.ID), strings.ToLower(s.query)) {
-									continue
+func (s *nativeWorkspace) modals() {
+	c := ui.Current()
+	height := func() style.Length { return style.Px(min(c.Size().Get().Height-100, 480)) }
+	s.fallback.draw(s)
+
+	ui.Dialog(s.searchOpen, func(panel ui.Element) {
+		ui.Column().Style(style.Width(430), style.Height(height), style.Gap(10)).Children(func() {
+			ui.TextInput(s.query).Placeholder("搜索命令…").AutoFocus()
+			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+				ui.Dynamic(func() {
+					catalog := s.catalog.Get()
+					query := strings.ToLower(s.query.Get())
+					seen := map[string]bool{}
+					for _, tab := range []string{"features", "sketch", "sheetMetal", "weldments", "evaluate", "dimxpert", "surfaces", "assembly", "drawingLayout", "annotation", "sheetFormat", "view"} {
+						for _, group := range catalog.Groups[tab] {
+							for _, item := range group.Items {
+								list := item.Stack
+								if len(list) == 0 {
+									list = []commandSpec{item}
 								}
-								seen[a.ID] = true
-								reason := s.state.Disabled[a.ID]
-								if ui.Button(c, s.catalog.Labels[tab]+"  ·  "+a.Label).Disabled(reason != "").Tooltip(reason).Clicked() {
-									s.searchOpen = false
-									s.run(a.ID)
+								for _, a := range list {
+									if seen[a.ID] || !strings.Contains(strings.ToLower(a.Label+" "+a.ID), query) {
+										continue
+									}
+									seen[a.ID] = true
+									reason := s.state.Get().Disabled[a.ID]
+									ui.Button(catalog.Labels[tab] + "  ·  " + a.Label).Disabled(reason != "").Tooltip(reason).OnClick(func() {
+										s.searchOpen.Set(false)
+										s.run(a.ID)
+									})
 								}
 							}
 						}
 					}
-				}
+				})
 			})
 		})
 	})
-	ui.Modal(c, &s.newOpen, func() {
-		ui.Column(c).Width(340).Padding(16).Gap(10).Children(func() {
-			ui.Text(c, "新建文档").Bold()
+	ui.Dialog(s.newOpen, func(panel ui.Element) {
+		ui.Column().Style(style.Width(340), style.Padding(16), style.Gap(10)).Children(func() {
+			ui.Text("新建文档").Style(style.FontWeight(style.Bold))
 			for i, name := range []string{"零件", "装配体", "工程图"} {
-				if ui.Button(c, name).Clicked() {
-					s.newOpen = false
+				ui.Button(name).OnClick(func() {
+					s.newOpen.Set(false)
 					s.send("new", []string{"part", "assembly", "drawing"}[i], nil)
-				}
+				})
 			}
-			if s.state.DocType == "part" && ui.Button(c, "从当前零件生成装配体").Clicked() {
-				s.newOpen = false
-				s.run("doc:makeAssembly")
-			}
-			if s.state.DocType != "drawing" && ui.Button(c, "从当前文档生成工程图").Clicked() {
-				s.newOpen = false
-				s.run("doc:makeDrawing")
-			}
-			if ui.Button(c, "取消").Clicked() {
-				s.newOpen = false
-			}
+
+			ui.Show(func() bool { return s.state.Get().DocType == "part" }, func() {
+				ui.Button("从当前零件生成装配体").OnClick(func() { s.newOpen.Set(false); s.run("doc:makeAssembly") })
+			})
+			ui.Show(func() bool { return s.state.Get().DocType != "drawing" }, func() {
+				ui.Button("从当前文档生成工程图").OnClick(func() { s.newOpen.Set(false); s.run("doc:makeDrawing") })
+			})
+			ui.Button("取消").OnClick(func() {
+				s.newOpen.Set(false)
+			})
 		})
 	})
-	p := &s.dialog
-	reply := func(id string) { s.dialogOpen = false; s.send("reply", id, p) }
-	if ui.Modal(c, &s.dialogOpen, func() {
-		ui.Scroll(c).Width(420).MaxHeight(height - 100).Gap(12).Padding(16).Children(func() {
-			ui.Text(c, p.Title).Bold()
+	// DialogFor also clears the signal on Escape or a backdrop click.
+	// Reply once for every closed prompt, including those dismissals.
+	var choice string
+	ui.Watch(s.dialog.Get, func(next, prev *prompt) {
+		if prev != nil {
+			s.send("reply", choice, prev)
+		}
+		choice = ""
+	})
+	ui.DialogFor(s.dialog, func(p *prompt, panel ui.Element) {
+		value := ui.NewSignal(p.Value)
+		reply := func(id string) { choice = id; p.Value = value.Peek(); s.dialog.Set(nil) }
+		ui.ScrollView().Style(style.Width(420), style.MaxHeight(height), style.Gap(12), style.Padding(16)).Children(func() {
+			ui.Text(p.Title).Style(style.FontWeight(style.Bold))
 			if p.Text != "" {
-				ui.Text(c, p.Text)
+				ui.Text(p.Text)
 			}
-			if p.Input && ui.TextInput(c, &p.Value).AutoFocus().Submitted() {
-				reply("ok")
+			if p.Input {
+				ui.TextInput(value).OnSubmit(func() { reply("ok") }).AutoFocus()
 			}
 			for _, a := range p.Choices {
-				if ui.Button(c, a.Label).Clicked() {
-					reply(a.ID)
-				}
+				ui.Button(a.Label).OnClick(func() { reply(a.ID) })
 			}
-			if ui.Button(c, "取消").Clicked() {
-				reply("")
-			}
+			ui.Button("取消").OnClick(func() { reply("") })
 		})
-	}).Dismissed() {
-		reply("")
-	}
+	})
 }

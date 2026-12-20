@@ -3,7 +3,7 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "version": "2.6.1",
+  "version": "2.7.0",
   "description": "openSolid — cross-platform parametric CAD part modeler (Go + mygo)",
   "scripts": {
     "dev": "bun scripts/mygo-host.ts dev",
@@ -18,13 +18,13 @@
     "test": "go test ./..."
   },
   "dependencies": {
-    "mygo-runtime": "0.11.0",
+    "mygo-runtime": "1.0.0-beta.14",
     "three": "^0.180.0",
     "three-mesh-bvh": "0.10.1"
   },
   "devDependencies": {
     "@types/three": "^0.180.0",
-    "mygo-cli": "0.11.0",
+    "mygo-cli": "1.0.0-beta.14",
     "playwright-core": "1.66.0",
     "sldprt": "https://codeload.github.com/blussyya/solidworks-converters/tar.gz/14c313f3416c2bd0c44b098edb07a9282678e65e",
     "typescript": "^7",

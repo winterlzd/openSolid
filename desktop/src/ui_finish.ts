@@ -1,4 +1,4 @@
-import type { FinishSpec } from "./mygo";
+import type { FinishSpec } from "./cad_transport";
 import { escapeHTML } from "./ui";
 
 const removals = {any:"任意加工", required:"去除材料", prohibited:"不去除材料"};

@@ -1,4 +1,5 @@
 import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction } from "./native_workspace";
+import { blendEnd } from "./cad_transport";
 import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive } from "./ui";
 import { applySettingsEdits, settingsPages } from "./settings";
 import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model_selection";
@@ -4581,6 +4582,7 @@ export async function openEditFeature(featureId: string) {
     draft = {
       ...defaultDraft(params.kind, null, snap),
       ...params,
+      blendEnds: params.blendEnds?.map(blendEnd),
       ...(params.kind === "replaceFace" || params.kind === "moveFace" || params.kind === "deleteFace" ? { faces: params.targetFaces ?? [], distance: params.distance ?? 0 } : {}),
       drillPointAngle: params.drillPointAngle,
       chamferType: params.chamferAngle ? "angleDistance" : params.distance2 ? "distanceDistance" : "equal",
@@ -8964,7 +8966,7 @@ async function sendNativeState(){
     sheets:snap.drawing?.sheets?.map(t=>({id:t.id,label:t.name,selected:t.active})),
     selection:tree.filter(t=>t.selected).map(t=>t.label).join(" › "),canUndo:snap.canUndo,canRedo:snap.canRedo,dirty:snap.dirty,
     status:snap.exactReadiness?.summary||snap.message,tool:sk?.name||"",
-    ...panelState()};
+    editorID:editFeatureId || wmDraft?.editId || "", ...panelState()};
   sending=true;
   try{await syncNative("state",state)}finally{sending=false;if(queued)requestAnimationFrame(sendNativeState)}
 }

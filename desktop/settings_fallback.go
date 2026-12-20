@@ -3,11 +3,11 @@
 package main
 
 import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 	"slices"
 	"strconv"
-
-	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/ui"
 )
 
 // Cross-compiled macOS debug binaries can omit the AppKit bridge.
@@ -19,73 +19,92 @@ func (s *nativeWorkspace) settingsPresenter(*mygo.Window) func([]settingsPage) m
 }
 
 type settingsFallback struct {
-	visible bool
+	visible *ui.Signal[bool]
 	pages   []settingsPage
-	index   int
 }
 
 func (f *settingsFallback) open(pages []settingsPage) {
-	f.visible = true
+
 	f.pages = slices.Clone(pages)
 	for i := range pages {
 		f.pages[i].Rows = slices.Clone(pages[i].Rows)
 	}
+	f.visible.Set(true)
 }
-func (f *settingsFallback) draw(c *ui.Context, s *nativeWorkspace) {
-	ui.Modal(c, &f.visible, func() {
-		ui.Column(c).Size(700, 460).Padding(14).Children(func() {
-			ui.Row(c).Grow(1).Gap(18).Children(func() {
-				ui.Column(c).Width(150).Gap(4).Children(func() {
+func (f *settingsFallback) draw(s *nativeWorkspace) {
+
+	f.visible = ui.NewSignal(false)
+	ui.Dialog(f.visible, func(panel ui.Element) {
+		panel.Style(style.MaxWidth(760))
+		index := ui.NewSignal(0)
+		values := map[string]*ui.Signal[string]{}
+		for _, p := range f.pages {
+			for _, r := range p.Rows {
+				values[r.Key] = ui.NewSignal(r.Value)
+			}
+		}
+		ui.Column().Style(style.Width(700), style.Height(460), style.Padding(14)).Children(func() {
+			ui.Row().Style(style.Grow(1), style.Gap(18)).Children(func() {
+				ui.Column().Style(style.Width(150), style.Gap(4)).Children(func() {
 					for i, p := range f.pages {
-						if ui.Button(c, p.Title).Disabled(f.index == i).Clicked() {
-							f.index = i
-						}
+						ui.Button(p.Title).Disabled(func() bool { return index.Get() == i }).OnClick(func() {
+							index.Set(i)
+						})
 					}
 				})
-				ui.Column(c).Grow(1).MinWidth(0).Gap(14).Children(func() {
-					p := f.pages[f.index]
-					ui.Text(c, p.Title).Bold().FontSize(17)
-					for j := range p.Rows {
-						r := &p.Rows[j]
-						if slices.ContainsFunc(p.Rows, func(other settingRow) bool { return other.Key == r.Requires && other.Value != r.When }) {
-							continue
+				ui.Column().Style(style.Grow(1), style.MinWidth(0), style.Gap(14)).Children(func() {
+					ui.DynamicOn(index.Get, func(i int) {
+						p := f.pages[i]
+						ui.Text(p.Title).Style(style.FontWeight(style.Bold), style.FontSize(17))
+						for _, r := range p.Rows {
+							v := values[r.Key]
+							ui.Show(func() bool { dep := values[r.Requires]; return dep == nil || dep.Get() == r.When }, func() {
+								switch r.Kind {
+								case "check":
+									on := ui.NewSignal(false)
+									ui.Watch(v.Get, func(x, _ string) { on.Set(x == "true") })
+									ui.Checkbox(on, r.Label).Disabled(r.Disabled).OnChange(func() { v.Set(strconv.FormatBool(on.Peek())) })
+								case "select":
+									row().Children(func() { ui.Text(r.Label).Style(style.Width(180)); choose(v.Get, r.IDs, r.Labels, v.Set) })
+								case "text":
+									ui.TextInput(v).Placeholder(r.Label)
+								}
+							})
 						}
-						switch r.Kind {
-						case "check":
-							v := r.Value == "true"
-							if ui.Checkbox(c, &v, r.Label).Disabled(r.Disabled).Changed() {
-								r.Value = strconv.FormatBool(v)
-							}
-						case "select":
-							row(c).Children(func() { ui.Text(c, r.Label).Width(180); choose(c, &r.Value, r.IDs, r.Labels) })
-						case "text":
-							ui.TextInput(c, &r.Value).Placeholder(r.Label)
-						}
-					}
-					ui.Text(c, p.Note).TextColor(c.Theme().TextMuted)
+						ui.Text(p.Note).Style(style.TextColor(style.Palette.TextMuted))
+					})
 				})
 			})
-			row(c).Children(func() {
-				page, all := ui.Button(c, "重置本页").Clicked(), ui.Button(c, "全部重置").Clicked()
-				ui.Spacer(c)
-				if ui.Button(c, "取消").Clicked() {
-					f.visible = false
-				}
-				ok := ui.PrimaryButton(c, "确定").Clicked()
-				values := map[string]string{}
+			reset := func(all bool) {
 				for i, p := range f.pages {
-					for j := range p.Rows {
-						r := &p.Rows[j]
-						if all || page && i == f.index {
-							r.Value = r.Reset
+					if all || i == index.Peek() {
+						for _, r := range p.Rows {
+							if !r.Disabled {
+								values[r.Key].Set(r.Reset)
+							}
 						}
-						values[r.Key] = r.Value
 					}
 				}
-				if ok {
-					f.visible = false
-					s.send("settings", "", values)
-				}
+			}
+			row().Children(func() {
+				ui.Button("重置本页").OnClick(func() { reset(false) })
+				ui.Button("全部重置").OnClick(func() { reset(true) })
+				ui.Spacer()
+				ui.Button("取消").OnClick(func() { f.visible.Set(false) })
+				ui.PrimaryButton("确定").OnClick(func() {
+					changes := map[string]string{}
+					for _, p := range f.pages {
+						for _, r := range p.Rows {
+							if v := values[r.Key].Peek(); !r.Disabled && v != r.Value {
+								changes[r.Key] = v
+							}
+						}
+					}
+					f.visible.Set(false)
+					if len(changes) > 0 {
+						s.send("settings", "", changes)
+					}
+				})
 			})
 		})
 	})

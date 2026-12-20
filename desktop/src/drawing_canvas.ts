@@ -1,4 +1,5 @@
 import { viewKey, WheelNavigation, type NavigationDelta } from "./navigation";
+import { finishSpec } from "./cad_transport";
 import { viewControls } from "./settings";
 import type {
   ControlView,
@@ -1455,7 +1456,7 @@ export class DrawingCanvas {
       ? { class: "drw-control-preview", "pointer-events": "none" }
       : { class: "drw-control", "data-kind": "control", "data-id": item.id,
           opacity: this.controlPreview?.item.id === item.id ? .16 : 1, cursor: error ? "help" : "move" });
-    if (item.finish) g.setAttribute("data-finish",item.finish.parameter);
+    if (item.finish) g.setAttribute("data-finish",finishSpec(item.finish).parameter);
     g.appendChild(svgEl("title", {}, error ?? (v.caption ? v.caption+" · " : "")+"拖动标注，双击编辑，右键重新关联引线"));
     const xy = (p: Vec2) => `${round2(p.x)} ${round2(this.fy(p.y))}`;
     const path = layout.lines.map(({a, b}) => `M${xy(a)}L${xy(b)}`).join("");

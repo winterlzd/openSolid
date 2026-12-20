@@ -9,12 +9,12 @@ import (
 
 func TestNativeWorkspace(t *testing.T) {
 	s := newWorkspace()
-	s.ready.Store(true)
-	s.catalog.Labels = map[string]string{"features": "特征", "view": "视图", "sketch": "草图"}
-	s.state = workspaceState{Manager: "props", Panel: "旋转", Fields: map[string]any{"ccw": true, "reverse": false, "draft": 2.0}, Actions: commands("ok", "确定", "cancel", "取消")}
+	s.catalog.Set(&commandCatalog{Labels: map[string]string{"features": "特征", "view": "视图", "sketch": "草图"}})
+	s.publish(workspaceState{Manager: "props", Panel: "旋转", Fields: map[string]any{"ccw": true, "reverse": false, "draft": 2.0}, Actions: commands("ok", "确定", "cancel", "取消")})
 	var sent string
 	s.emit = func(data string) { sent = data }
 	tt := ui.NewTester(s.view, 1240, 850)
+	defer checkBindings(t, tt)
 	s.settings = []settingsPage{{Title: "视图", Rows: []settingRow{{Key: "controls.perspective", Value: "false"}}}}
 	s.showSettings = func(pages []settingsPage) map[string]string {
 		if !s.settingsOpen || pages[0].Title != "视图" {
@@ -26,7 +26,7 @@ func TestNativeWorkspace(t *testing.T) {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("%v %v", err, tt.Texts())
 		}
-		if label == "视图" && (s.state.Tab != "view" || !strings.Contains(sent, "tab")) {
+		if label == "视图" && (!strings.Contains(sent, `"id":"view"`) || !strings.Contains(sent, "tab")) {
 			t.Fatalf("tab click lost: %s", sent)
 		}
 		if label == "反向" && !strings.Contains(sent, "reverse") {
@@ -43,14 +43,14 @@ func TestNativeWorkspace(t *testing.T) {
 
 func TestNativeTreeAndModal(t *testing.T) {
 	s := newWorkspace()
-	s.ready.Store(true)
-	s.state = workspaceState{Tab: "features", DocType: "part", Manager: "tree", Tree: []treeItem{{ID: "Front", Kind: "plane", Label: "前视基准面"}, {ID: "Top", Kind: "plane", Label: "上视基准面"}}}
-	s.catalog.Labels = map[string]string{"features": "特征"}
+	s.publish(workspaceState{Tab: "features", DocType: "part", Manager: "tree", Tree: []treeItem{{ID: "Front", Kind: "plane", Label: "前视基准面"}, {ID: "Top", Kind: "plane", Label: "上视基准面"}}})
+	s.catalog.Set(&commandCatalog{Labels: map[string]string{"features": "特征"}})
 	var sent string
 	s.emit = func(data string) { sent = data }
 	tt := ui.NewTester(s.view, 980, 640)
+	defer checkBindings(t, tt)
 	for _, width := range []int{980, 1920} {
-		tt.SetSize(width, 720)
+		tt.Resize(float32(width), 720)
 		a, ok := tt.Find("前视基准面")
 		b, found := tt.Find("上视基准面")
 		if !ok || !found || a.X != b.X || a.Y+a.H > b.Y {
@@ -70,22 +70,22 @@ func TestNativeTreeAndModal(t *testing.T) {
 	if !called || s.settingsOpen || sent != "" {
 		t.Error("cancel changed settings")
 	}
-	if err := tt.Click("设计库"); err != nil || s.task != "设计库" {
+	if err := tt.Click("设计库"); err != nil || s.task.Peek() != "设计库" {
 		t.Fatalf("task button %v", err)
 	}
 }
 
 func TestWorkspaceTitleBar(t *testing.T) {
 	s := newWorkspace()
-	s.ready.Store(true)
-	s.state = workspaceState{Title: "测试零件", DocType: "part", Platform: "darwin", Tab: "features", Tabs: []treeItem{{ID: "doc", Label: "零件标签", Selected: true}}}
-	s.catalog.Labels = map[string]string{"features": "特征"}
+	s.publish(workspaceState{Title: "测试零件", DocType: "part", Platform: "darwin", Tab: "features", Tabs: []treeItem{{ID: "doc", Label: "零件标签", Selected: true}}})
+	s.catalog.Set(&commandCatalog{Labels: map[string]string{"features": "特征"}})
 	var sent string
 	s.emit = func(v string) { sent = v }
 	tt := ui.NewTester(s.view, 1020, 640)
+	defer checkBindings(t, tt)
 	tt.SetTitleBar(ui.TitleBar{Left: 80, Bottom: 30, Height: 38})
 	for _, width := range []int{1020, 1920} {
-		tt.SetSize(width, 740)
+		tt.Resize(float32(width), 740)
 		brand, ok := tt.Find("openSolid")
 		title, hasTitle := tt.Find("测试零件")
 		doc, hasDoc := tt.Find("零件标签")
@@ -101,7 +101,96 @@ func TestWorkspaceTitleBar(t *testing.T) {
 			t.Error(sent)
 		}
 	}
-	if s.task != "帮助" {
+	if s.task.Peek() != "帮助" {
 		t.Error("help not opened")
 	}
+}
+
+func checkBindings(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	defer tt.Close()
+	if u, w, e := tt.Untracked(), tt.OwnedWrites(), tt.StaticEffects(); len(u)+len(w)+len(e) != 0 {
+		t.Errorf("untracked=%v writes=%v static=%v", u, w, e)
+	}
+}
+
+func TestNativeSnapshotUpdates(t *testing.T) {
+	s := newWorkspace()
+	var sent []string
+	s.emit = func(raw string) { sent = append(sent, raw) }
+	tt := ui.NewTester(s.view, 1440, 900)
+	defer checkBindings(t, tt)
+	s.catalog.Set(&commandCatalog{Labels: map[string]string{"features": "特征"}, Groups: map[string][]commandGroup{"features": {{Label: "建模", Items: commands("extrude", "拉伸测试")}}}})
+	st := workspaceState{DocID: "part1", DocType: "part", Tab: "features", Manager: "tree", Tree: []treeItem{{ID: "a", Label: "旧草图"}}, Disabled: map[string]string{"extrude": "选择草图"}}
+	show := func() { s.publish(st); tt.Frame() }
+	visible := func(name string, want bool) {
+		t.Helper()
+		if _, ok := tt.Find(name); ok != want {
+			t.Fatalf("%s visibility want %v, got %v", name, want, tt.Texts())
+		}
+	}
+	disabled := func(name string, want bool) {
+		t.Helper()
+		if a, ok := tt.AccessNamed(name); !ok || a.Disabled != want {
+			t.Fatalf("%s disabled want %v, got %+v", name, want, a)
+		}
+	}
+	show()
+	visible("旧草图", true)
+	disabled("撤销", true)
+	disabled("拉伸测试", true)
+	st.Tree = []treeItem{{ID: "a", Label: "新草图", Selected: true}, {ID: "b", Label: "拉伸1"}}
+	st.Disabled = nil
+	st.CanUndo = true
+	st.Dirty = true
+	st.Title = "零件1"
+	show()
+	visible("旧草图", false)
+	visible("新草图", true)
+	visible("拉伸1", true)
+	visible("*零件1", true)
+	disabled("撤销", false)
+	disabled("拉伸测试", false)
+	s.filter.Set("草图")
+	tt.Frame()
+	visible("拉伸1", false)
+	st.Manager = "props"
+	st.Panel = "编辑拉伸"
+	st.Fields = map[string]any{"depth": 10.0, "reverse": false}
+	depth := func(want string) ui.Rect {
+		t.Helper()
+		a, ok := tt.AccessByRole(ui.RoleTextField, "深度")
+		if !ok || a.Value != want {
+			t.Fatalf("depth want %s, got %+v", want, a)
+		}
+		return a.Bounds
+	}
+	show()
+	visible("编辑拉伸", true)
+	depth("10")
+	st.Fields = map[string]any{"depth": 22.0, "reverse": true}
+	st.Preview = "预览完成"
+	show()
+	r := depth("22")
+	visible("预览完成", true)
+	if !tt.Checked("反向") || len(sent) != 0 {
+		t.Fatalf("snapshot must refresh without echoing edits: %v", sent)
+	}
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
+	tt.Type("3")
+	st.Preview = "预览更新"
+	show()
+	tt.Type("4")
+	if len(sent) < 2 || !strings.Contains(sent[len(sent)-1], `"id":"depth"`) {
+		t.Fatalf("editor lost focus: %v", sent)
+	}
+	st.DocID = "part2"
+	st.Fields = map[string]any{"depth": 55.0}
+	st.CanUndo = false
+	st.CanRedo = true
+	show()
+	depth("55")
+	visible("反向", false)
+	disabled("重做", false)
+	disabled("撤销", true)
 }

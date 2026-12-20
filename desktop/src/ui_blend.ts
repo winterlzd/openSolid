@@ -1,5 +1,6 @@
 import { Vector3 } from "three";
-import type { FeatureInput, Snapshot, SurfaceBlendEnd } from "./mygo";
+import type { FeatureInput, Snapshot } from "./mygo";
+import type { SurfaceBlendEnd } from "./cad_transport";
 import { escapeHTML, type FeatureDraft, type FeaturePanelHandlers } from "./ui";
 
 // Replay only the input availability up to the edited feature. Downstream

@@ -53,6 +53,16 @@ jobs:
       - name: 安装前端依赖
         run: bun install --frozen-lockfile
 
+      - name: 重新生成 MyGo 绑定并检查提交内容
+        shell: bash
+        env:
+          OPEN_SOLID_MCP_DISABLED: "1"
+        run: |
+          set -euo pipefail
+          bun run generate
+          git diff --exit-code -- src/mygo.ts
+          bun x mygo vet
+
       - name: 前端类型检查
         run: bun run typecheck
 
@@ -135,6 +145,11 @@ jobs:
 
       - name: 打包本机应用
         run: bun run build
+
+      - name: 普通用户安装 Windows setup，验证升级及不可写的旧目录
+        if: runner.os == 'Windows'
+        timeout-minutes: 6
+        run: ./scripts/test-setup.ps1
 
       - name: 准备 Linux 虚拟显示器和 WebKitGTK，解包 Debian 产物
         if: runner.os == 'Linux'

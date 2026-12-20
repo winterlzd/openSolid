@@ -1,4 +1,5 @@
 import { nativeCanvas, nativeDialog, nativeToolbar } from "./native_workspace";
+import type { SurfaceBlendEnd } from "./cad_transport";
 import type { LineSettings } from "./sketch_size";
 import { quickSnapNames, type QuickSnap } from "./sketch_snaps";
 import { gbViewsEnabled, viewControls } from "./settings";
@@ -8,7 +9,7 @@ import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
 import type {
-  SurfaceNet, SurfaceNetwork, SurfaceBlendEnd, SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
+  SurfaceNet, SurfaceNetwork, SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
   RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
   ExactFeatureCapability, ExactReadinessSummary,
 } from "./mygo";

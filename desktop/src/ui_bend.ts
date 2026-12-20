@@ -1,4 +1,5 @@
-import { Solid, type BendRule, type SheetSpec } from "./mygo";
+import { Solid, type SheetSpec } from "./mygo";
+import { bendRule, type BendRule } from "./cad_transport";
 
 const modes = [
   ["", "全局 K"], ["k", "局部 K"], ["allowance", "折弯余量"], ["deduction", "折弯扣除"],
@@ -8,7 +9,7 @@ export function bendModeLabel(mode: string, inherited = false): string {
   return modes.find(([m]) => m === (inherited ? "" : mode))?.[1] ?? "未知";
 }
 
-export function bendRows(spec: SheetSpec, unit: string, valueInUnits: (mm: number) => number) {
+export function bendRows(spec: Omit<SheetSpec, "bendRules"> & { bendRules: BendRule[] }, unit: string, valueInUnits: (mm: number) => number) {
   if (!spec.angles.length) return "";
   return `<div class="pm-group">
     <div class="pm-group-hd">逐弯补偿</div>
@@ -74,7 +75,7 @@ export function openBendImport(root: HTMLElement, spec: SheetSpec, accept: (rule
   dialog.querySelector("form")!.onsubmit=e=>{
     e.preventDefault();
     void run(async()=>{
-      const rules=await Solid.parseBendTable(spec,input.value);
+      const rules=(await Solid.parseBendTable(spec,input.value)).map(bendRule);
       if (!dialog.open) return;
       if (!root.isConnected) throw new Error("钣金参数已更新，请重新读入");
       dialog.close();

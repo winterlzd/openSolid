@@ -3,6 +3,7 @@ import { Solid, type ControlEdit, type ControlView, type DrawingControl, type Sn
 import { escapeHTML as esc, icon, showContextMenu } from "./ui";
 
 import { finishFields, finishInput, updateFinishFields } from "./ui_finish";
+import { finishSpec } from "./cad_transport";
 
 export type ControlMode = "datumTag"|"geometric"|"surfaceFinish";
 export const controlNames: Record<string,string> = {
@@ -53,10 +54,11 @@ export class ControlEditor {
     const items=snap.drawing!.controls.filter(x=>!!x.item.label).map(x=>x.item);
     const next=[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find(c=>!items.some(t=>t.label===c))??"";
     const spec=old?.spec;
+    const roughness=old?.finish == null ? undefined : finishSpec(old.finish);
     const datum=mode==="datumTag", surface=mode==="surfaceFinish";
     const title=datum?"基准特征符号":surface?"表面粗糙度":"形位公差";
     if(nativeCanvas){
-      this.data=datum?{label:old?.label??next}:surface?{finish:old?.finish??{removal:"required",parameter:"Ra",value:3.2,precision:1}}:
+      this.data=datum?{label:old?.label??next}:surface?{finish:roughness??{removal:"required",parameter:"Ra",value:3.2,precision:1}}:
         {spec:{kind:"flatness",value:0.1,precision:2,diameter:false,modifier:"",...spec,datums:[...(spec?.datums??[]),"","",""].slice(0,3)}};
       if(old){this.pos=old.pos;this.viewId=old.viewId;if(!reattach){this.anchor=old.anchor;this.phase="ready"}}
       this.refresh();return;
@@ -72,7 +74,7 @@ export class ControlEditor {
           <div class="pm-seg"><button id="gdt-edge">重选边线</button><button id="gdt-place">移动标注</button></div>
         </div></div>
         <div class="pm-group"><div class="pm-group-hd">${datum?"基准标识":surface?"表面要求":"公差框"}</div><div class="pm-group-body">
-        ${surface?finishFields(old?.finish):datum?`<div class="pm-row"><label for="gdt-label">基准字母</label><input type="text" id="gdt-label" maxlength="1" value="${esc(old?.label??next)}"></div>
+          ${surface?finishFields(roughness):datum?`<div class="pm-row"><label for="gdt-label">基准字母</label><input type="text" id="gdt-label" maxlength="1" value="${esc(old?.label??next)}"></div>
          <p class="pm-note">同页字母唯一。重命名时，引用这个基准的公差框会同步更新。</p>`:
           `<div class="pm-row"><label for="gdt-kind">公差特征</label><select id="gdt-kind">${Object.entries(controlNames).map(([k,v])=>option(k,v,spec?.kind??"position")).join("")}</select></div>
            <div class="pm-row"><label for="gdt-value">公差值</label><input type="number" id="gdt-value" required min="0" step="any" value="${spec?.value??.05}"><span class="unit">mm</span></div>

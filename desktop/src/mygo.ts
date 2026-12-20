@@ -93,7 +93,7 @@ export interface AssemblyDoc {
   title: string;
   units: string;
   components: (AssemblyComponent | null)[];
-  mates: (Mate | null)[];
+  mates: (unknown | null)[];
   patterns?: (ComponentPattern | null)[];
   /** port-assembly-ext */
   features?: (AssemblyFeature | null)[];
@@ -337,16 +337,6 @@ export interface BendLine {
   effectiveK: number;
   inherited?: boolean;
   mode: string;
-}
-
-/**
- * BendRule overrides the global KFactor for a single bend (matching Angles order).
- * Mode may be "" (global KFactor), "k" (local K-factor), "allowance" (direct BA),
- * or "deduction" (BD = 2*(InsideRadius+Thickness)*tan(|angle|/2) - BA).
- */
-export interface BendRule {
-  mode: string;
-  value: number;
 }
 
 /**
@@ -638,7 +628,7 @@ export interface ControlEdit {
   pos?: Vec2;
   label?: string;
   spec?: ControlSpec;
-  finish?: FinishSpec;
+  finish?: unknown;
 }
 
 /**
@@ -1138,7 +1128,7 @@ export interface DrawingControl {
   viewId: string;
   label?: string;
   spec?: ControlSpec;
-  finish?: FinishSpec;
+  finish?: unknown;
   target: ControlTarget;
   anchor: Vec2;
   pos: Vec2;
@@ -1453,16 +1443,6 @@ export interface DrawingWeld {
   elbow: Vec2;
   /** reference line end in sheet mm */
   pos: Vec2;
-}
-
-/**
- * DrillMount binds the fixed axis of a concentric mate to an assembly
- * machining operation. RefA.TopoID identifies the individual cylindrical
- * wall and ComponentID identifies the physical plate that must contain it.
- */
-export interface DrillMount {
-  featureId: string;
-  componentId: string;
 }
 
 export interface DriveReadout {
@@ -1835,7 +1815,7 @@ export interface Feature {
    */
   rationalPatch?: boolean;
   net?: SurfaceNet;
-  blendEnds?: SurfaceBlendEnd[];
+  blendEnds?: unknown[];
   network?: SurfaceNetwork;
   /** Optional v19 controls. Omit on older documents to preserve their format. */
   surfaceIds?: string[];
@@ -2031,7 +2011,7 @@ export interface FeatureInput {
   secondSketchId: string;
   ruled?: boolean;
   surfaceIds?: string[];
-  blendEnds?: SurfaceBlendEnd[];
+  blendEnds?: unknown[];
   continuity?: string;
   radiusStations?: number[];
   faceThickness?: Record<string, number>;
@@ -2119,23 +2099,6 @@ export interface FeatureSummary {
   volume: number;
   parents?: string[];
   children?: string[];
-}
-
-/**
- * FinishSpec holds surface finish (roughness) callout data for drawings.
- * Value and Lower are in µm; Allowance is in mm.
- * Validate only enforces this product's data rules, not full standard checking.
- */
-export interface FinishSpec {
-  removal: string;
-  parameter: string;
-  value: number;
-  lower?: number;
-  precision: number;
-  process?: string;
-  lay?: string;
-  allowance?: number;
-  allAround?: boolean;
 }
 
 export interface FlatCutout {
@@ -2482,58 +2445,6 @@ export interface MassResult {
   mass: number;
   inertiaCom: InertiaTensor;
   inertiaOrigin: InertiaTensor;
-}
-
-/** Mate defines a 3D geometric constraint between components or assembly reference geometry. */
-export interface Mate {
-  drillMount?: DrillMount;
-  motion?: TransmissionReference;
-  id: string;
-  name: string;
-  kind: MateKind;
-  refA: MateRef;
-  refB: MateRef;
-  /** Symmetric: symmetry plane; Width: 2nd face of group A */
-  refC?: MateRef;
-  /** Width: 2nd face of group B */
-  refD?: MateRef;
-  /** "aligned" | "antiAligned" | "auto" */
-  alignment?: string;
-  /** distance mm, angle degrees, gear ratio A/B, rack/screw mm/rev */
-  value?: number;
-  /** limit distance mm or limit angle degrees lower bound */
-  min: number;
-  /** limit distance mm or limit angle degrees upper bound */
-  max: number;
-  flip?: boolean;
-  /** Concentric lock-rotation option */
-  lockRotation?: boolean;
-  suppressed?: boolean;
-  /** cached T_A^-1 * T_B for MateLock & LockRotation */
-  lockRelPose?: Pose;
-  /** port-assembly-ext */
-  minValue?: number;
-  /** Hinge/Slot optional max bound */
-  maxValue?: number;
-  /** LinearCoupler ratio */
-  ratio?: number;
-  /** LinearCoupler displacement A */
-  ratioA?: number;
-  /** LinearCoupler displacement B */
-  ratioB?: number;
-  /** LinearCoupler reverse direction */
-  reverse?: boolean;
-  /** Slot travel length (mm) */
-  slotLength?: number;
-  /** Slot: "free"|"center"|"distance"|"percent" */
-  slotMode?: string;
-  /** Hinge optional angle limit toggle */
-  useAngleLimits?: boolean;
-  /** Reference pose A for coupled extended mates */
-  coupledInitPoseA?: Pose;
-  /** Reference pose B for coupled extended mates */
-  coupledInitPoseB?: Pose;
-  error?: string;
 }
 
 /** MateInferenceView holds the SolidWorks Quick Mates auto-inference result for an entity pair. */
@@ -3293,7 +3204,7 @@ export interface SheetSpec {
   fixedPanel?: number;
   panelKeys?: number[];
   holes?: SheetHole[];
-  bendRules?: BendRule[];
+  bendRules?: unknown[];
   width: number;
   thickness: number;
   insideRadius: number;
@@ -3745,19 +3656,6 @@ export interface SupportRef {
 }
 
 /**
- * SurfaceBlendEnd describes one end of a two-section blend. A side is an
- * entire natural boundary of a source sheet, never a tessellated edge ID.
- * Reverse changes its traversal, not the outward cross-boundary derivative.
- */
-export interface SurfaceBlendEnd {
-  side?: string;
-  seam?: number;
-  reverse?: boolean;
-  continuity: string;
-  gain?: number;
-}
-
-/**
  * Only snapshot.Surfaces can carry these display attributes. BodyCount,
  * tessellations for topology picks and the solid mass calculation stay pure.
  */
@@ -3866,18 +3764,6 @@ export interface ToolboxSpec {
  * across parametric rebuilds instead of relying solely on coordinates.
  */
 export type TopoID = string;
-
-/**
- * TransmissionReference stores only the zero positions and continuous angles.
- * Local axis geometry is still resolved through MateRef on every rebuild.
- */
-export interface TransmissionReference {
-  zeroA: Pose;
-  zeroB: Pose;
-  /** radians, including whole revolutions */
-  angleA: number;
-  angleB: number;
-}
 
 /** Vec2 is a point or vector in a sketch's plane, in millimetres. */
 export interface Vec2 {
@@ -4281,7 +4167,7 @@ export const Solid = {
   /** CancelSketch3D discards all edits made during the current 3D sketch session. */
   cancelSketch3D: bind<[], Snapshot>("Solid.CancelSketch3D", () => []),
   /** ChangeBendMode converts one draft rule, leaving all committed history untouched. */
-  changeBendMode: bind<[SheetSpec, number, string], BendRule>("Solid.ChangeBendMode", (spec: SheetSpec, index: number, mode: string) => [spec, index, mode]),
+  changeBendMode: bind<[SheetSpec, number, string], unknown>("Solid.ChangeBendMode", (spec: SheetSpec, index: number, mode: string) => [spec, index, mode]),
   /**
    * ChangeHistory checks that a confirmation was made for the same revision.
    * Nothing is published to assemblies or drawings until trial rebuild succeeds.
@@ -4603,7 +4489,7 @@ export const Solid = {
    */
   openStepAssemblyPath: bind<[string], Snapshot>("Solid.OpenStepAssemblyPath", (path: string) => [path]),
   /** ParseBendTable returns a draft after checking the entire CSV against its geometry. */
-  parseBendTable: bind<[SheetSpec, string], BendRule[]>("Solid.ParseBendTable", (spec: SheetSpec, data: string) => [spec, data]),
+  parseBendTable: bind<[SheetSpec, string], unknown[]>("Solid.ParseBendTable", (spec: SheetSpec, data: string) => [spec, data]),
   /** PickDocumentPath lets the workspace show progress after the native picker closes. */
   pickDocumentPath: bind<[], string>("Solid.PickDocumentPath", () => []),
   /** PickSolidWorksPath limits the native picker to local part files. */

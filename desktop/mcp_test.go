@@ -931,7 +931,7 @@ func TestMCPSystemSettings(t *testing.T) {
 	s.SetGBViews(true)
 	s.setRecoveryOptions(-1, true)
 	got := read()
-	if !ws.blurDisabled || got["gbViews"] != true || got["backup"] != false || num(got, "recoveryMinutes") != 10 || s.recoveryInterval() != 10*time.Minute {
+	if !ws.blurDisabled.Peek() || got["gbViews"] != true || got["backup"] != false || num(got, "recoveryMinutes") != 10 || s.recoveryInterval() != 10*time.Minute {
 		t.Fatal(got)
 	}
 	_, fid := buildPlateInActivePart(t, s, 12)
