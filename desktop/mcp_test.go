@@ -6976,6 +6976,28 @@ func TestMCPSolidWorksReconstruction(t *testing.T) {
 	}
 }
 
+func TestMCPNetworkPreviewAtThirds(t *testing.T) {
+	// The editor inserts a column and a row after the centre of a 3x3 dome.
+	// Both axes now have interior patch boundaries at 1/3 and 2/3.
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	grid := [][][]float64{
+		{{-40, -30, 0}, {0, -30, 0}, {20, -30, 0}, {40, -30, 0}},
+		{{-40, 0, 0}, {0, 0, 26.75}, {20, 0, 13.375}, {40, 0, 0}},
+		{{-40, 15, 0}, {0, 15, 13.375}, {20, 15, 6.6875}, {40, 15, 0}},
+		{{-40, 30, 0}, {0, 30, 0}, {20, 30, 0}, {40, 30, 0}},
+	}
+	create := obj{"kind": "surfaceBoundary", "params": obj{"network": obj{"points": grid}}}
+	preview := c.mustTool("build_part", obj{"dryRun": true, "ops": []obj{{"type": "feature", "params": create}},
+		"inspect": obj{"what": "surfaces", "params": obj{"patch": 8, "uv": []int{0, 0}}}})
+	inspection := preview["inspection"].(obj)
+	point := inspection["evaluation"].(obj)["point"].(obj)
+	if num(inspection, "patchCount") != 9 || num(point, "z") != 6.6875 || len(s.State().Features) != 0 {
+		t.Fatal(preview)
+	}
+}
+
 func TestMCPNetworkInterpolation(t *testing.T) {
 	type obj = map[string]any
 	s := newSolid()

@@ -377,7 +377,10 @@ func (d *Document) networkMesh(f *Feature) (*Mesh, error) {
 	nu--
 	nv--
 	at := func(u, v float64) (SurfaceEvaluation, error) {
-		a, b := u*float64(nu), v*float64(nv)
+		// Round once before both indexing and subtracting the patch origin.
+		// A fused multiply-subtract can otherwise yield a negative local
+		// coordinate at a seam even though (1/3)*3 rounds to exactly 1.
+		a, b := float64(u*float64(nu)), float64(v*float64(nv))
 		i, j := min(int(a), nu-1), min(int(b), nv-1)
 		return patches[j*nu+i].at(a-float64(i), b-float64(j))
 	}

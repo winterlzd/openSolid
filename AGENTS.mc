@@ -8,6 +8,8 @@
 - macOS 本机 `bun run generate`、`bun run typecheck`、175 项前端测试、`bun x mygo vet`、`go test -race ./...` 通过。新增挂载后连续快照测试，覆盖树节点、属性输入焦点、预览、按钮禁用与文档切换。Windows setup 增加目录权限预检，三平台交付与普通用户安装检查以 Actions 结果为准。
 - 连续点选回归复现了首次选择后树行被替换、双击变为两次单击的问题。改为按文档、对象类型与 ID 保留行，标签、图标和选中状态单独更新。补测双击、右键、命令激活、搜索、弹窗提交与取消，本机原生测试、竞态和打包启动通过。首轮 Actions 的 Windows 测试账户首次登录时未取得本地应用目录，已改为按账户 SID 初始化测试环境。
 - 首轮 Actions 的 macOS 图标编译、签名及打包运行通过。Ubuntu 启动时缺少 `libgtk-4.so.1`，同步更新 GTK 4.14 与 WebKitGTK 6.0 运行依赖，设置窗口改用 GTK 4 控件和响应信号。新增虚拟显示下的设置确认、重置、取消和窗口关闭测试，实际 Linux 结果以新一轮 Actions 为准。
+- Actions 50587764048 中，Windows 普通账户实际安装 setup、同版本覆盖、从受保护的旧路径回退、OCCT 加载、主程序哈希核对及已安装应用启动回归通过。50588373433 的 Ubuntu GTK 4 对话框回归通过。
+- macOS arm64 本机在 4×4 插值点阵预览时复现曲面参数越界，用 `TestMCPNetworkPreviewAtThirds` 独立复现。对分片索引和局部参数使用同一个舍入后的坐标，保留 `[0,1]` 校验。修复后本机浏览器全套交互、带 OCCT 的 MCP 曲线网测试、`go test -race ./...`、类型检查、175 项前端测试、打包应用启动、签名和 DMG 验证均通过。MCP 沿用既有 `network.points`、`build_part` 和 `inspect` 协议。
 
 ## 2026-12-19 desktop v2.6.1 发行候选
 

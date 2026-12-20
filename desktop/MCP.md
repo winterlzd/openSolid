@@ -437,6 +437,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 - `network.points[v][u]` 是世界坐标插值点，每向 2–8 点，每点仅含 `[x,y,z]`，单位 mm。使用自然三次插值。上例片号 3 的局部原点即 (10, 8, 8)。`countU` 为列数，`countV` 为行数。片号为 `v*(countU-1)+u`，行列与片号从 0 开始。用 `inspect {"what":"surfaces","id":"f1","params":{"throughPoint":[1,1]}}` 查原始插值点。单点修改用 `manage_feature {"action":"update","featureId":"f1","params":{"throughPoint":{"u":1,"v":1,"point":[10,8,10]}}}`。用实际 ID 替换 f1。查询只返回摘要和指定点。
+- 4×4 点阵生成 9 个分片。可在 `build_part` 试算中用 `inspect: {"what":"surfaces","params":{"patch":8,"uv":[0,0]}}` 核对末片起点与 `points[2][2]` 是否一致。`uv` 是该片内的局部坐标。
 - `create_feature` 将 `network` 放在 `params` 中。使用 Gordon 曲面时指定 `params.network.uCount` 和有序的 `profiles` 或 `profileSketchIds`。前 `uCount` 条为横向 U 曲线，剩余为纵向 V 曲线。两向各 2–8 条，首对共端点，曲线方向可逆。每个交点都是分段点，世界坐标差不得超过 10⁻⁸ mm。支持直线、三次插值样条和圆弧。每格每向的圆弧角度最多 90°，不同中间权重最多两种。输入冲突、误差过大、折叠或退化会报错。
 - [六条样条](testdata/advanced/curve-network.json) 直接交给 `build_part`，得到一个开放壳、四个面，面积约 372.496425 mm²。[点阵顶盖](testdata/advanced/network-solid.json) 与底、壁缝合为 4200 mm³ 的实体。两者均验证了严格重建与 STEP、IGES 回读。曲面面积精确值用 `inspect what=exact`。
 
