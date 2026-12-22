@@ -16,7 +16,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "2.7.0"`
+- **服务标识**：`name: "openSolid"`，`version: "2.8.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -1497,6 +1497,14 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 把[叶轮视窗 JSON](testdata/advanced/impeller-window.json) 整体作为 `build_part` 的参数，可在新零件中创建并指定 30 个实体的材质。`inspect` 使用 `{"what":"faces","bodyIndex":5}` 可查第一片叶片的两个端面和四个圆柱侧壁。`{"what":"exact"}` 的 `massSource` 应为 `occt_per_body`，总体积约 139816.178 mm³，质量约 0.373515 kg。将[配套零件](testdata/advanced/impeller-window.osd) 重开后可重复核对。
 
 用 `inspect` 查询可用材质和当前修订。`params.category` 可用 `metal`、`plastic`、`glass` 或 `wood`，也可按 `id` 精确查询。省略过滤条件可列出完整目录。材料记录含 `family`、`density`（kg/m³）、颜色、金属度、粗糙度、不透明度和适用的 `transmission`、`ior`、`clearcoat`。可通过 `{"what":"schema","kind":"materials"}` 获取调用示例。
+
+未指定的光学参数会省略。石墨黑 ABS 和蓝色聚碳酸酯带有 `clearcoat`，视口在缺少 `ior` 时用 1.5 计算反射。硼硅玻璃与亚克力使用各自的 `ior` 1.47 和 1.49。通过 `inspect` 的 `what="snapshot"` 和 `source="live"` 可查看桌面版 WebGL 效果。
+
+连续换材时，可把每次 `ref_geom` 返回的 `docId` 和 `revision` 传给截图请求。`live`、`auto` 和 `software` 均核对版本，即使关闭了 `includeMeta`，版本不符时仍会返回 `revision_conflict`。重新读取摘要确认文档后再截图。只需图像时，`includeMeta:false` 可省去包围盒和体积统计。
+
+```json
+{"what":"snapshot","view":"top","params":{"source":"live","docId":"d1","ifRevision":5,"includeMeta":false}}
+```
 
 ```json
 {"what":"materials","params":{"category":"glass"},"limit":3}

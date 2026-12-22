@@ -28,7 +28,10 @@ export function applyFinish(current: THREE.MeshStandardMaterial, finish: Materia
   if (env !== mat.envMap || transparent !== mat.transparent) mat.needsUpdate = true;
   mat.name = spec?.id ?? "";
   mat.envMap = env;
-  mat.envMapIntensity = spec?.family === "metal" ? 1.15 : 0.65;
+  // The hemisphere light already fills opaque plastics. A second full
+  // diffuse contribution from the studio clips pale ABS, nylon and POM.
+  const opaquePlastic = spec?.family === "plastic" && !spec.transmission;
+  mat.envMapIntensity = spec?.family === "metal" ? 1.15 : opaquePlastic ? 0.08 : 0.65;
   mat.metalness = spec?.metalness ?? (shaded ? 0.22 : 0);
   mat.roughness = spec?.roughness ?? (shaded ? 0.42 : 1);
   mat.transparent = transparent;
@@ -37,7 +40,8 @@ export function applyFinish(current: THREE.MeshStandardMaterial, finish: Materia
   if (mat instanceof THREE.MeshPhysicalMaterial) {
     mat.clearcoat = spec?.clearcoat ?? 0;
     mat.clearcoatRoughness = mat.roughness * 0.6;
-    mat.ior = spec?.ior ?? 1.5;
+    // Older snapshots can encode an unspecified IOR as 0 (100% reflection).
+    mat.ior = spec?.ior && spec.ior >= 1 ? spec.ior : 1.5;
     mat.transmission = spec?.transmission ?? 0;
     // Nominal optical path in model mm. This preview does not trace
     // successive refractive interfaces through nested solids.

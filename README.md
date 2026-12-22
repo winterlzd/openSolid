@@ -16,7 +16,23 @@ openSolid 是一款跨平台参数化 CAD 原型，保留了 **SolidWorks 的草
 
 [法兰座样件](docs/examples/flange.osd) · [MCP 接入与工具参考](desktop/MCP.md) · [运行桌面版](#运行与项目结构)
 
-![openSolid Desktop 中通过 MCP 创建的法兰座，左侧特征树依次列出拉伸、圆角、切除和异型孔向导](docs/images/flange-workspace.png)
+## v2.8.0 · 给叶轮换材质
+
+打开[叶轮视窗](desktop/testdata/advanced/impeller-window.osd)，选中圆形视窗，在「评估 → 材质与渲染」里切换材料。下图只更换视窗，其他 29 个实体保持不变。22 种材料可选，密度参与质量计算。
+
+![v2.8.0 · 给叶轮换材质](docs/images/impeller-workspace.png)
+
+硼硅玻璃 | 石墨黑 ABS | 黄铜
+--- | --- | ---
+![硼硅玻璃](docs/images/window-glass.jpg) | ![石墨黑 ABS](docs/images/window-abs.jpg) | ![黄铜](docs/images/window-brass.jpg)
+
+### 检查滑套行程
+
+打开[双止挡导轨](desktop/testdata/r5/flanged-slide.osa)，在「装配体 → 干涉检查 → 直线行程检查」沿 Z 轴扫描 −100 到 100 mm。滑套可从 −80 mm 移到 +80 mm。拖动滑块查看两个止挡位置，关闭预览恢复原位。有限采样可能漏掉窄小干涉。
+
+![检查滑套行程](docs/images/travel-workspace.png)
+
+*工作区截图来自浏览器交互测试，换材对比来自打包应用的 WebGL 视口。*
 
 ## 连接本地 MCP
 
@@ -101,6 +117,8 @@ curl -fsS http://127.0.0.1:1206/health
 
 MCP 共提供 11 个工具、3 个只读资源和 1 个内置提示词 `model_part`。助手还可以操作草图与参考几何、查询面和边、管理装配体、标注工程图及导出文件。完整参数和调用示例见 [MCP 手册](desktop/MCP.md)。
 
+![openSolid Desktop 中通过 MCP 创建的法兰座，左侧特征树依次列出拉伸、圆角、切除和异型孔向导](docs/images/flange-workspace.png)
+
 ## 沿用 SolidWorks 的操作习惯
 
 使用 MCP 的无草图建模时，助手只需给出长方体和圆柱的参数，openSolid 会自动生成可编辑的草图和特征。打开法兰座，在左侧设计树双击 **「拉伸3」**，属性管理器会显示上层凸台的深度 **18 mm**。将它改成 **14 mm** 并确认，零件总高会变为 **36 mm**。撤销一次即可恢复原高度。
@@ -140,7 +158,7 @@ bun run dev
 
 在 `desktop/` 中运行 `bun run build` 打包 macOS 应用。Windows 和 Linux 由 [GitHub Actions](.github/workflows/desktop.yml) 构建。
 
-**兼容性** · 桌面版可交换 FreeCAD `.FCStd` 零件几何，macOS、Windows 和 Linux 均提供 `.sldprt` 离线读取器，适用于部分闭合实体。可从部分新版文件恢复独立草图、几何关系和驱动尺寸。普通打开保留原实体。也可从「文件 → 重建 SOLIDWORKS 零件特征」尝试生成可编辑的拉伸、切除、整周旋转和柱根圆角。仅当精确重建与导入实体的双向差集为空且几何指标一致时才打开。部分参数与关联来自推断。Windows 上的 `.sldprt` 导出和 Fusion `.f3d` 交换仍需原厂应用，尚待实机验证。不支持 `.sldasm`、`.slddrw` 和 `.f3z`。OCCT 7.9.3 用于受支持的零件重建及精确 STEP / IGES 交换。详见[桌面版说明](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
+**兼容性** · 桌面版可交换 FreeCAD `.FCStd` 零件几何，macOS、Windows 和 Linux 均提供 `.sldprt` 离线读取器，适用于部分闭合实体。可从部分新版文件恢复独立草图、几何关系和驱动尺寸。普通打开保留原实体。也可从「文件 → 重建 SOLIDWORKS 零件特征或装配配合…」尝试生成可编辑的拉伸、切除、整周旋转和柱根圆角。仅当精确重建与导入实体的双向差集为空且几何指标一致时才打开。部分参数与关联来自推断。Windows 上的 `.sldprt` 导出和 Fusion `.f3d` 交换仍需原厂应用，尚待实机验证。[`.sldasm`](desktop/README.md#离线打开-solidworks-装配体) 默认保留保存时的固定姿态，可选择恢复部分顶层配合。`.slddrw` 仅显示已保存的预览，暂不支持 `.f3z`。OCCT 7.9.3 用于受支持的零件重建及精确 STEP / IGES 交换。详见[桌面版说明](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
 
 ## 许可证
 

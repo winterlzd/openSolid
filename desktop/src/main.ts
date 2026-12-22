@@ -2066,31 +2066,26 @@ async function boot() {
     // Ensure the frontend has applied the exact document & revision requested by MCP
     // before reading back the WebGL canvas or 2D drawing SVG (prevents stale-frame races).
     const wantDoc = opts.expectedDocId || "";
-    const wantRev = opts.expectedRevision ?? 0;
+    const wantRev = opts.expectedRevision;
     const isSynced = () =>
       !!snap &&
       (!wantDoc || snap.docId === wantDoc) &&
-      (!wantRev || snap.revision >= wantRev);
+      (wantRev === undefined || snap.revision === wantRev);
 
-    let syncedNow = false;
-    if (docSyncPromise || docSyncQueued || !isSynced()) {
-      const deadline = performance.now() + 1500;
-      while (true) {
-        await syncDocumentFromBackend();
-        syncedNow = true;
-        if (isSynced() || performance.now() >= deadline) break;
-        await new Promise((r) => setTimeout(r, 15));
-      }
-    }
-    if ((wantDoc || wantRev) && !isSynced()) {
-      return { error: "stale" };
-    }
+    // Share an in-flight fetch without queueing a duplicate mesh transfer.
+    // The backend has already committed the requested revision. One fresh
+    // read after any older fetch completes is enough to detect a conflict.
+    const syncedNow = !!docSyncPromise || !isSynced();
+    if (docSyncPromise) await docSyncPromise;
+    if (!isSynced()) await syncDocumentFromBackend();
+    if (!isSynced()) return { error: "stale" };
 
     const stage = document.getElementById("drawing-stage");
     const svg = stage && !stage.hidden ? stage.querySelector<SVGSVGElement>("svg") : null;
     if (svg) {
       if (syncedNow) {
         await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+        if (!isSynced()) return { error: "stale" };
       }
       const width = Math.max(64, Math.min(2048, Math.round(opts.width ?? 768)));
       const height = Math.max(64, Math.min(2048, Math.round(opts.height ?? 576)));

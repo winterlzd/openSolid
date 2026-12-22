@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -4633,6 +4634,36 @@ func TestMCPSourceDensityAndOverrides(t *testing.T) {
 	}
 }
 
+func TestMCPMaterialOpticsMatchViewport(t *testing.T) {
+	// The desktop IPC uses json/v2, while MCP uses encoding/json. A zero
+	// IOR on the wire would turn coated ABS into a perfect reflector.
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 20, "height": 12, "depth": 5})
+	for _, id := range []string{"abs_plastic", "polycarbonate", "borosilicate_glass", "acrylic", "brass"} {
+		c.mustTool("ref_geom", obj{"action": "set_material", "materialId": id, "bodyId": "body1"})
+		q := c.mustTool("inspect", obj{"what": "materials", "id": id})
+		m := q["materials"].([]any)[0].(obj)
+		wire, err := jsonv2.Marshal(s.State().MaterialSpecs[id], e2eJSONOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var view obj
+		if err := json.Unmarshal(wire, &view); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"ior", "clearcoat", "transmission", "metalness", "roughness", "opacity", "color"} {
+			if view[key] != m[key] {
+				t.Errorf("%s %s differs between viewport %v and MCP %v", id, key, view[key], m[key])
+			}
+		}
+		if m["transmission"] == nil && m["ior"] != nil || m["transmission"] != nil && num(m, "ior") <= 1 {
+			t.Errorf("unexpected optical parameters for %s: %v", id, m)
+		}
+	}
+}
+
 func TestMCPMaterialTransactionsAndPreviews(t *testing.T) {
 	type obj = map[string]any
 	s := newSolid()
@@ -4921,12 +4952,29 @@ func TestMCPVisualSnapshotCapture(t *testing.T) {
 		if id == "" {
 			action = "clear_material"
 		}
-		c.mustTool("ref_geom", map[string]any{"action": action, "bodyId": "body1", "materialId": id})
-		_, _, pixels, meta := callSnapshot(map[string]any{"what": "snapshot", "format": "png"})
+		edit := c.mustTool("ref_geom", map[string]any{"action": action, "bodyId": "body1", "materialId": id})
+		_, _, pixels, meta := callSnapshot(map[string]any{"what": "snapshot", "format": "png", "params": map[string]any{"docId": edit["docId"], "ifRevision": edit["revision"]}})
+		if meta["docId"] != edit["docId"] || meta["revision"] != edit["revision"] {
+			t.Fatal("snapshot does not match the submitted material revision", meta, edit)
+		}
 		if meta["renderer"] != "software-3d" || bytes.Equal(pixels, previous) || bytes.Equal(pixels, pngBytes) != (id == "") {
 			t.Fatal("unexpected material screenshot", id)
 		}
 		previous = pixels
+	}
+	for _, source := range []string{"software", "auto", "live"} {
+		for _, stale := range []map[string]any{{"ifRevision": isoMeta["revision"]}, {"docId": "other"}} {
+			args := map[string]any{"what": "snapshot", "source": source, "includeMeta": false, "params": stale}
+			if _, bad, why := c.callTool("inspect", args); !bad || !strings.Contains(why, "revision_conflict") {
+				t.Fatalf("stale %s capture was not rejected: %s", source, why)
+			}
+		}
+	}
+	// A tab may change between metadata capture and automatic software fallback.
+	staleRev := int(num(isoMeta, "revision"))
+	adapter := mcpAdapter{svc: svc}
+	if _, data, _, failure := adapter.renderSoftwareSnapshot(snapshotRequest{Width: 160, Height: 120}, mcpRevisionGuard{IfRevision: &staleRev}); failure == nil || len(data) != 0 {
+		t.Fatal("software fallback mixed the old revision with the current mesh")
 	}
 
 	// 5. Drawing snapshot + standard_3views idempotency (with and without sourceDocId)

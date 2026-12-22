@@ -143,29 +143,26 @@ func (a *mcpAdapter) handleInspectSnapshot(ctx context.Context, args mcpInspectA
 	a.svc.mu.Lock()
 	req.SideView = strings.ToLower(a.svc.ws.sidePlane())
 	t := a.svc.ws.activeTab()
-	if t == nil {
+	if conflict := args.conflictLocked(t); conflict != nil {
 		a.svc.mu.Unlock()
-		return mcp.ErrorResult("no active document"), nil
+		return conflict, nil
 	}
 	docID := t.id
 	docType := string(t.kind)
 	rev := t.rev
+	guard := mcpRevisionGuard{DocID: docID, IfRevision: &rev}
 	var bodyCount int
 	var vol float64
 	var bounds *mcpBounds
-	switch t.kind {
-	case DocKindPart:
-		if t.partBuild != nil {
-			bodyCount = len(t.partBuild.Bodies)
-			vol = round4(t.partBuild.ReportedVolume())
-			bounds = computeBodiesBounds(t.partBuild.Bodies)
-		}
-	case DocKindAssembly:
-		if t.asmBuild != nil {
-			bodyCount = assemblyActiveCount(t.asmBuild)
-			vol = round4(assemblyTotalVolume(t.asmBuild))
-			bounds = computeAssemblyBounds(t.asmBuild)
-		}
+	switch {
+	case includeMeta && t.kind == DocKindPart && t.partBuild != nil:
+		bodyCount = len(t.partBuild.Bodies)
+		vol = round4(t.partBuild.ReportedVolume())
+		bounds = computeBodiesBounds(t.partBuild.Bodies)
+	case includeMeta && t.kind == DocKindAssembly && t.asmBuild != nil:
+		bodyCount = assemblyActiveCount(t.asmBuild)
+		vol = round4(assemblyTotalVolume(t.asmBuild))
+		bounds = computeAssemblyBounds(t.asmBuild)
 	}
 	a.svc.mu.Unlock()
 
@@ -180,7 +177,16 @@ func (a *mcpAdapter) handleInspectSnapshot(ctx context.Context, args mcpInspectA
 
 	// 1. Try live WebGL / SVG viewport capture if GUI window is attached (except section or forced software).
 	if req.Source != "software" && req.View != "section" {
-		if live, ok := a.captureLiveViewport(ctx, req, docID, rev); ok {
+		live, ok := a.captureLiveViewport(ctx, req, docID, rev)
+		// Eval runs unlocked. Never label a newer material or a different
+		// document with the revision captured before the GUI round trip.
+		a.svc.mu.Lock()
+		conflict := guard.conflictLocked(a.svc.ws.activeTab())
+		a.svc.mu.Unlock()
+		if conflict != nil {
+			return conflict, nil
+		}
+		if ok {
 			mimeType = live.MimeType
 			rawBytes = live.Raw
 			if live.Width > 0 {
@@ -200,10 +206,10 @@ func (a *mcpAdapter) handleInspectSnapshot(ctx context.Context, args mcpInspectA
 
 	// 2. Fallback (or forced software / section view): fast pure-Go CAD rasterizer.
 	if len(rawBytes) == 0 {
-		var rerr error
-		mimeType, rawBytes, renderer, rerr = a.renderSoftwareSnapshot(req)
-		if rerr != nil {
-			return mcp.ErrorResult(rerr.Error()), nil
+		var failure *mcp.ToolResult
+		mimeType, rawBytes, renderer, failure = a.renderSoftwareSnapshot(req, guard)
+		if failure != nil {
+			return failure, nil
 		}
 	}
 
@@ -390,12 +396,12 @@ func snapshotMesh(m *cad.Mesh, fallback [3]float64, mat cad.MaterialSpec, overri
 	return snapMesh{mesh: &cad.Mesh{Verts: slices.Clone(m.Verts), Tris: slices.Clone(m.Tris)}, color: fallback, finish: mat}
 }
 
-func (a *mcpAdapter) renderSoftwareSnapshot(req snapshotRequest) (mimeType string, raw []byte, renderer string, err error) {
+func (a *mcpAdapter) renderSoftwareSnapshot(req snapshotRequest, guard mcpRevisionGuard) (mimeType string, raw []byte, renderer string, failure *mcp.ToolResult) {
 	a.svc.mu.Lock()
 	t := a.svc.ws.activeTab()
-	if t == nil {
+	if conflict := guard.conflictLocked(t); conflict != nil {
 		a.svc.mu.Unlock()
-		return "", nil, "", fmt.Errorf("no active document")
+		return "", nil, "", conflict
 	}
 
 	var (
@@ -473,13 +479,13 @@ func (a *mcpAdapter) renderSoftwareSnapshot(req snapshotRequest) (mimeType strin
 	switch req.Format {
 	case "png":
 		if err := png.Encode(&buf, img); err != nil {
-			return "", nil, "", err
+			return "", nil, "", mcp.ErrorResult(err.Error())
 		}
 		mimeType = "image/png"
 	default:
 		// JPEG is default (and fallback for webp in pure-Go stdlib).
 		if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: req.Quality}); err != nil {
-			return "", nil, "", err
+			return "", nil, "", mcp.ErrorResult(err.Error())
 		}
 		mimeType = "image/jpeg"
 	}

@@ -16,7 +16,23 @@ openSolid is a cross-platform parametric CAD prototype that preserves **SolidWor
 
 [Flange Sample](docs/examples/flange.osd) · [MCP Guide & Tool Reference](desktop/MCP.md) · [Running Desktop](#running--project-structure)
 
-![Flange created in openSolid Desktop via MCP, with Extrude, Fillet, Cut, and Hole Wizard listed in the left FeatureManager tree](docs/images/flange-workspace.png)
+## v2.8.0 · Change the impeller window material
+
+Open the [impeller](desktop/testdata/advanced/impeller-window.osd), select the circular window and choose **评估 → 材质与渲染**. The other 29 bodies stay unchanged. Each of the 22 materials has a density that contributes to the total mass.
+
+![v2.8.0 · Change the impeller window material](docs/images/impeller-workspace.png)
+
+Borosilicate glass | Graphite ABS | Brass
+--- | --- | ---
+![Borosilicate glass](docs/images/window-glass.jpg) | ![Graphite ABS](docs/images/window-abs.jpg) | ![Brass](docs/images/window-brass.jpg)
+
+### Check sleeve travel
+
+Open the [slide assembly](desktop/testdata/r5/flanged-slide.osa) and scan from −100 to +100 mm along Z under **装配体 → 干涉检查 → 直线行程检查**. Drag the slider between the stops at ±80 mm. Closing the preview restores the starting position. Sampling can miss narrow collisions.
+
+![Check sleeve travel](docs/images/travel-workspace.png)
+
+*Workspace screenshots come from browser interaction tests. The material views come from the packaged app’s WebGL viewport.*
 
 ## Connect Local MCP
 
@@ -101,6 +117,8 @@ Pass the JSON below as `arguments` to `build_part`. Here `offset` is measured fr
 
 MCP provides 11 tools, 3 read-only resources, and 1 built-in prompt (`model_part`). Assistants can also manipulate sketches and reference geometry, query faces and edges, manage assemblies, dimension drawings, and export files. See the [MCP Manual](desktop/MCP.md) for full schemas and examples.
 
+![Flange created in openSolid Desktop via MCP, with Extrude, Fillet, Cut, and Hole Wizard listed in the left FeatureManager tree](docs/images/flange-workspace.png)
+
 ## Familiar SolidWorks Workflow
 
 When using sketchless MCP modeling, the assistant only supplies box/cylinder parameters while openSolid automatically generates editable sketches and features. Open the flange sample, double-click **「拉伸3」** in the left feature tree to see the upper boss depth (**18 mm**), change it to **14 mm**, and confirm—the total height updates to **36 mm**. One undo restores the original height.
@@ -140,7 +158,7 @@ bun run dev
 
 Run `bun run build` inside `desktop/` to package the macOS app. Windows and Linux builds are handled by [GitHub Actions](.github/workflows/desktop.yml).
 
-**Compatibility** · Desktop exchanges FreeCAD `.FCStd` geometry. macOS, Windows and Linux include an offline reader for supported closed solids in `.sldprt` files. Some recent files also yield editable, detached sketches with geometric relations and driving dimensions. The default import leaves the base unchanged. A separate File menu command can reconstruct supported extrusions, cuts, full revolutions and cylinder root fillets as editable features. Inferred parameters are accepted only after comparing both material differences and exact metrics against the imported solid. Windows `.sldprt` export and Fusion `.f3d` exchange still need their host applications and await in-app verification. Native `.sldasm`, `.slddrw` and `.f3z` are unsupported. OCCT 7.9.3 powers supported part rebuilds and exact STEP / IGES exchange. See the [Desktop README](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换).
+**Compatibility** · Desktop exchanges FreeCAD `.FCStd` geometry. macOS, Windows and Linux include an offline reader for supported closed solids in `.sldprt` files. Some recent files also yield editable, detached sketches with geometric relations and driving dimensions. The default import leaves the base unchanged. A separate File menu command can reconstruct supported extrusions, cuts, full revolutions and cylinder root fillets as editable features. Inferred parameters are accepted only after comparing both material differences and exact metrics against the imported solid. Windows `.sldprt` export and Fusion `.f3d` exchange still need their host applications and await in-app verification. [`.sldasm`](desktop/README.md#离线打开-solidworks-装配体) opens at the saved pose with fixed components. Recovery of selected top-level mates is optional. `.slddrw` supports saved previews only. `.f3z` remains unsupported. OCCT 7.9.3 powers supported part rebuilds and exact STEP / IGES exchange. See the [Desktop README](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换).
 
 ## License
 

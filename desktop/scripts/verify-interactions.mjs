@@ -872,7 +872,7 @@ async function materialDisplay() {
   const plate = await rpc("BeginSketch", "Front");
   await rpc("AddRectangle", {x:-30,y:-20}, {x:30,y:20});
   await rpc("FinishSketch");
-  const doc = await rpc("AddFeature", {kind:"extrude",sketchId:plate.sketchId,op:"boss",depth:10});
+  const doc = await rpc("AddFeature", {kind:"extrude",sketchId:plate.sketchId,op:"boss",depth:30});
   const page = await open();
   page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
   try {
@@ -904,8 +904,12 @@ async function materialDisplay() {
     const initial = await sample();
     const metal = await apply("brushed_steel");
     await page.selectOption("#mat-target", "body1");
+    const graphite = await apply("abs_plastic", "body1");
+    assert.ok(Math.max(...graphite) < 100 && graphite[2] > graphite[0], `graphite ABS ${graphite}`);
+    const stale = await page.evaluate(d => window.__openSolidCapture({expectedDocId:d.id, expectedRevision:d.rev}), {id:doc.docId,rev:doc.revision});
+    assert.equal(stale.error,"stale", "a newer material cannot be returned as a previous revision");
     const plastic = await apply("polycarbonate", "body1");
-    assert.ok(plastic[2] > plastic[0]+25, `blue plastic ${plastic}`);
+    assert.ok(plastic[2] > plastic[0]+95, `blue plastic ${plastic}`);
     const glass = await apply("clear_glass", "body1");
     assert.ok(glass[0] > plastic[0]+20, `transmission ${glass} vs ${plastic}`);
     assert.match(await page.locator("#panel-display").textContent(), /实体 1 · 透明玻璃/);
@@ -922,7 +926,14 @@ async function materialDisplay() {
     await page.click("#mat-clear-btn");
     await waitForDocument(page,d => !d.material && !d.bodyMaterials?.body1);
     assert.deepEqual(await sample(),initial);
-    console.log("PASS metal/plastic/glass, hidden lines, material-only deltas and clearing",{initial,metal,plastic,glass,hidden});
+    // The top face gets the most diffuse light. Pale plastics should retain
+    // their warm / cool tints instead of both saturating to paper white.
+    await command("view:top");
+    await page.waitForTimeout(500);
+    const nylon = await apply("nylon_66");
+    const pom = await apply("pom_delrin");
+    assert.ok(nylon[0] > nylon[2]+8 && nylon[0] < 252 && pom[2] > pom[0]+2 && pom[0] < 253, `nylon ${nylon}, POM ${pom}`);
+    console.log("PASS metal/plastic/glass, hidden lines, material-only deltas and clearing",{initial,metal,graphite,plastic,glass,hidden,nylon,pom});
   } finally { await page.close(); }
 }
 

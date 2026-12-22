@@ -52,7 +52,7 @@ test("standard planes do not tint populated assemblies or reappear on pose-only 
 
 test("assembly instances share geometry but only batch matching opaque finishes", () => {
   const steel={id:"brushed_steel",family:"metal",metalness:0.92,roughness:0.36,color:"#aeb6bf",opacity:1} as NonNullable<BodyView["finish"]>;
-  const plastic={...steel,id:"polycarbonate",family:"plastic",metalness:0,clearcoat:0.5,color:"#285fa8"};
+  const plastic={...steel,id:"polycarbonate",family:"plastic",metalness:0,clearcoat:0.5,ior:0,color:"#285fa8"};
   const glass={...plastic,id:"clear_glass",family:"glass",transmission:0.92,ior:1.52,opacity:0.36,clearcoat:0};
   const src={...box(),finish:steel};
   const comps=Array.from({length:9},(_,i)=>({ ...part(`${i}`,3*i-12,i?[]:[src],i?"0":undefined),defaultColor:true,
@@ -62,6 +62,8 @@ test("assembly instances share geometry but only batch matching opaque finishes"
   expect(mesh("0").geometry).toBe(mesh("8").geometry);
   expect(batches().map(m=>[m.material.name,m.count])).toEqual([[steel.id,4],[plastic.id,4]]);
   expect(mesh("4").material.color.getHexString()).toBe("285fa8");
+  expect((mesh("4").material as THREE.MeshPhysicalMaterial).ior).toBe(1.5);
+  expect((mesh("8").material as THREE.MeshPhysicalMaterial).ior).toBe(1.52);
   expect(mesh("8").material.transparent).toBe(true);
   expect(pick(12,0)?.componentId).toBe("8");
   layer.setStyle("hidden","#fff",null);

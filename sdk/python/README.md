@@ -45,12 +45,14 @@ with OpenSolidClient() as cad:
 
     # Inspect & export
     mass = cad.inspect("mass")
-    snap = cad.snapshot(view="iso")
+    snap = cad.snapshot(view="iso", doc_id=cad.doc_id, if_revision=cad.revision)
     snap.save("flange-iso.jpg")
     cad.export("step-exact", "flange.step")
 ```
 
 ### Optimistic Concurrency (`ifRevision`)
+
+`snapshot()` accepts optional `doc_id` and `if_revision` guards. Pass both to capture the exact revision you measured. A conflicting edit or tab switch raises `RevisionConflictError`. An unguarded call captures the active document.
 
 `OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations (plus `docId` / `revision` guards on `assembly` and `drawing` mutations). If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
 

@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "2.7.0"
+	mcpServerVersion = "2.8.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -38,10 +38,10 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Version: mcpServerVersion,
 	})
 	srv.SetInstructions(
-		"openSolid CAD (mm, Y-up). " +
+		"openSolid (mm,Y-up). " +
 			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
 			"Top box width=u height=v depth=normal, cylinder/cone/prism/tube depth|height. " +
-			"inspect what=views (front/top/side), section_view view=front offset=mm, pick view=top params={probes:[[0,0]],layers:2} or ray origin+direction (XYZ), snapshot view=multi, check|mass|faces|edges|select|compare. " +
+			"inspect what=views(front/top/side), section_view view=front offset=mm, pick view=top params={probes:[[0,0]],layers:2}, ray origin+direction, snapshot view=multi params={docId,ifRevision}, check|mass|faces|edges|select|compare. " +
 			"Atomic build_part dryRun:true inspect:{what:views|surfaces|materials|exact|compare} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
 			"inspect what=schema kind=<name>. SLDPRT open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension sketchId params.{sourceDimension,value|labelPos|restoreLabel}. " +
 			"Inline: rect,circle,polygon,slot,ellipse,spline {points,closed},chain {segments:[line,arc,spline,polyline],holes}. " +
@@ -49,7 +49,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"sheet+sheetOps, inspect flat, flat-dxf|flat-step|flat-iges|bend-csv, " +
 			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken (NURBS:requireExact), network:points|curves, blendEnds+surfaceIds, boundary.seam), " +
 			"weldments (pathPoints3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles, export cut-csv). " +
-			"Assembly/drawing edits use docId+revision. Exact STEP/mass support assemblies and frameId.",
+			"Assembly/drawing edits: docId+revision. Exact STEP/mass: assemblies,frameId.",
 	)
 
 	const textGuide = `openSolid CAD, mm, Y up. Start with inspect {"what":"summary"} and reuse nextInspect. ` +

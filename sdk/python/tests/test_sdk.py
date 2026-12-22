@@ -889,6 +889,12 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertNotIn("ifRevision", self.state.calls[-1]["arguments"])
 
             snap = client.snapshot(view="iso")
+            self.assertNotIn("ifRevision", self.state.calls[-1]["arguments"])
+            guarded = client.snapshot(view="top", doc_id=client.doc_id, if_revision=client.revision)
+            self.assertEqual(self.state.calls[-1]["arguments"], {
+                "what": "snapshot", "view": "top", "docId": ws["docId"], "ifRevision": 8,
+            })
+            self.assertEqual(guarded.meta["revision"], 8)
             self.assertIsInstance(snap, SnapshotImage)
             self.assertEqual(snap.mime_type, "image/jpeg")
             self.assertEqual(snap.to_bytes(), b"FAKEJPEGDATA")

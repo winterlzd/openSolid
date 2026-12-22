@@ -2596,6 +2596,10 @@ export interface MaterialSpec {
   metalness: number;
   roughness: number;
   opacity: number;
+  /**
+   * Keep unset optics absent in both MCP (encoding/json) and the desktop
+   * bridge (json/v2). In particular, zero is not an index of refraction.
+   */
   transmission?: number;
   ior?: number;
   clearcoat?: number;

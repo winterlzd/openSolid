@@ -26,9 +26,11 @@ type MaterialSpec struct {
 	Metalness           float64 `json:"metalness"`
 	Roughness           float64 `json:"roughness"`
 	Opacity             float64 `json:"opacity"`
-	Transmission        float64 `json:"transmission,omitempty"`
-	IOR                 float64 `json:"ior,omitempty"`
-	Clearcoat           float64 `json:"clearcoat,omitempty"`
+	// Keep unset optics absent in both MCP (encoding/json) and the desktop
+	// bridge (json/v2). In particular, zero is not an index of refraction.
+	Transmission float64 `json:"transmission,omitempty,omitzero"`
+	IOR          float64 `json:"ior,omitempty,omitzero"`
+	Clearcoat    float64 `json:"clearcoat,omitempty,omitzero"`
 }
 
 // Typical properties for previews and mass estimates. Brittle materials

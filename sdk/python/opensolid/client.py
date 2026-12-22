@@ -940,6 +940,8 @@ class OpenSolidClient:
         self,
         *,
         view: str = "iso",
+        doc_id: str | None = None,
+        if_revision: int | None = None,
         width: int | None = None,
         height: int | None = None,
         format: str | None = None,
@@ -951,11 +953,13 @@ class OpenSolidClient:
         origin: Sequence[float] | None = None,
         **extra: Any,
     ) -> SnapshotImage:
-        """Capture a visual viewport snapshot via ``inspect(what="snapshot")``."""
+        """Capture a viewport image, optionally requiring a specific document and revision."""
         args = _drop_none(
             {
                 "what": "snapshot",
                 "view": view,
+                "docId": doc_id,
+                "ifRevision": if_revision,
                 "width": width,
                 "height": height,
                 "format": format,

@@ -1019,7 +1019,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "ref_geom", Kind: "materials", Summary: "Assign a rendering material and density to a part or one body.",
 		Required: []string{"action=set_material|clear_material"}, Optional: map[string]any{"materialId": "catalog ID for set_material", "bodyId": "body1, body2, ... (omit for part)", "docId": "part ID", "ifRevision": "current revision"},
 		Example: `{"action":"set_material","params":{"materialId":"clear_glass","bodyId":"body1"}}`,
-		Notes:   "inspect what=materials accepts id, limit and params.category=metal|plastic|glass|wood. Body overrides win. Setting or clearing the part material removes the active sourceDensity (kg/m³). Lost or conflicting references are suspended. build_part dryRun inspect.what=materials defaults to used materials. Use snapshot to preview or export format=glb for PBR with transmission, IOR and clearcoat.",
+		Notes:   "inspect what=materials accepts id, limit and params.category=metal|plastic|glass|wood. Omitted ior defaults to 1.5 for coated plastics in the viewport. Body overrides win. Setting or clearing the part material removes the active sourceDensity (kg/m³). Lost or conflicting references are suspended. build_part dryRun inspect.what=materials defaults to used materials. Use snapshot to preview or export format=glb for PBR with transmission, IOR and clearcoat.",
 	},
 	"mass": {
 		Tool: "inspect", Kind: "mass", Summary: "Part mass, equivalent density, center and inertia from the active model.",
