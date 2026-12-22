@@ -49,13 +49,6 @@ func copyPartFile(w io.Writer, path string) error {
 }
 
 func importForeignPart(path, format string) (*cad.ImportedBody, error) {
-	if format == "sldprt" {
-		doc, err := ImportSolidWorks(path, "skip")
-		if err != nil {
-			return nil, err
-		}
-		return doc.Imported, nil
-	}
 	dir, err := os.MkdirTemp("", "opensolid-import-*")
 	if err != nil {
 		return nil, err
@@ -128,7 +121,7 @@ func exportForeignPart(plan *cad.ExactPlan, format string, w io.Writer) (Report,
 	if err != nil {
 		return Report{}, err
 	}
-	check, err := importForeignPart(dst, format)
+	check, err := Import(dst, format)
 	if err != nil {
 		return Report{}, fmt.Errorf("零件回读失败：%w", err)
 	}

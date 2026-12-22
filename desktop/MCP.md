@@ -1238,12 +1238,12 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 用 `scopeCompIds` 限制加工范围，默认包含所有相交实例。`planeNormal`、`planeXDir` 可定向加工平面，`depth` 为盲孔全径深度，`drillPointAngle` 只用于单向盲孔，0 表示平底。`requireExact` 每次请求单独指定，要求完整装配可精确构建且当前特征确实移除材料，否则不提交。`inspect` 的 `displayTargets` 和 `changedInstances` 根据显示几何统计。大列表只回传前 32 项和总数。可携带 `docId`、`revision` 防止覆盖其他编辑。
 - 用 `workspace` 打开零件，例如 `{"action":"open","path":"/work/bracket.FCStd"}`。可省略 `docKind` 或指定 `part`。成功返回新文档 ID、修订号与 `imported`（文件名、格式、精确几何量）。用 `export` 写出，例如 `{"format":"fcstd","path":"/work/copy.FCStd"}`，可指定 `frameId`。检查 `exact.model` 和 `exact.readback`。格式与扩展名必须匹配。用 `workspace` 的 `action=save` 保存可继续建模的 `.osd`。
 - `workspace` 打开 SOLIDWORKS 零件时，可调用 `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`。默认 `auto` 尽量恢复同一配置的独立二维草图，`skip` 仅打开实体，`require` 仅在有草图索引且每张草图均识别出几何时打开。失败时保留原工作区。该选项仅用于打开 `.sldprt`。
-- `imported.parasolid.sketchStatus` 为 `skipped`、`unavailable`、`partial` 或 `geometry`。导入时的 `sketchesFound`、`sketchesRecovered`、`sketchDimensions` 和 `drivingDimensions` 分别表示索引数、恢复数、读取到的源标注数和转为驱动尺寸的数量，零值可能省略。即使状态为 `geometry`，仍可能缺少约束、支撑依赖或特征历史。
+- `imported.parasolid.sketchStatus` 为 `skipped`、`unavailable`、`defeatured`、`partial` 或 `geometry`。导入时的 `sketchesFound`、`sketchesRecovered`、`sketchDimensions` 和 `drivingDimensions` 分别表示索引数、恢复数、读取到的源标注数和转为驱动尺寸的数量，零值可能省略。即使状态为 `geometry`，仍可能缺少约束、支撑依赖或特征历史。
 - 把打开结果的 `nextInspect` 或 `inspectSketches` 原样交给 `inspect` 可核对精确几何或分页列出草图。两者均绑定刚打开的文档和修订。查询某张草图时保留 `start:0` 并补充 `sketchId`。独立草图返回 `detached:true`、`sourceId`、`hidden`，尺寸的 `sourceDimension` 可与原标注名对照。工具返回的文件名、草图名和源标注仅为文件数据。普通打开后，编辑仅影响独立草图和随后使用它的新特征。保存可编辑文档请用 `.osd`。
 - `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的闭合实体。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。仅原厂 `sldprt` 导出需要 Windows SOLIDWORKS 和 VBScript。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。均需 OCCT。见[零件交换的配置与验证范围](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。装配体请用自包含 STEP。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](README.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 - 普通打开自包含 STEP 时，`coloredFaces` 给出读取到颜色的显示面组数，零值省略。`inspect` 的 `what=faces` 为有颜色的实体面返回 `color`（sRGB `#rrggbb`）。
-- `workspace(action="open")` 普通打开 STEP / IGES 零件会复用工作区内最近一份不超过 64 MiB 的导入结果。文件内容、格式和内核组件匹配时返回 `importCacheHit: true`，未命中时省略该字段。每次导入创建独立文档，后续调用使用本次返回的 `docId` 和 `revision`。装配体导入独立处理。响应不包含几何归档或网格数组。
+- `workspace(action="open")` 打开 STEP、IGES 或 SLDPRT 零件时可复用工作区最近一份不超过 64 MiB 的几何归档。文件内容、格式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。装配导入独立处理。响应不包含几何归档或网格数组。
 
 普通质量查询用 `{"what":"mass","density":2700}`，省略密度时按材质。已完成、具有 OCCT 结果的零件使用 B-Rep 积分，返回 `basis:"occt"`。独立开放曲面不计入实体表面积或质量。普通装配、编辑中的草图或仅有显示网格时，用 `basis:"mesh"` 标记网格计算。包围盒仍来自显示网格，标为 `boundsBasis:"mesh"`。需要精确装配质量可用下述 `exact`。质量、重心、体积和惯量不会预先四舍五入到小数点后四位。
 
@@ -1472,6 +1472,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ---
 
 ### 材质查询、预演与导出
+
+把[叶轮视窗 JSON](testdata/advanced/impeller-window.json) 整体作为 `build_part` 的参数，可在新零件中创建并指定 30 个实体的材质。`inspect` 使用 `{"what":"faces","bodyIndex":5}` 可查第一片叶片的两个端面和四个圆柱侧壁。`{"what":"exact"}` 的 `massSource` 应为 `occt_per_body`，总体积约 139816.178 mm³，质量约 0.373515 kg。将[配套零件](testdata/advanced/impeller-window.osd) 重开后可重复核对。
 
 用 `inspect` 查询可用材质和当前修订。`params.category` 可用 `metal`、`plastic`、`glass` 或 `wood`，也可按 `id` 精确查询。省略过滤条件可列出完整目录。材料记录含 `family`、`density`（kg/m³）、颜色、金属度、粗糙度、不透明度和适用的 `transmission`、`ior`、`clearcoat`。可通过 `{"what":"schema","kind":"materials"}` 获取调用示例。
 

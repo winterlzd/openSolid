@@ -7,8 +7,8 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
-// ActivateFreshImport is only for the result just returned by the STEP/IGES
-// worker. It already checked the serialized B-Rep and produced a display mesh.
+// ActivateFreshImport is only for a verified STEP/IGES worker archive, including
+// translated SLDPRT bases. The worker checked the B-Rep and produced the mesh.
 // Saved documents still go through ActivatePart, even for zero-step history.
 func ActivateFreshImport(d *cad.Document, b, previous *cad.BuildResult) error {
 	if d.Imported == nil || len(d.Features) != 0 || previous != nil {

@@ -114,6 +114,48 @@ func TestProfileRejectsDuplicateNames(t *testing.T) {
 	}
 }
 
+// A narrow annular sector joins short arc chords to longer ones. The length
+// ratio used by the display heuristic must never create extra plane supports.
+func TestExtrudedArcWallsFollowSketchAcrossChordCounts(t *testing.T) {
+	d := NewDocument()
+	s := &Sketch{ID: "rotor", Plane: PlaneXY()}
+	f := &Feature{ID: "blade", Kind: FeatExtrude, Op: "boss", Depth: 4, SketchID: s.ID}
+	d.Sketches, d.Features = []*Sketch{s}, []*Feature{f}
+	setProfile := func(width float64) {
+		a, b := V2(8, 0), V2(8+width, 0)
+		c, e := V2(0, 8+width), V2(0, 8)
+		s.Entities = []*Entity{
+			{ID: "root", Kind: EntityArc, Pts: []Vec2{{}, e, a}, CW: true},
+			{ID: "start", Kind: EntityArc, Pts: []Vec2{a.Add(b).Scale(.5), a, b}},
+			{ID: "tip", Kind: EntityArc, Pts: []Vec2{{}, b, c}},
+			{ID: "end", Kind: EntityArc, Pts: []Vec2{c.Add(e).Scale(.5), c, e}},
+		}
+	}
+	var prior *BuildResult
+	var ids map[string]TopoID
+	for _, width := range []float64{1, 6, 1.1} {
+		setProfile(width)
+		if prior != nil {
+			slices.Reverse(s.Entities)
+		}
+		b := d.RebuildFrom(prior)
+		if len(b.Bodies) != 1 || len(b.Bodies[0].Faces) != 6 || len(f.ProfileNames) != 4 {
+			t.Fatalf("width %v: %v, walls %v", width, b.Warnings, f.ProfileNames)
+		}
+		if ids == nil {
+			ids = f.ProfileNames
+		}
+		for _, entity := range s.Entities {
+			key := "5:rotor:arc:" + entity.ID
+			wall := b.Bodies[0].Faces[ids[key]]
+			if wall.Kind != SurfaceCylinder || wall.Planar || wall.profileSource != key || wall.Origin.Dist(s.Plane.ToWorld(entity.Pts[0])) > 1e-9 || math.Abs(wall.Radius-entity.RadiusAt()) > 1e-9 {
+				t.Fatal(width, key, wall)
+			}
+		}
+		prior = b
+	}
+}
+
 func TestThinProfileKeepsBothWallIdentities(t *testing.T) {
 	d := NewPresetPart("block")
 	f := d.Features[0]

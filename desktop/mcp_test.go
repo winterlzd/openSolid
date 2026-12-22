@@ -4536,6 +4536,64 @@ func TestMCPMaterialTransactionsAndPreviews(t *testing.T) {
 	}
 }
 
+func TestMCPImpellerWindowMaterials(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	raw, err := os.ReadFile("testdata/advanced/impeller-window.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recipe obj
+	if err := json.Unmarshal(raw, &recipe); err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, newSolid())
+	result := c.mustTool("build_part", recipe)
+	check := result["check"].(obj)
+	if check["source"] != "occt" || check["watertight"] != true || num(check, "bodyCount") != 30 {
+		t.Fatal(check)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "impeller.osd")
+	c.mustTool("workspace", obj{"action": "save", "path": path})
+	c = referenceClient(t, newSolid())
+	c.mustTool("workspace", obj{"action": "open", "path": path})
+	materials := c.mustTool("inspect", obj{"what": "materials", "limit": 1})
+	assignments := materials["bodyMaterials"].(obj)
+	if len(assignments) != 30 || materials["unresolvedCount"] != nil || assignments["body3"] != "polycarbonate" || assignments["body16"] != "borosilicate_glass" {
+		t.Fatal(materials)
+	}
+	// Each blade is bounded by four circular arcs. A spurious flat at a
+	// chord transition breaks both the face count and per-body integration.
+	faces := c.mustTool("inspect", obj{"what": "faces", "bodyIndex": 5})["faces"].([]any)
+	cylinders := 0
+	for _, row := range faces {
+		if row.(obj)["kind"] == "cylinder" {
+			cylinders++
+		}
+	}
+	if len(faces) != 6 || cylinders != 4 {
+		t.Fatal(faces)
+	}
+	// Volumes computed from the revolved sections, circular segments and
+	// perforated disks, with each material's catalog density in kg/m³.
+	exact := c.mustTool("inspect", obj{"what": "exact"})
+	if exact["massSource"] != "occt_per_body" || math.Abs(num(exact["model"].(obj), "volume")-139816.17781) > .001 ||
+		math.Abs(num(exact["massProperties"].(obj), "mass")-.373515104) > 1e-8 {
+		t.Fatal(exact)
+	}
+	glb := filepath.Join(dir, "impeller.glb")
+	c.mustTool("export", obj{"format": "glb", "path": glb})
+	data, err := os.ReadFile(glb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene, err := exchange.ImportGLB(data)
+	if err != nil || len(scene.Materials) != 6 || len(scene.WorldMeshes()) != 30 {
+		t.Fatal("lost bodies or materials on GLB round trip", err)
+	}
+}
+
 func TestMCPVisualSnapshotCapture(t *testing.T) {
 	svc := newSolid()
 	var guiRevs []int
@@ -6272,6 +6330,9 @@ func TestMCPLocalSolidWorksReadOnly(t *testing.T) {
 		t.Fatal("missing saved SLDPRT configuration")
 	}
 	r := c.mustTool("workspace", map[string]any{"action": "open", "path": path, "params": map[string]any{"configurationId": cfg["id"]}})
+	if r["importCacheHit"] != nil {
+		t.Fatal("configuration report populated geometry cache")
+	}
 	data, _ := json.Marshal(r)
 	if model := c.mustTool("inspect", r["nextInspect"].(map[string]any))["model"].(map[string]any); math.Abs(num(model, "volume")-1000) > 1e-5 {
 		t.Fatal("import follow-up did not measure the newly opened solid")
@@ -6283,6 +6344,13 @@ func TestMCPLocalSolidWorksReadOnly(t *testing.T) {
 		if bytes.Contains(data, []byte(`"`+key+`":[`)) || key == "archive" && bytes.Contains(data, []byte(`"archive":`)) {
 			t.Fatalf("raw geometry %s", key)
 		}
+	}
+	second := c.mustTool("workspace", map[string]any{"action": "open", "path": path, "params": map[string]any{"configurationId": cfg["id"], "sketchMode": "skip"}})
+	if second["importCacheHit"] != true || second["docId"] == r["docId"] || second["inspectSketches"] != nil || second["volume"] != r["volume"] {
+		t.Fatal("reopening the same configuration must apply the new sketch mode", second)
+	}
+	if active := c.mustTool("workspace", map[string]any{"action": "open", "path": path}); active["importCacheHit"] != nil || active["inspectSketches"] == nil {
+		t.Fatal("automatic configuration selection reused an explicit selection", active)
 	}
 }
 
@@ -7063,7 +7131,7 @@ func TestMCPSolidWorksReconstruction(t *testing.T) {
 	}
 	ref := c.mustTool("workspace", open("require"))
 	got := c.mustTool("workspace", open("rebuild"))
-	if got["requireExact"] != true || got["imported"] != nil || got["docId"] == ref["docId"] || num(got, "featureCount") != 2 {
+	if ref["importCacheHit"] != nil || got["importCacheHit"] != true || got["requireExact"] != true || got["imported"] != nil || got["docId"] == ref["docId"] || num(got, "featureCount") != 2 {
 		t.Fatal(got)
 	}
 	r := got["reconstruction"].(obj)

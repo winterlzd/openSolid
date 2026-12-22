@@ -2,6 +2,7 @@ package exchange
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,33 +48,87 @@ func ImportSolidWorks(path, mode string) (*cad.Document, error) {
 // ImportSolidWorksConfiguration reads a saved configuration by its numeric
 // SW ID. An empty ID keeps the original active-configuration selection.
 func ImportSolidWorksConfiguration(path, mode, config string) (*cad.Document, error) {
-	return readSolidWorksPart(filepath.Base(path), mode, config, func(w io.Writer) error { return copyPartFile(w, path) })
+	doc, _, err := ImportSolidWorksWithCache(path, mode, config, nil)
+	return doc, err
 }
 
-func readSolidWorksPart(name, mode, config string, stage func(io.Writer) error) (*cad.Document, error) {
-	var args []string
-	if config != "" {
-		if !swConfigID(config) {
-			return nil, fmt.Errorf("SLDPRT 配置编号必须是非负整数的十进制字符串")
-		}
-		args = []string{config}
+// ImportSolidWorksWithCache reuses only verified geometry and reader metadata.
+// Each open evaluates its own sketch policy against the freshly staged file.
+func ImportSolidWorksWithCache(path, mode, config string, cache *ImportCache) (*cad.Document, bool, error) {
+	return readSolidWorksPart(filepath.Base(path), mode, config, cache, func(w io.Writer) error { return copyPartFile(w, path) })
+}
+
+type swTranslation struct {
+	Solids    uint32           `json:"solids"`
+	Faces     uint32           `json:"faces"`
+	Directory *sketchDirectory `json:"sketchDirectory"`
+	cad.ParasolidInfo
+}
+
+func readSolidWorksPart(name, mode, config string, cache *ImportCache, stage func(io.Writer) error) (*cad.Document, bool, error) {
+	if config != "" && !swConfigID(config) {
+		return nil, false, fmt.Errorf("SLDPRT 配置编号必须是非负整数的十进制字符串")
 	}
 	switch mode {
 	case "", "auto", "skip", "require", "rebuild":
 	default:
-		return nil, fmt.Errorf("sketchMode 仅支持 auto、skip、require 或 rebuild")
+		return nil, false, fmt.Errorf("sketchMode 仅支持 auto、skip、require 或 rebuild")
 	}
 	dir, err := os.MkdirTemp("", "opensolid-import-*")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer os.RemoveAll(dir)
 	reader, err := solidWorksReader()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if err = createPartFile(filepath.Join(dir, "input.sldprt"), stage); err != nil {
-		return nil, err
+	input := filepath.Join(dir, "input.sldprt")
+	h := sha256.New()
+	if err = createPartFile(input, func(w io.Writer) error {
+		if cache != nil {
+			w = io.MultiWriter(w, h)
+		}
+		return stage(w)
+	}); err != nil {
+		return nil, false, err
+	}
+	var key importKey
+	if cache != nil {
+		worker, err := WorkerPath()
+		if err != nil {
+			return nil, false, err
+		}
+		key = importKey{mode: "import-sldprt:" + config, sum: [sha256.Size]byte(h.Sum(nil))}
+		if key.worker, err = os.Stat(worker); err != nil {
+			return nil, false, err
+		}
+		if key.reader, err = os.Stat(reader); err != nil {
+			return nil, false, err
+		}
+	}
+	entry, hit := cache.lookup(key)
+	var body *cad.ImportedBody
+	if hit {
+		body, err = cad.NewImportedBody(name, "sldprt", entry.archive)
+	} else {
+		body, err = translateSolidWorksPart(dir, reader, config, &entry.sw)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !hit {
+		cache.store(key, cachedImport{archive: body.Archive, sw: entry.sw})
+	}
+	body.Name, body.Format, body.Parasolid = name, "sldprt", &entry.sw.ParasolidInfo
+	doc, err := recoverSolidWorksPart(body, input, mode, entry.sw.Directory)
+	return doc, hit, err
+}
+
+func translateSolidWorksPart(dir, reader, config string, expected *swTranslation) (*cad.ImportedBody, error) {
+	var args []string
+	if config != "" {
+		args = []string{config}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -82,7 +137,7 @@ func readSolidWorksPart(name, mode, config string, stage func(io.Writer) error) 
 	cmd.Dir = dir
 	var log errorLog
 	cmd.Stderr = &log
-	if err = cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil || strings.Contains(err.Error(), "cputime limit") {
 			return nil, fmt.Errorf("SLDPRT 读取超时，请尝试从源软件导出 STEP")
 		}
@@ -92,14 +147,8 @@ func readSolidWorksPart(name, mode, config string, stage func(io.Writer) error) 
 		}
 		return nil, fmt.Errorf("SLDPRT 实体读取失败：%s", msg)
 	}
-	var expected struct {
-		Solids    uint32           `json:"solids"`
-		Faces     uint32           `json:"faces"`
-		Directory *sketchDirectory `json:"sketchDirectory"`
-		cad.ParasolidInfo
-	}
 	data, err := os.ReadFile(filepath.Join(dir, "summary.json"))
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, &expected) != nil || expected.Solids == 0 || expected.Faces == 0 || expected.Fitted < 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, expected) != nil || expected.Solids == 0 || expected.Faces == 0 || expected.Fitted < 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
 		return nil, fmt.Errorf("SLDPRT 几何摘要无效")
 	}
 	if config != "" && expected.Configuration != config {
@@ -116,19 +165,22 @@ func readSolidWorksPart(name, mode, config string, stage func(io.Writer) error) 
 	if metrics.Solids != expected.Solids || metrics.SurfaceFaces != 0 || metrics.Faces != expected.Faces {
 		return nil, fmt.Errorf("SLDPRT 实体不完整：预期 %d 个实体、%d 个面，实际 %d 个实体、%d 个面、%d 个独立曲面。请使用源软件导出 STEP", expected.Solids, expected.Faces, metrics.Solids, metrics.Faces, metrics.SurfaceFaces)
 	}
-	body.Name, body.Format, body.Parasolid = name, "sldprt", &expected.ParasolidInfo
+	return body, nil
+}
+
+func recoverSolidWorksPart(body *cad.ImportedBody, input, mode string, directory *sketchDirectory) (*cad.Document, error) {
 	doc := cad.NewDocument()
 	doc.Imported = body
-	swApplyConfiguration(doc, filepath.Join(dir, "input.sldprt"))
+	swApplyConfiguration(doc, input)
 	p := body.Parasolid
 	p.SketchStatus = "skipped"
 	if mode != "skip" {
 		p.SketchStatus = "unavailable"
 		var index *swFeatureIndex
-		if expected.Directory != nil {
-			index = expected.Directory.recover(doc, filepath.Join(dir, "input.sldprt"))
+		if directory != nil {
+			index = directory.recover(doc, input)
 		} else if p.Configuration != "" {
-			index = recoverCompoundSketches(doc, filepath.Join(dir, "input.sldprt"), p.Configuration)
+			index = recoverCompoundSketches(doc, input, p.Configuration)
 		}
 		if mode == "require" && p.SketchStatus == "defeatured" {
 			return nil, fmt.Errorf("SLDPRT 已移除特征，没有原始草图。可用 auto 打开实体或 rebuild 尝试识别回转件")

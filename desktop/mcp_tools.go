@@ -144,11 +144,8 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		if opened.Reconstruction != nil {
-			return mcp.JSONResult(compactReconstructedPart(opened)), nil
-		}
-		if opened.Imported != nil && exchange.IsPartFormat(exchangeFormat(args.Path)) {
-			return mcp.JSONResult(compactImportedPart(opened)), nil
+		if opened.Reconstruction != nil || (opened.Imported != nil && exchange.IsPartFormat(exchangeFormat(args.Path))) {
+			return mcp.JSONResult(compactForeignPart(opened)), nil
 		}
 		if opened.Imported != nil {
 			return mcp.JSONResult(a.exchangeOpenSummary(opened)), nil

@@ -132,6 +132,53 @@ func TestLocalSolidWorksGeometry(t *testing.T) {
 	}
 }
 
+func TestSolidWorksReopenIsolatesGeometryAndSketches(t *testing.T) {
+	requireSLDPRT(t)
+	s := newSolid()
+	path := filepath.Join("node_modules", "sldprt", "samples", "sw2022", "C00_cube_10mm.SLDPRT")
+	first, err := s.OpenPath(path)
+	if err != nil || first.ImportCacheHit || first.Kernel == nil || !first.Kernel.NativeDisplay || len(first.Sketches) != 1 {
+		t.Fatal(err, first.Kernel)
+	}
+	old := s.ws.activeTab().partDoc.Imported
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	copyPath := filepath.Join(dir, "another.SLDPRT")
+	if err := os.WriteFile(copyPath, src, 0600); err != nil {
+		t.Fatal(err)
+	}
+	skip, err := s.importModel(copyPath, "sldprt", "skip", "")
+	if err != nil || !skip.ImportCacheHit || skip.DocID == first.DocID || skip.Title != "another" || len(skip.Sketches) != 0 {
+		t.Fatal("expected an independent part without sketches", err, skip.ImportCacheHit, skip.Title)
+	}
+	current := s.ws.activeTab().partDoc.Imported
+	if !bytes.Equal(old.Archive, current.Archive) || &old.Archive[0] == &current.Archive[0] || old.Parasolid == current.Parasolid ||
+		old.Parasolid.SketchStatus != "geometry" || current.Parasolid.SketchStatus != "skipped" || current.Parasolid.SketchesRecovered != 0 {
+		t.Fatal("cached base or source metadata leaked across tabs")
+	}
+	st, err := os.Stat(copyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(copyPath, make([]byte, len(src)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(copyPath, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenPath(copyPath); err == nil || s.State().DocID != skip.DocID {
+		t.Fatal("damaged file reused stale geometry or changed the workspace")
+	}
+	view, err := s.importModel(path, "sldprt", "require", "")
+	if err != nil || !view.ImportCacheHit || len(view.Sketches) != 1 || view.Kernel == nil || !view.Kernel.NativeDisplay {
+		t.Fatal("failed read displaced the verified base or lost sketches", err, view.Kernel)
+	}
+	testEditImportedCube(t, s, view, dir)
+}
+
 func TestLocalSolidWorksInvalid(t *testing.T) {
 	requireSLDPRT(t)
 	path := filepath.Join(t.TempDir(), "bad.sldprt")

@@ -1,6 +1,9 @@
 package cad
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // A tangent join tells us nothing about which sketch entity generated the
 // wall. Trace unsplit region edges back to their input spans. This prevents
@@ -16,13 +19,31 @@ func spanCell(p Vec2) [2]int64 {
 	return [2]int64{int64(math.Floor(p.X / profileVertexTol)), int64(math.Floor(p.Y / profileVertexTol))}
 }
 
-func (s *Sketch) hasProfileSpline() bool {
+func (s *Sketch) hasProfileEntity(kind EntityKind) bool {
 	for _, e := range s.Entities {
-		if e != nil && !e.Construction && e.Kind == EntitySpline {
+		if e != nil && !e.Construction && e.Kind == kind {
 			return true
 		}
 	}
 	return false
+}
+
+// Different arc lengths can split a single cylinder into false planes at a
+// join, or merge tangent cylinders. Use the sketch spans for a fully traced
+// arc loop. Keep old ordinal names only if the original partitions agree.
+// bindProfileNames restores any previously recorded one-to-one names.
+func (index spanIndex) extrusionGroups(loop []Vec2, byEntity, traceArcs bool) ([][]int, []*Entity, bool) {
+	if byEntity || traceArcs {
+		groups, sources := index.groups(loop)
+		if len(groups) != 0 && byEntity {
+			return groups, sources, true
+		}
+		if slices.ContainsFunc(sources, func(e *Entity) bool { return e.Kind == EntityArc }) {
+			old := groupSmoothLoopSegments(loop)
+			return groups, sources, !slices.EqualFunc(old, groups, slices.Equal[[]int])
+		}
+	}
+	return groupSmoothLoopSegments(loop), nil, false
 }
 
 func (s *Sketch) cornerSpans() spanIndex {

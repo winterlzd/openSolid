@@ -101,7 +101,7 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (S
 	var cacheHit bool
 	var err error
 	if format == "sldprt" {
-		doc, err = exchange.ImportSolidWorksConfiguration(path, sketchMode, configurationID)
+		doc, cacheHit, err = exchange.ImportSolidWorksWithCache(path, sketchMode, configurationID, &s.importCache)
 	} else {
 		doc = cad.NewDocument()
 		doc.Imported, cacheHit, err = exchange.ImportWithCache(path, format, &s.importCache)
@@ -121,7 +121,7 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (S
 	// Imported parts have no native save path. Save must never overwrite the
 	// neutral source with openSolid JSON.
 	activate := exchange.ActivatePart
-	if format == "step" || format == "iges" {
+	if format == "step" || format == "iges" || (format == "sldprt" && body != nil) {
 		activate = exchange.ActivateFreshImport
 	}
 	t := buildPartTab(doc, "", activate)

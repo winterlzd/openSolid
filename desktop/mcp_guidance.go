@@ -433,7 +433,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"action":"open","path":"/path/to/machine.SLDASM","params":{"reportOnly":true}}`,
 	},
 	"sldprt": {
-		Tool: "workspace", Kind: "sldprt", Summary: "Open SOLIDWORKS parts offline with optional sketch and feature recovery.",
+		Tool: "workspace", Kind: "sldprt", Summary: "Open SOLIDWORKS parts offline. importCacheHit reuses verified geometry for the same content and configuration. Sketch and feature recovery run independently on each open.",
 		Required: []string{"action=open", "path"},
 		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require, rebuild", "params.reportOnly": "true lists configurations and saved partitions without opening", "params.configurationId": "saved numeric ID as a string, e.g. 0. Fails if missing"},
 		Notes:    "Use inspect what=sketches kind=dimensions, then sketch action=update_dimension sketchId=... params={sourceDimension:D1,value:8}. Or replace value by labelPos:[x,y] (local mm) or restoreLabel:true when sourcePos exists. Check referenceCount and linkedCount on each sketch. auto keeps the saved solid and detached sketches, skip omits sketches, require needs original sketches. rebuild creates editable native features for one supported solid after both OCCT differences are empty. With sketchStatus=defeatured it may infer a turned profile with tangent spherical ends or a cross-hole (derivedFromGeometry=true). OLE 4700 supports planar line profiles and a terminal single-opening inward shell. Inspect features for thickness, openingTopoIds. Parameters may be inferred. On failure retry auto. Follow inspectSketches, inspectFeatures, nextInspect.",

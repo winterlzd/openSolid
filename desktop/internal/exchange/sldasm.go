@@ -446,7 +446,7 @@ func (s *swImport) translatePart(key swPartKey, name string) (int, error) {
 		swWrongSource(key.created, header.Created) {
 		return 0, fmt.Errorf("同名零件创建标识与装配引用不符")
 	}
-	doc, err := readSolidWorksPart(name, "skip", key.id, func(w io.Writer) error {
+	doc, _, err := readSolidWorksPart(name, "skip", key.id, nil, func(w io.Writer) error {
 		_, e := io.CopyN(w, io.NewSectionReader(file, 0, size), size)
 		return e
 	})

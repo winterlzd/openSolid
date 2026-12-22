@@ -153,14 +153,62 @@ func Import(path, format string) (*cad.ImportedBody, error) {
 // ImportCache keeps one immutable worker archive per workspace. Documents get
 // separate names, visibility, meshes and edit history. Never cache source paths.
 type ImportCache struct {
-	mu      sync.Mutex
-	worker  os.FileInfo
-	mode    string
-	sum     [sha256.Size]byte
+	mu    sync.Mutex
+	key   importKey
+	entry cachedImport
+}
+
+type importKey struct {
+	worker, reader os.FileInfo
+	mode           string
+	sum            [sha256.Size]byte
+}
+
+type cachedImport struct {
 	archive []byte
+	sw      swTranslation
+}
+
+func sameImportComponent(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+func (c *ImportCache) lookup(key importKey) (cachedImport, bool) {
+	if c == nil {
+		return cachedImport{}, false
+	}
+	c.mu.Lock()
+	k, entry := c.key, c.entry
+	c.mu.Unlock()
+	if k.worker == nil || k.mode != key.mode || k.sum != key.sum ||
+		!sameImportComponent(k.worker, key.worker) || !sameImportComponent(k.reader, key.reader) {
+		return cachedImport{}, false
+	}
+	entry.archive = bytes.Clone(entry.archive)
+	return entry, true
+}
+
+func (c *ImportCache) store(key importKey, entry cachedImport) {
+	if c == nil || len(entry.archive) > 64<<20 {
+		return
+	}
+	entry.archive = bytes.Clone(entry.archive)
+	c.mu.Lock()
+	c.key, c.entry = key, entry
+	c.mu.Unlock()
 }
 
 func ImportWithCache(path, format string, cache *ImportCache) (*cad.ImportedBody, bool, error) {
+	if format == "sldprt" {
+		doc, hit, err := ImportSolidWorksWithCache(path, "skip", "", cache)
+		if err != nil {
+			return nil, false, err
+		}
+		return doc.Imported, hit, nil
+	}
 	if IsPartFormat(format) {
 		body, err := importForeignPart(path, format)
 		return body, false, err
@@ -232,25 +280,16 @@ func importFile(path, format, mode string, c *ImportCache, consume func(string, 
 		if err != nil {
 			return err
 		}
-		sum := [sha256.Size]byte(h.Sum(nil))
-		c.mu.Lock()
-		data := c.archive
-		hit = c.worker != nil && c.mode == mode && c.sum == sum && os.SameFile(c.worker, worker) &&
-			c.worker.Size() == worker.Size() && c.worker.ModTime().Equal(worker.ModTime())
-		c.mu.Unlock()
-		if hit {
-			return consume(dir, bytes.Clone(data))
+		key := importKey{worker: worker, mode: mode, sum: [sha256.Size]byte(h.Sum(nil))}
+		if entry, ok := c.lookup(key); ok {
+			hit = true
+			return consume(dir, entry.archive)
 		}
 		return runPrepared(exe, dir, mode, func(dir string, data []byte) error {
 			if err := consume(dir, data); err != nil {
 				return err
 			}
-			if len(data) <= 64<<20 {
-				archive := bytes.Clone(data)
-				c.mu.Lock()
-				c.worker, c.mode, c.sum, c.archive = worker, mode, sum, archive
-				c.mu.Unlock()
-			}
+			c.store(key, cachedImport{archive: data})
 			return nil
 		})
 	})

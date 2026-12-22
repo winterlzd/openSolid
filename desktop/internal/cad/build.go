@@ -76,15 +76,14 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		},
 	}
 
-	var spans, sideSources spanIndex
+	var spans spanIndex
 	if !opts.Thin {
 		spans = s.cornerSpans()
 	} else if profile, err := analyticThin(s, opts.Thickness, opts.Thickness2, opts.ThinType); err == nil {
 		spans = profile.cornerSpans()
 	}
-	if (len(s.Corners) > 0 || s.hasProfileSpline()) && !opts.Thin && !drafted {
-		sideSources = spans
-	}
+	byEntity := !opts.Thin && !drafted && (len(s.Corners) > 0 || s.hasProfileEntity(EntitySpline))
+	traceArcs := !opts.Thin && !drafted && s.hasProfileEntity(EntityArc)
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		loops0, err := draftLoopsAt(loops, spans, stations[0].offset)
@@ -127,12 +126,7 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 				if len(l0) != len(l1) {
 					continue
 				}
-				// Group contiguous smooth G1 edges (circles, arcs, splines) under a shared
-				// curved FaceID so cylinder walls shade smoothly with zero facet stripes!
-				segGroups, sources := sideSources.groups(loops[li])
-				if len(segGroups) == 0 {
-					segGroups = groupSmoothLoopSegments(l0)
-				}
+				segGroups, sources, entityNames := spans.extrusionGroups(l0, byEntity, traceArcs)
 				for gi, segIdxs := range segGroups {
 					sideID := makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, gi))
 					if len(stations) == 3 && (band == 1) != opts.Reverse {
@@ -140,7 +134,7 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 					}
 					if len(sources) > 0 {
 						src := sources[gi]
-						if src.ID != "" {
+						if entityNames && src.ID != "" {
 							sideID = makeFaceID(featureID, "side:entity:"+src.ID)
 						}
 						if src.Kind == EntitySpline && len(src.Pts) > 2 {
@@ -616,7 +610,7 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	} else if profile, err := analyticThin(s, opts.Thickness, 0, opts.ThinType); err == nil {
 		spans = profile.cornerSpans()
 	}
-	if s.hasProfileSpline() && !opts.Thin {
+	if s.hasProfileEntity(EntitySpline) && !opts.Thin {
 		sideSources = spans
 	}
 	for ri, reg := range regions {

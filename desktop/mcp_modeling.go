@@ -5349,7 +5349,10 @@ func compactReconstruction(r *cad.SolidWorksReconstruction) map[string]any {
 	return out
 }
 
-func compactReconstructedPart(s Snapshot) any {
+// The cached base is independent of the requested sketch or reconstruction mode.
+func compactForeignPart(s Snapshot) any {
+	base := mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
+		Revision: s.Revision, BodyCount: len(s.Bodies), ImportCacheHit: s.ImportCacheHit, Message: s.Message}
 	next := func(what string) map[string]any {
 		q := map[string]any{"what": what, "docId": s.DocID, "ifRevision": s.Revision}
 		if what != "exact" {
@@ -5357,17 +5360,28 @@ func compactReconstructedPart(s Snapshot) any {
 		}
 		return q
 	}
+	if s.Reconstruction == nil {
+		base.SurfaceCount, base.Volume = len(s.Surfaces), round4(s.Imported.Metrics.Volume)
+		var sketches map[string]any
+		if len(s.Sketches) > 0 {
+			sketches = next("sketches")
+		}
+		return struct {
+			mcpMutationSummary
+			Imported        *ImportedView  `json:"imported"`
+			NextInspect     map[string]any `json:"nextInspect"`
+			InspectSketches map[string]any `json:"inspectSketches,omitempty"`
+		}{base, s.Imported, next("exact"), sketches}
+	}
+	base.FeatureCount, base.Volume = len(s.Features), round4(s.reportedVolume())
+	base.Kernel, base.RequireExact = s.Kernel.Source, s.Kernel.Required
 	return struct {
 		mcpMutationSummary
 		Reconstruction  map[string]any `json:"reconstruction"`
 		NextInspect     map[string]any `json:"nextInspect"`
 		InspectSketches map[string]any `json:"inspectSketches"`
 		InspectFeatures map[string]any `json:"inspectFeatures"`
-	}{
-		mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units, Revision: s.Revision,
-			FeatureCount: len(s.Features), BodyCount: len(s.Bodies), Volume: round4(s.reportedVolume()), Message: s.Message, Kernel: s.Kernel.Source, RequireExact: s.Kernel.Required},
-		compactReconstruction(s.Reconstruction), next("exact"), next("sketches"), next("features"),
-	}
+	}{base, compactReconstruction(s.Reconstruction), next("exact"), next("sketches"), next("features")}
 }
 
 // Keep metrics tied to the newly opened tab even if another client switches
@@ -5398,20 +5412,6 @@ func importedColoredFaces(s Snapshot) int {
 		}
 	}
 	return coloredFaces
-}
-
-func compactImportedPart(s Snapshot) any {
-	var sketches map[string]any
-	if len(s.Sketches) > 0 {
-		sketches = map[string]any{"what": "sketches", "docId": s.DocID, "ifRevision": s.Revision, "start": 0}
-	}
-	return struct {
-		mcpMutationSummary
-		Imported        *ImportedView  `json:"imported"`
-		NextInspect     map[string]any `json:"nextInspect"`
-		InspectSketches map[string]any `json:"inspectSketches,omitempty"`
-	}{mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
-		Revision: s.Revision, BodyCount: len(s.Bodies), SurfaceCount: len(s.Surfaces), Volume: round4(s.Imported.Metrics.Volume), Message: s.Message}, s.Imported, map[string]any{"what": "exact", "docId": s.DocID, "ifRevision": s.Revision}, sketches}
 }
 
 // The import result belongs to the tab just created even if another client
