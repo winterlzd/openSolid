@@ -5435,6 +5435,15 @@ func compactStepAssembly(s Snapshot) any {
 	}
 }
 
+// Use the same units and precision for both assembly mass queries. Rounding
+// kg to four decimal places would erase the mass of small components.
+func assemblyMassFields(basis string, count int, volume, area, mass float64, center cad.Vec3) map[string]any {
+	return map[string]any{
+		"basis": basis, "componentCount": count, "volume": volume, "area": area,
+		"mass": mass, "centerOfMass": measurementXYZ(center),
+	}
+}
+
 func (args mcpAssemblyArgs) travelOptions(flat json.RawMessage) (exchange.LinearTravelOptions, error) {
 	var in struct {
 		AgainstID string     `json:"againstId"`

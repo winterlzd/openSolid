@@ -3209,11 +3209,11 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 			if err != nil {
 				return mcp.ErrorResult(err.Error()), nil
 			}
-			return mcp.JSONResult(map[string]any{
-				"kernel": r.Kernel, "componentCount": r.Instances, "volume": r.Model.Volume,
-				"area": r.Model.Area, "mass": r.MassProperties.Mass, "centerOfMass": vec3Arr(r.MassProperties.CenterOfMass),
-				"inertiaCom": r.MassProperties.InertiaCOM, "inertiaOrigin": r.MassProperties.InertiaOrig,
-			}), nil
+			mp := r.MassProperties
+			out := assemblyMassFields("occt", r.Instances, r.Model.Volume, r.Model.Area, mp.Mass, mp.CenterOfMass)
+			out["kernel"] = r.Kernel
+			out["inertiaCom"], out["inertiaOrigin"] = mp.InertiaCOM, mp.InertiaOrig
+			return mcp.JSONResult(out), nil
 		}
 		opts := cad.ClearanceOptions{ComponentIDs: args.ComponentIDs, MinClearance: args.MinClearance, IgnoreTouching: args.IgnoreTouching}
 		if args.CheckOpts != nil {
@@ -3457,15 +3457,9 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(map[string]any{
-			"componentCount": mp.ComponentCount,
-			"volume":         round4(mp.Volume),
-			"area":           round4(mp.Area),
-			"mass":           round4(mp.Mass),
-			"centerOfMass":   vec3Arr(mp.CenterOfMass),
-			"boundsMin":      vec3Arr(mp.BoundsMin),
-			"boundsMax":      vec3Arr(mp.BoundsMax),
-		}), nil
+		out := assemblyMassFields("mesh", mp.ComponentCount, mp.Volume, mp.Area, mp.Mass, mp.CenterOfMass)
+		out["boundsMin"], out["boundsMax"] = measurementXYZ(mp.BoundsMin), measurementXYZ(mp.BoundsMax)
+		return mcp.JSONResult(out), nil
 
 	// port-assembly-ext
 	case "mirror":

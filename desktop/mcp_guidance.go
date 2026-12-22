@@ -1025,7 +1025,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "inspect", Kind: "mass", Summary: "Part mass, equivalent density, center and inertia from the active model.",
 		Required: []string{"what=mass"}, Optional: map[string]any{"density": "positive uniform override in kg/m³", "frameId": "part frame"},
 		Example: `{"what":"mass"}`,
-		Notes:   "For parts, omit density to use each body's material, then the verified source configuration density, part material or 7850 kg/m³. Check basis and densityBasis. Use what=exact for exact assembly measurements or a body selection.",
+		Notes:   "For parts, omit density to use each body's material, then the verified source configuration density, part material or 7850 kg/m³. Use what=exact for a body selection. For assemblies use assembly action=mass with params.requireExact=true and optional params.componentIds. Check basis (occt or mesh), mass in kg and centerOfMass [x,y,z] in world mm.",
 	},
 	"exact": {
 		Tool: "inspect", Kind: "exact", Summary: "OCCT B-Rep check, volume, area, mass and inertia. Also available after build_part dryRun.",

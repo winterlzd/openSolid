@@ -2865,8 +2865,26 @@ func TestMCPRigidAssemblyLeafTopologyAndRefresh(t *testing.T) {
 		t.Fatal("wrong pattern leaf")
 	}
 	mass := c.mustTool("assembly", map[string]any{"action": "mass"})
-	if num(mass, "componentCount") != 6 || num(mass, "volume") != num(inspect(""), "totalVolume") {
+	if num(mass, "componentCount") != 6 || round4(num(mass, "volume")) != num(inspect(""), "totalVolume") {
 		t.Fatal(mass)
+	}
+}
+
+func TestMCPAssemblySmallMass(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	part := c.mustTool("create_primitive", obj{"kind": "box", "plane": "front", "width": 1, "height": 1, "depth": 0.12503})
+	c.mustTool("assembly", obj{"action": "create_from_parts", "partDocIds": []string{str(part, "docId")}})
+	for _, basis := range []string{"mesh", "occt"} {
+		if basis == "occt" && !exchange.Available() {
+			continue
+		}
+		mass := c.mustTool("assembly", obj{"action": "mass", "params": obj{"requireExact": basis == "occt"}})
+		if mass["basis"] != basis || math.Abs(num(mass, "volume")-0.12503) > 1e-9 || math.Abs(num(mass, "area")-2.50012) > 1e-9 ||
+			math.Abs(num(mass, "mass")-0.12503*7850e-9) > 1e-13 || math.Abs(mass["centerOfMass"].([]any)[2].(float64)-0.062515) > 1e-9 {
+			t.Fatal("lost small mass or coordinates", mass)
+		}
 	}
 }
 
@@ -3256,6 +3274,12 @@ func TestMCPStepAssemblyImport(t *testing.T) {
 	combined := precise["massProperties"].(obj)
 	if precise["densityBasis"] != "per-component" || math.Abs(num(combined, "mass")-1.3205181947475757) > 1e-9 || math.Abs(num(combined["centerOfMass"].(obj), "x")-52.5) > 1e-8 || math.Abs(num(combined["inertiaCom"].(obj), "iyy")-4383.669408666) > 1e-5 {
 		t.Fatal("material density lost on STEP import", precise)
+	}
+	mass := c.mustTool("assembly", obj{"action": "mass", "params": obj{"requireExact": true}})
+	for i, axis := range []string{"x", "y", "z"} {
+		if math.Abs(mass["centerOfMass"].([]any)[i].(float64)-num(combined["centerOfMass"].(obj), axis)) > 1e-9 {
+			t.Fatal("STEP mass query disagrees with exact inspection", axis, mass, combined)
+		}
 	}
 	if _, failed, _ := c.callTool("inspect", obj{"what": "exact", "density": 2700}); !failed {
 		t.Fatal("uniform assembly density accepted")

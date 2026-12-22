@@ -555,6 +555,12 @@ func vec3Arr(v cad.Vec3) [3]float64 {
 	return [3]float64{round4(v.X), round4(v.Y), round4(v.Z)}
 }
 
+// Measurements can be compared across file formats or used as input to a
+// later operation. Keep the four-place rounding confined to display summaries.
+func measurementXYZ(v cad.Vec3) [3]float64 {
+	return [3]float64{v.X, v.Y, v.Z}
+}
+
 func vec2Arr(v cad.Vec2) [2]float64 {
 	return [2]float64{round4(v.X), round4(v.Y)}
 }

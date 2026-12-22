@@ -671,6 +671,11 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		t.Fatal("STEP assembly import", reopenedGuide)
 	}
 	awaitDisplay("assembly", "webgl2", map[string]int{"components": 4, "assemblyLeaves": 4, "mates": 0})
+	reopenedMass := c.mustTool("assembly", map[string]any{"action": "mass", "params": map[string]any{"requireExact": true}})
+	if reopenedMass["basis"] != "occt" || math.Abs(num(reopenedMass, "mass")-num(guideMass, "mass")) > 1e-9 ||
+		math.Abs(reopenedMass["centerOfMass"].([]any)[2].(float64)-num(guideMass["centerOfMass"].(map[string]any), "z")) > 1e-8 {
+		t.Fatal("STEP changed mass or center", reopenedMass, guideMass)
+	}
 	sleeve := c.mustTool("assembly", map[string]any{"action": "inspect", "componentId": "c3/c3", "limit": 1})
 	if sleeve["material"] != "黄铜" || sleeve["color"] != "#d4a45f" || math.Abs(num(sleeve, "density")-8500) > 1e-5 {
 		t.Fatal("STEP assembly material and color", sleeve)
