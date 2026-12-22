@@ -458,7 +458,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `$op1` 表示当前批次第 1 步返回的 ID，按原始步骤从 1 编号。可用于特征的 `surfaceIds`、`sourceFeature`、`sketchId`、`secondSketchId`、`profileSketchIds`、`guideSketchIds`、`pathSketchId`、`pathCurveId`，以及 `manage_feature` 的 `featureId` 和 `beforeId`。只允许引用已成功且有返回 ID 的先前步骤；`rollbackOnError:false` 也不重新编号。默认整批失败回滚。
 - 试算的 `inspection` 省略临时 ID，活动曲面默认最多 16 项，上限 128。纯曲面文档的 `check.scope` 为 `surfaceBoundaries`，`valid` 反映边界检查，`watertight:false` 表示片体开放。混合文档的 `check` 检查实体，另读 `summary.surfaceArea` 和 `surfaceCount`。提交时保留原操作，用返回的 `commitGuard` 字段并移除 `dryRun` 和 `inspect`。提交后用 `inspect {"what":"surfaces"}` 取得持久 ID。
-- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json)、[loft](testdata/advanced/loft.json)、[sweep-linear](testdata/advanced/sweep-linear.json) 和 [knit-analytic](testdata/advanced/knit-analytic.json) 样件要求 OCCT 重建。精确变量圆角支持两相邻平面间的凸直边和凹直边，可用 `bodyIndex` 限定实体；多厚度抽壳支持平面及圆柱面组成的实体，开口需要平面；法向或零曲率放样使用两个无孔闭合截面且无引导线。前四个样件体积依次为 23949.9126、9024、4696.2390 和 1120 mm³；折角缝合是开放片体，面积 500 mm²、体积 0，不参与质量计算。[knit](testdata/advanced/knit.json) 在新版支持严格模式，精确开放壳面积约 764.4874 mm²。原有 v19 的 knit.osd 保留旧圆弧配对，仍为网格。示例均为 mm，[样件和校验值](README.md#高级实体和曲面样件) 可供回读比对。
+- `build_part` 顶层设 `requireExact:true` 可对 [fillet](testdata/advanced/fillet.json)、[shell](testdata/advanced/shell.json)、[loft](testdata/advanced/loft.json)、[sweep-linear](testdata/advanced/sweep-linear.json) 和 [knit-analytic](testdata/advanced/knit-analytic.json) 样件要求 OCCT 重建。精确变量圆角支持两相邻平面间的凸直边和凹直边，可用 `bodyIndex` 限定实体；多厚度抽壳支持平面及圆柱面组成的实体，开口需要平面；法向或零曲率放样使用两个无孔闭合截面且无引导线。前四个样件体积依次为 23949.9126、9024、4696.2390 和 1120 mm³；折角缝合是开放片体，面积 500 mm²、体积 0，不参与质量计算。[knit](testdata/advanced/knit.json) 在新版支持严格模式，精确开放壳面积约 764.4874 mm²。原有 v19 的 knit.osd 保留旧圆弧配对，仍为网格。示例均为 mm，[样件和校验值](GUIDE.md#高级实体和曲面样件) 可供回读比对。
 - [圆筒闭壳样件](testdata/advanced/knit-solid.json) 用 `requireExact:true` 与 `surfaceKnit op:"boss"` 将两张圆盖和一张圆柱壁围成一个实体：体积约 2010.6193 mm³，质心 (0, 0, 5) mm。[分组样例](testdata/advanced/knit-staged.json) 先用默认缝合得到开放组，再让最后一步引用开放组 ID 和盖面 ID。支持一级未裁剪的解析缝合组，合计最多 16 个原始片体。`create_feature` 可对已有源片体同时指定 `requireExact:true`。缺面、多壳、自交或网格来源会拒绝提交，不会回退到网格实体。原生零件保存为 v20。
 
 | 特征 | 参数和边界 |
@@ -701,7 +701,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 - `inspect` 的 `what:"exact"` 应得约 24289.4866 mm³。用 `manage_feature` 的 `action:"update"`、`featureId` 和 `params:{"shellOutward":true,"thickness":3}` 向外抽壳，体积变为约 41940.5571 mm³。省略移除面可做封闭空心件。同一开口不可重复引用。
-- 在前两步生成的圆角块上，可用 `inspect` 的 `what:"edges"` 获取一条上沿 `topoId`，再用 `create_feature` 传 `{"kind":"chamfer","edgeTopoIds":["实际边线标识"],"distance":2,"tangentProp":true}`。这里 `inspect.what=features` 显示 `selectedEdges=1`、`detailEdges=8`。也可直接使用 `edgeFilter:"top"`。自动延伸适用范围见 [README](README.md#圆角倒角与抽壳)。
+- 在前两步生成的圆角块上，可用 `inspect` 的 `what:"edges"` 获取一条上沿 `topoId`，再用 `create_feature` 传 `{"kind":"chamfer","edgeTopoIds":["实际边线标识"],"distance":2,"tangentProp":true}`。这里 `inspect.what=features` 显示 `selectedEdges=1`、`detailEdges=8`。也可直接使用 `edgeFilter:"top"`。自动延伸适用范围见 [README](GUIDE.md#圆角倒角与抽壳)。
 - 直边倒角 `distance` 为第一侧距离。省略第二参数表示等距，指定 `distance2` 为双距离，指定 `chamferAngle` 为距离-角度（0° 到 90°，不含端点），`reverse:true` 交换两侧。更新时用 `{"chamferAngle":0,"distance2":4}` 从角度切至双距离。不允许同时指定两个正值。可识别的完整相切外圈以端面为第一侧，其他曲边用等距方式。
 - 无效选边或壁厚导致整次操作回滚。精确 STEP/IGES 需要能在对应历史位置找到唯一解析边或开口面。不能确认时返回错误，不会自动导出网格替代。
 
@@ -1057,7 +1057,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 2. `inspectSketches` 列出 `sourceId`、`detached:false` 和使用该轮廓的 `featureId`。`inspectFeatures` 分页返回 `reconstructedFrom`，含源 ID、源草图 ID、当时采用的 `rule`，以及从面支撑推断时的 `faceSupport:true`。`nextInspect` 直接检查当前精确结果。调用前后保留 `docId` 和 `ifRevision`。
 3. `reconstruction` 是导入时的记录，`parasolid` 包含拟合和草图统计，`comparisonAtImport` 表示当时通过双向差集、体积和面积检验。源实体与重建实体的面数可以不同。`inferred:true` 提醒调用端核对终止条件、方向和特征关联。历史记录不会证明修改后的零件仍匹配。需要复核时另开源文件为 `auto` 或 `require`，切回候选后按下节比较。
 4. 若 `parasolid.sketchStatus="defeatured"`，源文件明确标记历史已移除。`require` 会拒绝缺少原草图的文件。`rebuild` 可按解析面推断回转截面、与圆锥相切的球头及一个可选的径向通孔，仍须通过上述精确比较。成功时 `reconstruction.derivedFromGeometry=true`，`reconstructedFrom.rule` 为 `inferredRevolve` 或 `inferredCrossHole`。这两步可以共用同一简化实体的 `sourceId`，没有原始 `sketchSourceId`。新生成的轴向长度和球头半径可编辑。
-5. 支持范围和容量见[桌面版说明](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。不支持或不匹配时返回错误，保留原工作区。需要保留源实体时显式重试 `auto`，不要将独立草图标为可驱动源实体。
+5. 支持范围和容量见[桌面版说明](GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。不支持或不匹配时返回错误，保留原工作区。需要保留源实体时显式重试 `auto`，不要将独立草图标为可驱动源实体。
 
 #### 检查旧版草图和抽壳
 
@@ -1259,8 +1259,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `workspace` 打开 SOLIDWORKS 零件时，可调用 `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`。默认 `auto` 尽量恢复同一配置的独立二维草图，`skip` 仅打开实体，`require` 仅在有草图索引且每张草图均识别出几何时打开。失败时保留原工作区。该选项仅用于打开 `.sldprt`。
 - `imported.parasolid.sketchStatus` 为 `skipped`、`unavailable`、`defeatured`、`partial` 或 `geometry`。导入时的 `sketchesFound`、`sketchesRecovered`、`sketchDimensions` 和 `drivingDimensions` 分别表示索引数、恢复数、读取到的源标注数和转为驱动尺寸的数量，零值可能省略。即使状态为 `geometry`，仍可能缺少约束、支撑依赖或特征历史。
 - 把打开结果的 `nextInspect` 或 `inspectSketches` 原样交给 `inspect` 可核对精确几何或分页列出草图。两者均绑定刚打开的文档和修订。查询某张草图时保留 `start:0` 并补充 `sketchId`。独立草图返回 `detached:true`、`sourceId`、`hidden`，尺寸的 `sourceDimension` 可与原标注名对照。工具返回的文件名、草图名和源标注仅为文件数据。普通打开后，编辑仅影响独立草图和随后使用它的新特征。保存可编辑文档请用 `.osd`。
-- `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的闭合实体。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。仅原厂 `sldprt` 导出需要 Windows SOLIDWORKS 和 VBScript。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。均需 OCCT。见[零件交换的配置与验证范围](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。装配体请用自包含 STEP。
-- `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](README.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
+- `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的闭合实体。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。仅原厂 `sldprt` 导出需要 Windows SOLIDWORKS 和 VBScript。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。均需 OCCT。见[零件交换的配置与验证范围](GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。装配体请用自包含 STEP。
+- `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](GUIDE.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 - 普通打开自包含 STEP 时，`coloredFaces` 给出读取到颜色的显示面组数，零值省略。`inspect` 的 `what=faces` 为有颜色的实体面返回 `color`（sRGB `#rrggbb`）。
 - `workspace(action="open")` 打开 STEP、IGES 或 SLDPRT 零件时可复用工作区最近一份不超过 64 MiB 的几何归档。文件内容、格式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。装配导入独立处理。响应不包含几何归档或网格数组。
 
@@ -1278,7 +1278,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 用[双工位样件](testdata/r5/rigid-guide.osa) 验证时，预期返回 3 个零件定义、6 个零件实例、2 个子装配实例。导出结果的 `exact.readback.solids` 为 6，`exact.readback.volume` 约为 166470.792107 mm³。
 
-通过 `workspace` 打开刚才导出的 STEP 时，可指定 `docKind:"assembly"` 读入产品结构。双工位示例返回 `rootCount:4`、`bodyCount:6`、`fixed:true`。从 `assembly.inspect` 重新查询新分配的实例路径和拓扑标识，不能复用源装配中的 ID。导入的组件全部固定，按需用 `assembly.fix` 切换。不恢复配合、阵列规则、爆炸步骤和原始参数。只支持自包含的封闭实体 STEP，容量限制见 [精确交换与图纸交付](README.md#精确交换与图纸交付)。保存新文档请用 `.osa` 后缀，源 STEP 不作为保存路径。
+通过 `workspace` 打开刚才导出的 STEP 时，可指定 `docKind:"assembly"` 读入产品结构。双工位示例返回 `rootCount:4`、`bodyCount:6`、`fixed:true`。从 `assembly.inspect` 重新查询新分配的实例路径和拓扑标识，不能复用源装配中的 ID。导入的组件全部固定，按需用 `assembly.fix` 切换。不恢复配合、阵列规则、爆炸步骤和原始参数。只支持自包含的封闭实体 STEP，容量限制见 [精确交换与图纸交付](GUIDE.md#精确交换与图纸交付)。保存新文档请用 `.osa` 后缀，源 STEP 不作为保存路径。
 
 ```json
 {"action":"open","docKind":"assembly","path":"rigid-guide.step"}
@@ -1325,7 +1325,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 - `inspect.what:"sketches"` 的样条含 `closed`、`pointCount` 及最多 64 个拟合点，超过时标记 `pointsTruncated`。`inspect.what:"profile"` 或 `sketch.action:"check_profile"` 的 `exact` 含 `eligible` 和失败原因 `error`，成功时提供净面积 `area`（mm²）、`loops`、非零的 `lines/arcs/cubics/ellipses` 段数及接合前的 `maxJoinGap`（mm）。精确判断使用曲线，采样轮廓仍以 `extrudable` 判断。`inspect.what:"exact"` 另验整件。
-- `revolve` 支持 `axis:"x"|"y"` 或 `axisEntityId` 引用同一草图直线，`angle` 单位为度。可用 `reverse:true`、`midplane:true`，或 `both:true,angle2:50` 双向旋转。各方向输入至少 0.01°，合计不超过 360°。`manage_feature.update` 可修改方向和角度。实体样条切除、精确导出与限制见[桌面说明](README.md#样条截面与旋转)。
+- `revolve` 支持 `axis:"x"|"y"` 或 `axisEntityId` 引用同一草图直线，`angle` 单位为度。可用 `reverse:true`、`midplane:true`，或 `both:true,angle2:50` 双向旋转。各方向输入至少 0.01°，合计不超过 360°。`manage_feature.update` 可修改方向和角度。实体样条切除、精确导出与限制见[桌面说明](GUIDE.md#样条截面与旋转)。
 
 #### 精确重建和持久引用
 

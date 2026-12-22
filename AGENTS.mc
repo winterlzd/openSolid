@@ -13,7 +13,7 @@
 - 零件及装配视口加入金属、塑料、玻璃材质与环境反射，GLB 保留透射、折射率和清漆扩展。零件 v44 用来源面保存实体材质，修改材质复用现有网格。草图、材质、实体选择、配合和部分直接编辑特征可追踪明确的一对一面替换，分裂和删除需要重新选择。玻璃按 1.5 mm 名义光程近似，软件截图只合成最近的透明表面。
 - [叶轮视窗](desktop/testdata/advanced/impeller-window.osd) 及 [MCP 配方](desktop/testdata/advanced/impeller-window.json) 复现并验证了圆弧拉伸短弦被误分为平面的问题。修复后每片叶片为四个圆柱侧壁与两个端面。打包应用新建、保存、重开并按六种材质逐体积分，30 个实体共 139816.178 mm³、373.515 g，开放边、非流形边均为零。GLB 回读保留 30 个网格和 6 种材质。
 - 25 个本地练习零件普通导入通过，7 个样件可重建、改参和另存。共 39 份文档通过精确检查。六个已移除历史的回转件使用解析面推断，重建必须通过双向差集。显式 `recoverMates` 在一个装配中恢复了两条同心和一条距离配合，另一条记录缺少组件引用。没有推断压缩组件的活动姿态。练习源文件未提交。
-- SLDPRT 与 STEP、IGES 共用工作区最近一份最多 64 MiB 的几何缓存。MCP `workspace` 命中时返回 `importCacheHit`。Apple M2 上同一 130 面样件的首次 `OpenPath` 从 114.03 秒降至 80.58 秒，两次重开分别为 116 和 112 ms，不含快照编码和视口渲染。大网格焊接、阵列和连续交互数据见 [性能复测](desktop/README.md#性能复测)。
+- SLDPRT 与 STEP、IGES 共用工作区最近一份最多 64 MiB 的几何缓存。MCP `workspace` 命中时返回 `importCacheHit`。Apple M2 上同一 130 面样件的首次 `OpenPath` 从 114.03 秒降至 80.58 秒，两次重开分别为 116 和 112 ms，不含快照编码和视口渲染。大网格焊接、阵列和连续交互数据见 [性能复测](desktop/GUIDE.md#性能复测)。
 - [首轮三平台 Actions](https://github.com/winterlzd/openSolid/actions/runs/51001290525) 通过。后续缓存和圆弧修改已在本机通过带 OCCT 的 `go test -race -count=1 ./...`、`go vet ./...`、`bun x mygo vet`、类型检查、179 项前端测试、材质与 SOLIDWORKS 浏览器交互、打包应用启动、签名和 DMG 校验。两次浏览器启动在 10 秒内未载入页面，原限时重跑通过。本机无 `actool`，打包跳过 `AppIcon.icon` 编译。其他平台以对应提交的 Actions 为准。
 
 ## 2026-12-20 desktop 复杂零件导入与打开动画
@@ -433,7 +433,7 @@
 
 ## 2026-12-14 Desktop 高级实体、曲面与 MCP 批处理
 
-- 桌面零件编辑支持直边 2–16 点变半径圆角、按保留面指定抽壳壁厚、开放路径变截面扭转扫描，以及两个平行无孔截面的端部相切或零曲率放样。曲面页新增四边 Coons 曲面、单环平面填充、双截面 G0/G1/G2 混接和 2–16 张连通开放片体缝合。[五个可编辑样件及适用条件](desktop/README.md#高级实体和曲面样件)随仓库提供。新参数和新曲面写入 v19。
+- 桌面零件编辑支持直边 2–16 点变半径圆角、按保留面指定抽壳壁厚、开放路径变截面扭转扫描，以及两个平行无孔截面的端部相切或零曲率放样。曲面页新增四边 Coons 曲面、单环平面填充、双截面 G0/G1/G2 混接和 2–16 张连通开放片体缝合。[五个可编辑样件及适用条件](desktop/GUIDE.md#高级实体和曲面样件)随仓库提供。新参数和新曲面写入 v19。
 - [MCP 批处理](desktop/MCP.md#高级实体和曲面批处理)复用现有 11 个工具，支持通过 `$op1` 等引用同批先前步骤、整批试算与回滚、按需读取曲面面积和边界。无窗口调用跳过视口快照。工具列表紧凑 JSON 为 8480 字节，两次填充加缝合的试算及检查结果为 729 字节，未返回网格数组。
 - 本机 macOS arm64 完成接口生成、类型检查、155 项前端单测、Go 静态检查和 7 个包的竞态回归。Chromium 交互测试覆盖视口选边创建四点变半径圆角和选面设置多厚度抽壳。应用打包、签名验证、DMG 校验、原生窗口及 stdio 冒烟测试通过。复用已暂存的 OCCT 组件，因缺少 actool 跳过 AppIcon.icon 编译。未在本机构建 Windows 或 Linux。
 - 打包应用通过 MCP 试算、提交、保存五个样件，在新进程逐个重开后检查结果一致。四个实体样件均为单个封闭体，开边数为零。三片混接样件缝合后为一张开放曲面，面积约 764.42 mm²，保留一个边界环。新增几何采用 Go 网格，严格精确重建及精确 STEP / IGES 导出拒绝包含这些活动特征的历史。G2 以截面法向直拉延伸为参照。缝合要求共享边采样一致，尚无自动补缝、成实体或全局自交检测。
@@ -456,7 +456,7 @@
 
 ## 2026-12-14 Desktop 零件交换
 
-- 文件菜单、Go 服务和 MCP 的 `workspace.open` / `export` 接入 `fcstd`、`sldprt`、`f3d`。通过 OCCT 和临时精确 STEP 交换最终几何，导入产生独立零件，导出回读检查实体数量、体积、面积及独立曲面面积，原子替换前校验文档修订号。详见 [Desktop 说明](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
+- 文件菜单、Go 服务和 MCP 的 `workspace.open` / `export` 接入 `fcstd`、`sldprt`、`f3d`。通过 OCCT 和临时精确 STEP 交换最终几何，导入产生独立零件，导出回读检查实体数量、体积、面积及独立曲面面积，原子替换前校验文档修订号。详见 [Desktop 说明](desktop/GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
 - 已用 macOS arm64 安装包内的程序经 stdio 往返 FreeCAD 官方 PartDesignExample 和[偏置方块](desktop/testdata/exchange/placed-box.FCStd)。初版 ZIP 延后写入长度导致 FreeCAD 读到空形状，改写本地条目头并加入回归。FreeCAD 26.3 检查两例均为有效单实体，包围盒一致。前者体积约 531.732788 → 531.732819 mm³，方块保留 825 mm³，旋转 45° 和平移后重心回归通过。
 - 已通过常规和启用 OCCT 的 `go test -race ./...`（7 包）、偏置方块定向往返测试、`go vet ./...`、`bun run generate`、`bun run typecheck`、141 项前端测试和 `bun run build`。调整了超出 MCP 预算的说明。签名与 DMG 校验通过。首次打包应用测试遇到并行 OCCT 测试创建的临时目录，隔离测试临时目录后原生窗口与 stdio 均通过。缺少 actool，沿用传统图标。
 - 限制包括单个可见顶层 FreeCAD 结果，不恢复特征树、外链和约束。Fusion 仅通过加载项模拟接口与本地协议回归，Windows SOLIDWORKS 的 VBScript / COM 需实机验证。两项均为实验性集成，未实测原厂文件。未接入 SLDASM、SLDDRW 和 F3Z，装配继续使用精确 STEP。

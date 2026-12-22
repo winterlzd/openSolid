@@ -14,25 +14,23 @@
 
 openSolid is a cross-platform parametric CAD prototype that preserves **SolidWorks-style sketching, feature tree, and viewport interactions**. The desktop app ships with a built-in **MCP (Model Context Protocol) server**, allowing AI assistants to collaborate with you on the same document—build a part with an assistant, double-click a feature to edit dimensions, undo steps, or generate engineering drawings from the part.
 
-[Flange Sample](docs/examples/flange.osd) · [MCP Guide & Tool Reference](desktop/MCP.md) · [Running Desktop](#running--project-structure)
+[MCP Guide & Tool Reference](desktop/MCP.md) · [Running Desktop](#running--project-structure)
 
-## v2.8.0 · Change the impeller window material
+## Materials and rendering
 
-Open the [impeller](desktop/testdata/advanced/impeller-window.osd), select the circular window and choose **评估 → 材质与渲染**. The other 29 bodies stay unchanged. Each of the 22 materials has a density that contributes to the total mass.
+Assign metal, plastic, glass or other materials to a part or an individual body. Compare reflections, highlights and transmission in the viewport. Material density contributes to mass and center of mass. Assembly instances can inherit or override the part appearance.
 
-![v2.8.0 · Change the impeller window material](docs/images/impeller-workspace.png)
+![Materials and rendering](docs/images/impeller-workspace.png)
 
 Borosilicate glass | Graphite ABS | Brass
 --- | --- | ---
 ![Borosilicate glass](docs/images/window-glass.jpg) | ![Graphite ABS](docs/images/window-abs.jpg) | ![Brass](docs/images/window-brass.jpg)
 
-### Check sleeve travel
+## Linear travel in assemblies
 
-Open the [slide assembly](desktop/testdata/r5/flanged-slide.osa) and scan from −100 to +100 mm along Z under **装配体 → 干涉检查 → 直线行程检查**. Drag the slider between the stops at ±80 mm. Closing the preview restores the starting position. Sampling can miss narrow collisions.
+Select a moving component and a reference component, then specify a direction and range. Review the available travel and the center of mass at each end. Drag the slider or play the preview. Closing it restores the original pose. Sampling checks only the selected pair and can miss narrow collisions.
 
-![Check sleeve travel](docs/images/travel-workspace.png)
-
-*Workspace screenshots come from browser interaction tests. The material views come from the packaged app’s WebGL viewport.*
+![Linear travel in assemblies](docs/images/travel-workspace.png)
 
 ## Connect Local MCP
 
@@ -58,56 +56,15 @@ The server listens only on the local loopback address. Connected clients can mod
 
 For an independent workspace, let the client start the desktop executable with `--mcp-stdio --profile=text`. It opens no window or port. For the Python SDK, start just the loopback server with `--mcp-http`. Both modes start fresh. Save before exiting. Add `--gb-views` for Left and first-angle projection. [Configuration and lifecycle](desktop/MCP.md#启动独立建模进程)
 
-## Try Building a Flange with an Assistant
+## MCP modeling and geometry checks
 
-Send the prompt below to your connected assistant, or download [flange.osd](docs/examples/flange.osd) and open it directly in Desktop via **File → Open**.
+An assistant can create features in batches, preview edits and check for open edges. `inspect` provides viewport images, sections, hole locations and bounding boxes on request.
 
-> Use openSolid's `build_part` to create a flange step by step in a new tab, in mm. Centered on the Top Plane origin, build a 110 × 80 × 12 base plate with R10 fillets on its four vertical edges. Stack two concentric cylindrical bosses on top: lower Ø60 × 10 high, upper Ø46 × 18 high. Cut a Ø28 through-hole at the center. Use the Hole Wizard to place 4 ISO M8 counterbored through-holes at the corners, spaced 84 × 56 symmetric about the origin. Check solid count, open edges, and total height when done.
-
-| Step 2 · Base Plate & Fillets | Step 4 · Two-Tier Bosses | Step 6 · Center & Mounting Holes |
-| :---: | :---: | :---: |
-| ![Base plate with filleted corners](docs/images/flange-step-2.jpg) | ![Concentric cylindrical bosses stacked on plate](docs/images/flange-step-4.jpg) | ![Flange center through-hole and four counterbored mounting holes](docs/images/flange-step-6.jpg) |
-
-These three images come from the MCP `inspect` tool (`{"what":"snapshot"}`), allowing the assistant to inspect the current 3D viewport on demand while text queries avoid sending raw meshes. Use `{"what":"check"}` to validate geometry and `{"what":"summary"}` to verify feature count and bounding box. This sample has **6 features, 1 closed solid, 0 open edges, and a total height of 40 mm**.
+Fillets | Bosses | Through holes and counterbores
+:---: | :---: | :---:
+![Fillets](docs/images/flange-step-2.jpg) | ![Bosses](docs/images/flange-step-4.jpg) | ![Through holes and counterbores](docs/images/flange-step-6.jpg)
 
 **Text-only clients** can connect to `http://127.0.0.1:1206/mcp?profile=text`. Start with `inspect` and `{"what":"summary"}`. Use `views` for orthographic projections and thickness probes, `section_view` for cross sections, `pick` for visible faces, `ray` for world-space thickness and `holes` to check Hole Wizard sites. Preview a batch with `build_part` and `dryRun:true`. [Python example](sdk/python/README.md#numeric-views-and-isolated-previews).
-
-<details>
-<summary>View build_part arguments used for the screenshots</summary>
-
-Pass the JSON below as `arguments` to `build_part`. Here `offset` is measured from the Top Plane, so the two bosses start at 12 mm and 22 mm respectively. The center hole cuts 42 mm through the 40 mm total height.
-
-```json
-{
-  "newPart": true,
-  "title": "法兰座",
-  "mode": "live",
-  "ops": [
-    {"type": "primitive", "params": {
-      "kind": "box", "plane": "top", "width": 110, "height": 80, "depth": 12
-    }},
-    {"type": "feature", "params": {
-      "kind": "fillet", "radius": 10, "edgeFilter": "vertical"
-    }},
-    {"type": "primitive", "params": {
-      "kind": "cylinder", "plane": "top", "offset": 12, "radius": 30, "depth": 10
-    }},
-    {"type": "primitive", "params": {
-      "kind": "cylinder", "plane": "top", "offset": 22, "radius": 23, "depth": 18
-    }},
-    {"type": "primitive", "params": {
-      "kind": "cylinder", "plane": "top", "op": "cut", "radius": 14, "depth": 42
-    }},
-    {"type": "feature", "params": {
-      "kind": "hole", "plane": "top", "offset": 12, "standard": "ISO",
-      "size": "M8", "holeType": "counterbore", "through": true,
-      "points": [[-42, -28], [42, -28], [42, 28], [-42, 28]]
-    }}
-  ]
-}
-```
-
-</details>
 
 ### Controlling Assistant Edits
 
@@ -117,11 +74,11 @@ Pass the JSON below as `arguments` to `build_part`. Here `offset` is measured fr
 
 MCP provides 11 tools, 3 read-only resources, and 1 built-in prompt (`model_part`). Assistants can also manipulate sketches and reference geometry, query faces and edges, manage assemblies, dimension drawings, and export files. See the [MCP Manual](desktop/MCP.md) for full schemas and examples.
 
-![Flange created in openSolid Desktop via MCP, with Extrude, Fillet, Cut, and Hole Wizard listed in the left FeatureManager tree](docs/images/flange-workspace.png)
+![Editable feature tree and 3D viewport](docs/images/flange-workspace.png)
 
 ## Familiar SolidWorks Workflow
 
-When using sketchless MCP modeling, the assistant only supplies box/cylinder parameters while openSolid automatically generates editable sketches and features. Open the flange sample, double-click **「拉伸3」** in the left feature tree to see the upper boss depth (**18 mm**), change it to **14 mm**, and confirm—the total height updates to **36 mm**. One undo restores the original height.
+Double-click a feature to edit its dimensions. The model rebuilds in feature order when you confirm. Primitives created through MCP also have editable sketches and features.
 
 | Task | Desktop Action |
 | --- | --- |
@@ -138,9 +95,9 @@ The standard side view defaults to Right and new sheets use third-angle projecti
 
 ### From Part to Engineering Drawing
 
-Click **Make Drawing from Part** on the Features tab, or ask the assistant to call `drawing` `create_from_doc`. Below is the same flange placed on an A3 sheet using first-angle projection with standard three views and an isometric view, with centermarks and dimensions added via MCP.
+Generate a drawing from a part, arrange orthographic and isometric views, and add center marks and dimensions. MCP also supports creating views and adjusting their layout.
 
-![A3 engineering drawing of the flange with front, top, left, and isometric views plus dimensions](docs/images/flange-drawing.png)
+![Drawing views and dimensions](docs/images/flange-drawing.png)
 
 After modifying the model, use `drawing` `inspect` to check dimension associativity: `local` dimensions move with the view and should be re-verified after model edits, while `linked` dimensions update automatically with recognized geometry.
 
@@ -148,7 +105,7 @@ After modifying the model, use `drawing` `inspect` to check dimension associativ
 
 All MCP features, screenshots, and shortcuts above are from **[openSolid Desktop](desktop/README.md)**, supporting macOS, Windows, and Linux. It is built with Go, mygo, TypeScript, and Three.js, supporting Parts (`.osd`), Assemblies (`.osa`), and Drawings (`.osdrw`).
 
-On macOS, install Go 1.27.4 and Bun 1.4.x, then run in development mode from the repository root:
+On macOS, install Go and Bun, then run in development mode from the repository root:
 
 ```bash
 cd desktop
@@ -158,7 +115,7 @@ bun run dev
 
 Run `bun run build` inside `desktop/` to package the macOS app. Windows and Linux builds are handled by [GitHub Actions](.github/workflows/desktop.yml).
 
-**Compatibility** · Desktop exchanges FreeCAD `.FCStd` geometry. macOS, Windows and Linux include an offline reader for supported closed solids in `.sldprt` files. Some recent files also yield editable, detached sketches with geometric relations and driving dimensions. The default import leaves the base unchanged. A separate File menu command can reconstruct supported extrusions, cuts, full revolutions and cylinder root fillets as editable features. Inferred parameters are accepted only after comparing both material differences and exact metrics against the imported solid. Windows `.sldprt` export and Fusion `.f3d` exchange still need their host applications and await in-app verification. [`.sldasm`](desktop/README.md#离线打开-solidworks-装配体) opens at the saved pose with fixed components. Recovery of selected top-level mates is optional. `.slddrw` supports saved previews only. `.f3z` remains unsupported. OCCT 7.9.3 powers supported part rebuilds and exact STEP / IGES exchange. See the [Desktop README](desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换).
+**Compatibility** · Desktop exchanges FreeCAD `.FCStd` geometry. macOS, Windows and Linux include an offline reader for supported closed solids in `.sldprt` files. Some recent files also yield editable, detached sketches with geometric relations and driving dimensions. The default import leaves the base unchanged. A separate File menu command can reconstruct supported extrusions, cuts, full revolutions and cylinder root fillets as editable features. Inferred parameters are accepted only after comparing both material differences and exact metrics against the imported solid. Windows `.sldprt` export and Fusion `.f3d` exchange still need their host applications and await in-app verification. [`.sldasm`](desktop/GUIDE.md#离线打开-solidworks-装配体) opens at the saved pose with fixed components. Recovery of selected top-level mates is optional. `.slddrw` supports saved previews only. `.f3z` remains unsupported. OCCT powers supported part rebuilds and exact STEP / IGES exchange. See the [Desktop README](desktop/GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换).
 
 ## License
 

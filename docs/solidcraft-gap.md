@@ -8,7 +8,7 @@
 
 1. **特征重建。** [SolidCraft v0.65.0 记录](https://github.com/tangency-labs/solidcraft/releases/tag/v0.65.0)列出读回 STEP 后的分裂圆柱壁、带圆角和底部倒角的盒体抽壳，以及 G2 圆角的修复和加速。openSolid 已能在编辑时校验受支持的 OCCT 历史并复用未变前缀，但并非所有可选特征都能进入精确历史。当前已补三个已有样件，见下表。下一组应覆盖圆角与孔相交、导入后分裂的圆柱壁、上游改变后重选面和关联尺寸。
 2. **大装配与下游引用。** SolidCraft 公布的 STEP 装配导入上限是 100,000 个实体；openSolid 的 [交换协议](../desktop/internal/exchange/assembly_request.go) 分别限制 4,096 个零件定义和 4,096 个实例，[导入](../desktop/internal/cad/assembly_import.go) 还检查三角形总量。实体、定义和实例不是同一单位，不能据此计算性能倍数。更有意义的对照是重复件与不同零件分开测首次载入、峰值内存、改孔距后的配合和剖视标注。
-3. **脚本与互操作。** SolidCraft 的 `model.select` 能按几何属性和邻接关系筛选，唯一匹配模式会报告歧义。openSolid 本轮加入[组合筛选和歧义报告](../desktop/MCP.md#按几何条件选面和边)，限已完成零件的面与边。面积、极值与部分曲线来自预览拓扑。已有的 [FCStd、SLDPRT、F3D 路径](../desktop/README.md#freecadsolidworks-与-autodesk-fusion-零件交换) 也不意味着能还原原厂草图、配合及特征历史。
+3. **脚本与互操作。** SolidCraft 的 `model.select` 能按几何属性和邻接关系筛选，唯一匹配模式会报告歧义。openSolid 本轮加入[组合筛选和歧义报告](../desktop/MCP.md#按几何条件选面和边)，限已完成零件的面与边。面积、极值与部分曲线来自预览拓扑。已有的 [FCStd、SLDPRT、F3D 路径](../desktop/GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换) 也不意味着能还原原厂草图、配合及特征历史。
 
 ### v0.66.0 源码复核
 
@@ -143,7 +143,7 @@ go test -count=1 -run 'Test(ExactStraightSweep|AnalyticStationFillet|AnalyticHol
 | [中键][middle]、[视图旋转][rotate]、[平移][pan]、[滚转][roll]、[缩放][zoom]、[上一视图][prev] | 中键旋转，Ctrl + 中键平移，Shift + 中键缩放。方向键旋转，Shift 配合方向键转 90°，Alt 配合左右键滚转。Z 缩小，Shift + Z 放大。回到前一视图时检查定向与缩放。Mac 触控板捏合与合成滚轮事件不能算两次 |
 | [标准三视图][views]、[第一角与第三角投影][proj]、[剖视图][sections] | 用非对称零件检查切换前后的孔位、局部坐标、截面和侧视方向。切换后重新打开旧文件，确认支撑没有镜像。投影视图是正交表达，MCP 的数值查询不创建工程图，也不替代正式剖视标注 |
 
-快捷键与手势详见[桌面操作说明](../desktop/README.md#2d-草图交互)。已覆盖的路径见[浏览器回放](../desktop/scripts/verify-interactions.mjs)、[输入状态测试](../desktop/tests/sketch_input.test.ts)和[内核/服务端测试](../desktop/service_sketch_shape_test.go)。上述验收针对列出的操作，未覆盖 SolidWorks 所有工具和状态组合。
+快捷键与手势详见[桌面操作说明](../desktop/GUIDE.md#2d-草图交互)。已覆盖的路径见[浏览器回放](../desktop/scripts/verify-interactions.mjs)、[输入状态测试](../desktop/tests/sketch_input.test.ts)和[内核/服务端测试](../desktop/service_sketch_shape_test.go)。上述验收针对列出的操作，未覆盖 SolidWorks 所有工具和状态组合。
 
 ## 国标习惯
 
