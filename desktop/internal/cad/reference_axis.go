@@ -259,7 +259,11 @@ func (d *Document) refreshFeatureReferences(f *Feature, res *BuildResult) error 
 	if f.Kind == FeatMirror || f.Kind == FeatDraft || f.Kind == FeatReplaceFace {
 		if face := f.MirrorPlaneFace; face != nil {
 			if face.TopoID != "" {
-				sf, err := ResolvePlanarFace(res.Bodies, face.TopoID)
+				id, err := res.liveFace(face.TopoID)
+				if err != nil {
+					return err
+				}
+				sf, err := ResolvePlanarFace(res.Bodies, id)
 				if err != nil {
 					return err
 				}

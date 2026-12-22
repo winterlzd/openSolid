@@ -23,11 +23,12 @@ func cmdSolidWorks(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.ConfigurationID, "config-id", "", "Saved numeric configuration ID")
 	fs.StringVar(&opts.Configuration, "config", "", "Saved assembly configuration name")
 	fs.BoolVar(&opts.AllowPartial, "partial", false, "Suppress missing or unsupported assembly references")
+	fs.BoolVar(&opts.RecoverMates, "recover-mates", false, "Recover verified assembly mates at the saved fixed poses")
 	sketch := fs.String("sketch-mode", "", "SLDPRT auto, skip, require or rebuild")
 	output := fs.String("out", "", "New openSolid file. Omit to report only")
 	pos, err := parseInterspersedFlags(fs, args)
 	if err != nil || len(pos) != 1 {
-		fmt.Fprintln(stderr, "usage: opensolid-cli solidworks <input> [--out path] [--config-id id] [--sketch-mode mode] [--search-root directory] [--partial]")
+		fmt.Fprintln(stderr, "usage: opensolid-cli solidworks <input> [--out path] [--config-id id] [--sketch-mode mode] [--search-root directory] [--partial|--recover-mates]")
 		return 2
 	}
 	name, dest := pos[0], strings.TrimSpace(*output)
@@ -36,6 +37,7 @@ func cmdSolidWorks(args []string, stdout, stderr io.Writer) int {
 	ext := strings.ToLower(filepath.Ext(name))
 	suffix, ok := map[string]string{".sldprt": ".osd", ".sldasm": ".osa", ".slddrw": ".osdrw"}[ext]
 	if !ok || !opts.ReportOnly && !strings.EqualFold(filepath.Ext(dest), suffix) ||
+		opts.RecoverMates && (ext != ".sldasm" || opts.ReportOnly || opts.AllowPartial) ||
 		ext != ".sldasm" && (len(roots) > 0 || opts.AllowPartial || opts.Configuration != "") ||
 		ext != ".sldprt" && *sketch != "" || opts.ReportOnly && (*sketch != "" || opts.AllowPartial) ||
 		opts.ConfigurationID != "" && (ext == ".slddrw" || ext == ".sldprt" && opts.ReportOnly) {

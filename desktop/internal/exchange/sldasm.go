@@ -22,6 +22,7 @@ type SolidWorksAssemblyOptions struct {
 	SearchRoots     []string `json:"searchRoots,omitempty"`
 	ReportOnly      bool     `json:"reportOnly,omitempty"`
 	AllowPartial    bool     `json:"allowPartial,omitempty"`
+	RecoverMates    bool     `json:"recoverMates,omitempty"`
 }
 
 type SolidWorksOccurrence struct {
@@ -57,6 +58,8 @@ type SolidWorksAssemblyReport struct {
 	HasAssemblyFeatures bool                       `json:"assemblyFeatures,omitempty"`
 	Flexible            bool                       `json:"flexible,omitempty"`
 	Preview             bool                       `json:"preview"`
+	MateRecords         int                        `json:"mateRecords,omitempty"`
+	RecoveredMates      []SolidWorksMate           `json:"recoveredMates,omitempty"`
 	Instances           []*SolidWorksOccurrence    `json:"instances,omitempty"`
 }
 
@@ -100,6 +103,9 @@ type swImport struct {
 // and translates each referenced part configuration once. The returned
 // assembly is self-contained and has no live references to source paths.
 func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
+	if opts.RecoverMates && (opts.AllowPartial || opts.ReportOnly) {
+		return nil, nil, fmt.Errorf("配合重建需要完整导入装配，不能与部分导入或只读报告一起使用")
+	}
 	if !strings.EqualFold(filepath.Ext(file), ".sldasm") || opts.ReportOnly && opts.AllowPartial {
 		return nil, nil, fmt.Errorf("需要 SLDASM 路径，报告模式不能同时要求部分导入")
 	}
@@ -135,6 +141,11 @@ func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksA
 	}
 	report.Count = len(report.Instances)
 	report.Definitions = len(s.parts)
+	var records []swMateRecord
+	if opts.ReportOnly || opts.RecoverMates {
+		records = swMateRecords(streams.read("Contents/Config-"+cfg.ID+"-MatesList", 8<<20), t.Version)
+		report.MateRecords = len(records)
+	}
 	if opts.ReportOnly {
 		return nil, report, nil
 	}
@@ -150,6 +161,11 @@ func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksA
 	}
 	title := strings.TrimSuffix(report.File, filepath.Ext(file))
 	doc, err := cad.NewImportedAssembly(title, s.parts, nodes)
+	if err == nil && opts.RecoverMates {
+		if err := recoverSWMates(doc, m, report, records); err != nil {
+			return nil, report, err
+		}
+	}
 	return doc, report, err
 }
 

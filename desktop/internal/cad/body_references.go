@@ -51,7 +51,7 @@ func (f *Feature) validateBodyReferences() error {
 	return validate(f.ConsumeRefs, f.ConsumeBodies)
 }
 
-func bindBodyReferences(bodies []*Mesh, indices []int, refs []BodyReference) ([]int, []BodyReference, error) {
+func bindBodyReferences(bodies []*Mesh, indices []int, refs []BodyReference, history []FaceStep) ([]int, []BodyReference, error) {
 	if len(indices) == 0 && len(refs) == 0 {
 		return nil, nil, nil
 	}
@@ -73,11 +73,16 @@ func bindBodyReferences(bodies []*Mesh, indices []int, refs []BodyReference) ([]
 			}
 		}
 	}
+	aliases := faceAliases(history)
 	seen := make(map[int]bool)
 	var result []int
 	if len(refs) != 0 {
 		for _, ref := range refs {
-			i, ok := owners[ref.Anchor]
+			id := ref.Anchor
+			if live, changed := aliases[id]; changed {
+				id = live
+			}
+			i, ok := owners[id]
 			if !ok || i < 0 || seen[i] {
 				return nil, nil, fmt.Errorf("实体引用 %s 已丢失、分裂或合并，请重新选择目标实体", ref.Anchor)
 			}
@@ -96,7 +101,7 @@ func bindBodyReferences(bodies []*Mesh, indices []int, refs []BodyReference) ([]
 		seen[i] = true
 		var anchor TopoID
 		for _, id := range bodies[i].FaceIDs {
-			if id != "" && owners[id] == i && (anchor == "" || id < anchor) {
+			if _, retired := aliases[id]; !retired && id != "" && owners[id] == i && (anchor == "" || id < anchor) {
 				anchor = id
 			}
 		}
@@ -109,13 +114,14 @@ func bindBodyReferences(bodies []*Mesh, indices []int, refs []BodyReference) ([]
 	return result, refs, nil
 }
 
-func (f *Feature) resolveBodyReferences(bodies []*Mesh) error {
+func (f *Feature) resolveBodyReferences(res *BuildResult) error {
 	if err := f.validateBodyReferences(); err != nil {
 		return err
 	}
 	if !f.usesBodySelection() {
 		return nil
 	}
+	bodies := res.Bodies
 	indices := f.BodyIndices
 	// An ordered difference has a main body. Freeze implicit operands as
 	// well, so inserting an unrelated earlier boss cannot change that main.
@@ -124,7 +130,10 @@ func (f *Feature) resolveBodyReferences(bodies []*Mesh) error {
 			indices = append(indices, i)
 		}
 	}
-	indices, refs, err := bindBodyReferences(bodies, indices, f.BodyRefs)
+	if res.HistoryLimited && len(indices) > 0 {
+		return fmt.Errorf("面历史超出记录上限，无法验证目标实体")
+	}
+	indices, refs, err := bindBodyReferences(bodies, indices, f.BodyRefs, res.FaceHistory)
 	if err != nil {
 		return err
 	}

@@ -344,6 +344,10 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 	}
 	for i := range parts {
 		solid := parts[i].mesh.Weld(1e-7)
+		// OCCT can emit unequal subdivisions of a straight generatrix
+		// at a pole. Only subdivide existing edges of this solid. Sheets
+		// are intentionally open and the analytic archive is immutable.
+		solid.conformSeams()
 		if len(solid.Tris) == 0 || solid.Volume() <= 1e-9 {
 			return invalid()
 		}

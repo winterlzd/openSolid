@@ -10,6 +10,7 @@ import { buildBodyTopology, type DisplayFace as BodyFaceGroup } from "./body_top
 import { placeSketchLabel, placeRelationGlyph, type LabelObstacle } from "./sketch_labels";
 import { PMIOverlay, type PMIEvents } from "./pmi_overlay";
 import type { ModelMeasurement } from "./mygo";
+import { applyFinish, bodyMaterial, createProceduralStudioEnvironment, type ProceduralStudioEnvironmentHandle } from "./render_workspace";
 import { DatumOverlay } from "./datum_overlay";
 import type { DatumView } from "./mygo";
 import { Silhouette } from "./silhouette";
@@ -586,6 +587,13 @@ export class Viewport {
 
   // 3D Assembly layer, live component drag & explode triad gizmo
   private assemblyLayer: AssemblyViewportLayer;
+  private studio?: ProceduralStudioEnvironmentHandle;
+  private readonly reflection = () => {
+    this.studio ??= createProceduralStudioEnvironment(this.renderer, {
+      width: 256, height: 128, topColor: "#bcc8d5", horizonColor: "#8392a5", bottomColor: "#485365",
+    });
+    return this.studio.texture;
+  };
   private assemblyDragEnabled = true;
   private lastDocType = "part";
   private lastAsmDocId = "";
@@ -613,8 +621,7 @@ export class Viewport {
   private readonly nativeThemeEnabled: boolean;
   private nativeVibrancy: boolean;
   private nativeDark = false;
-  private bgScene = new THREE.Scene();
-  private bgCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private background: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   private bgMat: THREE.ShaderMaterial;
   private hemiLight!: THREE.HemisphereLight;
   private keyLight!: THREE.DirectionalLight;
@@ -794,6 +801,9 @@ export class Viewport {
     });
     canvas.addEventListener("webglcontextrestored", () => {
       message.remove();
+      this.studio?.dispose();
+      this.studio = undefined;
+      this.applyStyle();
       this.keyLight.shadow.needsUpdate = true;
       this.frames.request(true);
     });
@@ -841,9 +851,14 @@ export class Viewport {
       vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: `uniform vec3 uTop; uniform vec3 uBottom; varying vec2 vUv; void main() { gl_FragColor = vec4(mix(uBottom, uTop, smoothstep(0.0, 1.0, vUv.y)), 1.0); }`,
     });
-    this.bgScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.bgMat));
+    // Transmission samples the opaque pass of this scene. A separate
+    // background scene leaves black pixels behind an isolated glass part.
+    this.background = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.bgMat);
+    this.background.frustumCulled = false;
+    this.background.renderOrder = -Infinity;
+    this.scene.add(this.background);
 
-    this.assemblyLayer = new AssemblyViewportLayer(this.resolution);
+    this.assemblyLayer = new AssemblyViewportLayer(this.resolution, this.reflection);
 
     this.scene.add(
       this.bodies,
@@ -1174,6 +1189,10 @@ export class Viewport {
     this.keyLight.shadow.dispose();
     this.motionBlur.dispose();
     this.assemblyLayer.dispose();
+    this.studio?.dispose();
+    this.background.geometry.dispose();
+    this.bgMat.dispose();
+    this.zebraMaterial?.dispose();
     this.renderer.dispose();
   }
 
@@ -1420,6 +1439,19 @@ export class Viewport {
     else this.bodyAppearances.set(bodyId, app);
     this.applyStyle();
     this.invalidate();
+  }
+
+  setBodyColors(colors: Record<string, string>) {
+    this.syncBodyColors(colors);
+    this.applyStyle();
+    this.invalidate();
+  }
+
+  private syncBodyColors(colors: Record<string, string>) {
+    for (const id of this.bodyAppearances.keys()) if (!colors[id]) this.bodyAppearances.delete(id);
+    for (const [id, color] of Object.entries(colors)) {
+      if (this.bodyAppearances.get(id)?.color !== color) this.bodyAppearances.set(id, { color });
+    }
   }
 
   private buildGrid(size: number, step: number): THREE.Group {
@@ -3560,9 +3592,10 @@ export class Viewport {
     this.snapshotHooks.push(cb);
   }
 
-  setSnapshot(snap: SnapshotEx) {
+  setSnapshot(snap: SnapshotEx, colors?: Record<string, string>) {
     this.otherFaces.restore();
     if (this.snap?.docId !== snap.docId) {
+      this.bodyAppearances.clear();
       this.viewHistory.length = 0;
       this.pendingNavigation = null;
       this.wheelHistoryAt = -Infinity;
@@ -3570,6 +3603,7 @@ export class Viewport {
       this.anim = null;
       this.motion.end();
     }
+    if (colors) this.syncBodyColors(colors);
     const prevBodies = this.snap?.docId === snap.docId ? this.snap?.bodies : undefined;
     const prevAsm = this.snap?.assembly;
     const prevDocType = this.lastDocType;
@@ -3892,6 +3926,7 @@ export class Viewport {
         this.baseBodyMats.set(b.mesh, base);
       }
       if (!base) continue;
+      if (b.mesh.material !== base && b.mesh.material !== this.zebraMaterial) (b.mesh.material as THREE.Material).dispose();
       if (this.evalShadingMode === "zebra") {
         b.mesh.material = this.ensureZebraMaterial();
       } else if (this.evalShadingMode === "curvature") {
@@ -3937,7 +3972,9 @@ export class Viewport {
   private rebuildBodies(snap: SnapshotEx) {
     for (const b of this.bodyCache) {
       b.mesh.geometry.dispose();
-      (b.mesh.material as THREE.Material).dispose();
+      const base = this.baseBodyMats.get(b.mesh);
+      base?.dispose();
+      if (b.mesh.material !== base && b.mesh.material !== this.zebraMaterial) (b.mesh.material as THREE.Material).dispose();
       if (b.stencilBack) { b.stencilBack.geometry.dispose(); (b.stencilBack.material as THREE.Material).dispose(); }
       if (b.stencilFront) { b.stencilFront.geometry.dispose(); (b.stencilFront.material as THREE.Material).dispose(); }
       if (b.sharpEdges) { b.sharpEdges.geometry.dispose(); b.sharpEdges.material.dispose(); }
@@ -3991,18 +4028,7 @@ export class Viewport {
     geo.computeBoundingSphere();
     geo.computeBoundingBox();
 
-    const mat = new THREE.MeshStandardMaterial({
-      color: b.appearance?.color ?? (b.color || SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)].bodyColor), // port-part-adv
-      metalness: b.appearance?.metalness ?? 0.22,
-      roughness: b.appearance?.roughness ?? 0.42,
-      flatShading: false,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
-    });
-    // Closed bodies cast from their back faces to avoid self-shadow speckle.
-    mat.shadowSide = THREE.BackSide;
+    const mat = bodyMaterial(this.finishFor(b.id, !!b.surface));
     const mesh = new THREE.Mesh(geo, mat);
     indexBodyForPicking(mesh);
     this.baseBodyMats.set(mesh, mat); // port-part-adv
@@ -4107,6 +4133,12 @@ export class Viewport {
     this.invalidate();
   }
 
+  private finishFor(id: string, surface: boolean) {
+    if (surface || this.isAssemblyMode()) return undefined;
+    const override = this.snap?.bodyMaterials?.[id];
+    return override ? this.snap?.materialSpecs?.[override] : this.snap?.material;
+  }
+
   private applyStyle() {
     const theme = SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
     const nativeDark = this.isNativeDark();
@@ -4122,10 +4154,17 @@ export class Viewport {
     let hasCaster = false;
 
     for (const b of this.bodyCache) {
-      const app = this.bodyAppearances.get(b.id) ?? b.appearance;
-      const isHidden = b.hidden || app?.visible === false || this.visibility.hiddenIds.has(b.id) || (!!b.surfaceId && this.replacingSurfaces.has(b.surfaceId));
-      const mat = (this.baseBodyMats.get(b.mesh) ?? b.mesh.material) as THREE.MeshStandardMaterial; // port-part-adv: safe when zebra/curvature active
-      if (!(mat instanceof THREE.MeshStandardMaterial)) continue;
+      const app = this.bodyAppearances.get(b.id);
+      const finish = this.finishFor(b.id, !!b.surfaceId);
+      const isHidden = b.hidden || (app?.visible ?? b.appearance?.visible) === false || this.visibility.hiddenIds.has(b.id) || (!!b.surfaceId && this.replacingSurfaces.has(b.surfaceId));
+      const base = this.baseBodyMats.get(b.mesh);
+      if (!base) continue;
+      const lit = this.style === "shaded" || this.style === "shadedEdges";
+      const mat = applyFinish(base, finish, this.reflection, lit, lit ? app?.opacity ?? finish?.opacity ?? b.appearance?.opacity : 1);
+      if (mat !== base) {
+        this.baseBodyMats.set(b.mesh, mat);
+        if (b.mesh.material === base) b.mesh.material = mat;
+      }
 
       b.mesh.visible = !isHidden && this.style !== "wire";
       if (b.stencilBack) {
@@ -4143,9 +4182,8 @@ export class Viewport {
         if (wasClipped !== !!clipPlanes) smat.needsUpdate = true;
       }
 
-      const wasTransparent = mat.transparent;
       const wasClipped = !!mat.clippingPlanes;
-      const useColors = !!b.importedColors && !this.bodyAppearances.get(b.id)?.color
+      const useColors = !!b.importedColors && !app?.color && !finish
         && this.style !== "hlv" && this.style !== "hidden";
       if (mat.vertexColors !== useColors) {
         mat.vertexColors = useColors;
@@ -4156,19 +4194,14 @@ export class Viewport {
         mat.color.set(hlvFillColor);
         mat.emissive.set(hlvFillColor);
         mat.emissiveIntensity = 0.72;
-        mat.metalness = 0;
-        mat.roughness = 1;
-        mat.transparent = false;
-        mat.opacity = 1;
       } else {
-        mat.color.set(useColors ? "#ffffff" : app?.color ?? defaultBodyColor);
+        mat.color.set(useColors ? "#ffffff" : app?.color ?? finish?.color ?? b.appearance?.color ?? defaultBodyColor);
         mat.emissive.set("#000000");
         mat.emissiveIntensity = 0;
-        mat.metalness = b.appearance?.metalness ?? 0.22;
-        mat.roughness = b.appearance?.roughness ?? 0.42;
-        const opacity = app?.opacity ?? 1;
-        mat.transparent = opacity < 0.99;
-        mat.opacity = opacity;
+        if (!finish) {
+          mat.metalness = b.appearance?.metalness ?? 0.22;
+          mat.roughness = b.appearance?.roughness ?? 0.42;
+        }
       }
       const casts = shaded && b.mesh.visible && !b.surfaceId && !mat.transparent;
       if (b.mesh.castShadow !== casts) this.keyLight.shadow.needsUpdate = true;
@@ -4176,7 +4209,7 @@ export class Viewport {
       hasCaster ||= casts;
 
       mat.clippingPlanes = clipPlanes;
-      if (wasTransparent !== mat.transparent || wasClipped !== !!clipPlanes) mat.needsUpdate = true;
+      if (wasClipped !== !!clipPlanes) mat.needsUpdate = true;
 
       if (b.sharpEdges) {
         const wasClipped = !!b.sharpEdges.material.clippingPlanes;
@@ -5827,10 +5860,7 @@ export class Viewport {
 
   private readonly drawScene = () => {
     this.renderer.clear(true, true, true);
-    if (!this.nativeVibrancy) {
-      this.renderer.render(this.bgScene, this.bgCamera);
-      this.renderer.clearDepth();
-    }
+    this.background.visible = !this.nativeVibrancy;
     this.renderer.render(this.scene, this.camera);
   };
 

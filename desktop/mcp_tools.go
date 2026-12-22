@@ -47,7 +47,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 	if action == "open" && strings.HasSuffix(strings.ToLower(args.Path), ".sldasm") {
 		return a.openSolidWorksAssembly(ctx, args)
 	}
-	if args.AllowPartial || args.Configuration != "" || len(args.SearchRoots) > 0 || args.Offset != 0 || args.Limit != 0 || args.OnlyIssues {
+	if args.AllowPartial || args.RecoverMates || args.Configuration != "" || len(args.SearchRoots) > 0 || args.Offset != 0 || args.Limit != 0 || args.OnlyIssues {
 		return nil, mcp.InvalidParamsError("assembly import options require action=open and a .sldasm path")
 	}
 	if args.ReportOnly && (action != "open" || exchangeFormat(args.Path) != "sldprt" || args.SketchMode != "" || args.ConfigurationID != "" || args.DocKind != "" && args.DocKind != "part") {
@@ -954,47 +954,16 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(map[string]any{"count": len(curves), "curves": curves}), nil
 
 	case "materials":
-		allCatalog := a.svc.ListMaterials()
-		catFilter := strings.ToLower(strings.TrimSpace(args.Category))
-		catalog := make([]cad.MaterialSpec, 0, len(allCatalog))
-		for _, m := range allCatalog {
-			if catFilter != "" && !strings.Contains(strings.ToLower(m.Category), catFilter) && !strings.Contains(strings.ToLower(m.ID), catFilter) {
-				continue
-			}
-			catalog = append(catalog, m)
+		if args.Limit < 0 {
+			return nil, mcp.InvalidParamsError("negative material limit")
 		}
-		truncated := false
-		if args.Limit > 0 && len(catalog) > args.Limit {
-			catalog = catalog[:args.Limit]
-			truncated = true
-		}
-		var activeID string
-		var bodyMats map[string]string
 		a.svc.mu.Lock()
-		if t := a.svc.ws.activeTab(); t != nil && t.kind == DocKindPart && t.partDoc != nil {
-			activeID = t.partDoc.MaterialID
-			if len(t.partDoc.BodyMaterials) > 0 {
-				bodyMats = make(map[string]string, len(t.partDoc.BodyMaterials))
-				for k, v := range t.partDoc.BodyMaterials {
-					bodyMats[k] = v
-				}
-			}
+		defer a.svc.mu.Unlock()
+		t := a.svc.ws.activeTab()
+		if conflict := args.conflictLocked(t); conflict != nil {
+			return conflict, nil
 		}
-		a.svc.mu.Unlock()
-		res := map[string]any{
-			"count":     len(catalog),
-			"materials": catalog,
-		}
-		if activeID != "" {
-			res["activeMaterialId"] = activeID
-		}
-		if len(bodyMats) > 0 {
-			res["bodyMaterials"] = bodyMats
-		}
-		if truncated {
-			res["truncated"] = true
-		}
-		return mcp.JSONResult(res), nil
+		return mcp.JSONResult(materialReport(t, args, false)), nil
 
 	case "draft_analysis":
 		pull := parseVec3(args.Normal)
@@ -1953,6 +1922,7 @@ type mcpDatumSpec struct {
 	FlipY    bool     `json:"flipY,omitempty"`
 }
 type mcpRefGeomArgs struct {
+	mcpRevisionGuard
 	Datum      mcpDatumSpec `json:"datum,omitempty"`
 	EdgeTopoID string       `json:"edgeTopoId,omitempty"`
 	Cascade    bool         `json:"cascade,omitempty"`
@@ -2095,20 +2065,29 @@ func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp
 		}
 		return mcp.JSONResult(a.mutationSummary("")), nil
 
-	case "set_material":
-		if strings.TrimSpace(args.MaterialID) == "" {
+	case "set_material", "clear_material":
+		if strings.EqualFold(strings.TrimSpace(args.Action), "clear_material") {
+			args.MaterialID = ""
+		} else if strings.TrimSpace(args.MaterialID) == "" {
 			return nil, mcp.InvalidParamsError("materialId is required for action=set_material")
 		}
-		if _, err := a.svc.SetMaterial(args.MaterialID, args.BodyID); err != nil {
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			a.svc.mu.Unlock()
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
-
-	case "clear_material":
-		if _, err := a.svc.ClearMaterial(args.BodyID); err != nil {
+		if conflict := args.conflictLocked(t); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		if err := a.svc.changeMaterialLocked(t, args.MaterialID, args.BodyID); err != nil {
+			a.svc.mu.Unlock()
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
+		summary := a.mutationSummaryLocked("")
+		summary.Revision = a.publishChangeLocked(true)
+		return mcp.JSONResult(summary), nil
 
 	default:
 		return nil, mcp.InvalidParamsError("unknown ref_geom action %q", args.Action)
@@ -2272,23 +2251,10 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 		if !ok {
 			return "", fmt.Errorf("未找到材质 %q", args.MaterialID)
 		}
-		if strings.TrimSpace(args.BodyID) == "" {
-			t.partDoc.MaterialID = spec.ID
-		} else {
-			if t.partDoc.BodyMaterials == nil {
-				t.partDoc.BodyMaterials = map[string]string{}
-			}
-			t.partDoc.BodyMaterials[args.BodyID] = spec.ID
-		}
-		return spec.ID, nil
+		return spec.ID, t.partDoc.AssignMaterial(t.partBuild, args.BodyID, spec.ID)
 
 	case "clear_material":
-		if strings.TrimSpace(args.BodyID) == "" {
-			t.partDoc.MaterialID = ""
-		} else if t.partDoc.BodyMaterials != nil {
-			delete(t.partDoc.BodyMaterials, args.BodyID)
-		}
-		return "", nil
+		return "", t.partDoc.AssignMaterial(t.partBuild, args.BodyID, "")
 
 	default:
 		return "", fmt.Errorf("unsupported batch ref_geom action %q", args.Action)

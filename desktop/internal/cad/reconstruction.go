@@ -32,8 +32,17 @@ func (r *SolidWorksReconstruction) validate() error {
 		return nil
 	}
 	bad := fmt.Errorf("SOLIDWORKS 重建来源记录无效")
-	if len(r.Steps) == 0 || len(r.Steps) > MaxReconstructedSteps || len(r.Source.Configuration) > 512 || r.Source.SketchStatus != "geometry" ||
-		r.Source.SketchesFound < 1 || r.Source.SketchesFound > len(r.Steps) || r.Source.SketchesFound != r.Source.SketchesRecovered || r.ToleranceMM != 1e-6 {
+	derived := r.Source.SketchStatus == "defeatured"
+	if len(r.Steps) == 0 || len(r.Steps) > MaxReconstructedSteps || len(r.Source.Configuration) > 512 ||
+		r.Source.SketchesFound > len(r.Steps) || r.Source.SketchesFound != r.Source.SketchesRecovered || r.ToleranceMM != 1e-6 {
+		return bad
+	}
+	if derived {
+		if r.Source.SketchesFound != 0 || len(r.Steps) > 2 || r.Steps[0].Rule != "inferredRevolve" ||
+			len(r.Steps) == 2 && (r.Steps[1].Rule != "inferredCrossHole" || r.Steps[1].SourceID != r.Steps[0].SourceID) {
+			return bad
+		}
+	} else if r.Source.SketchStatus != "geometry" || r.Source.SketchesFound < 1 {
 		return bad
 	}
 	a, b := r.Reference, r.Initial
@@ -46,11 +55,15 @@ func (r *SolidWorksReconstruction) validate() error {
 	seen := make(map[string]bool)
 	ids := make(map[uint32]bool)
 	for _, s := range r.Steps {
-		if s.ID == "" || len(s.ID) > 64 || s.SourceID == 0 || seen[s.ID] || ids[s.SourceID] {
+		if s.ID == "" || len(s.ID) > 64 || s.SourceID == 0 || seen[s.ID] || !derived && ids[s.SourceID] {
 			return bad
 		}
 		seen[s.ID], ids[s.SourceID] = true, true
 		switch s.Rule {
+		case "inferredRevolve", "inferredCrossHole":
+			if !derived || s.SketchSourceID != 0 || s.FaceSupport {
+				return bad
+			}
 		case "rootFillet", "inwardShell":
 			if s.SketchSourceID != 0 || s.FaceSupport {
 				return bad

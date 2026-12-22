@@ -16,8 +16,12 @@ func (d *Document) replaceFace(f *Feature, b *BuildResult) (*Mesh, error) {
 	if len(f.TargetFaces) != 1 || f.TargetFaces[0].TopoID == "" || !isFinite(f.Distance) || math.Abs(f.Distance) > 1e7 {
 		return nil, fmt.Errorf("替换面需要一个完整平面和有效偏移量")
 	}
+	targetID, err := b.liveFace(f.TargetFaces[0].TopoID)
+	if err != nil {
+		return nil, err
+	}
 	set := sourceTopology(b.Bodies)
-	old, index, err := set.face(f.TargetFaces[0].TopoID)
+	old, index, err := set.face(targetID)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +77,14 @@ func (d *Document) replaceFace(f *Feature, b *BuildResult) (*Mesh, error) {
 		if (f.MirrorPlane == "") == (f.MirrorPlaneFace == nil) {
 			return nil, fmt.Errorf("请指定基准面或替换平面")
 		}
-		if f.MirrorPlaneFace != nil && (f.MirrorPlaneFace.TopoID == "" || f.MirrorPlaneFace.TopoID == old.ID) {
-			return nil, fmt.Errorf("替换平面应与目标不同")
+		if f.MirrorPlaneFace != nil {
+			id, err := b.liveFace(f.MirrorPlaneFace.TopoID)
+			if err != nil {
+				return nil, err
+			}
+			if id == "" || id == old.ID {
+				return nil, fmt.Errorf("替换平面应与目标不同")
+			}
 		}
 		plane := d.resolveMirrorPlane(f)
 		target := plane.Normal().Unit()

@@ -1,0 +1,325 @@
+package exchange
+
+import (
+	"bytes"
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+// SolidWorksMate links a verified source record to its editable native mate.
+// Do not retain any source paths, object streams or component transforms here.
+type SolidWorksMate struct {
+	SourceID uint32       `json:"sourceId"`
+	ID       string       `json:"id"`
+	Kind     cad.MateKind `json:"kind"`
+}
+
+type swMateRecord struct {
+	id     uint32
+	name   string
+	kind   cad.MateKind
+	data   swRecord
+	layout uint32
+}
+
+// MatesList uses an MFC object table. Only the initial class slot is known
+// without interpreting every intervening object. Other cached class indices
+// remain unsupported, even when their display names look like known mates.
+func swMateRecords(b swRecord, version string) []swMateRecord {
+	if len(b) < 12 || b.long(0) == 0 || b.long(0) >= 0x7fff || b.word(4) == 0 || b.word(4) > 256 {
+		return nil
+	}
+	var layout uint32
+	switch version {
+	case "15000":
+		layout = 15000
+	case "19000":
+		layout = 19000
+	default:
+		return nil
+	}
+	classes := map[string]cad.MateKind{"moMateConcentric": cad.MateConcentric, "moMateCoincident": cad.MateCoincident, "moMateDistanceDim_c": cad.MateDistance}
+	var records []swMateRecord
+	seen := map[uint32]bool{}
+	for at := 6; at+4 <= len(b); {
+		i := bytes.Index(b[at:], []byte{0xff, 0xfe, 0xff})
+		if i < 0 {
+			break
+		}
+		i += at
+		at = i + 3
+		if i < 10 || i+4 > len(b) || b[i+3] == 0 || b[i+3] > 128 || b.word(i-2)&0x8000 == 0 {
+			continue
+		}
+		end := i + 4 + 2*int(b[i+3])
+		if end+53 > len(b) || b.long(end) != 256 || b.long(end+4) != 0xc0000000 || b.long(end+49) != layout {
+			continue
+		}
+		name, _ := swUnicode(b[i:])
+		id := b.long(end + 8)
+		if !validSWLabel(name) || strings.ContainsAny(name, "/\\\uFFFD") || id == 0 || id > math.MaxInt32 || seen[id] || len(records) >= b.word(4) {
+			return nil
+		}
+		seen[id] = true
+		var kind cad.MateKind
+		start := i - 4
+		if b.word(start) == 0x8000|int(b.long(0)) && len(records) > 0 {
+			kind = records[0].kind
+		} else {
+			for class, k := range classes {
+				j := i - 2 - len(class) - 6
+				if j >= 6 && b.long(j) == 0x0001ffff && b.word(j+4) == len(class) && string(b[j+6:i-2]) == class {
+					kind, start = k, j
+					break
+				}
+			}
+		}
+		if len(records) == 0 && start != 6 {
+			return nil
+		}
+		if n := len(records); n > 0 {
+			prev := &records[n-1]
+			length := start - (len(b) - len(prev.data))
+			if length < 128 {
+				return nil
+			}
+			prev.data = prev.data[:length]
+		}
+		records = append(records, swMateRecord{id, name, kind, b[end:], layout})
+		at = end + 53
+	}
+	if len(records) != b.word(4) || len(records[len(records)-1].data) < 128 {
+		return nil
+	}
+	return records
+}
+
+type swMateSupport struct {
+	point, normal cad.Vec3 // saved world coordinates, mm
+	radius        float64
+}
+
+// The selected support is stored twice, separated by display attributes.
+// Read both copies relative to the reference, never by searching for a
+// plausible radius, plane or distance somewhere else in the assembly.
+func (r swMateRecord) support(b swRecord) (swMateSupport, bool) {
+	var s swMateSupport
+	if len(b) < 320 || b.long(0) != 0 || b.long(4) != 1 || b[8] > 1 {
+		return s, false
+	}
+	marker := []byte{4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	i := bytes.Index(b[320:min(len(b), 512)], marker)
+	if i < 0 {
+		return s, false
+	}
+	i += 320 + len(marker)
+	stride, size := 144, 56
+	if r.kind != cad.MateConcentric {
+		stride, size = 237, 48
+		if i+6 > len(b) {
+			return s, false
+		}
+		const pl = "moAbsoluteRefPlnData_c"
+		if b.long(i) == 0x0001ffff && b.word(i+4) == len(pl) && bytes.HasPrefix(b[i+6:], []byte(pl)) {
+			i += 6 + len(pl)
+		} else if b.word(i)&0x8000 != 0 && b.word(i) != 0xffff {
+			i += 2
+		} else {
+			return s, false
+		}
+	}
+	if r.layout == 19000 {
+		stride += 4
+	}
+	if i+stride+size > len(b) || !bytes.Equal(b[i:i+size], b[i+stride:i+stride+size]) {
+		return s, false
+	}
+	s.point = cad.V3(b.real(i), b.real(i+8), b.real(i+16)).Scale(1000)
+	s.normal = cad.V3(b.real(i+24), b.real(i+32), b.real(i+40))
+	if r.kind == cad.MateConcentric {
+		s.radius = b.real(i+48) * 1000
+		if !(s.radius > 1e-6 && s.radius < 1e6) || b.long(i+56) != 1 {
+			return s, false
+		}
+	}
+	return s, s.point.Len() <= 1e7 && math.Abs(s.normal.Len()-1) < 1e-9
+}
+
+// Both halves of a periodic wall may have independent face IDs. Only
+// collapse them for an axis reference when two opposite generators join
+// those exact faces. Two separate coaxial bores are ambiguous.
+func swSharedCylinder(t *cad.Tessellation, a, b cad.FaceGroup) bool {
+	var offsets []cad.Vec3
+	for _, e := range t.EdgeGroups {
+		if e.FaceIDs != [2]cad.TopoID{a.ID, b.ID} && e.FaceIDs != [2]cad.TopoID{b.ID, a.ID} {
+			continue
+		}
+		v := e.End.Sub(e.Start)
+		if e.CurveKind != "line" || v.Len() < 1e-7 || v.Unit().Cross(a.Normal).Len() > 1e-8 {
+			return false
+		}
+		u := e.Start.Sub(a.Origin)
+		u = u.Sub(a.Normal.Scale(u.Dot(a.Normal)))
+		if math.Abs(u.Len()-a.Radius) > 1e-6 {
+			return false
+		}
+		offsets = append(offsets, u)
+	}
+	return len(offsets) == 2 && offsets[0].Add(offsets[1]).Len() < 1e-6
+}
+
+func (s swMateSupport) bind(rc *cad.ResolvedComponent) (cad.MateRef, bool) {
+	var ref cad.MateRef
+	if rc == nil || rc.Comp == nil || len(rc.LocalTess) != 1 || rc.LocalTess[0] == nil || rc.Comp.Suppressed || rc.ConfigurationError != "" {
+		return ref, false
+	}
+	t := rc.LocalTess[0]
+	var hits []cad.FaceGroup
+	for _, f := range t.FaceGroups {
+		if s.radius > 0 && f.SurfaceKind != cad.SurfaceCylinder || s.radius == 0 && (!f.Planar || f.SurfaceKind != cad.SurfacePlane) {
+			continue
+		}
+		delta := rc.Comp.Pose.TransformPoint(f.Origin).Sub(s.point)
+		n := rc.Comp.Pose.TransformDir(f.Normal)
+		if n.Cross(s.normal).Len() > 1e-8 || math.Abs(f.Radius-s.radius) > 1e-6 {
+			continue
+		}
+		if s.radius > 0 && delta.Cross(s.normal).Len() > 1e-6 || s.radius == 0 && math.Abs(delta.Dot(s.normal)) > 1e-6 {
+			continue
+		}
+		if f.Disconnected || f.ID == "" || !(f.BRepArea > 0 && math.Abs(n.Len()-1) < 1e-8) || len(hits) >= 2 {
+			return ref, false
+		}
+		hits = append(hits, f)
+	}
+	if len(hits) == 0 || len(hits) == 2 && (s.radius == 0 || !swSharedCylinder(t, hits[0], hits[1])) {
+		return ref, false
+	}
+	ref = cad.MateRef{ComponentID: rc.Comp.ID, RefKind: "face", TopoID: hits[0].ID}
+	if s.radius > 0 {
+		ref.RefKind = "axis"
+		if len(hits) == 2 {
+			ref.TopoID = min(ref.TopoID, hits[1].ID)
+		}
+	}
+	return ref, true
+}
+
+// The driving value occurs twice (in metres). A truncated second copy
+// must not turn a saved position into a new driving dimension.
+func (r swMateRecord) distanceMM() (float64, bool) {
+	dim := []byte{255, 254, 255, 2, 'D', 0, '1', 0}
+	b := r.data
+	i := bytes.Index(b, dim)
+	if i < 0 || i+85 > len(b) || bytes.Contains(b[i+8:], dim) || b.real(i+8) != 2 || b.long(i+16) != 0xffffffff {
+		return 0, false
+	}
+	d := 1000 * b.real(i+30)
+	return d, d > 0 && math.Abs(d-1000*b.real(i+77)) < 1e-6
+}
+
+func (r swMateRecord) match(names map[string]*cad.ResolvedComponent, build *cad.AssemblyBuildResult) *cad.Mate {
+	if r.kind == "" {
+		return nil
+	}
+	m := &cad.Mate{Name: r.name, Kind: r.kind, Alignment: "aligned"}
+	refs := []*cad.MateRef{&m.RefA, &m.RefB}
+	var points, normals [2]cad.Vec3
+	var count int
+	b := r.data
+	for at := 0; at+4 <= len(b); {
+		i := bytes.Index(b[at:], []byte{0xff, 0xfe, 0xff})
+		if i < 0 {
+			break
+		}
+		i += at
+		text, n := swUnicode(b[i:])
+		at = i + max(n, 4)
+		if !strings.Contains(text, "@") {
+			continue
+		}
+		rc := names[text]
+		if count == 2 || rc == nil || i < 4 || b.long(i-4) != 1 {
+			return nil
+		}
+		s, ok := r.support(b[at:])
+		if !ok {
+			return nil
+		}
+		ref, ok := s.bind(rc)
+		if !ok {
+			return nil
+		}
+		*refs[count] = ref
+		count++
+	}
+	if count != 2 || m.RefA.ComponentID == m.RefB.ComponentID || m.RefreshReferences(build.ByID) != nil {
+		return nil
+	}
+	for i, ref := range refs {
+		pose := build.ByID[ref.ComponentID].Comp.Pose
+		points[i], normals[i] = pose.TransformPoint(ref.LocalPoint), pose.TransformDir(ref.LocalNormal)
+	}
+	if normals[0].Cross(normals[1]).Len() > 1e-8 {
+		return nil
+	}
+	if normals[0].Dot(normals[1]) < 0 {
+		m.Alignment = "antiAligned"
+	}
+	delta := points[1].Sub(points[0])
+	if r.kind == cad.MateConcentric {
+		if delta.Cross(normals[0]).Len() > 1e-6 {
+			return nil
+		}
+	} else {
+		gap := delta.Dot(normals[0])
+		if r.kind == cad.MateDistance {
+			d, ok := r.distanceMM()
+			if !ok {
+				return nil
+			}
+			m.Value, m.Flip = d, gap < 0
+		}
+		if math.Abs(math.Abs(gap)-m.Value) > 1e-6 {
+			return nil
+		}
+	}
+	return m
+}
+
+func recoverSWMates(doc *cad.AssemblyDoc, model *swAssemblyModel, report *SolidWorksAssemblyReport, records []swMateRecord) error {
+	if len(records) == 0 || report.Stale || report.Flexible || report.HasAssemblyFeatures || report.Missing+report.Unsupported > 0 || len(model.Refs) != len(doc.Components) {
+		return fmt.Errorf("缺少可核对的配合记录，或装配配置不完整、过期、包含柔性或加工。可普通打开保留固定姿态")
+	}
+	build := doc.Rebuild(nil)
+	names := map[string]*cad.ResolvedComponent{}
+	for i, r := range model.Refs {
+		c := doc.Components[i]
+		key := r.Name + "-" + r.Number + "@" + model.Name
+		if _, found := names[key]; found || !swConfigID(r.Number) || c.Suppressed || c.EmbeddedPart == nil || strings.Count(key, "@") != 1 || strings.ContainsAny(key, "/\\") {
+			names[key] = nil
+		} else {
+			names[key] = build.ByID[c.ID]
+		}
+	}
+	for _, r := range records {
+		if m := r.match(names, build); m != nil {
+			m.ID = doc.NewID("m")
+			doc.Mates = append(doc.Mates, m)
+			report.RecoveredMates = append(report.RecoveredMates, SolidWorksMate{r.id, m.ID, m.Kind})
+		}
+	}
+	if len(doc.Mates) == 0 {
+		return fmt.Errorf("没有能与两个活动零件的解析面及保存位置核对的配合。可普通打开保留固定姿态")
+	}
+	// All imported components stay fixed. Reject a solution which would
+	// require moving even one of them to satisfy a recovered mate.
+	result := cad.SolveAssembly(doc, cad.AssemblySolveOptions{})
+	if !result.Converged || !(result.MaxResid <= 1e-6) {
+		return fmt.Errorf("配合求解与装配的原始位置不一致")
+	}
+	return doc.ValidateStructure()
+}

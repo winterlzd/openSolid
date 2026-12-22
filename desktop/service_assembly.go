@@ -34,6 +34,7 @@ type AssemblyView struct {
 
 // ComponentView represents one real or pattern-expanded component instance in the viewport & tree.
 type ComponentView struct {
+	Finish             *cad.MaterialSpec         `json:"finish,omitempty"`
 	MovableMember      bool                      `json:"movableMember,omitempty"`
 	Flexible           bool                      `json:"flexible,omitempty"`
 	SolidWorks         *cad.SolidWorksInstance   `json:"solidWorks,omitempty"`
@@ -501,12 +502,13 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 		Flexible:         in.Flexible,
 		Pose:             cad.Pose{Pos: pos, Rot: cad.IdentityQuat()},
 		Fixed:            fixed,
-		Color:            defaultCompColor(len(t.asmDoc.Components)),
 		Material:         "合金钢",
 		Density:          7850,
 	}
 	if sub != nil {
 		comp.Color, comp.Material = "", ""
+	} else {
+		initialPartStyle(comp, partDoc)
 	}
 	trial.Components = append(trial.Components, comp)
 	build := trial.Rebuild(s.ws)
@@ -1854,6 +1856,9 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 				opacity = 0.35
 			}
 			for i := range bodies {
+				if m, ok := rc.BodyFinish(i); ok {
+					bodies[i].Finish = &m
+				}
 				bodies[i].Color = comp.Color
 				bodies[i].Hidden = comp.Hidden
 				bodies[i].Opacity = opacity
@@ -1864,7 +1869,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		}
 		col := comp.Color
 		if col == "" {
-			col = "#b7c3cf"
+			col = defaultCompColor(len(compViews) + len(leaves))
 		}
 		// port-assembly-ext: deep-copy ToolboxSpec under lock
 		var tbSpec *cad.ToolboxSpec
@@ -1914,6 +1919,9 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			GeometryOf:   geometryOf,
 			Bodies:       bodies,
 			Volume:       rc.Volume,
+		}
+		if m, ok := cad.ExactMaterial(comp.Material); ok {
+			view.Finish = &m
 		}
 		if rc.OwnerID != "" {
 			view.SubPath = strings.TrimPrefix(comp.ID, rc.OwnerID+"/")

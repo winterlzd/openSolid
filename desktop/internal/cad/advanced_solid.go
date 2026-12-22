@@ -91,7 +91,7 @@ func shellSupports(t *Tessellation) bool {
 
 // Resolve overrides against the same prefix as the removed faces. Never
 // silently use the default thickness when an ID has been lost or split.
-func (f *Feature) shellOverrides(set topologySet, selected [][]FaceRef) ([]map[TopoID]float64, []wallPick, error) {
+func (f *Feature) shellOverrides(set topologySet, selected [][]FaceRef, aliases map[TopoID]TopoID) ([]map[TopoID]float64, []wallPick, error) {
 	overrides := make([]map[TopoID]float64, len(selected))
 	if len(f.FaceThickness) == 0 {
 		return overrides, nil, nil
@@ -102,7 +102,14 @@ func (f *Feature) shellOverrides(set topologySet, selected [][]FaceRef) ([]map[T
 		walls = make([]wallPick, 0, len(f.FaceThickness))
 	}
 	for _, id := range f.thicknessFaceIDs() {
-		fg, i, err := set.face(TopoID(id))
+		live := TopoID(id)
+		if next, changed := aliases[live]; changed {
+			if next == "" {
+				return nil, nil, fmt.Errorf("自定义壁厚面 %s 已删除或分裂", id)
+			}
+			live = next
+		}
+		fg, i, err := set.face(live)
 		if err != nil {
 			return nil, nil, fmt.Errorf("自定义壁厚：%w", err)
 		}
@@ -112,9 +119,14 @@ func (f *Feature) shellOverrides(set topologySet, selected [][]FaceRef) ([]map[T
 		if overrides[i] == nil {
 			overrides[i] = make(map[TopoID]float64)
 		}
+		if _, duplicate := overrides[i][fg.ID]; duplicate || slices.ContainsFunc(selected[i], func(open FaceRef) bool { return open.TopoID == fg.ID }) {
+			return nil, nil, fmt.Errorf("自定义壁厚面 %s 重复或与开口重叠", id)
+		}
 		overrides[i][fg.ID] = f.FaceThickness[id]
 		if walls != nil {
-			walls = append(walls, shellWall(fg))
+			wall := shellWall(fg)
+			wall.TopoID = TopoID(id) // hollowStep reads the thickness by its stored key
+			walls = append(walls, wall)
 		}
 	}
 	return overrides, walls, nil

@@ -139,54 +139,74 @@ func (s *Solid) ListMaterials() []cad.MaterialSpec {
 // SetMaterial assigns a standard material to the entire part (bodyID=="") or a specific body,
 // updating default visual appearance and automatic MassProperties density.
 func (s *Solid) SetMaterial(materialID string, bodyID string) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		s.mu.Unlock()
-		return Snapshot{}, err
+	if materialID == "" {
+		return Snapshot{}, fmt.Errorf("请选择材质")
 	}
-	spec, ok := cad.LookupMaterial(materialID)
-	if !ok {
-		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("未找到材质 %q", materialID)
-	}
-	t.pushUndo("指定材质 " + spec.NameZH)
-	if strings.TrimSpace(bodyID) == "" {
-		t.partDoc.MaterialID = spec.ID
-	} else {
-		if t.partDoc.BodyMaterials == nil {
-			t.partDoc.BodyMaterials = map[string]string{}
-		}
-		t.partDoc.BodyMaterials[bodyID] = spec.ID
-	}
-	t.bodyRev++
-	t.rev++
-	t.last = fmt.Sprintf("已指定材质：%s（%.0f kg/m³）", spec.NameZH, spec.Density)
-	t.syncDirty()
-	s.propagatePartUpdateLocked(t.id, t.path)
-	return s.unlockAndNotify(false), nil
+	return s.changeMaterial(materialID, bodyID, "", 0, false)
 }
 
 // ClearMaterial clears the assigned material from the part or a specific body.
 func (s *Solid) ClearMaterial(bodyID string) (Snapshot, error) {
+	return s.changeMaterial("", bodyID, "", 0, false)
+}
+
+// EditMaterial is the viewport path. The caller already owns the geometry
+// at this revision. A stale body ordinal must never affect another part.
+func (s *Solid) EditMaterial(materialID, bodyID, docID string, revision int) (Snapshot, error) {
+	if docID == "" || revision <= 0 {
+		return Snapshot{}, fmt.Errorf("需要当前零件标识和修订号")
+	}
+	return s.changeMaterial(materialID, bodyID, docID, revision, true)
+}
+
+func (s *Solid) changeMaterial(materialID, bodyID, docID string, revision int, omitBodies bool) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requirePartTab()
 	if err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
-	t.pushUndo("移除材质")
-	if strings.TrimSpace(bodyID) == "" {
-		t.partDoc.MaterialID = ""
-	} else if t.partDoc.BodyMaterials != nil {
-		delete(t.partDoc.BodyMaterials, bodyID)
+	if docID != "" && (t.id != docID || t.rev != revision) {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("零件已更改，请重新选择材质目标")
 	}
-	t.bodyRev++
+	if err := s.changeMaterialLocked(t, materialID, bodyID); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	return s.unlockAndNotify(omitBodies), nil
+}
+
+func (s *Solid) changeMaterialLocked(t *docTab, materialID, bodyID string) error {
+	var spec cad.MaterialSpec
+	label := "移除材质"
+	if materialID != "" {
+		var ok bool
+		spec, ok = cad.LookupMaterial(materialID)
+		if !ok {
+			return fmt.Errorf("未找到材质 %q", materialID)
+		}
+		label = "指定材质 " + spec.NameZH
+	}
+	before, err := t.marshalDoc()
+	if err == nil {
+		err = t.partDoc.AssignMaterial(t.partBuild, bodyID, spec.ID)
+	}
+	if err != nil {
+		return err
+	}
+	t.pushUndoRaw(string(before), label)
+	if t.partBuild != nil && t.partBuild.Weldment != nil {
+		t.partBuild.Weldment.CutList = cad.ComputeWeldmentCutList(t.partDoc, t.partBuild)
+	}
 	t.rev++
 	t.last = "已移除材质指定"
+	if spec.ID != "" {
+		t.last = fmt.Sprintf("已指定材质：%s（%.0f kg/m³）", spec.NameZH, spec.Density)
+	}
 	t.syncDirty()
 	s.propagatePartUpdateLocked(t.id, t.path)
-	return s.unlockAndNotify(false), nil
+	return nil
 }
 
 // AnalyzeDraft runs SolidWorks-style draft angle analysis against pullDir and requiredAngleDeg.
@@ -243,22 +263,19 @@ func populatePartAdvSnapshot(t *docTab, p *Snapshot) {
 	}
 	if len(t.partDoc.BodyMaterials) > 0 {
 		bm := make(map[string]string, len(t.partDoc.BodyMaterials))
+		p.MaterialSpecs = make(map[string]cad.MaterialSpec)
 		for k, v := range t.partDoc.BodyMaterials {
 			bm[k] = v
+			if _, exists := p.MaterialSpecs[v]; !exists {
+				if spec, ok := cad.LookupMaterial(v); ok {
+					p.MaterialSpecs[v] = spec
+				}
+			}
 		}
 		p.BodyMaterials = bm
 	}
-	// Apply assigned material default color/opacity to BodyViews so viewport renders material automatically.
-	for i := range p.Bodies {
-		if spec, ok := t.partDoc.MaterialForBody(p.Bodies[i].ID); ok {
-			if p.Bodies[i].Color == "" {
-				p.Bodies[i].Color = spec.Color
-			}
-			if p.Bodies[i].Opacity == 0 {
-				p.Bodies[i].Opacity = spec.Opacity
-			}
-		}
-	}
+	// Keep imported face/body colors untouched. Clearing a material can
+	// restore them directly from the cached geometry without another RPC.
 }
 
 func applyPartAdvFeatureInput(f *cad.Feature, in FeatureInput) {

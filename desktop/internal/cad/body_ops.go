@@ -1073,7 +1073,7 @@ func (d *Document) splitBodies(bodies []*Mesh, f *Feature, res *BuildResult) ([]
 	}
 
 	starts[len(bodies)] = len(splitResults)
-	indices, refs, err := bindBodyReferences(splitResults, f.ConsumeBodies, f.ConsumeRefs)
+	indices, refs, err := bindBodyReferences(splitResults, f.ConsumeBodies, f.ConsumeRefs, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("分割消耗选择无效：%w", err)
 	}

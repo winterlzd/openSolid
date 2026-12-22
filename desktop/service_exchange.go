@@ -67,15 +67,15 @@ func validatePartExtension(format, path string) error {
 	return nil
 }
 
-// PickSolidWorksPath limits the native picker to local part files.
+// PickSolidWorksPath selects a local part or assembly for reconstruction.
 func (s *Solid) PickSolidWorksPath() (string, error) {
 	if !s.gui {
 		return "", fmt.Errorf("无头模式请使用 OpenSolidWorksHistory")
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:  mygo.FocusedWindow(),
-		Title:   "重建 SOLIDWORKS 零件特征",
-		Filters: []mygo.FileFilter{{Name: "SOLIDWORKS 零件", Extensions: []string{"sldprt"}}},
+		Title:   "重建 SOLIDWORKS 零件特征或装配配合",
+		Filters: []mygo.FileFilter{{Name: "SOLIDWORKS 零件或装配体", Extensions: []string{"sldprt", "sldasm"}}},
 	})
 	if err != nil || len(paths) == 0 {
 		return "", err
@@ -83,11 +83,15 @@ func (s *Solid) PickSolidWorksPath() (string, error) {
 	return paths[0], nil
 }
 
-// OpenSolidWorksHistory creates a new unsaved part only after the two
-// differences and full exact rebuild succeed. The source stays untouched.
+// OpenSolidWorksHistory creates a new unsaved document after geometry or
+// mate verification. The source stays untouched.
 func (s *Solid) OpenSolidWorksHistory(path string) (Snapshot, error) {
+	if strings.EqualFold(filepath.Ext(path), ".sldasm") {
+		state, _, err := s.openSolidWorksAssembly(context.Background(), path, exchange.SolidWorksAssemblyOptions{RecoverMates: true})
+		return state, err
+	}
 	if exchangeFormat(path) != "sldprt" {
-		return Snapshot{}, fmt.Errorf("特征重建仅支持 SLDPRT 零件")
+		return Snapshot{}, fmt.Errorf("重建仅支持 SLDPRT 零件或 SLDASM 装配体")
 	}
 	return s.importModel(path, "sldprt", "rebuild", "")
 }
@@ -134,6 +138,9 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (S
 			return Snapshot{}, fmt.Errorf("未能验证精确历史，未打开零件")
 		}
 		t.last = fmt.Sprintf("已重建 %d 张草图、%d 个特征 · 导入时双向差集为空 · 含推断的参数与关联", len(doc.Sketches), len(r.Steps))
+		if r.Source.SketchStatus == "defeatured" {
+			t.last = fmt.Sprintf("源文件已移除特征 · 根据解析面生成 %d 个可编辑特征 · 导入时双向差集为空", len(r.Steps))
+		}
 	} else if body != nil && t.partBuild.ImportedMetrics != nil {
 		t.last = fmt.Sprintf("已导入 %s · %s", body.Name, exchangeSummary(*t.partBuild.ImportedMetrics))
 	} else {
@@ -144,6 +151,8 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (S
 		t.last += " · Parasolid 基体，未导入特征历史"
 		if p.SketchesFound > 0 {
 			t.last += fmt.Sprintf(" · 独立草图 %d/%d（编辑不改变原实体）", p.SketchesRecovered, p.SketchesFound)
+		} else if p.SketchStatus == "defeatured" {
+			t.last += " · 源文件已移除特征，无原始草图"
 		} else if p.SketchStatus == "unavailable" {
 			t.last += " · 无可识别草图记录"
 		}
@@ -491,7 +500,11 @@ func (s *Solid) attachImportedAssembly(path string, doc *cad.AssemblyDoc, report
 	if report != nil {
 		count = report.Loaded
 	}
-	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · 未导入配合 · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), count)
+	mates := "未导入配合"
+	if report != nil && len(report.RecoveredMates) > 0 {
+		mates = fmt.Sprintf("重建 %d/%d 条顶层配合，未恢复原锁定状态", len(report.RecoveredMates), report.MateRecords)
+	}
+	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · %s · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), count, mates)
 	if report != nil {
 		t.last += " · 配置 " + report.Configuration
 		if report.Missing+report.Unsupported != 0 {

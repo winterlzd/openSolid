@@ -1,6 +1,7 @@
 package cad
 
-// conformSeams fixes T-junctions left by coplanar Boolean classification.
+// conformSeams fixes T-junctions left by coplanar Boolean classification
+// and independent triangle fans at singular points of imported solids.
 // A long open edge must be paired with a complete, oppositely wound chain
 // between its existing endpoints. Never move vertices or bridge open gaps.
 func (m *Mesh) conformSeams() {
@@ -28,23 +29,25 @@ func (m *Mesh) conformSeams() {
 
 func (m *Mesh) splitSeams() bool {
 	edges := triangleEdges(m.Tris)
-	next := make(map[int]int)
+	next := make(map[int][]int)
 	occupied := make(map[edgeKey]bool, len(edges))
 	for _, e := range edges {
 		occupied[makeEdgeKey(e.a, e.b)] = true
 		if e.second >= 0 {
 			continue
 		}
-		if _, exists := next[e.a]; exists {
-			next[e.a] = -1 // ambiguous branch
-		} else {
-			next[e.a] = e.b
-		}
+		next[e.a] = append(next[e.a], e.b)
 	}
 	changed := false
 	var chain []int
+	// Never use the same open segment as a mate for two triangle fans.
+	used := make(map[edgeKey]bool)
+	budget := 8 * len(edges)
 	for _, e := range edges {
 		if e.second >= 0 {
+			continue
+		}
+		if used[makeEdgeKey(e.a, e.b)] {
 			continue
 		}
 		t := m.Tris[e.first]
@@ -69,28 +72,49 @@ func (m *Mesh) splitSeams() bool {
 		path := e.b
 		previous := length
 		for len(chain) < len(next) {
-			v, ok := next[path]
-			if !ok || v < 0 {
+			// Multiple chains can share the same cone apex. Require exactly
+			// one continuation on the original segment in the reverse direction.
+			// A fork along the very same line remains ambiguous.
+			candidates := next[path]
+			budget -= len(candidates)
+			if budget < 0 {
+				return changed
+			}
+			v := -1
+			for _, candidate := range candidates {
+				if candidate != e.a {
+					d := m.Verts[candidate].Sub(a)
+					t := d.Dot(axis)
+					if t <= 0 || t >= previous || d.Cross(axis).Len() > 1e-8 {
+						continue
+					}
+				}
+				if v >= 0 {
+					v = -1
+					break
+				}
+				v = candidate
+			}
+			if v < 0 || used[makeEdgeKey(path, v)] {
 				break
 			}
 			path = v
 			if v == e.a {
 				break
 			}
-			d := m.Verts[v].Sub(a)
-			t := d.Dot(axis)
-			if t <= 0 || t >= previous || d.Cross(axis).Len() > 1e-8 ||
-				v == tip || occupied[makeEdgeKey(tip, v)] {
+			if v == tip || occupied[makeEdgeKey(tip, v)] {
 				break
 			}
 			chain = append(chain, v)
-			previous = t
+			previous = m.Verts[v].Sub(a).Dot(axis)
 		}
 		if path != e.a || len(chain) == 0 {
 			continue
 		}
 		end := e.b
+		used[makeEdgeKey(e.a, e.b)] = true
 		for _, v := range chain {
+			used[makeEdgeKey(v, end)] = true
 			occupied[makeEdgeKey(tip, v)] = true
 			m.Tris = append(m.Tris, Tri{v, end, tip})
 			if e.first < len(m.FaceIDs) {
@@ -98,6 +122,7 @@ func (m *Mesh) splitSeams() bool {
 			}
 			end = v
 		}
+		used[makeEdgeKey(e.a, end)] = true
 		m.Tris[e.first] = Tri{e.a, end, tip}
 		changed = true
 	}

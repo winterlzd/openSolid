@@ -8,6 +8,68 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
+func TestEditMaterialDeltaAndPersistence(t *testing.T) {
+	s := newSolid()
+	buildPlateInActivePart(t, s, 10)
+	first := s.State()
+	build := s.ws.activeTab().partBuild
+	next, err := s.EditMaterial("clear_glass", "body1", first.DocID, first.Revision)
+	if err != nil || next.BodyRev != first.BodyRev || !next.BodiesOmitted || len(next.Bodies) > 0 || next.MaterialSpecs["clear_glass"].Transmission != .92 || s.ws.activeTab().partBuild != build {
+		t.Fatal(err, next.MaterialSpecs)
+	}
+	for _, request := range []Snapshot{first, {DocID: "wrong", Revision: next.Revision}, {}} {
+		if _, err := s.EditMaterial("", "body1", request.DocID, request.Revision); err == nil || s.State().Revision != next.Revision {
+			t.Fatal("accepted stale edit")
+		}
+	}
+	full, err := s.SetMaterial("abs", "")
+	if err != nil || full.BodiesOmitted || len(full.Bodies) != 1 || full.BodyRev != first.BodyRev || full.Material == nil || full.Material.ID != "abs" {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "glass.osd")
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newSolid()
+	got, err := reopened.OpenPath(path)
+	if err != nil || got.BodyMaterials["body1"] != "clear_glass" || got.Material == nil || got.Material.ID != "abs" {
+		t.Fatal(err, got.BodyMaterials)
+	}
+	if clear, err := reopened.ClearMaterial("body1"); err != nil || len(clear.Bodies) != 1 || len(clear.MaterialSpecs) != 0 || clear.Material.ID != "abs" {
+		t.Fatal(err)
+	}
+}
+
+func TestMaterialInAssemblyConfigurationsAndOverrides(t *testing.T) {
+	s, source, asm, _ := configuredAssembly(t)
+	selectTestTab(t, s, source.DocID)
+	if _, err := s.SetMaterial("polycarbonate", "body1"); err != nil {
+		t.Fatal(err)
+	}
+	linked := selectTestTab(t, s, asm.DocID)
+	for _, c := range linked.Assembly.Components {
+		if !c.DefaultColor || c.Finish != nil || len(c.Bodies) != 1 || c.Bodies[0].Finish == nil || c.Bodies[0].Finish.ID != "polycarbonate" {
+			t.Fatal("missing pinned part finish", c.Name)
+		}
+	}
+	second := linked.Assembly.Components[1].ID
+	if _, err := s.UpdateComponentMeta(second, "磨砂玻璃", 2500, ""); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "finishes.osa")
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := newSolid().OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comps := restored.Assembly.Components
+	if comps[0].Finish != nil || comps[1].Finish == nil || comps[1].Finish.ID != "frosted_glass" || comps[1].Bodies[0].Finish == nil || comps[1].Bodies[0].Finish.ID != "polycarbonate" {
+		t.Fatal("occurrence override replaced source finish")
+	}
+}
+
 func TestServiceCurves3DMaterialsAndDraft(t *testing.T) {
 	s := newSolid()
 

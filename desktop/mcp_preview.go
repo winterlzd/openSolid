@@ -99,6 +99,11 @@ func decodePreviewInspection(raw json.RawMessage) (*previewInspection, error) {
 	section := false
 	switch args.What {
 	case "", "views", "three_views", "projection", "projections":
+	case "materials":
+		if args.Limit < 0 {
+			return nil, mcp.InvalidParamsError("negative material limit")
+		}
+		return &previewInspection{args: args}, nil
 	case "exact", "compare":
 		if err := validateExactPreviewKeys(raw, args.What); err != nil {
 			return nil, err
@@ -117,7 +122,7 @@ func decodePreviewInspection(raw json.RawMessage) (*previewInspection, error) {
 	case "section_view", "section_projection", "section":
 		section = true
 	default:
-		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views, section_view, holes, surfaces, exact or compare")
+		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views, section_view, holes, surfaces, materials, exact or compare")
 	}
 	q, err := projectionQuery(args, section)
 	if err != nil {
@@ -156,6 +161,10 @@ func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, v
 		report := sk.CheckProfile()
 		reply["sketch"] = map[string]any{"entities": len(sk.Entities), "solved": t.solve.Solved, "dof": t.solve.DOF,
 			"extrudable": report.Extrudable, "profiles": report.ClosedProfiles, "holes": report.HoleCount, "summary": report.Summary}
+	}
+	if view != nil && view.args.What == "materials" {
+		reply["inspection"] = materialReport(t, view.args, true)
+		view = nil
 	}
 	if view != nil && view.args.What == "surfaces" {
 		limit := min(view.args.Limit, 128)

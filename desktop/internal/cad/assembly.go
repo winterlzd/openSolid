@@ -382,6 +382,9 @@ type PartResolver interface {
 // ResolvedComponent holds the evaluated local & world geometry for a real or patterned instance.
 type ResolvedComponent struct {
 	assemblyOps []ExactStep // immutable cuts in local coordinates, inner assembly first
+	// A cut can remove an entire body. Track surviving source ordinals
+	// separately from the compacted display order for subsequent cuts.
+	sourceBodies []int
 	// Only roots used by the mate solver own a child build. The manufactured
 	// parts in Components carry their owning root ID and rigid local pose.
 	SubBuild           *AssemblyBuildResult
@@ -397,12 +400,29 @@ type ResolvedComponent struct {
 	PartBuild          *BuildResult
 	LocalMeshes        []*Mesh
 	LocalTess          []*Tessellation
-	WorldMeshes        []*Mesh
+	WorldMeshes        []*Mesh // read-only, rigid instances share local triangle indices and face IDs
 	BoundsMin          Vec3
 	BoundsMax          Vec3
 	Volume             float64
 	IsPattern          bool
 	SourceID           string
+}
+
+func (rc *ResolvedComponent) sourceBody(i int) int {
+	if i >= 0 && i < len(rc.sourceBodies) {
+		return rc.sourceBodies[i]
+	}
+	return i
+}
+
+func (rc *ResolvedComponent) BodyFinish(i int) (MaterialSpec, bool) {
+	if rc.PartDoc == nil || i < 0 || i >= len(rc.LocalMeshes) {
+		return MaterialSpec{}, false
+	}
+	if len(rc.PartDoc.BodyMaterials) == 0 {
+		return rc.PartDoc.MaterialForBody("")
+	}
+	return rc.PartDoc.MaterialForBody(fmt.Sprintf("body%d", rc.sourceBody(i)+1))
 }
 
 // AssemblyBuildResult is the complete rebuilt geometry and mate solver state of an assembly.
@@ -658,7 +678,7 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 	}
 	for _, rc := range res.Roots {
 		if !rc.Comp.Suppressed && rc.SubBuild == nil {
-			populateWorldGeometry(rc)
+			populateWorldGeometry(rc, nil)
 		}
 	}
 	for _, pat := range a.Patterns {
@@ -686,7 +706,9 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 	a.verifyDrillMounts(res)
 }
 
-func populateWorldGeometry(rc *ResolvedComponent) {
+// A rigid copy has exactly the source volume, including any inner machining.
+// Compute world bounds from the placed vertices even for rotated copies.
+func populateWorldGeometry(rc *ResolvedComponent, source *ResolvedComponent) {
 	mat := rc.Comp.Pose.ToMat4()
 	rc.WorldMeshes = make([]*Mesh, 0, len(rc.LocalMeshes))
 	var vol float64
@@ -696,9 +718,11 @@ func populateWorldGeometry(rc *ResolvedComponent) {
 		if lm == nil || len(lm.Tris) == 0 {
 			continue
 		}
-		wm := lm.Transform(mat)
+		wm := lm.rigidInstance(mat)
 		rc.WorldMeshes = append(rc.WorldMeshes, wm)
-		vol += wm.Volume()
+		if source == nil {
+			vol += lm.Volume()
+		}
 		mn, mx := wm.Bounds()
 		if !hasBounds {
 			bMin, bMax = mn, mx
@@ -709,6 +733,9 @@ func populateWorldGeometry(rc *ResolvedComponent) {
 		}
 	}
 	rc.Volume = vol
+	if source != nil && hasBounds {
+		rc.Volume = source.Volume
+	}
 	// Proper rigid placement and opposite-hand copies preserve volume.
 	// Use only the integrals persisted with pristine imported stock here.
 	// Native configuration siblings may not share a live OCCT checkpoint.
@@ -816,6 +843,7 @@ func makePatternInstance(pat *ComponentPattern, src *ResolvedComponent, id strin
 	cp.PatternID = pat.ID
 	rc := &ResolvedComponent{
 		Comp:               &cp,
+		sourceBodies:       src.sourceBodies,
 		SubBuild:           src.SubBuild,
 		SourcePart:         src.SourcePart,
 		ResolvedID:         src.ResolvedID,
@@ -829,7 +857,7 @@ func makePatternInstance(pat *ComponentPattern, src *ResolvedComponent, id strin
 		PatternTransform:   pose.Mul(src.Comp.Pose.Inverse()),
 		SourceID:           src.Comp.ID,
 	}
-	populateWorldGeometry(rc)
+	populateWorldGeometry(rc, src)
 	return rc
 }
 

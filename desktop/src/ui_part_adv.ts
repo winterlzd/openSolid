@@ -894,22 +894,25 @@ export function renderMaterialLibraryPanel(
   const wrap = document.createElement("div");
   wrap.className = "property";
   const active = materials.find((m) => m.id === selectedMatId) ?? materials[0];
+  const override = snap.bodyMaterials?.[targetBodyId];
+  const current = override ? snap.materialSpecs?.[override] : snap.material;
 
   // Group materials by category
   const byCat = new Map<string, MaterialSpec[]>();
   for (const m of materials) {
-    const arr = byCat.get(m.category) ?? [];
+    const category = m.family === "metal" ? "金属" : m.category;
+    const arr = byCat.get(category) ?? [];
     arr.push(m);
-    byCat.set(m.category, arr);
+    byCat.set(category, arr);
   }
 
   const bodyOpts = `<option value="" ${targetBodyId === "" ? "selected" : ""}>整个零件</option>` +
-    snap.bodies.map((b, i) => `<option value="${b.id}" ${targetBodyId === b.id ? "selected" : ""}>${esc(b.name || `实体 ${i + 1}`)}</option>`).join("");
+    snap.bodies.map((b, i) => `<option value="${esc(b.id)}" ${targetBodyId === b.id ? "selected" : ""}>${esc(b.name || `实体 ${i + 1}`)}</option>`).join("");
 
   wrap.innerHTML = `
     <div class="pm-head">
       <div class="pm-title-row">
-        <strong>材质库（SolidWorks 标准材料）</strong>
+        <strong>材质与渲染</strong>
         <div class="pm-actions">
           <button type="button" class="iconbtn ok" id="mat-apply" title="应用材质">✓</button>
           <button type="button" class="iconbtn cancel" id="mat-close" title="关闭">✕</button>
@@ -923,26 +926,33 @@ export function renderMaterialLibraryPanel(
 
   body.appendChild(makeAdvGroup("应用范围", `
     <div class="pm-row"><label>目标</label><select id="mat-target">${bodyOpts}</select></div>
-    <div class="pm-note">当前零件材质：<strong>${esc(snap.material?.nameZh || "未指定")}</strong></div>
+    <div class="pm-note">${targetBodyId && !override ? "继承零件材质" : "当前材质"}　<strong>${esc(current?.nameZh || "未指定")}</strong></div>
+    <div class="pm-note">材质用于上色显示和质量计算。实体材质优先于零件材质。</div>
   `));
 
   const listHtml = Array.from(byCat.entries()).map(([cat, list]) => `
     <div style="font-size:11px;font-weight:600;color:#5a6b7c;margin:6px 0 3px">${esc(cat)}</div>
     ${list.map((m) => `
-      <div class="node ${m.id === active?.id ? "selected" : ""}" data-mat-id="${m.id}" style="cursor:pointer;padding:3px 6px;display:flex;align-items:center;gap:6px">
+      <button type="button" class="node ${m.id === active?.id ? "selected" : ""}" aria-pressed="${m.id === active?.id}" data-mat-id="${m.id}" style="cursor:pointer;padding:3px 6px;display:flex;align-items:center;gap:6px;width:100%;text-align:left">
         <span style="width:12px;height:12px;border-radius:50%;background:${m.color};border:1px solid #455a6f;display:inline-block;flex-shrink:0"></span>
         <span class="label" style="flex:1">${esc(m.nameZh)}</span>
         <span style="font-size:10px;color:#6c7b8a">${m.density}</span>
-      </div>
+      </button>
     `).join("")}
   `).join("");
-  body.appendChild(makeAdvGroup("标准工程材料", `<div style="max-height:200px;overflow-y:auto">${listHtml}</div>`));
+  body.appendChild(makeAdvGroup("工程材料", `<div style="max-height:200px;overflow-y:auto">${listHtml}</div>`));
+  body.querySelector("[data-mat-id][aria-pressed=true]")?.scrollIntoView({ block: "nearest" });
 
   if (active) {
-    body.appendChild(makeAdvGroup(`物理与力学属性 · ${active.name}`, `
+    body.appendChild(makeAdvGroup(active.nameZh, `
+      <div class="pm-row"><label>金属度</label><span>${active.metalness}</span></div>
+      <div class="pm-row"><label>粗糙度</label><span>${active.roughness}</span></div>
+      ${active.clearcoat ? `<div class="pm-row"><label>清漆</label><span>${active.clearcoat}</span></div>` : ""}
+      ${active.ior ? `<div class="pm-row"><label>透射率</label><span>${Math.round((active.transmission ?? 0)*100)}%</span></div>
+      <div class="pm-row"><label>折射率</label><span>${active.ior}</span></div>` : ""}
       <div class="pm-row"><label>密度</label><span>${active.density} kg/m³</span></div>
-      <div class="pm-row"><label>屈服强度</label><span>${active.yieldStrengthMpa} MPa</span></div>
-      <div class="pm-row"><label>抗拉强度</label><span>${active.tensileStrengthMpa} MPa</span></div>
+      ${active.yieldStrengthMpa ? `<div class="pm-row"><label>屈服强度</label><span>${active.yieldStrengthMpa} MPa</span></div>` : ""}
+      ${active.tensileStrengthMpa ? `<div class="pm-row"><label>抗拉强度</label><span>${active.tensileStrengthMpa} MPa</span></div>` : ""}
       <div class="pm-row"><label>弹性模量</label><span>${active.elasticModulusGpa} GPa</span></div>
       <div class="pm-row"><label>热导率</label><span>${active.thermalConductivity} W/(m·K)</span></div>
       <div style="display:flex;gap:6px;margin-top:8px">

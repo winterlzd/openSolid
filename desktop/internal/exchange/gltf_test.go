@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -243,6 +244,56 @@ func TestGLTFHierarchyAndRigidTransforms(t *testing.T) {
 	patBushing := top.Children[3].Children[1]
 	if math.Abs(patBushing.WorldPose.Pos.X-105.0) > 1e-4 || math.Abs(patBushing.WorldPose.Pos.Z-12.0) > 1e-4 {
 		t.Fatalf("patterned bushing WorldPose = %+v, want X=105, Z=12", patBushing.WorldPose.Pos)
+	}
+}
+
+func TestGLBOpticalMaterialsAndMachinedBodies(t *testing.T) {
+	part := cad.NewPresetPart("block")
+	part.Features = append(part.Features, &cad.Feature{ID: "copies", Kind: cad.FeatMoveCopyBody, Copy: true, Count: 2, Delta: cad.V3(80, 0, 0)})
+	build := part.Rebuild()
+	for body, id := range map[string]string{"body1": "brushed_steel", "body2": "polycarbonate", "body3": "frosted_glass"} {
+		if err := part.AssignMaterial(build, body, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := ExportDocumentGLB(part, build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := assertGLBStructure(t, data)
+	slices.Sort(root.ExtensionsUsed)
+	if !slices.Equal(root.ExtensionsUsed, []string{"KHR_materials_clearcoat", "KHR_materials_ior", "KHR_materials_transmission"}) || root.Materials[0].Extensions != nil {
+		t.Fatal(root.ExtensionsUsed)
+	}
+	check := func(data []byte, count int) {
+		t.Helper()
+		scene, err := ImportGLB(data)
+		if err != nil || len(scene.Materials) != count {
+			t.Fatal(err, scene)
+		}
+		plastic, glass := scene.Materials[count-2], scene.Materials[count-1]
+		if plastic.Clearcoat != .5 || math.Abs(plastic.ClearcoatRoughness-.162) > 1e-10 || plastic.Transmission != 0 || glass.Transmission != .66 || glass.IOR != 1.52 || glass.MetallicFactor != 0 || glass.AlphaMode != "BLEND" {
+			t.Fatal(plastic, glass)
+		}
+	}
+	check(data, 3)
+	a := cad.NewAssemblyDoc("装配切除")
+	a.Components = []*cad.AssemblyComponent{{ID: "stock", EmbeddedPart: part, Fixed: true, Pose: cad.IdentityPose()}}
+	a.Features = []*cad.AssemblyFeature{{ID: "cut", Kind: cad.AsmFeatExtrudeCut, Plane: cad.PlaneXY(), Through: true, ProfileKind: "rect", Width: 50, Height: 50}}
+	data, err = ExportAssemblyGLB(a, a.Rebuild(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(data, 2)
+	a.Components[0].Material = "polished_aluminum"
+	a.Components[0].Color = "#493052"
+	data, err = ExportAssemblyGLB(a, a.Rebuild(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene, err := ImportGLB(data)
+	if err != nil || len(scene.Materials) != 1 || scene.Materials[0].MetallicFactor != .96 || scene.Materials[0].ColorHex != "#493052" || len(assertGLBStructure(t, data).ExtensionsUsed) != 0 {
+		t.Fatal(err, scene)
 	}
 }
 

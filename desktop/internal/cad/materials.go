@@ -3,6 +3,7 @@ package cad
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -14,7 +15,8 @@ type MaterialSpec struct {
 	ID                  string  `json:"id"`
 	Name                string  `json:"name"`
 	NameZH              string  `json:"nameZh"`
-	Category            string  `json:"category"`            // "Steel"|"Aluminum"|"Copper Alloys"|"Titanium"|"Plastics"|"Woods"
+	Category            string  `json:"category"`
+	Family              string  `json:"family"`              // metal, plastic, glass, wood
 	Density             float64 `json:"density"`             // kg/m³
 	YieldStrengthMPa    float64 `json:"yieldStrengthMpa"`    // MPa
 	TensileStrengthMPa  float64 `json:"tensileStrengthMpa"`  // MPa
@@ -24,72 +26,150 @@ type MaterialSpec struct {
 	Metalness           float64 `json:"metalness"`
 	Roughness           float64 `json:"roughness"`
 	Opacity             float64 `json:"opacity"`
+	Transmission        float64 `json:"transmission,omitempty"`
+	IOR                 float64 `json:"ior,omitempty"`
+	Clearcoat           float64 `json:"clearcoat,omitempty"`
 }
 
-// StandardMaterials returns the built-in SolidWorks-style material catalog.
-func StandardMaterials() []MaterialSpec {
-	return []MaterialSpec{
-		{
-			ID: "plain_carbon_steel", Name: "Plain Carbon Steel", NameZH: "普通碳钢", Category: "钢",
-			Density: 7800, YieldStrengthMPa: 220.6, TensileStrengthMPa: 399.8, ElasticModulusGPa: 210, ThermalConductivity: 43,
-			Color: "#9aa4ae", Metalness: 0.55, Roughness: 0.35, Opacity: 1,
-		},
-		{
-			ID: "stainless_304", Name: "304 Stainless Steel", NameZH: "304 不锈钢", Category: "钢",
-			Density: 8000, YieldStrengthMPa: 206.8, TensileStrengthMPa: 517.0, ElasticModulusGPa: 190, ThermalConductivity: 16,
-			Color: "#c8d0d8", Metalness: 0.72, Roughness: 0.25, Opacity: 1,
-		},
-		{
-			ID: "aluminum_6061_t6", Name: "6061-T6 Aluminum", NameZH: "6061-T6 铝合金", Category: "铝合金",
-			Density: 2700, YieldStrengthMPa: 275.0, TensileStrengthMPa: 310.0, ElasticModulusGPa: 69, ThermalConductivity: 167,
-			Color: "#d2dbe2", Metalness: 0.65, Roughness: 0.30, Opacity: 1,
-		},
-		{
-			ID: "aluminum_7075_t6", Name: "7075-T6 Aluminum", NameZH: "7075-T6 铝合金", Category: "铝合金",
-			Density: 2810, YieldStrengthMPa: 505.0, TensileStrengthMPa: 570.0, ElasticModulusGPa: 72, ThermalConductivity: 130,
-			Color: "#c6d1dc", Metalness: 0.68, Roughness: 0.28, Opacity: 1,
-		},
-		{
-			ID: "brass", Name: "Brass", NameZH: "黄铜", Category: "铜合金",
-			Density: 8500, YieldStrengthMPa: 239.7, TensileStrengthMPa: 478.4, ElasticModulusGPa: 100, ThermalConductivity: 110,
-			Color: "#d4b157", Metalness: 0.78, Roughness: 0.28, Opacity: 1,
-		},
-		{
-			ID: "copper", Name: "Copper", NameZH: "紫铜", Category: "铜合金",
-			Density: 8900, YieldStrengthMPa: 258.6, TensileStrengthMPa: 394.4, ElasticModulusGPa: 110, ThermalConductivity: 390,
-			Color: "#c87450", Metalness: 0.80, Roughness: 0.26, Opacity: 1,
-		},
-		{
-			ID: "titanium_ti6al4v", Name: "Titanium Ti-6Al-4V", NameZH: "钛合金 Ti-6Al-4V", Category: "钛合金",
-			Density: 4429, YieldStrengthMPa: 827.4, TensileStrengthMPa: 1050.0, ElasticModulusGPa: 104.8, ThermalConductivity: 6.7,
-			Color: "#8e9399", Metalness: 0.62, Roughness: 0.34, Opacity: 1,
-		},
-		{
-			ID: "abs", Name: "ABS", NameZH: "ABS 工程塑料", Category: "塑料",
-			Density: 1020, YieldStrengthMPa: 40.0, TensileStrengthMPa: 45.0, ElasticModulusGPa: 2.0, ThermalConductivity: 0.225,
-			Color: "#e8e4d8", Metalness: 0.05, Roughness: 0.48, Opacity: 1,
-		},
-		{
-			ID: "pom_delrin", Name: "POM / Delrin", NameZH: "赛钢 POM (Delrin)", Category: "塑料",
-			Density: 1420, YieldStrengthMPa: 63.0, TensileStrengthMPa: 70.0, ElasticModulusGPa: 2.8, ThermalConductivity: 0.23,
-			Color: "#f2f3f5", Metalness: 0.04, Roughness: 0.42, Opacity: 1,
-		},
-		{
-			ID: "nylon_66", Name: "Nylon 6/6", NameZH: "尼龙 6/6", Category: "塑料",
-			Density: 1140, YieldStrengthMPa: 75.0, TensileStrengthMPa: 85.0, ElasticModulusGPa: 2.62, ThermalConductivity: 0.25,
-			Color: "#ebe6d6", Metalness: 0.05, Roughness: 0.52, Opacity: 1,
-		},
-		{
-			ID: "acrylic", Name: "Acrylic", NameZH: "亚克力 (PMMA)", Category: "塑料",
-			Density: 1200, YieldStrengthMPa: 45.0, TensileStrengthMPa: 73.0, ElasticModulusGPa: 3.0, ThermalConductivity: 0.21,
-			Color: "#d8eef8", Metalness: 0.05, Roughness: 0.12, Opacity: 0.62,
-		},
-		{
-			ID: "oak", Name: "Oak", NameZH: "橡木", Category: "木材",
-			Density: 750, YieldStrengthMPa: 40.0, TensileStrengthMPa: 90.0, ElasticModulusGPa: 11.0, ThermalConductivity: 0.17,
-			Color: "#a87a4c", Metalness: 0.02, Roughness: 0.78, Opacity: 1,
-		},
+// Typical properties for previews and mass estimates. Brittle materials
+// have no yield point. Zero strength values indicate unspecified data.
+var materialCatalog = []MaterialSpec{
+	{
+		ID: "plain_carbon_steel", Name: "Plain Carbon Steel", NameZH: "普通碳钢", Category: "钢",
+		Density: 7800, YieldStrengthMPa: 220.6, TensileStrengthMPa: 399.8, ElasticModulusGPa: 210, ThermalConductivity: 43,
+		Color: "#9aa4ae", Metalness: 0.55, Roughness: 0.35, Opacity: 1,
+	},
+	{
+		ID: "stainless_304", Name: "304 Stainless Steel", NameZH: "304 不锈钢", Category: "钢",
+		Density: 8000, YieldStrengthMPa: 206.8, TensileStrengthMPa: 517.0, ElasticModulusGPa: 190, ThermalConductivity: 16,
+		Color: "#c8d0d8", Metalness: 0.72, Roughness: 0.25, Opacity: 1,
+	},
+	{
+		ID: "aluminum_6061_t6", Name: "6061-T6 Aluminum", NameZH: "6061-T6 铝合金", Category: "铝合金",
+		Density: 2700, YieldStrengthMPa: 275.0, TensileStrengthMPa: 310.0, ElasticModulusGPa: 69, ThermalConductivity: 167,
+		Color: "#d2dbe2", Metalness: 0.65, Roughness: 0.30, Opacity: 1,
+	},
+	{
+		ID: "aluminum_7075_t6", Name: "7075-T6 Aluminum", NameZH: "7075-T6 铝合金", Category: "铝合金",
+		Density: 2810, YieldStrengthMPa: 505.0, TensileStrengthMPa: 570.0, ElasticModulusGPa: 72, ThermalConductivity: 130,
+		Color: "#c6d1dc", Metalness: 0.68, Roughness: 0.28, Opacity: 1,
+	},
+	{
+		ID: "brass", Name: "Brass", NameZH: "黄铜", Category: "铜合金",
+		Density: 8500, YieldStrengthMPa: 239.7, TensileStrengthMPa: 478.4, ElasticModulusGPa: 100, ThermalConductivity: 110,
+		Color: "#d4b157", Metalness: 0.78, Roughness: 0.28, Opacity: 1,
+	},
+	{
+		ID: "copper", Name: "Copper", NameZH: "紫铜", Category: "铜合金",
+		Density: 8900, YieldStrengthMPa: 258.6, TensileStrengthMPa: 394.4, ElasticModulusGPa: 110, ThermalConductivity: 390,
+		Color: "#c87450", Metalness: 0.80, Roughness: 0.26, Opacity: 1,
+	},
+	{
+		ID: "titanium_ti6al4v", Name: "Titanium Ti-6Al-4V", NameZH: "钛合金 Ti-6Al-4V", Category: "钛合金",
+		Density: 4429, YieldStrengthMPa: 827.4, TensileStrengthMPa: 1050.0, ElasticModulusGPa: 104.8, ThermalConductivity: 6.7,
+		Color: "#8e9399", Metalness: 0.62, Roughness: 0.34, Opacity: 1,
+	},
+	{
+		ID: "abs", Name: "ABS", NameZH: "ABS 工程塑料", Category: "塑料",
+		Density: 1020, YieldStrengthMPa: 40.0, TensileStrengthMPa: 45.0, ElasticModulusGPa: 2.0, ThermalConductivity: 0.225,
+		Color: "#e8e4d8", Metalness: 0.05, Roughness: 0.48, Opacity: 1,
+	},
+	{
+		ID: "pom_delrin", Name: "POM / Delrin", NameZH: "赛钢 POM (Delrin)", Category: "塑料",
+		Density: 1420, YieldStrengthMPa: 63.0, TensileStrengthMPa: 70.0, ElasticModulusGPa: 2.8, ThermalConductivity: 0.23,
+		Color: "#f2f3f5", Metalness: 0.04, Roughness: 0.42, Opacity: 1,
+	},
+	{
+		ID: "nylon_66", Name: "Nylon 6/6", NameZH: "尼龙 6/6", Category: "塑料",
+		Density: 1140, YieldStrengthMPa: 75.0, TensileStrengthMPa: 85.0, ElasticModulusGPa: 2.62, ThermalConductivity: 0.25,
+		Color: "#ebe6d6", Metalness: 0.05, Roughness: 0.52, Opacity: 1,
+	},
+	{
+		ID: "acrylic", Name: "Acrylic", NameZH: "亚克力 (PMMA)", Category: "塑料",
+		Density: 1200, YieldStrengthMPa: 45.0, TensileStrengthMPa: 73.0, ElasticModulusGPa: 3.0, ThermalConductivity: 0.21,
+		Color: "#d8eef8", Metalness: 0.05, Roughness: 0.12, Opacity: 0.62, Transmission: 0.74, IOR: 1.49,
+	},
+	{
+		ID: "oak", Name: "Oak", NameZH: "橡木", Category: "木材",
+		Density: 750, YieldStrengthMPa: 40.0, TensileStrengthMPa: 90.0, ElasticModulusGPa: 11.0, ThermalConductivity: 0.17,
+		Color: "#a87a4c", Metalness: 0.02, Roughness: 0.78, Opacity: 1,
+	},
+	{
+		ID: "brushed_steel", Name: "Brushed 304 Stainless Steel", NameZH: "拉丝 304 不锈钢", Category: "钢",
+		Density: 8000, YieldStrengthMPa: 206.8, TensileStrengthMPa: 517, ElasticModulusGPa: 190, ThermalConductivity: 16,
+		Color: "#aeb6bf", Metalness: 0.92, Roughness: 0.36, Opacity: 1,
+	},
+	{
+		ID: "polished_aluminum", Name: "Polished 6061-T6 Aluminum", NameZH: "抛光 6061-T6 铝合金", Category: "铝合金",
+		Density: 2700, YieldStrengthMPa: 275, TensileStrengthMPa: 310, ElasticModulusGPa: 69, ThermalConductivity: 167,
+		Color: "#d5dde6", Metalness: 0.96, Roughness: 0.16, Opacity: 1,
+	},
+	{
+		ID: "aluminum_1060_h18", Name: "1060-H18 Aluminum", NameZH: "1060-H18 工业纯铝", Category: "铝合金",
+		Density: 2705, YieldStrengthMPa: 110, TensileStrengthMPa: 130, ElasticModulusGPa: 69, ThermalConductivity: 230,
+		Color: "#cbd0d5", Metalness: 0.81, Roughness: 0.36, Opacity: 1,
+	},
+	{
+		ID: "abs_plastic", Name: "Graphite ABS", NameZH: "石墨黑 ABS", Category: "塑料",
+		Density: 1020, YieldStrengthMPa: 40, TensileStrengthMPa: 45, ElasticModulusGPa: 2, ThermalConductivity: 0.225,
+		Color: "#2c3440", Roughness: 0.38, Clearcoat: 0.35, Opacity: 1,
+	},
+	{
+		ID: "polycarbonate", Name: "Polycarbonate", NameZH: "聚碳酸酯 PC · 蓝色", Category: "塑料",
+		Density: 1200, YieldStrengthMPa: 62, TensileStrengthMPa: 65, ElasticModulusGPa: 2.3, ThermalConductivity: 0.2,
+		Color: "#285fa8", Roughness: 0.27, Clearcoat: 0.5, Opacity: 1,
+	},
+	{
+		ID: "clear_glass", Name: "Clear Glass", NameZH: "透明玻璃", Category: "玻璃",
+		Density: 2500, ElasticModulusGPa: 70, ThermalConductivity: 1,
+		Color: "#daeff3", Roughness: 0.04, Opacity: 0.36, Transmission: 0.92, IOR: 1.52,
+	},
+	{
+		ID: "frosted_glass", Name: "Frosted Glass", NameZH: "磨砂玻璃", Category: "玻璃",
+		Density: 2500, ElasticModulusGPa: 70, ThermalConductivity: 1,
+		Color: "#d8e7ec", Roughness: 0.48, Opacity: 0.7, Transmission: 0.66, IOR: 1.52,
+	},
+	{
+		ID: "borosilicate_glass", Name: "Borosilicate Glass", NameZH: "硼硅玻璃", Category: "玻璃",
+		Density: 2230, ElasticModulusGPa: 64, ThermalConductivity: 1.2,
+		Color: "#c8eadf", Roughness: 0.07, Opacity: 0.42, Transmission: 0.9, IOR: 1.47,
+	},
+}
+
+var materialByName = func() map[string]int {
+	index := make(map[string]int, 3*len(materialCatalog))
+	for i := range materialCatalog {
+		m := &materialCatalog[i]
+		switch m.Category {
+		case "塑料":
+			m.Family = "plastic"
+		case "玻璃":
+			m.Family = "glass"
+		case "木材":
+			m.Family = "wood"
+		default:
+			m.Family = "metal"
+		}
+		for _, key := range []string{m.ID, m.Name, m.NameZH} {
+			index[strings.ToLower(key)] = i
+		}
 	}
+	// Exact grade spelling used by SOLIDWORKS, including its sample assemblies.
+	index["aisi 304"] = index["stainless_304"]
+	index["1060-h18"] = index["aluminum_1060_h18"]
+	return index
+}()
+
+var normalizeMaterialID = strings.NewReplacer("-", "_", " ", "_", "/", "_")
+
+func StandardMaterials() []MaterialSpec { return slices.Clone(materialCatalog) }
+
+// ExactMaterial excludes search heuristics when importing engineering data.
+func ExactMaterial(name string) (MaterialSpec, bool) {
+	if i, ok := materialByName[strings.ToLower(name)]; ok {
+		return materialCatalog[i], true
+	}
+	return MaterialSpec{}, false
 }
 
 // LookupMaterial finds a material by ID, English name, or Chinese name (case-insensitive).
@@ -98,15 +178,15 @@ func LookupMaterial(query string) (MaterialSpec, bool) {
 	if q == "" {
 		return MaterialSpec{}, false
 	}
-	norm := strings.NewReplacer("-", "_", " ", "_", "/", "_").Replace(q)
-	for _, m := range StandardMaterials() {
-		if strings.ToLower(m.ID) == q || strings.ToLower(m.ID) == norm ||
-			strings.ToLower(m.Name) == q || strings.ToLower(m.NameZH) == q {
-			return m, true
-		}
+	if i, ok := materialByName[q]; ok {
+		return materialCatalog[i], true
+	}
+	norm := normalizeMaterialID.Replace(q)
+	if i, ok := materialByName[norm]; ok {
+		return materialCatalog[i], true
 	}
 	// Partial substring fallback for convenient queries like "6061", "304", "delrin", "ti-6al-4v".
-	for _, m := range StandardMaterials() {
+	for _, m := range materialCatalog {
 		if strings.Contains(strings.ToLower(m.ID), norm) ||
 			strings.Contains(strings.ToLower(m.Name), q) ||
 			strings.Contains(strings.ToLower(m.NameZH), q) {

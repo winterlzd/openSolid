@@ -1,4 +1,5 @@
 import { AssemblyBatches, MIN_COPIES, type DrawCopy } from "./assembly_batches";
+import { applyFinish, bodyMaterial, type ReflectionMap } from "./render_workspace";
 import { nearbyEdges, nearbyVertices, type PickCache, type PickFrame } from "./screen_pick";
 import { indexBodyForPicking } from "./body_picking";
 import * as THREE from "three";
@@ -62,6 +63,7 @@ interface ComponentGeometry extends ComponentTopology {
 }
 
 interface BuiltCompBody extends ComponentTopology {
+  finish?: BodyView["finish"];
   pickCache?: PickCache;
   id: string;
   geometry: ComponentGeometry;
@@ -204,7 +206,7 @@ export class AssemblyViewportLayer {
   private themeHlvFill = "#f4f7fa";
   private clipPlanes: THREE.Plane[] | null = null;
 
-  constructor(resolution: THREE.Vector2) {
+  constructor(resolution: THREE.Vector2, private readonly reflection: ReflectionMap = () => null) {
     this.resolution = resolution;
     this.root.name = "assembly-layer";
     this.componentsGroup.add(this.batches.root);
@@ -380,16 +382,8 @@ export class AssemblyViewportLayer {
     const geometry = this.componentGeometry(b);
     geometry.users++;
 
-    const mat = new THREE.MeshStandardMaterial({
-      color: b.color || baseColor,
-      metalness: 0.22,
-      roughness: 0.42,
-      flatShading: false,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
-    });
+    const mat = bodyMaterial(comp.finish ?? b.finish);
+    mat.color.set(b.color || baseColor);
     const mesh = new THREE.Mesh(geometry.solid, mat);
     indexBodyForPicking(mesh);
     mesh.userData = {
@@ -428,7 +422,7 @@ export class AssemblyViewportLayer {
     }
 
     return {
-      id: b.id, geometry, mesh, sharpEdges, hiddenEdges,
+      id: b.id, finish: b.finish, geometry, mesh, sharpEdges, hiddenEdges,
       faceGroups: geometry.faceGroups, triToFace: geometry.triToFace,
       edgeSegments: geometry.edgeSegments, vertices: geometry.vertices,
       localBox: geometry.localBox,
@@ -599,20 +593,19 @@ export class AssemblyViewportLayer {
       const semiInterfering = this.hasInterferenceOverlay && this.isComponentInActiveInterference(comp.id);
 
       for (const b of entry.bodies) {
-        const mat = b.mesh.material as THREE.MeshStandardMaterial;
+        const finish = comp.finish ?? b.finish;
+        const lit = style === "shaded" || style === "shadedEdges";
+        const alpha = ghostNonInterfering ? (lit ? 0.2 : 0.22) : comp.transparent ? 0.35 : semiInterfering && lit ? 0.58 : 1;
+        const mat = b.mesh.material = applyFinish(b.mesh.material, finish, this.reflection, lit,
+          Math.min(alpha, lit ? finish?.opacity ?? 1 : 1));
         b.mesh.visible = style !== "wire";
 
         if (style === "hlv" || style === "hidden") {
           mat.color.set(isSelected ? "#d6e6ff" : this.themeHlvFill);
           mat.emissive.set(isSelected ? COLOR_SELECT_EMISSIVE : this.themeHlvFill);
           mat.emissiveIntensity = isSelected ? 0.25 : 0.72;
-          mat.metalness = 0;
-          mat.roughness = 1;
-          mat.transparent = ghostNonInterfering || comp.transparent;
-          mat.opacity = ghostNonInterfering ? 0.22 : comp.transparent ? 0.35 : 1;
-          mat.depthWrite = !mat.transparent;
         } else {
-          mat.color.set(entry.baseColor);
+          mat.color.set(finish && (comp.defaultColor || !comp.color) ? finish.color : entry.baseColor);
           if (isSelected) {
             mat.color.lerp(new THREE.Color(COLOR_SELECT), 0.34);
             mat.emissive.set(COLOR_SELECT_EMISSIVE);
@@ -621,20 +614,6 @@ export class AssemblyViewportLayer {
             mat.emissive.set("#000000");
             mat.emissiveIntensity = 0;
           }
-          mat.metalness = 0.22;
-          mat.roughness = 0.42;
-
-          let opacity = 1;
-          if (ghostNonInterfering) {
-            opacity = 0.2;
-          } else if (comp.transparent) {
-            opacity = 0.35;
-          } else if (semiInterfering) {
-            opacity = 0.58;
-          }
-          mat.transparent = opacity < 0.99;
-          mat.opacity = opacity;
-          mat.depthWrite = !mat.transparent;
         }
 
         const wasClipped = !!mat.clippingPlanes;
@@ -671,7 +650,7 @@ export class AssemblyViewportLayer {
   }
 
   refreshBatches() {
-    const groups = new Map<THREE.BufferGeometry, DrawCopy[]>();
+    const groups = new Map<string, DrawCopy[]>();
     for (const { group, comp, bodies } of this.components.values()) {
       group.visible = !comp.hidden && !comp.suppressed && !this.activeSection;
       if (!group.visible || bodies.length !== 1) continue;
@@ -680,8 +659,10 @@ export class AssemblyViewportLayer {
       // hidden-line styles, interference, wireframe and transparency.
       if (geometry.users < MIN_COPIES || mesh.geometry !== geometry.solid || !mesh.visible ||
           mesh.material.transparent || mesh.material.emissiveIntensity || hiddenEdges?.visible) continue;
-      let copies = groups.get(geometry.solid);
-      if (!copies) groups.set(geometry.solid, copies = []);
+      // Instance colors may differ, but a draw shares every other uniform.
+      const key = `${geometry.solid.id}:${mesh.material.name}`;
+      let copies = groups.get(key);
+      if (!copies) groups.set(key, copies = []);
       copies.push({
         group, mesh, edges:sharpEdges,
         localEdges:geometry.hidden?.getAttribute("position").array,

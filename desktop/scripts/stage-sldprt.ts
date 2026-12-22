@@ -12,8 +12,38 @@ export async function bundleReader() {
   const build = await Bun.build({
     entrypoints: [join(src, "reader.js")], target: "browser", format: "iife", outdir,
     plugins: [{ name: "offline-inflate", setup(b) {
+      b.onResolve({ filter: /^opensolid-bicubic$/ }, () => ({ path: join(src,"bicubic.js") }));
+      b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]geom[\\/]eval\.js$/ }, args => {
+        const source = readFileSync(args.path,"utf8");
+        const core = "function bsplineSurface(s,u,v){";
+        if (source.split(core).length !== 2) throw new Error("SLDPRT 样条曲面接口已变化");
+        return { loader: "js", contents: source.replace(core, `const {bicubic} = require('opensolid-bicubic');
+          ${core} const patch = bicubic(s,u,v); if (patch) return patch;`) };
+      });
+      // Adapt the pinned fitter in memory. Fail on upstream drift.
+      b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]brep[\\/]fit\.js$/ }, args => {
+        let source = readFileSync(args.path, "utf8");
+        const patch = (needle: string, replacement: string) => {
+          if (source.split(needle).length !== 2) throw new Error("SLDPRT 圆角采样接口已变化");
+          source = source.replace(needle,replacement);
+        };
+        patch("let segs=1;", `const full = !lim.length && G.fullBlendRange(sp,face,N.edges);
+          if (full) [t0,t1] = full;
+          let segs=1;`);
+        // Start with four subintervals per supplied offset chart chord.
+        // Both adaptive refinement passes and their error thresholds stay
+        // intact. Keep the original sampling on arbitrary intersection edges.
+        patch("poly=[A],n=16;", `poly=[A],n=(S1.type==='offset'||S2.type==='offset') && chart.length>=4 ? 4 : 16;`);
+        patch("fitPoints(fn,ss,tol/10,{fixed:poly})", "fitPoints(G.cachedStation(fn),ss,tol/10,{fixed:poly})");
+        patch("const t=spineParam(sp,X,us[i]),C=", `
+          const fixed = sp.type === 'bspline';
+          const t = fixed ? us[i]+(us[i+1]-us[i])*f : spineParam(sp,X,us[i]);
+          if (fixed) e = Math.max(e,G.blendStationError(X,section,t,v));
+          const C=`);
+        return { loader: "js", contents: source };
+      });
       b.onResolve({ filter: /^\.\.\/geom\/eval$/ }, args => {
-        if (args.importer.endsWith("/brep/fit.js")) return { path: join(src, "fit-geometry.js") };
+        if (/[\\/]brep[\\/]fit\.js$/.test(args.importer)) return { path: join(src, "fit-geometry.js") };
       });
       b.onResolve({ filter: /^zlib$/ }, () => ({ path: join(src, "inflate.js") }));
     }}],

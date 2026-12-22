@@ -1113,10 +1113,10 @@ func (s *Solid) CreateAssemblyFromOpenParts(partDocIDs []string) (Snapshot, erro
 			EmbeddedPart: clonePartDoc(pt.partDoc),
 			Pose:         cad.Pose{Pos: pos, Rot: cad.IdentityQuat()},
 			Fixed:        i == 0,
-			Color:        defaultCompColor(i),
 			Material:     "合金钢",
 			Density:      7850,
 		}
+		initialPartStyle(comp, pt.partDoc)
 		asmTab.asmDoc.Components = append(asmTab.asmDoc.Components, comp)
 		offsetX += 80.0
 	}
@@ -1281,6 +1281,16 @@ func (s *Solid) attachOpenedTabLocked(newTab *docTab) {
 		s.ws.tabs = append(s.ws.tabs, newTab)
 	}
 	s.ws.activeID = newTab.id
+}
+
+// Leave the occurrence color unset so later source finishes remain visible.
+// Assembly density is an independent engineering property initialized once.
+func initialPartStyle(c *cad.AssemblyComponent, d *cad.Document) {
+	if spec, ok := d.MaterialForBody(""); ok {
+		c.Material, c.Density = "", spec.Density
+	} else if d != nil && (len(d.BodyMaterials) > 0 || len(d.MaterialAnchors) > 0) {
+		c.Material = ""
+	}
 }
 
 func defaultCompColor(idx int) string {

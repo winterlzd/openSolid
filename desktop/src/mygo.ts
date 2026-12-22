@@ -351,6 +351,7 @@ export interface BodyReference {
 
 /** BodyView is one solid, tessellated with logical face/edge groups for the viewport. */
 export interface BodyView {
+  finish?: MaterialSpec;
   surface?: SurfaceInfo;
   id: string;
   name?: string;
@@ -495,6 +496,7 @@ export interface ComponentPropertyPatch {
 
 /** ComponentView represents one real or pattern-expanded component instance in the viewport & tree. */
 export interface ComponentView {
+  finish?: MaterialSpec;
   movableMember?: boolean;
   flexible?: boolean;
   solidWorks?: SolidWorksInstance;
@@ -994,6 +996,8 @@ export interface Document {
   curves3d?: (Curve3D | null)[];
   materialId?: string;
   bodyMaterials?: Record<string, string>;
+  /** The display IDs in BodyMaterials are derived from these live faces. */
+  materialAnchors?: Record<string, string>;
   rollbackAfter?: string;
   nextId: number;
   created: string;
@@ -2543,8 +2547,9 @@ export interface MaterialSpec {
   id: string;
   name: string;
   nameZh: string;
-  /** "Steel"|"Aluminum"|"Copper Alloys"|"Titanium"|"Plastics"|"Woods" */
   category: string;
+  /** metal, plastic, glass, wood */
+  family: string;
   /** kg/m³ */
   density: number;
   /** MPa */
@@ -2560,6 +2565,9 @@ export interface MaterialSpec {
   metalness: number;
   roughness: number;
   opacity: number;
+  transmission?: number;
+  ior?: number;
+  clearcoat?: number;
 }
 
 /** MeasureRef identifies a picked item for Evaluate -> Measure. */
@@ -3511,6 +3519,7 @@ export interface Snapshot {
   curves3d?: Curve3DView[];
   material?: MaterialSpec;
   bodyMaterials?: Record<string, string>;
+  materialSpecs?: Record<string, MaterialSpec>;
   hiddenIds?: string[];
   rollbackIndex: number;
   rollbackAfter?: string;
@@ -4320,6 +4329,11 @@ export const Solid = {
   dragPoint3D: bind<[string, number, Vec3], Snapshot>("Solid.DragPoint3D", (entity: string, point: number, pos: Vec3) => [entity, point, pos]),
   driveMate: bind<[string, string, number, string, number], Snapshot>("Solid.DriveMate", (id: string, driver: string, amount: number, docID: string, revision: number) => [id, driver, amount, docID, revision]),
   /**
+   * EditMaterial is the viewport path. The caller already owns the geometry
+   * at this revision. A stale body ordinal must never affect another part.
+   */
+  editMaterial: bind<[string, string, string, number], Snapshot>("Solid.EditMaterial", (materialID: string, bodyID: string, docID: string, revision: number) => [materialID, bodyID, docID, revision]),
+  /**
    * EditProjection detaches one or more converted entities, or rebinds one
    * projected entity to a different edge without changing its ID.
    */
@@ -4477,8 +4491,8 @@ export const Solid = {
   /** OpenPath loads a saved document or imports geometry by file extension. */
   openPath: bind<[string], Snapshot>("Solid.OpenPath", (path: string) => [path]),
   /**
-   * OpenSolidWorksHistory creates a new unsaved part only after the two
-   * differences and full exact rebuild succeed. The source stays untouched.
+   * OpenSolidWorksHistory creates a new unsaved document after geometry or
+   * mate verification. The source stays untouched.
    */
   openSolidWorksHistory: bind<[string], Snapshot>("Solid.OpenSolidWorksHistory", (path: string) => [path]),
   /** OpenStepAssembly selects a self-contained STEP file for product-tree import. */
@@ -4493,7 +4507,7 @@ export const Solid = {
   parseBendTable: bind<[SheetSpec, string], unknown[]>("Solid.ParseBendTable", (spec: SheetSpec, data: string) => [spec, data]),
   /** PickDocumentPath lets the workspace show progress after the native picker closes. */
   pickDocumentPath: bind<[], string>("Solid.PickDocumentPath", () => []),
-  /** PickSolidWorksPath limits the native picker to local part files. */
+  /** PickSolidWorksPath selects a local part or assembly for reconstruction. */
   pickSolidWorksPath: bind<[], string>("Solid.PickSolidWorksPath", () => []),
   /** PickStepAssemblyPath separates the dialog from the long-running import. */
   pickStepAssemblyPath: bind<[], string>("Solid.PickStepAssemblyPath", () => []),

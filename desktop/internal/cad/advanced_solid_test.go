@@ -46,6 +46,41 @@ func advancedSolidBlock(t *testing.T) (*Document, *BuildResult) {
 	return d, b
 }
 
+func TestShellRejectsConflictsAfterReplacement(t *testing.T) {
+	d, b := advancedSolidBlock(t)
+	var bottom, top TopoID
+	for _, g := range b.BodyTess[0].FaceGroups {
+		if g.Normal.Z < -.99 {
+			bottom = g.ID
+		}
+		if g.Normal.Z > .99 {
+			top = g.ID
+		}
+	}
+	first := &Feature{ID: "moveEnd", Kind: FeatReplaceFace, TargetFaces: []FaceRef{{TopoID: bottom}}, MirrorPlane: "Front", Distance: 2}
+	second := &Feature{ID: "moveAgain", Kind: FeatReplaceFace, TargetFaces: []FaceRef{{TopoID: bottom}}, MirrorPlane: "Front", Distance: 4}
+	d.Features = append(d.Features, first, second)
+	b = d.RebuildFrom(b)
+	outcome := b.FaceDescendants(bottom)
+	if len(b.Issues) != 0 || outcome.Status != TopoRefRemapped || second.TargetFaces[0].TopoID != bottom {
+		t.Fatal(b.Issues, outcome)
+	}
+	live := outcome.NewTopoID
+	for _, f := range []*Feature{
+		{Kind: FeatShell, Thickness: 2, Faces: []FaceRef{{TopoID: bottom}, {TopoID: live}}},
+		{Kind: FeatShell, Thickness: 2, Faces: []FaceRef{{TopoID: top}}, FaceThickness: map[string]float64{string(bottom): 3, string(live): 4}},
+		{Kind: FeatShell, Thickness: 2, Faces: []FaceRef{{TopoID: live}}, FaceThickness: map[string]float64{string(bottom): 3}},
+		{Kind: FeatReplaceFace, TargetFaces: []FaceRef{{TopoID: live}}, MirrorPlaneFace: &FaceRef{TopoID: bottom}, Distance: 1},
+	} {
+		f.ID = "conflict"
+		d.Features = append(d.Features[:3], f)
+		trial := d.RebuildFrom(b)
+		if f.Error == "" || trial.Volume != b.Volume {
+			t.Fatal(f, trial.Warnings)
+		}
+	}
+}
+
 func TestAdvancedSolidShell(t *testing.T) {
 	d, b := advancedSolidBlock(t)
 	var top, bottom, left string

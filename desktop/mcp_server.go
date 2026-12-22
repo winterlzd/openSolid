@@ -40,9 +40,9 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	srv.SetInstructions(
 		"openSolid CAD (mm, Y-up). " +
 			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
-			"Box (top) width=u height=v depth=normal, cylinder/cone/prism/tube depth|height. " +
+			"Top box width=u height=v depth=normal, cylinder/cone/prism/tube depth|height. " +
 			"inspect what=views (front/top/side), section_view view=front offset=mm, pick view=top params={probes:[[0,0]],layers:2} or ray origin+direction (XYZ), snapshot view=multi, check|mass|faces|edges|select|compare. " +
-			"Atomic build_part dryRun:true inspect:{what:views|surfaces|exact|compare} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
+			"Atomic build_part dryRun:true inspect:{what:views|surfaces|materials|exact|compare} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
 			"inspect what=schema kind=<name>. SLDPRT open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension sketchId params.{sourceDimension,value|labelPos|restoreLabel}. " +
 			"Inline: rect,circle,polygon,slot,ellipse,spline {points,closed},chain {segments:[line,arc,spline,polyline],holes}. " +
 			"Features: extrude/revolve/sweep/pipe/loft(ruled|natural|blendEnds,holes)/boundary/hole/fillet(variable|full_round)/chamfer/shell(walls)/draft/rib/dome/wrap/splitLine/thread/pattern/mirror/body ops, " +
@@ -373,7 +373,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
 				"params":   objT,
-				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,
 				"sketchId": strT,

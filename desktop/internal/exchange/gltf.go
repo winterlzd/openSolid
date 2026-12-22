@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -50,12 +51,16 @@ type GLTFImportOptions struct {
 
 // GLTFMaterial represents a decoded glTF 2.0 PBR metallic-roughness material.
 type GLTFMaterial struct {
-	Name            string
-	BaseColorFactor [4]float64
-	ColorHex        string
-	MetallicFactor  float64
-	RoughnessFactor float64
-	AlphaMode       string
+	Name               string
+	BaseColorFactor    [4]float64
+	ColorHex           string
+	MetallicFactor     float64
+	RoughnessFactor    float64
+	Transmission       float64
+	IOR                float64
+	Clearcoat          float64
+	ClearcoatRoughness float64
+	AlphaMode          string
 }
 
 // GLTFMeshPrimitive holds one decoded triangle mesh primitive and its material.
@@ -116,12 +121,12 @@ type gltfScene struct {
 }
 
 type gltfNode struct {
-	Name        string      `json:"name,omitempty"`
-	Children    []int       `json:"children,omitempty"`
-	Mesh        *int        `json:"mesh,omitempty"`
-	Translation *[3]float64 `json:"translation,omitempty"`
-	Rotation    *[4]float64 `json:"rotation,omitempty"`
-	Scale       *[3]float64 `json:"scale,omitempty"`
+	Name        string       `json:"name,omitempty"`
+	Children    []int        `json:"children,omitempty"`
+	Mesh        *int         `json:"mesh,omitempty"`
+	Translation *[3]float64  `json:"translation,omitempty"`
+	Rotation    *[4]float64  `json:"rotation,omitempty"`
+	Scale       *[3]float64  `json:"scale,omitempty"`
 	Matrix      *[16]float64 `json:"matrix,omitempty"`
 }
 
@@ -144,10 +149,29 @@ type gltfPBR struct {
 }
 
 type gltfMaterial struct {
-	Name                 string   `json:"name,omitempty"`
-	PBRMetallicRoughness *gltfPBR `json:"pbrMetallicRoughness,omitempty"`
-	AlphaMode            string   `json:"alphaMode,omitempty"`
-	DoubleSided          bool     `json:"doubleSided,omitempty"`
+	Name                 string                  `json:"name,omitempty"`
+	PBRMetallicRoughness *gltfPBR                `json:"pbrMetallicRoughness,omitempty"`
+	AlphaMode            string                  `json:"alphaMode,omitempty"`
+	DoubleSided          bool                    `json:"doubleSided,omitempty"`
+	Extensions           *gltfMaterialExtensions `json:"extensions,omitempty"`
+}
+
+// Keep the core opacity for viewers without the optional Khronos extensions.
+type gltfMaterialExtensions struct {
+	Transmission *gltfTransmission `json:"KHR_materials_transmission,omitempty"`
+	IOR          *gltfIOR          `json:"KHR_materials_ior,omitempty"`
+	Clearcoat    *gltfClearcoat    `json:"KHR_materials_clearcoat,omitempty"`
+}
+
+type gltfTransmission struct {
+	Factor float64 `json:"transmissionFactor"`
+}
+type gltfIOR struct {
+	IOR *float64 `json:"ior,omitempty"`
+}
+type gltfClearcoat struct {
+	Factor    float64 `json:"clearcoatFactor"`
+	Roughness float64 `json:"clearcoatRoughnessFactor"`
 }
 
 type gltfAccessor struct {
@@ -172,15 +196,16 @@ type gltfBuffer struct {
 }
 
 type gltfRoot struct {
-	Asset       gltfAsset        `json:"asset"`
-	Scene       *int             `json:"scene,omitempty"`
-	Scenes      []gltfScene      `json:"scenes,omitempty"`
-	Nodes       []gltfNode       `json:"nodes,omitempty"`
-	Meshes      []gltfMesh       `json:"meshes,omitempty"`
-	Materials   []gltfMaterial   `json:"materials,omitempty"`
-	Accessors   []gltfAccessor   `json:"accessors,omitempty"`
-	BufferViews []gltfBufferView `json:"bufferViews,omitempty"`
-	Buffers     []gltfBuffer     `json:"buffers,omitempty"`
+	ExtensionsUsed []string         `json:"extensionsUsed,omitempty"`
+	Asset          gltfAsset        `json:"asset"`
+	Scene          *int             `json:"scene,omitempty"`
+	Scenes         []gltfScene      `json:"scenes,omitempty"`
+	Nodes          []gltfNode       `json:"nodes,omitempty"`
+	Meshes         []gltfMesh       `json:"meshes,omitempty"`
+	Materials      []gltfMaterial   `json:"materials,omitempty"`
+	Accessors      []gltfAccessor   `json:"accessors,omitempty"`
+	BufferViews    []gltfBufferView `json:"bufferViews,omitempty"`
+	Buffers        []gltfBuffer     `json:"buffers,omitempty"`
 }
 
 // --- GLB Builder ---
@@ -193,7 +218,7 @@ type primCacheKey struct {
 type glbBuilder struct {
 	root      gltfRoot
 	bin       bytes.Buffer
-	matCache  map[string]int
+	matCache  map[cad.MaterialSpec]int
 	primCache map[primCacheKey]gltfPrimitive
 	unitScale float64
 }
@@ -214,7 +239,7 @@ func newGLBBuilder(opts GLTFExportOptions) *glbBuilder {
 			Scene:  &sceneZero,
 			Scenes: []gltfScene{{Name: "Scene"}},
 		},
-		matCache:  make(map[string]int),
+		matCache:  make(map[cad.MaterialSpec]int),
 		primCache: make(map[primCacheKey]gltfPrimitive),
 		unitScale: scale,
 	}
@@ -241,38 +266,43 @@ func (b *glbBuilder) addBufferView(data []byte, target int) int {
 	return idx
 }
 
-func (b *glbBuilder) addMaterial(name, colorHex string, metallic, roughness, opacity float64) int {
-	if colorHex == "" {
-		colorHex = "#b7c3cf"
-	}
-	if opacity <= 0 || opacity > 1 {
-		opacity = 1
-	}
-	metallic = clamp01(metallic)
-	roughness = clamp01(roughness)
-	r, g, bl := hexToLinearRGB(colorHex)
-	alphaMode := ""
-	if opacity < 0.999 {
-		alphaMode = "BLEND"
-	}
-	key := fmt.Sprintf("%s|%.4f|%.4f|%.4f|%s|%s", colorHex, metallic, roughness, opacity, alphaMode, name)
-	if idx, ok := b.matCache[key]; ok {
+func (b *glbBuilder) addMaterial(m cad.MaterialSpec) int {
+	if idx, ok := b.matCache[m]; ok {
 		return idx
 	}
-	rgba := [4]float64{r, g, bl, opacity}
-	mFactor := metallic
-	rFactor := roughness
-	idx := len(b.root.Materials)
-	b.root.Materials = append(b.root.Materials, gltfMaterial{
-		Name: name,
+	r, g, bl := hexToLinearRGB(m.Color)
+	mat := gltfMaterial{
+		Name: m.Name,
 		PBRMetallicRoughness: &gltfPBR{
-			BaseColorFactor: &rgba,
-			MetallicFactor:  &mFactor,
-			RoughnessFactor: &rFactor,
+			BaseColorFactor: &[4]float64{r, g, bl, m.Opacity},
+			MetallicFactor:  &m.Metalness,
+			RoughnessFactor: &m.Roughness,
 		},
-		AlphaMode: alphaMode,
-	})
-	b.matCache[key] = idx
+	}
+	if m.Opacity < 0.999 {
+		mat.AlphaMode = "BLEND"
+	}
+	use := func(name string) *gltfMaterialExtensions {
+		if !slices.Contains(b.root.ExtensionsUsed, name) {
+			b.root.ExtensionsUsed = append(b.root.ExtensionsUsed, name)
+		}
+		if mat.Extensions == nil {
+			mat.Extensions = &gltfMaterialExtensions{}
+		}
+		return mat.Extensions
+	}
+	if m.Transmission > 0 {
+		use("KHR_materials_transmission").Transmission = &gltfTransmission{m.Transmission}
+	}
+	if m.IOR > 0 {
+		use("KHR_materials_ior").IOR = &gltfIOR{&m.IOR}
+	}
+	if m.Clearcoat > 0 {
+		use("KHR_materials_clearcoat").Clearcoat = &gltfClearcoat{m.Clearcoat, 0.6 * m.Roughness}
+	}
+	idx := len(b.root.Materials)
+	b.root.Materials = append(b.root.Materials, mat)
+	b.matCache[m] = idx
 	return idx
 }
 
@@ -639,8 +669,7 @@ func ExportAssemblyGLB(asm *cad.AssemblyDoc, res *cad.AssemblyBuildResult, opts 
 		}
 		matIndices := make([]int, len(meshes))
 		for bi := range meshes {
-			bodyID := fmt.Sprintf("body%d", bi+1)
-			matIndices[bi] = b.materialForAssemblyComp(leaf, bodyID)
+			matIndices[bi] = b.materialForAssemblyComp(leaf, bi)
 		}
 		meshIdx, err := b.addMeshGroup(name, meshes, matIndices)
 		if err != nil {
@@ -691,52 +720,35 @@ func WriteAssemblyGLB(w io.Writer, asm *cad.AssemblyDoc, res *cad.AssemblyBuildR
 }
 
 func (b *glbBuilder) materialForPartBody(doc *cad.Document, bodyID string) int {
-	if doc != nil {
-		if spec, ok := doc.MaterialForBody(bodyID); ok {
-			return b.addMaterial(spec.Name, spec.Color, spec.Metalness, spec.Roughness, spec.Opacity)
-		}
+	if spec, ok := doc.MaterialForBody(bodyID); ok {
+		return b.addMaterial(spec)
 	}
-	return b.addMaterial("default", "#b7c3cf", 0.35, 0.45, 1.0)
+	return b.addMaterial(defaultGLBMaterial("default"))
 }
 
-func (b *glbBuilder) materialForAssemblyComp(rc *cad.ResolvedComponent, bodyID string) int {
-	c := rc.Comp
-	colorHex := strings.TrimSpace(c.Color)
-	matName := strings.TrimSpace(c.Material)
-	metalness := 0.35
-	roughness := 0.45
-	opacity := 1.0
+func defaultGLBMaterial(name string) cad.MaterialSpec {
+	return cad.MaterialSpec{Name: name, Color: "#b7c3cf", Metalness: 0.35, Roughness: 0.45, Opacity: 1}
+}
 
-	if matName != "" {
-		if spec, ok := cad.LookupMaterial(matName); ok {
-			if colorHex == "" {
-				colorHex = spec.Color
-			}
-			metalness = spec.Metalness
-			roughness = spec.Roughness
-			opacity = spec.Opacity
-		}
-	} else if rc.PartDoc != nil {
-		if spec, ok := rc.PartDoc.MaterialForBody(bodyID); ok {
-			matName = spec.Name
-			if colorHex == "" {
-				colorHex = spec.Color
-			}
-			metalness = spec.Metalness
-			roughness = spec.Roughness
-			opacity = spec.Opacity
+func (b *glbBuilder) materialForAssemblyComp(rc *cad.ResolvedComponent, index int) int {
+	c := rc.Comp
+	m, ok := cad.ExactMaterial(strings.TrimSpace(c.Material))
+	if !ok {
+		m, ok = rc.BodyFinish(index)
+	}
+	if !ok {
+		m = defaultGLBMaterial(strings.TrimSpace(c.Material))
+		if m.Name == "" {
+			m.Name = c.PartName
 		}
 	}
-	if colorHex == "" {
-		colorHex = "#b7c3cf"
+	if color := strings.TrimSpace(c.Color); color != "" {
+		m.Color = color
 	}
-	if c.Transparent && opacity >= 0.999 {
-		opacity = 0.45
+	if c.Transparent {
+		m.Opacity = min(m.Opacity, 0.35)
 	}
-	if matName == "" {
-		matName = c.PartName
-	}
-	return b.addMaterial(matName, colorHex, metalness, roughness, opacity)
+	return b.addMaterial(m)
 }
 
 // --- GLB Importer ---
@@ -831,6 +843,18 @@ func ImportGLB(data []byte, opts ...GLTFImportOptions) (*GLTFScene, error) {
 			MetallicFactor:  1.0,
 			RoughnessFactor: 1.0,
 			AlphaMode:       gm.AlphaMode,
+			IOR:             1.5,
+		}
+		if ext := gm.Extensions; ext != nil {
+			if ext.Transmission != nil {
+				mat.Transmission = ext.Transmission.Factor
+			}
+			if ext.IOR != nil && ext.IOR.IOR != nil {
+				mat.IOR = *ext.IOR.IOR
+			}
+			if ext.Clearcoat != nil {
+				mat.Clearcoat, mat.ClearcoatRoughness = ext.Clearcoat.Factor, ext.Clearcoat.Roughness
+			}
 		}
 		if mat.AlphaMode == "" {
 			mat.AlphaMode = "OPAQUE"

@@ -67,6 +67,12 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 	if ref.TopoID == "" {
 		return nil
 	}
+	// Resolve the part's history in the leaf frame. Keep the authoring ID
+	// in the mate, so suppressing a replacement can restore the old face.
+	faceID, err := mateLiveFace(rc, ref)
+	if err != nil {
+		return err
+	}
 	var match MateRef
 	count := 0
 	for _, t := range rc.LocalTess {
@@ -74,7 +80,7 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 			continue
 		}
 		for _, f := range t.FaceGroups {
-			if f.ID == ref.TopoID && ref.RefKind != "edge" {
+			if f.ID == faceID && ref.RefKind != "edge" {
 				if f.Disconnected {
 					return fmt.Errorf("面 %s 已分裂", ref.TopoID)
 				}
@@ -115,8 +121,17 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 		(ref.RefKind == "axis" || ref.RefKind == "edge") && match.LocalAxis.Len() < 0.5 {
 		return fmt.Errorf("%s 几何类型已改变", ref.TopoID)
 	}
+	match.TopoID = ref.TopoID
 	*ref = inRigidFrame(match, ref.ComponentID, ref.SubPath, rel)
 	return nil
+}
+
+func mateLiveFace(rc *ResolvedComponent, ref *MateRef) (TopoID, error) {
+	b := rc.PartBuild
+	if b == nil || ref.RefKind != "face" && !(ref.RefKind == "axis" && strings.HasPrefix(ref.SourceClass, "face:")) {
+		return ref.TopoID, nil
+	}
+	return b.liveFace(ref.TopoID)
 }
 
 func mateFaceRef(id string, f FaceGroup) MateRef {
@@ -158,6 +173,9 @@ func (m *Mate) RepairReferences(byID map[string]*ResolvedComponent) error {
 		rc, rel, err := resolveMateLeaf(rc, ref)
 		if err != nil {
 			return err
+		}
+		if live, err := mateLiveFace(rc, ref); err != nil || live != ref.TopoID {
+			return fmt.Errorf("请手动重新选择参考 %s，原配合面的历史无法唯一验证", slot)
 		}
 		var candidates []MateRef
 		check := func(r MateRef) {

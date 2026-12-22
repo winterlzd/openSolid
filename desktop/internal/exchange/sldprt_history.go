@@ -18,7 +18,8 @@ func (idx *swFeatureIndex) reconstruct(source *cad.Document) (*cad.Document, err
 		return nil, fmt.Errorf("缺少可重建的草图特征索引")
 	}
 	info := source.Imported.Parasolid
-	if info.SketchStatus != "geometry" || len(source.Sketches) == 0 || len(source.Sketches) > cad.MaxReconstructedSteps || len(source.Sketches) != info.SketchesFound {
+	defeatured := info.SketchStatus == "defeatured" && len(idx.items) == 1 && idx.items[0].Type == "Defeatured" && len(source.Sketches) == 0 && info.SketchesFound == 0
+	if !defeatured && (info.SketchStatus != "geometry" || len(source.Sketches) == 0 || len(source.Sketches) > cad.MaxReconstructedSteps || len(source.Sketches) != info.SketchesFound) {
 		return nil, fmt.Errorf("特征重建需要完整的平面草图（上限 %d）", cad.MaxReconstructedSteps)
 	}
 	ref, brep, err := source.Imported.ExchangeData()
@@ -32,7 +33,13 @@ func (idx *swFeatureIndex) reconstruct(source *cad.Document) (*cad.Document, err
 	if err := source.CheckModel(reference); err != nil {
 		return nil, err
 	}
-	doc, steps, err := idx.candidate(source, reference)
+	var doc *cad.Document
+	var steps []cad.ReconstructedStep
+	if defeatured {
+		doc, steps, err = swTurnedPart(reference, uint32(idx.items[0].ID))
+	} else {
+		doc, steps, err = idx.candidate(source, reference)
+	}
 	if err != nil {
 		return nil, err
 	}

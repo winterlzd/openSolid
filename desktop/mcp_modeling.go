@@ -440,9 +440,13 @@ func (a *mcpAdapter) commitPartTrial(t *docTab) {
 // only emits resource invalidations. Avoid solving all sketches again and
 // tessellating sheets for a snapshot that no client will display.
 func (a *mcpAdapter) publishMutationLocked() int {
+	return a.publishChangeLocked(false)
+}
+
+func (a *mcpAdapter) publishChangeLocked(omitBodies bool) int {
 	s := a.svc
 	if s.gui || s.onNotify != nil {
-		return s.unlockAndNotify(false).Revision
+		return s.unlockAndNotify(omitBodies).Revision
 	}
 	t := s.ws.activeTab()
 	t.rev = s.ws.bumpGlobalRev(t.rev)
@@ -1076,6 +1080,9 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		var r mcpRefGeomArgs
 		if err := json.Unmarshal(flattenMCPParams(payload), &r); err != nil {
 			return "", nil, err
+		}
+		if r.IfRevision != nil || r.DocID != "" {
+			return "", nil, fmt.Errorf("supply docId and ifRevision on build_part")
 		}
 		id, err := a.execRefGeomLocked(t, r)
 		return id, nil, err
@@ -5332,6 +5339,9 @@ func compactReconstruction(r *cad.SolidWorksReconstruction) map[string]any {
 		"initialVolume": r.Initial.Volume, "sourceFaces": r.Reference.Faces,
 		"initialFaces": r.Initial.Faces, "stepCount": len(r.Steps), "faceSupports": faces,
 		"parasolid": r.Source,
+	}
+	if r.Source.SketchStatus == "defeatured" {
+		out["derivedFromGeometry"] = true
 	}
 	if openings > 0 {
 		out["inwardShells"] = openings

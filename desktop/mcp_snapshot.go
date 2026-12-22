@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -371,9 +372,22 @@ func computeAssemblyBounds(ab *cad.AssemblyBuildResult) *mcpBounds {
 // --- Pure-Go 3D/2D Software CAD Snapshot Renderer ---
 
 type snapMesh struct {
-	mesh  *cad.Mesh
-	edges [][]cad.Vec3
-	color [3]float64
+	mesh   *cad.Mesh
+	edges  [][]cad.Vec3
+	color  [3]float64
+	finish cad.MaterialSpec
+}
+
+// Copy just the two buffers used by software drawing. A full mesh clone
+// would also duplicate the complete analytic support and lineage tables.
+func snapshotMesh(m *cad.Mesh, fallback [3]float64, mat cad.MaterialSpec, override string) snapMesh {
+	if rgb, ok := parseHexRGB(mat.Color); ok {
+		fallback = rgb
+	}
+	if rgb, ok := parseHexRGB(override); ok {
+		fallback = rgb
+	}
+	return snapMesh{mesh: &cad.Mesh{Verts: slices.Clone(m.Verts), Tris: slices.Clone(m.Tris)}, color: fallback, finish: mat}
 }
 
 func (a *mcpAdapter) renderSoftwareSnapshot(req snapshotRequest) (mimeType string, raw []byte, renderer string, err error) {
@@ -406,7 +420,10 @@ func (a *mcpAdapter) renderSoftwareSnapshot(req snapshotRequest) (mimeType strin
 						}
 					}
 				}
-				meshes = append(meshes, snapMesh{mesh: m.Clone(), edges: edgePolys, color: baseCol})
+				mat, _ := t.partDoc.MaterialForBody(fmt.Sprintf("body%d", i+1))
+				item := snapshotMesh(m, baseCol, mat, "")
+				item.edges = edgePolys
+				meshes = append(meshes, item)
 			}
 		}
 	case DocKindAssembly:
@@ -419,18 +436,21 @@ func (a *mcpAdapter) renderSoftwareSnapshot(req snapshotRequest) (mimeType strin
 				{0.80, 0.76, 0.54},
 			}
 			for idx, c := range t.asmBuild.Components {
-				if c == nil || len(c.WorldMeshes) == 0 {
+				if c == nil || c.Comp == nil || c.Comp.Hidden || c.Comp.Suppressed || len(c.WorldMeshes) == 0 {
 					continue
 				}
 				col := palette[idx%len(palette)]
-				if c.Comp != nil && c.Comp.Color != "" {
-					if parsed, ok := parseHexRGB(c.Comp.Color); ok {
-						col = parsed
-					}
-				}
-				for _, m := range c.WorldMeshes {
+				instance, assigned := cad.ExactMaterial(c.Comp.Material)
+				for i, m := range c.WorldMeshes {
 					if m != nil && len(m.Tris) > 0 {
-						meshes = append(meshes, snapMesh{mesh: m.Clone(), color: col})
+						mat := instance
+						if !assigned {
+							mat, _ = c.BodyFinish(i)
+						}
+						if c.Comp.Transparent {
+							mat.Opacity = 0.35
+						}
+						meshes = append(meshes, snapshotMesh(m, col, mat, c.Comp.Color))
 					}
 				}
 			}
@@ -510,6 +530,17 @@ func snapViewBasis(view string) (right, up, viewDir cad.Vec3) {
 }
 
 func render3DSoftware(meshes []snapMesh, req snapshotRequest) *image.RGBA {
+	// Composite the nearest transparent surface over the opaque pass.
+	// Keep depth testing independent of part order and triangle winding.
+	slices.SortStableFunc(meshes, func(a, b snapMesh) int {
+		transparent := func(m snapMesh) int {
+			if m.finish.Opacity > 0 && m.finish.Opacity < 1 {
+				return 1
+			}
+			return 0
+		}
+		return transparent(a) - transparent(b)
+	})
 	img := image.NewRGBA(image.Rect(0, 0, req.Width, req.Height))
 	fillStudioGradient(img, image.Rect(0, 0, req.Width, req.Height))
 
@@ -800,6 +831,8 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 	// Two-light CAD studio rig in view space.
 	keyLight := right.Scale(-0.45).Add(up.Scale(0.55)).Add(viewDir.Scale(0.70)).Unit()
 	fillLight := right.Scale(0.60).Add(up.Scale(-0.20)).Add(viewDir.Scale(0.45)).Unit()
+	halfV := keyLight.Add(viewDir).Unit()
+	var opaque *image.RGBA
 	secInteriorCol := [3]float64{0.84, 0.50, 0.42}
 
 	type edgeKey struct{ a, b int }
@@ -811,7 +844,25 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 
 	for _, sm := range meshes {
 		m := sm.mesh
-		creaseEdges := make(map[edgeKey]edgeInfo, len(m.Tris)*2)
+		var creaseEdges map[edgeKey]edgeInfo
+		if len(sm.edges) == 0 {
+			creaseEdges = make(map[edgeKey]edgeInfo, len(m.Tris)*2)
+		}
+		shine, gloss, alpha := 24., 0.16, 1.
+		if f := sm.finish; f.ID != "" {
+			shine = 4 + 160*math.Pow(1-f.Roughness, 3)
+			gloss = 0.08 + 0.55*f.Metalness + 0.2*f.Clearcoat + 0.2*f.Transmission
+		}
+		if sm.finish.Opacity > 0 && sm.finish.Opacity < 1 {
+			alpha = sm.finish.Opacity
+			if opaque == nil {
+				opaque = image.NewRGBA(rect)
+				for y := rect.Min.Y; y < rect.Max.Y; y++ {
+					off := img.PixOffset(rect.Min.X, y)
+					copy(opaque.Pix[opaque.PixOffset(rect.Min.X, y):], img.Pix[off:off+4*w])
+				}
+			}
+		}
 		for _, tri := range m.Tris {
 			if tri[0] >= len(m.Verts) || tri[1] >= len(m.Verts) || tri[2] >= len(m.Verts) {
 				continue
@@ -852,8 +903,12 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 			ndKey := math.Max(0, shadeN.Dot(keyLight))
 			ndFill := math.Max(0, shadeN.Dot(fillLight))
 			lit := 0.28 + 0.58*ndKey + 0.22*ndFill
-			halfV := keyLight.Add(viewDir).Unit()
-			spec := math.Pow(math.Max(0, shadeN.Dot(halfV)), 24) * 0.16
+			spec := math.Pow(math.Max(0, shadeN.Dot(halfV)), shine) * gloss
+			if sm.finish.Metalness > 0 {
+				// A broad reflected studio strip in view space.
+				y := 2 * math.Abs(facing) * shadeN.Dot(up)
+				lit += sm.finish.Metalness * (0.55*math.Exp(-math.Pow((y-0.45)/(0.1+sm.finish.Roughness), 2)) - 0.09)
+			}
 
 			r := clampByte((col[0]*lit + spec) * 255)
 			g := clampByte((col[1]*lit + spec) * 255)
@@ -864,7 +919,7 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 				x0, y0, z0 := project(ct[0])
 				x1, y1, z1 := project(ct[1])
 				x2, y2, z2 := project(ct[2])
-				rasterTri(img, rect, zbuf, x0, y0, z0, x1, y1, z1, x2, y2, z2, triColor)
+				rasterTri(img, rect, zbuf, x0, y0, z0, x1, y1, z1, x2, y2, z2, triColor, opaque, alpha)
 			}
 
 			// Record dihedral crease edges when no explicit EdgeGroups are provided.
@@ -998,7 +1053,7 @@ func clipSegmentToHalfSpace(a, b, origin, normal cad.Vec3) (cad.Vec3, cad.Vec3, 
 }
 
 func rasterTri(img *image.RGBA, rect image.Rectangle, zbuf []float64,
-	x0, y0, z0, x1, y1, z1, x2, y2, z2 float64, col color.RGBA) {
+	x0, y0, z0, x1, y1, z1, x2, y2, z2 float64, col color.RGBA, opaque *image.RGBA, alpha float64) {
 	minX := max(rect.Min.X, int(math.Floor(math.Min(x0, math.Min(x1, x2)))))
 	maxX := min(rect.Max.X-1, int(math.Ceil(math.Max(x0, math.Max(x1, x2)))))
 	minY := max(rect.Min.Y, int(math.Floor(math.Min(y0, math.Min(y1, y2)))))
@@ -1027,7 +1082,13 @@ func rasterTri(img *image.RGBA, rect image.Rectangle, zbuf []float64,
 			idx := rowOff + (x - rect.Min.X)
 			if z > zbuf[idx] {
 				zbuf[idx] = z
-				img.SetRGBA(x, y, col)
+				pixel := col
+				if alpha < 1 {
+					bg := opaque.RGBAAt(x, y)
+					mix := func(f, b uint8) uint8 { return clampByte(float64(f)*alpha + float64(b)*(1-alpha)) }
+					pixel = color.RGBA{mix(col.R, bg.R), mix(col.G, bg.G), mix(col.B, bg.B), 255}
+				}
+				img.SetRGBA(x, y, pixel)
 			}
 		}
 	}

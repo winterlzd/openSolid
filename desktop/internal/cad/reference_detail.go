@@ -9,12 +9,12 @@ import (
 // Each ID must identify exactly one live source. Only pre-topology files
 // (no ID) may fall back to the original coordinate-based match.
 func resolvePickedFaces(bodies []*Mesh, refs []FaceRef, planar bool) ([][]FaceRef, []FaceRef, error) {
-	return resolveFacesOn(bodies, refs, planar, nil)
+	return resolveFacesOn(bodies, refs, planar, nil, nil)
 }
 
 // Openings and custom wall selectors must see the same input topology. Do not
 // tessellate a second time for per-face overrides.
-func resolveFacesOn(bodies []*Mesh, refs []FaceRef, planar bool, set topologySet) ([][]FaceRef, []FaceRef, error) {
+func resolveFacesOn(bodies []*Mesh, refs []FaceRef, planar bool, set topologySet, aliases map[TopoID]TopoID) ([][]FaceRef, []FaceRef, error) {
 	byBody := make([][]FaceRef, len(bodies))
 	updated := slices.Clone(refs)
 	seen := map[TopoID]bool{}
@@ -27,6 +27,14 @@ func resolveFacesOn(bodies []*Mesh, refs []FaceRef, planar bool, set topologySet
 		}
 		if set == nil {
 			set = sourceTopology(bodies)
+		}
+		// Model with the live support, but persist the authoring name and
+		// the refreshed analytic geometry for rollback and exact replay.
+		if live, changed := aliases[ref.TopoID]; changed {
+			if live == "" {
+				return nil, nil, fmt.Errorf("面 %s 已删除或分裂，请重新选择参考", ref.TopoID)
+			}
+			ref.TopoID = live
 		}
 		if seen[ref.TopoID] {
 			return nil, nil, fmt.Errorf("面 %s 被重复选择", ref.TopoID)
@@ -41,6 +49,7 @@ func resolveFacesOn(bodies []*Mesh, refs []FaceRef, planar bool, set topologySet
 		}
 		ref.Point, ref.Normal, ref.SurfaceKind = fg.Origin, fg.Normal, fg.SurfaceKind
 		updated[i] = ref
+		updated[i].TopoID = refs[i].TopoID
 		byBody[j] = append(byBody[j], ref)
 	}
 	return byBody, updated, nil
@@ -66,11 +75,15 @@ func (d *Document) shellFeature(f *Feature, res *BuildResult) (*Mesh, error) {
 	if len(f.FaceThickness) > 0 {
 		set = sourceTopology(res.Bodies)
 	}
-	selected, refs, err := resolveFacesOn(res.Bodies, f.Faces, false, set)
+	if res.HistoryLimited && len(f.Faces)+len(f.FaceThickness) != 0 {
+		return nil, fmt.Errorf("面历史超出记录上限，无法验证抽壳参考")
+	}
+	aliases := faceAliases(res.FaceHistory)
+	selected, refs, err := resolveFacesOn(res.Bodies, f.Faces, false, set, aliases)
 	if err != nil {
 		return nil, err
 	}
-	overrides, walls, err := f.shellOverrides(set, selected)
+	overrides, walls, err := f.shellOverrides(set, selected, aliases)
 	if err != nil {
 		return nil, err
 	}

@@ -34,6 +34,27 @@ func requireOCCTWorker(t *testing.T) {
 	}
 }
 
+func TestCLISolidWorksMateOptions(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "test.osa")
+	for _, args := range [][]string{
+		{"assembly.sldasm", "--recover-mates"},
+		{"assembly.sldasm", "--recover-mates", "--partial", "--out", out},
+		{"assembly.sldasm", "--recover-mates", "--sketch-mode", "auto", "--out", out},
+		{"part.sldprt", "--recover-mates", "--out", out + ".osd"},
+		{"sheet.slddrw", "--recover-mates", "--out", out + ".osdrw"},
+	} {
+		if code, _, stderr := runCLI(append([]string{"solidworks"}, args...)...); code != 2 || !strings.Contains(stderr, "unsupported") {
+			t.Fatalf("%v: %d %s", args, code, stderr)
+		}
+	}
+	if code, _, stderr := runCLI("solidworks", "missing.sldasm", "--recover-mates", "--out", out); code != 1 {
+		t.Fatalf("expected import error, got %d %s", code, stderr)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("failed recovery created a document", err)
+	}
+}
+
 func TestCLICommands(t *testing.T) {
 	code, out, errOut := runCLI("commands")
 	if code != 0 {

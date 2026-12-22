@@ -45,6 +45,81 @@ func checkBodyHistory(t *testing.T, d *cad.Document, previous *cad.BuildResult, 
 	return b
 }
 
+// Keep the original selectors through upstream depth changes. Check both
+// the incremental OCCT result and an independent replay via STEP.
+func TestDetailHistoryExactAfterDepthEdits(t *testing.T) {
+	requireOCCT(t)
+	for _, kind := range []cad.FeatureKind{cad.FeatFillet, cad.FeatShell, cad.FeatCombine} {
+		t.Run(string(kind), func(t *testing.T) {
+			d := cad.NewDocument()
+			d.RequireExact = true
+			detailBlock(d, cad.PlaneXY())
+			var volume func(float64) float64
+			var centerX float64
+			switch kind {
+			case cad.FeatFillet:
+				addDetail(t, d, &cad.Feature{Kind: kind, Radius: 2}, 4, func(e cad.EdgeGroup) bool { return math.Abs(e.End.Z-e.Start.Z) > 17 })
+				volume = func(h float64) float64 { return (60*40 - 4*(4-math.Pi)) * h }
+			case cad.FeatShell:
+				f := &cad.Feature{ID: "shell", Kind: kind, Thickness: 2}
+				for _, face := range d.Rebuild().BodyTess[0].FaceGroups {
+					if face.Normal.Z > .999 {
+						f.Faces = append(f.Faces, cad.FaceRef{TopoID: face.ID})
+					}
+				}
+				d.Features = append(d.Features, f)
+				volume = func(h float64) float64 { return 60*40*h - 56*36*(h-2) }
+			case cad.FeatCombine:
+				d.Features = append(d.Features, &cad.Feature{ID: "copy", Kind: cad.FeatMoveCopyBody, Copy: true, Count: 1, Delta: cad.V3(12, 0, 0)},
+					&cad.Feature{ID: "cut", Kind: kind, CombineOp: "subtract"})
+				volume = func(h float64) float64 { return 12 * 40 * h }
+				centerX = -24
+			}
+			var b *cad.BuildResult
+			for _, h := range []float64{18, 23, 15, 18} {
+				d.Features[0].Depth = h
+				b = checkBodyHistory(t, d, b, 1, volume(h), centerX)
+			}
+		})
+	}
+}
+
+func TestReplacedFacesDriveMoveAndVariableWallShell(t *testing.T) {
+	requireOCCT(t)
+	d := cad.NewDocument()
+	d.RequireExact = true
+	detailBlock(d, cad.PlaneXY())
+	var top, bottom cad.TopoID
+	for _, face := range d.Rebuild().BodyTess[0].FaceGroups {
+		if face.Normal.Z > .99 {
+			top = face.ID
+		}
+		if face.Normal.Z < -.99 {
+			bottom = face.ID
+		}
+	}
+	// These downstream picks predate both replacement features. Preserve the
+	// stored names, but pass today's support planes to the STEP worker.
+	move := &cad.Feature{ID: "move", Kind: cad.FeatMoveFace, TargetFaces: []cad.FaceRef{{TopoID: top}}, Distance: 1}
+	shell := &cad.Feature{ID: "shell", Kind: cad.FeatShell, Faces: []cad.FaceRef{{TopoID: top}}, Thickness: 2, FaceThickness: map[string]float64{string(bottom): 3}}
+	upper := &cad.Feature{ID: "upper", Kind: cad.FeatReplaceFace, TargetFaces: []cad.FaceRef{{TopoID: top}}, MirrorPlane: "Front", Distance: 21}
+	lower := &cad.Feature{ID: "lower", Kind: cad.FeatReplaceFace, TargetFaces: []cad.FaceRef{{TopoID: bottom}}, MirrorPlane: "Front", Distance: 2}
+	d.Features = append(d.Features, upper, lower, move, shell)
+	var b *cad.BuildResult
+	for _, h := range []float64{18, 21, 25, 18, 21} {
+		upper.Suppressed, lower.Suppressed = h == 18, h == 18
+		upper.Distance = h
+		depth := h + 1
+		if !lower.Suppressed {
+			depth += lower.Distance
+		}
+		b = checkBodyHistory(t, d, b, 1, 60*40*depth-56*36*(depth-3), 0)
+		if shell.Faces[0].TopoID != top || move.TargetFaces[0].TopoID != top || shell.FaceThickness[string(bottom)] != 3 || math.Abs(shell.Faces[0].Point.Z-(h+1)) > 1e-6 {
+			t.Fatal(shell.Faces, move.TargetFaces, shell.FaceThickness)
+		}
+	}
+}
+
 func TestBodyHistoryOrderedSubtraction(t *testing.T) {
 	requireOCCT(t)
 	d := cad.NewPresetPart("block")

@@ -29,8 +29,11 @@ func directFaces(f *Feature, b *BuildResult) (*Mesh, error) {
 			return nil, fmt.Errorf("直接编辑需要持久面编号")
 		}
 	}
+	if b.HistoryLimited {
+		return nil, fmt.Errorf("面历史超出记录上限，无法验证直接编辑参考")
+	}
 	set := sourceTopology(b.Bodies)
-	byBody, refs, err := resolveFacesOn(b.Bodies, f.TargetFaces, false, set)
+	byBody, refs, err := resolveFacesOn(b.Bodies, f.TargetFaces, false, set, faceAliases(b.FaceHistory))
 	if err != nil {
 		return nil, err
 	}

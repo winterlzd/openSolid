@@ -26,7 +26,7 @@ func commands(pairs ...string) []commandSpec {
 var orientations = commands("view:iso", "等轴测", "view:front", "前视", "view:back", "后视", "view:top", "上视", "view:bottom", "下视", "view:left", "左视", "view:right", "右视", "view:normalTo", "正视于")
 var styles = commands("style:shadedEdges", "带边线上色", "style:shaded", "上色", "style:hlv", "消除隐藏线", "style:hidden", "隐藏线可见", "style:wire", "线架图")
 var visibilityItems = commands("vis:planes", "基准面", "vis:origin", "原点", "vis:sketches", "草图", "vis:dimensions", "尺寸", "vis:relations", "几何关系")
-var appearances = commands("appearance:steel", "钢", "appearance:aluminum", "铝", "appearance:brass", "黄铜", "appearance:blue", "蓝色", "appearance:orange", "橙色")
+var appearances = commands("evaluate:material", "材质与渲染…", "appearance:steel", "钢灰色", "appearance:aluminum", "铝白色", "appearance:brass", "黄铜色", "appearance:blue", "蓝色", "appearance:orange", "橙色")
 var scenes = commands("scene:studio", "工作室", "scene:plain", "纯色", "scene:dark", "深色", "scene:blueprint", "蓝图")
 
 func (s *nativeWorkspace) canvas() {
@@ -250,7 +250,7 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 							actions = commands("drw:modelView", "模型视图", "drw:standard3", "标准三视图")
 						}
 					case "文件":
-						actions = commands("newDialog", "新建", "open", "打开", "save", "保存", "saveAs", "另存为")
+						actions = commands("newDialog", "新建", "open", "打开", "openSolidWorksHistory", "重建 SOLIDWORKS 特征或配合…", "save", "保存", "saveAs", "另存为")
 					case "视图":
 						actions = orientations
 					case "外观":
@@ -264,6 +264,9 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 					for _, a := range actions {
 						b := ui.ButtonBase().Label(a.Label).Style(style.Height(30), style.Padding(0, 8), style.Justify(style.Start), style.Radius(5), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Background))
 						b.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
+						if a.ID == "openSolidWorksHistory" || a.ID == "evaluate:material" {
+							b.Disabled(func() bool { return s.state.Get().Disabled[a.ID] != "" })
+						}
 						b.Children(func() {
 							row().Children(func() {
 								s.icon(map[string]string{"设计库": "sketch", "视图": "viewOrient", "文件": "folder", "外观": "appearance"}[task], 15)
@@ -494,6 +497,7 @@ var fieldLabels = map[string]string{
 	"kind":                "类型",
 	"refs":                "参考对象",
 	"materialId":          "材质",
+	"materialBody":        "应用范围",
 	"direction":           "方向",
 	"limits":              "公差",
 	"upper":               "上偏差",
@@ -681,6 +685,14 @@ type fieldOptions struct{ ids, names []string }
 func optionsFor(st *workspaceState, path, k string) fieldOptions {
 	var ids, names []string
 	switch k {
+	case "materialBody":
+		ids, names = []string{""}, []string{"整个零件"}
+		for _, item := range st.Tree {
+			if item.Kind == "body" {
+				ids = append(ids, item.ID)
+				names = append(names, item.Label)
+			}
+		}
 	case "mode":
 		if st.Panel == "插入零部件" {
 			ids = []string{"openDoc", "preset"}

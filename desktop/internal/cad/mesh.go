@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -81,15 +82,24 @@ func (m *Mesh) Append(o *Mesh) {
 
 // Transform returns a copy of the mesh with every vertex and face surface transformed.
 func (m *Mesh) Transform(mat Mat4) *Mesh {
+	o := m.rigidInstance(mat)
+	o.Tris = slices.Clone(m.Tris)
+	o.FaceIDs = slices.Clone(m.FaceIDs)
+	return o
+}
+
+// Rigid instances, like their local meshes, have read-only connectivity.
+// Clip capacity so appending to a placed mesh never writes into the source.
+// A modeling operation must use Transform or Clone for a writable copy.
+func (m *Mesh) rigidInstance(mat Mat4) *Mesh {
 	o := &Mesh{
 		Verts:   make([]Vec3, len(m.Verts)),
-		Tris:    make([]Tri, len(m.Tris)),
-		FaceIDs: append([]TopoID{}, m.FaceIDs...),
+		Tris:    slices.Clip(m.Tris),
+		FaceIDs: slices.Clip(m.FaceIDs),
 	}
 	for i, v := range m.Verts {
 		o.Verts[i] = mat.Transform(v)
 	}
-	copy(o.Tris, m.Tris)
 	if len(m.Faces) > 0 {
 		o.Faces = make(map[TopoID]FaceSurface, len(m.Faces))
 		for k, sf := range m.Faces {
@@ -398,9 +408,23 @@ func (m *Mesh) SmoothNormals() []Vec3 {
 	return out
 }
 
-// Weld merges vertices within tolerance using 27-neighbor spatial hashing so
-// grid boundaries never leave cracks, removes degenerate and duplicate triangles,
-// and preserves FaceIDs and FaceSurface metadata.
+// With a cell two tolerances wide, a search ball reaches at most one of
+// the neighboring cells along each axis, except near the midpoint. Allow
+// for rounding the scaled coordinate, especially on translated models.
+func weldOffsets(value float64, cell int64) (int64, int64) {
+	fraction := value - float64(cell)
+	guard := 1e-15 * (1 + math.Abs(value))
+	if fraction < .5-guard {
+		return -1, 0
+	}
+	if fraction > .5+guard {
+		return 0, 1
+	}
+	return -1, 1
+}
+
+// Weld merges vertices within tolerance across grid boundaries, removes
+// degenerate and duplicate triangles and preserves face provenance.
 func (m *Mesh) Weld(tol float64) *Mesh {
 	if m == nil {
 		return &Mesh{}
@@ -410,15 +434,12 @@ func (m *Mesh) Weld(tol float64) *Mesh {
 	}
 	cellSize := tol * 2.0
 	inv := 1.0 / cellSize
-	cellOf := func(v Vec3) [3]int64 {
-		return [3]int64{
-			int64(math.Floor(v.X * inv)),
-			int64(math.Floor(v.Y * inv)),
-			int64(math.Floor(v.Z * inv)),
-		}
-	}
-	buckets := make(map[[3]int64][]int, len(m.Verts))
-	out := &Mesh{}
+	// A triangle soup repeats most vertices six times. Use one-based links
+	// into the output instead of allocating a slice for every occupied cell.
+	capacity := min(len(m.Verts), len(m.Tris)/2+8)
+	buckets := make(map[[3]int64]int, capacity)
+	older := make([]int, 0, capacity)
+	out := &Mesh{Verts: make([]Vec3, 0, capacity), Tris: make([]Tri, 0, len(m.Tris))}
 	if len(m.Faces) > 0 {
 		out.Faces = make(map[TopoID]FaceSurface, len(m.Faces))
 		for k, v := range m.Faces {
@@ -426,22 +447,38 @@ func (m *Mesh) Weld(tol float64) *Mesh {
 		}
 	}
 	hasFaces := len(m.FaceIDs) == len(m.Tris) && len(m.Tris) > 0
+	if hasFaces {
+		out.FaceIDs = make([]TopoID, 0, len(m.Tris))
+	}
 	tol2 := tol * tol
 
 	mapVert := func(v Vec3) int {
-		c := cellOf(v)
+		p := v.Scale(inv)
+		c := [3]int64{int64(math.Floor(p.X)), int64(math.Floor(p.Y)), int64(math.Floor(p.Z))}
+		head := buckets[c]
+		if head != 0 && out.Verts[head-1] == v {
+			return head - 1
+		}
+		x0, x1 := weldOffsets(p.X, c[0])
+		y0, y1 := weldOffsets(p.Y, c[1])
+		z0, z1 := weldOffsets(p.Z, c[2])
 		bestID := -1
 		bestD2 := tol2
-		for dx := int64(-1); dx <= 1; dx++ {
-			for dy := int64(-1); dy <= 1; dy++ {
-				for dz := int64(-1); dz <= 1; dz++ {
+		for dx := x0; dx <= x1; dx++ {
+			for dy := y0; dy <= y1; dy++ {
+				for dz := z0; dz <= z1; dz++ {
 					nc := [3]int64{c[0] + dx, c[1] + dy, c[2] + dz}
-					for _, id := range buckets[nc] {
+					// Prefer the last cell, then the newest equal-distance
+					// candidate within it, as in the original forward scan.
+					matched := false
+					for link := buckets[nc]; link != 0; link = older[link-1] {
+						id := link - 1
 						d := out.Verts[id].Sub(v)
 						d2 := d.Dot(d)
-						if d2 <= bestD2 {
+						if d2 < bestD2 || !matched && d2 == bestD2 {
 							bestD2 = d2
 							bestID = id
+							matched = true
 						}
 					}
 				}
@@ -452,7 +489,8 @@ func (m *Mesh) Weld(tol float64) *Mesh {
 		}
 		id := len(out.Verts)
 		out.Verts = append(out.Verts, v)
-		buckets[c] = append(buckets[c], id)
+		older = append(older, head)
+		buckets[c] = id + 1
 		return id
 	}
 

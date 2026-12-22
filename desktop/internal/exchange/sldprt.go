@@ -130,7 +130,10 @@ func readSolidWorksPart(name, mode, config string, stage func(io.Writer) error) 
 		} else if p.Configuration != "" {
 			index = recoverCompoundSketches(doc, filepath.Join(dir, "input.sldprt"), p.Configuration)
 		}
-		if (mode == "require" || mode == "rebuild") && p.SketchStatus != "geometry" {
+		if mode == "require" && p.SketchStatus == "defeatured" {
+			return nil, fmt.Errorf("SLDPRT 已移除特征，没有原始草图。可用 auto 打开实体或 rebuild 尝试识别回转件")
+		}
+		if (mode == "require" || mode == "rebuild") && p.SketchStatus != "geometry" && p.SketchStatus != "defeatured" {
 			return nil, fmt.Errorf("SLDPRT 草图还原不完整（%d/%d），未打开文档。可用 sketchMode=auto 保留实体及可识别草图", p.SketchesRecovered, p.SketchesFound)
 		}
 		if mode == "rebuild" {

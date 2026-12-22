@@ -4463,6 +4463,79 @@ func TestMCPWorkspaceTitleAndHoleTypeAliases(t *testing.T) {
 	}
 }
 
+func TestMCPMaterialTransactionsAndPreviews(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 40, "height": 30, "depth": 10})
+	before := s.State()
+	c.mustTool("inspect", obj{"what": "schema", "kind": "materials"})
+	glass := c.mustTool("inspect", obj{"what": "materials", "params": obj{"category": "glass"}})
+	if num(glass, "count") != 3 || str(glass, "docId") != before.DocID {
+		t.Fatal(glass)
+	}
+	for _, raw := range glass["materials"].([]any) {
+		m := raw.(obj)
+		if str(m, "family") != "glass" || num(m, "ior") <= 1 || num(m, "transmission") <= 0 {
+			t.Fatal(m)
+		}
+	}
+	limited := c.mustTool("inspect", obj{"what": "materials", "category": "plastic", "limit": 2})
+	if num(limited, "count") != 2 || limited["truncated"] != true {
+		t.Fatal(limited)
+	}
+	set := obj{"action": "set_material", "docId": before.DocID, "ifRevision": before.Revision, "params": obj{"materialId": "brushed_steel"}}
+	result := c.mustTool("ref_geom", set)
+	base := s.State()
+	if base.Material == nil || base.Material.ID != "brushed_steel" || base.BodyRev != before.BodyRev || int(num(result, "revision")) != base.Revision {
+		t.Fatal(result)
+	}
+	for _, bad := range []obj{set, {"action": "clear_material", "docId": "wrong"}, {"action": "set_material", "params": obj{"bodyId": "body2", "materialId": "abs"}}} {
+		if _, failed, _ := c.callTool("ref_geom", bad); !failed || s.State().Revision != base.Revision {
+			t.Fatal("rejected edit mutated part", bad)
+		}
+	}
+	ops := []obj{{"type": "ref_geom", "params": obj{"action": "set_material", "materialId": "clear_glass", "bodyId": "body1"}}}
+	preview := c.mustTool("build_part", obj{"ops": ops, "dryRun": true, "inspect": obj{"what": "materials"}})
+	report := preview["inspection"].(obj)
+	if preview["committed"] != false || report["bodyMaterials"].(obj)["body1"] != "clear_glass" || report["docId"] != nil || num(report, "count") != 2 || s.State().Revision != base.Revision {
+		t.Fatal(preview)
+	}
+	commit := preview["commitGuard"].(obj)
+	commit["ops"] = ops
+	c.mustTool("build_part", commit)
+	mass := c.mustTool("inspect", obj{"what": "mass"})
+	if mass["materialId"] != "clear_glass" || math.Abs(num(mass, "mass")-0.03) > 1e-8 {
+		t.Fatal(mass)
+	}
+	changed := s.State()
+	if changed.MaterialSpecs["clear_glass"].IOR != 1.52 {
+		t.Fatal(changed.MaterialSpecs)
+	}
+	glb := filepath.Join(t.TempDir(), "玻璃.glb")
+	c.mustTool("export", obj{"format": "glb", "path": glb, "docId": changed.DocID, "ifRevision": changed.Revision})
+	data, err := os.ReadFile(glb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene, err := exchange.ImportGLB(data)
+	if err != nil || len(scene.Materials) != 1 || scene.Materials[0].IOR != 1.52 || scene.Materials[0].Transmission != .92 {
+		t.Fatal(err, scene)
+	}
+	// Export publishes a new status revision. Test rollback against that revision.
+	changed = s.State()
+	if _, failed, _ := c.callTool("build_part", obj{"ops": []obj{{"type": "ref_geom", "params": obj{"action": "clear_material", "bodyId": "body1"}}, {"type": "ref_geom", "params": obj{"action": "set_material", "materialId": "unknown-material"}}}}); !failed || s.State().Revision != changed.Revision || s.State().BodyMaterials["body1"] != "clear_glass" {
+		t.Fatal("batch was not atomic")
+	}
+	c.mustTool("ref_geom", obj{"action": "clear_material", "params": obj{"bodyId": "body1"}})
+	if m := c.mustTool("inspect", obj{"what": "mass"}); m["materialId"] != "brushed_steel" {
+		t.Fatal(m)
+	}
+	if s.Undo().BodyMaterials["body1"] != "clear_glass" || len(s.Redo().BodyMaterials) != 0 {
+		t.Fatal("undo/redo lost material or source")
+	}
+}
+
 func TestMCPVisualSnapshotCapture(t *testing.T) {
 	svc := newSolid()
 	var guiRevs []int
@@ -4608,6 +4681,19 @@ func TestMCPVisualSnapshotCapture(t *testing.T) {
 		t.Fatalf("expected 640x480 png snapshot, got %v", pngImg.Bounds())
 	}
 	t.Logf("PNG vs JPEG 640x480: PNG=%d bytes, JPEG=%d bytes", len(pngBytes), len(isoBytes))
+	previous := pngBytes
+	for _, id := range []string{"brushed_steel", "polycarbonate", "clear_glass", ""} {
+		action := "set_material"
+		if id == "" {
+			action = "clear_material"
+		}
+		c.mustTool("ref_geom", map[string]any{"action": action, "bodyId": "body1", "materialId": id})
+		_, _, pixels, meta := callSnapshot(map[string]any{"what": "snapshot", "format": "png"})
+		if meta["renderer"] != "software-3d" || bytes.Equal(pixels, previous) || bytes.Equal(pixels, pngBytes) != (id == "") {
+			t.Fatal("unexpected material screenshot", id)
+		}
+		previous = pixels
+	}
 
 	// 5. Drawing snapshot + standard_3views idempotency (with and without sourceDocId)
 	partID := str(c.mustTool("inspect", map[string]any{"what": "summary"}), "docId")
@@ -6128,6 +6214,44 @@ func TestMCPSolverMobilityAndConflictSets(t *testing.T) {
 	r = c.mustTool("sketch", req)
 	if r["solved"] != false || len(r["conflictGroups"].([]any)[0].([]any)) != 2 {
 		t.Fatal(r)
+	}
+}
+
+func TestMCPSolidWorksAssemblyMateRecovery(t *testing.T) {
+	requireSLDPRT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	before := s.State()
+	path := swDistanceFixture(t, 4)
+	schema := c.mustTool("inspect", obj{"what": "schema", "kind": "sldasm"})
+	if !strings.Contains(fmt.Sprint(schema), "recoverMates") {
+		t.Fatal(schema)
+	}
+	report := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"reportOnly": true, "limit": 1}})
+	if num(report, "mateRecords") != 1 || report["more"] != true || num(report, "loadedInstances") != 0 {
+		t.Fatal(report)
+	}
+	for _, req := range []obj{
+		{"action": "open", "path": path, "params": obj{"recoverMates": true, "reportOnly": true}},
+		{"action": "open", "path": path, "params": obj{"recoverMates": true, "allowPartial": true}},
+		{"action": "new", "params": obj{"recoverMates": true}},
+	} {
+		if failure := c.rpc("tools/call", obj{"name": "workspace", "arguments": req}); failure.Error == nil || failure.Error.Code != mcp.ErrCodeInvalidParams {
+			t.Fatal("accepted incompatible import options", req)
+		}
+	}
+	invalid := obj{"action": "open", "path": swDistanceFixture(t, 5), "params": obj{"recoverMates": true}}
+	if _, bad, _ := c.callTool("workspace", invalid); !bad || s.State().DocID != before.DocID || s.State().Revision != before.Revision {
+		t.Fatal("invalid reconstruction modified the workspace")
+	}
+	r := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"recoverMates": true}})
+	if num(r, "recoveredMateCount") != 1 || r["fixed"] != true || num(r["import"].(obj)["recoveredMates"].([]any)[0].(obj), "sourceId") != 42 {
+		t.Fatal(r)
+	}
+	m := c.mustTool("assembly", obj{"action": "inspect"})["mates"].([]any)[0].(obj)
+	if m["status"] != "satisfied" || m["kind"] != "distance" || num(m, "value") != 4 {
+		t.Fatal(m)
 	}
 }
 

@@ -317,7 +317,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action`: `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op`: `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
-| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
+| `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/间隙/孔对齐与质量评估 | `action`: `create_from_parts` \| `insert` \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、高级视图、BOM、序号、GD&T/粗糙度、焊接/孔标/中心线/详图与表格 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view`（支持 `sectionLine.mode=straight\|offset\|half\|aligned`） \| `move_view` \| `delete_view` \| `auxiliary` \| `break` \| `crop` \| `broken_out` \| `alt_pos` \| `tangent` \| `hatch` \| `ordinate` \| `chamfer` \| `import_items` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `edit_bom` \| `auto_balloon` \| `auto_centermarks` \| `add_weld` \| `add_hole_callout` \| `add_centerline` \| `auto_centerlines` \| `add_hole_table` \| `add_revision_table` \| `add_revision_row` \| `delete_annotation` \| `inspect`（支持顶层或 `params` 传参） |
 
@@ -1000,7 +1000,17 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"action":"open","path":"/models/Machine.SLDASM","params":{"configurationId":"0","searchRoots":["/models/parts"]}}
 ```
 
-默认在活动引用缺失或不能转换时保持工作区不变。需要查看局部几何时显式传 `allowPartial:true`。检查 `import.missing`、`unsupported`、`needsUpdate`、`assemblyFeatures`、`flexible` 和最多 12 条失败记录。`assembly(action="inspect")` 返回来源和压缩状态。`assembly(action="mass",params={"requireExact":true})` 只统计已还原的有效零件。导入固定姿态，未恢复配合与装配加工。使用 `workspace(action="save")` 另存到新的 `.osa` 路径。
+默认在活动引用缺失或不能转换时保持工作区不变。需要查看局部几何时显式传 `allowPartial:true`。检查 `import.missing`、`unsupported`、`needsUpdate`、`assemblyFeatures`、`flexible` 和最多 12 条失败记录。`assembly(action="inspect")` 返回来源和压缩状态。`assembly(action="mass",params={"requireExact":true})` 只统计已还原的有效零件。普通导入固定实例，不创建配合。使用 `workspace(action="save")` 另存到新的 `.osa` 路径。
+
+若预查报告中有 `mateRecords`，可在完整导入时请求重建。此选项不能和 `reportOnly` 或 `allowPartial` 同用。
+
+```json
+{"action":"open","path":"/models/Machine.SLDASM","params":{"recoverMates":true,"searchRoots":["/models/parts"]}}
+```
+
+比较顶层 `recoveredMateCount` 与 `import.mateRecords`。`import.recoveredMates` 最多列出 12 组源编号 `sourceId`、当前配合 `id` 与 `kind`。其余配合可通过 `assembly` 检查。`fixed:true` 表示所有实例仍固定。需要修改距离并重新求解时，先将相应实例设为浮动。保留最新 `docId` 和 `ifRevision`。
+
+仅处理布局 15000 和 19000 中两个活动顶层单实体零件的同心、平面重合与距离配合。只能在源记录、解析面与保存姿态一致时恢复。压缩实例、支撑歧义和无法核对的记录会跳过。装配含加工、柔性、过期记录或缺件，或配合全部无法验证时，重建失败，当前文档保持不变。未恢复原始自由度锁定状态。可用 `inspect` 查询 `{"what":"schema","kind":"sldasm"}`。
 
 #### 查看 SLDPRT 配置并按编号打开
 
@@ -1010,7 +1020,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"action":"open","path":"/path/to/part.SLDPRT","params":{"reportOnly":true}}
 ```
 
-在 `configurations` 里选取 `partition=true` 的记录，用它的 `id` 字符串再次调用 `workspace`。可同时指定 `sketchMode`。未指定编号时仍由本地读取器判断保存时的配置。目录里有分区仅表明文件中有该记录，几何仍须经 OCCT 复核。
+在 `configurations` 里选取 `partition=true` 的记录，用它的 `id` 字符串再次调用 `workspace`。可同时指定 `sketchMode`。未指定编号时仍由本地读取器判断保存时的配置。目录里有分区仅表明文件中有该记录，几何仍须经 OCCT 复核。材料按目录 ID、完整名称或已登记牌号匹配，例如 `AISI 304` 和 `1060-H18`。未知牌号不会按相似文字推断密度。
 
 ```json
 {"action":"open","path":"/path/to/part.SLDPRT","params":{"configurationId":"0","sketchMode":"auto"}}
@@ -1027,7 +1037,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 1. 打开成功时得到新的未保存零件、`requireExact:true`、`featureCount`、`reconstruction` 和三条可直接传给 `inspect` 的查询。重建使用真实的 openSolid 特征，编辑草图可改变实体。此时没有只读的 `imported` 基体。
 2. `inspectSketches` 列出 `sourceId`、`detached:false` 和使用该轮廓的 `featureId`。`inspectFeatures` 分页返回 `reconstructedFrom`，含源 ID、源草图 ID、当时采用的 `rule`，以及从面支撑推断时的 `faceSupport:true`。`nextInspect` 直接检查当前精确结果。调用前后保留 `docId` 和 `ifRevision`。
 3. `reconstruction` 是导入时的记录，`parasolid` 包含拟合和草图统计，`comparisonAtImport` 表示当时通过双向差集、体积和面积检验。源实体与重建实体的面数可以不同。`inferred:true` 提醒调用端核对终止条件、方向和特征关联。历史记录不会证明修改后的零件仍匹配。需要复核时另开源文件为 `auto` 或 `require`，切回候选后按下节比较。
-4. 限完整识别的单实体连续历史，支持范围和容量见[桌面版说明](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。不支持或不匹配时返回错误，保留原工作区。需要保留源实体时显式重试 `auto`，不要将独立草图标为可驱动源实体。
+4. 若 `parasolid.sketchStatus="defeatured"`，源文件明确标记历史已移除。`require` 会拒绝缺少原草图的文件。`rebuild` 可按解析面推断回转截面、与圆锥相切的球头及一个可选的径向通孔，仍须通过上述精确比较。成功时 `reconstruction.derivedFromGeometry=true`，`reconstructedFrom.rule` 为 `inferredRevolve` 或 `inferredCrossHole`。这两步可以共用同一简化实体的 `sourceId`，没有原始 `sketchSourceId`。新生成的轴向长度和球头半径可编辑。
+5. 支持范围和容量见[桌面版说明](README.md#freecadsolidworks-与-autodesk-fusion-零件交换)。不支持或不匹配时返回错误，保留原工作区。需要保留源实体时显式重试 `auto`，不要将独立草图标为可驱动源实体。
 
 #### 检查旧版草图和抽壳
 
@@ -1452,13 +1463,42 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
   - 圆角与缩放增强：`fillet` 支持 `filletType: "variable"`（`radiusStart`/`radiusMid`/`radiusEnd`）与 `"full_round"`（3 个相邻面 `faceTopoIds`）；`scale` 支持非均匀缩放（`scaleX`/`scaleY`/`scaleZ`）。
 - **`ref_geom`**：
   - `action: "add_curve"`（`kind: "helix"|"projected"|"composite"`）与 `delete_curve` 管理 3D 参数化曲线；
-  - `action: "set_material"`（`materialId`, 可选 `bodyId`）与 `clear_material` 指定标准 SolidWorks 工程材料库（12 种金属/塑料/木材），自动驱动 `inspect(what="mass")` 密度计算。
+  - `action: "set_material"`（`materialId`，可选 `bodyId`）与 `clear_material` 更新材质、显示和 `inspect(what="mass")` 采用的默认密度。
 - **`inspect`（零原始网格输出）**：
   - `what: "curves"` 返回 3D 曲线紧凑摘要（`id`/`name`/`kind`/`length`/`pointCount`/`closed`）；
-  - `what: "materials"` 返回 12 种标准材料目录及当前零件/实体材质；
+  - `what: "materials"` 返回 20 种工程材料及当前零件和实体的指定情况。
   - `what: "draft_analysis"`（可选 `normal` 拔模方向与 `angle` 基准角）返回正拔模/需要拔模/负拔模面计数、面积与逐面 `topoId` 角度分类。
 
 ---
+
+### 材质查询、预演与导出
+
+用 `inspect` 查询可用材质和当前修订。`params.category` 可用 `metal`、`plastic`、`glass` 或 `wood`，也可按 `id` 精确查询。省略过滤条件可列出完整目录。材料记录含 `family`、`density`（kg/m³）、颜色、金属度、粗糙度、不透明度和适用的 `transmission`、`ior`、`clearcoat`。可通过 `{"what":"schema","kind":"materials"}` 获取调用示例。
+
+```json
+{"what":"materials","params":{"category":"glass"},"limit":3}
+```
+
+将返回的 `docId` 和 `revision` 代入 `ref_geom` 的版本保护字段。省略 `bodyId` 修改零件默认值。实体指定优先，清除后恢复继承。`bodyMaterials` 使用当前重建的实体编号，持久化使用唯一来源面。若来源面发生一对一替换，材质会跟随新面。来源删除、分裂、合并冲突或历史超出记录上限时暂停应用，`unresolvedCount` 表示暂时无法匹配的指定数。恢复来源特征后重新计算。
+
+```json
+{"action":"set_material","docId":"d1","ifRevision":4,"params":{"bodyId":"body1","materialId":"clear_glass"}}
+```
+
+在 `build_part` 中将版本保护字段放在顶层。`dryRun` 默认只列出预演结果实际使用或指定的材质。提交时将同一 `ops` 与返回的 `commitGuard` 一并发送。整个批次可一次撤销。
+
+```json
+{"docId":"d1","ifRevision":5,"dryRun":true,"ops":[
+  {"type":"ref_geom","params":{"action":"set_material","materialId":"brushed_steel"}},
+  {"type":"ref_geom","params":{"action":"clear_material","bodyId":"body1"}}
+],"inspect":{"what":"materials"}}
+```
+
+装配中用 `assembly.properties` 的 `params.material` 填写目录 ID 或完整名称以覆盖实例外观，清空后恢复来源材质。显式 `color` 优先于材质底色。实例密度单独设置。`inspect` 的 `what:"snapshot"` 软件渲染采用简化高光，仅将最近的透明表面和不透明背景合成。需要保留光学参数时，可用 `export` 导出含 `KHR_materials_transmission`、`KHR_materials_ior` 或 `KHR_materials_clearcoat` 的 GLB。响应仅含文件摘要。
+
+```json
+{"format":"glb","path":"/path/to/model.glb","docId":"d1","ifRevision":5}
+```
 
 ### 延伸、等距和解除剪裁
 

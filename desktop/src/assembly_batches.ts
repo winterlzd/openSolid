@@ -97,29 +97,30 @@ class Batch {
 }
 
 export class AssemblyBatches {
-  private batches = new Map<THREE.BufferGeometry, Batch>();
+  private batches = new Map<string, Batch>();
   copies = 0;
   readonly root = new THREE.Group();
 
   // Called at shape, pose, selection or material changes. Navigation never
   // rebuilds these buffers. Unsupported styles retain their individual draw.
-  update(groups: Map<THREE.BufferGeometry, DrawCopy[]>) {
+  update(groups: Map<string, DrawCopy[]>) {
     let remaining = MAX_SEGMENTS;
     this.copies = 0;
-    const next = new Map<THREE.BufferGeometry, Batch>();
-    for (const [geometry,copies] of groups) {
+    const next = new Map<string, Batch>();
+    for (const [key,copies] of groups) {
       if (copies.length < MIN_COPIES) continue;
+      const geometry = copies[0]!.mesh.geometry;
       const vertices = geometry.index?.count ?? geometry.getAttribute("position").count;
       if (vertices * copies.length > MAX_TRIANGLES_PER_BATCH * 3) continue;
       const segments = copies.reduce((n,c) =>
         n + (c.edges?.visible && c.localEdges ? c.localEdges.length/6 : 0), 0);
       if (segments > remaining) continue;
 
-      let batch = this.batches.get(geometry);
+      let batch = this.batches.get(key);
       if (batch) {
-        this.batches.delete(geometry);
+        this.batches.delete(key);
         const capacity = batch.solid.instanceMatrix.count;
-        if (capacity < copies.length || capacity > copies.length*2 ||
+        if (batch.solid.material.envMap !== copies[0]!.mesh.material.envMap || capacity < copies.length || capacity > copies.length*2 ||
             batch.segments < segments || batch.segments > Math.min(segments*2, remaining)) {
           batch.dispose();
           batch = undefined;
@@ -129,7 +130,7 @@ export class AssemblyBatches {
       remaining -= batch.segments;
       this.copies += copies.length;
       batch.update(copies);
-      next.set(geometry,batch);
+      next.set(key,batch);
     }
     for (const batch of this.batches.values()) batch.dispose();
     this.batches = next;

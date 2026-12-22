@@ -3,6 +3,7 @@ package cad
 import (
 	"math"
 	"reflect"
+	"sync"
 	"testing"
 )
 
@@ -88,6 +89,51 @@ func TestIncrementalAgreesWithFull(t *testing.T) {
 	}
 	d.Sketch("pilot").SupportRef.Face.TopoID = "f1:cap_top"
 	check(1, 3, false)
+}
+
+func TestConcurrentTrialRebuildsLeaveSharedPrefixImmutable(t *testing.T) {
+	d := cacheFixture()
+	seed := d.RebuildFrom(nil)
+	if len(seed.Issues) != 0 || len(seed.cache.entries) != 4 {
+		t.Fatal(seed.Issues)
+	}
+	var snapshots [][]*Mesh
+	for _, entry := range seed.cache.entries {
+		snapshots = append(snapshots, copyBodies(entry.bodies))
+	}
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Go(func() {
+			trial, err := d.trialCopy()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			switch i % 4 {
+			case 0:
+				trial.RollbackAfter = "cut"
+			case 1:
+				trial.Feature("array").Count = 4
+			case 2:
+				trial.Sketch("pilot").SupportRef.Face.TopoID = "missing"
+			}
+			got := trial.RebuildFrom(seed)
+			if len(got.Bodies) == 0 || got.Stats.Reused != []int{2, 2, 1, 4}[i%4] || (got.SupportErrors["pilot"] != "") != (i%4 == 2) {
+				t.Error(i, got.Stats, got.Warnings)
+				return
+			}
+			got.Bodies[0].Verts[0].X = 1e8
+			got.Bodies[0].Tris[0] = Tri{-1, -1, -1}
+			got.Bodies[0].FaceIDs[0] = "changed"
+			clear(got.Bodies[0].Faces)
+		})
+	}
+	wg.Wait()
+	for i, entry := range seed.cache.entries {
+		if !reflect.DeepEqual(entry.bodies, snapshots[i]) {
+			t.Fatalf("trial mutated checkpoint %d", i)
+		}
+	}
 }
 
 func BenchmarkRebuildPlateHistory(b *testing.B) {

@@ -141,3 +141,140 @@ func TestSWRejectEqualMassWrongHole(t *testing.T) {
 		t.Fatal("source mutated")
 	}
 }
+
+func TestSWDefeaturedRequiresUniqueActiveRecord(t *testing.T) {
+	const index = `<Keywords><Feature id="42" Type="Defeatured" Name="S"/></Keywords>`
+	data := swCircleRecord()[:18]
+	if d := recoverCircle(index, data); d.Imported.Parasolid.SketchStatus != "defeatured" || len(d.Sketches) > 0 {
+		t.Fatal(d.Imported.Parasolid)
+	}
+	for _, bad := range []string{strings.Replace(index, `"S"`, `"Q"`, 1), strings.Replace(index, "42", "13", 1), strings.Replace(index, "Defeatured", "Extrude", 1), strings.Replace(index, "</Keywords>", `<Sketch id="21" Name="A"/></Keywords>`, 1)} {
+		if recoverCircle(bad, data).Imported.Parasolid.SketchStatus == "defeatured" {
+			t.Fatal("unverified marker", bad)
+		}
+	}
+	if recoverCircle(index, append(data, data...)).Imported.Parasolid.SketchStatus == "defeatured" {
+		t.Fatal("ambiguous active record")
+	}
+}
+
+func turnedFixture() *cad.BuildResult {
+	z := cad.V3(0, 0, 1)
+	view := &cad.Tessellation{BodyID: "body1", FaceGroups: []cad.FaceGroup{
+		{ID: "base", Normal: z.Scale(-1), SurfaceKind: cad.SurfacePlane, BRepArea: 10},
+		{ID: "wall", Normal: z, SurfaceKind: cad.SurfaceCylinder, Radius: 10, BRepArea: 10},
+		{ID: "end", Normal: z, SurfaceKind: cad.SurfacePlane, Origin: z.Scale(30), BRepArea: 10},
+		{ID: "hole", Normal: cad.V3(1, 0, 0), SurfaceKind: cad.SurfaceCylinder, Radius: 2, Origin: z.Scale(8), BRepArea: 10},
+	}, EdgeGroups: []cad.EdgeGroup{{FaceIDs: [2]cad.TopoID{"wall", "base"}}, {FaceIDs: [2]cad.TopoID{"wall", "end"}}}}
+	return &cad.BuildResult{BodyTess: []*cad.Tessellation{view}}
+}
+
+func TestSWInferredRevolveAndCrossHole(t *testing.T) {
+	ref := turnedFixture()
+	d, steps, err := swTurnedPart(ref, 42)
+	if err != nil || len(steps) != 2 || steps[0].Rule != "inferredRevolve" || steps[1].Rule != "inferredCrossHole" || steps[1].SketchSourceID != 0 || d.Imported != nil {
+		t.Fatal(err, steps)
+	}
+	b := d.Rebuild()
+	if len(b.Issues) > 0 || len(b.Bodies) != 1 || b.Volume < 8800 || b.Volume > 9300 {
+		t.Fatal(b.Issues, b.Volume)
+	}
+	d.Sketches[1].Entities[0].Radius = 3
+	if changed := d.RebuildFrom(b); len(changed.Issues) > 0 || changed.Volume >= b.Volume-100 {
+		t.Fatal(changed.Issues, changed.Volume)
+	}
+	ref.BodyTess[0].FaceGroups[3].Origin.Y = 1
+	if out, _, err := swTurnedPart(ref, 42); err == nil || out != nil {
+		t.Fatal("eccentric bore inferred as radial")
+	}
+	ref.BodyTess[0].FaceGroups = ref.BodyTess[0].FaceGroups[:3]
+	if _, steps, err := swTurnedPart(ref, 42); err != nil || len(steps) != 1 {
+		t.Fatal(steps, err)
+	}
+	ref.BodyTess[0].EdgeGroups = nil
+	if _, _, err := swTurnedPart(ref, 42); err == nil {
+		t.Fatal("disconnected profile accepted")
+	}
+}
+
+func TestSWInferredSphericalEnd(t *testing.T) {
+	// In the meridian, r + 0.75*z = 28.75 touches the circle centered
+	// on the axis at z=30 at (4,33). Its polar end must be at z=35.
+	ref := turnedFixture()
+	v := ref.BodyTess[0]
+	z := cad.V3(0, 0, 1)
+	v.FaceGroups[2] = cad.FaceGroup{ID: "end", Normal: z, SurfaceKind: cad.SurfaceCone, Origin: z.Scale(25), Radius: 10, HalfAngle: math.Atan(.75), BRepArea: 10}
+	v.FaceGroups[3] = cad.FaceGroup{ID: "cap", Normal: cad.V3(1, 0, 0), SurfaceKind: cad.SurfaceSphere, Origin: z.Scale(30), Radius: 5, BRepArea: 10}
+	v.EdgeGroups = append(v.EdgeGroups, cad.EdgeGroup{FaceIDs: [2]cad.TopoID{"end", "cap"}})
+	d, steps, err := swTurnedPart(ref, 42)
+	if err != nil || len(steps) != 1 {
+		t.Fatal(err, steps)
+	}
+	s := d.Sketches[0]
+	arc := s.Entities[3]
+	if arc.Kind != cad.EntityArc || arc.Pts[0] != cad.V2(0, 30) || arc.Pts[1].Dist(cad.V2(4, 33)) > 1e-9 || arc.Pts[2] != cad.V2(0, 35) {
+		t.Fatal(arc)
+	}
+	params := map[string]string{}
+	for _, c := range s.Constraints {
+		if c.Kind == cad.Distance {
+			params[s.ID+"."+c.ID] = "36"
+		} else if c.Kind == cad.Radius {
+			params[s.ID+"."+c.ID] = "5.2"
+		}
+	}
+	edited, b, err := d.ApplyDesign(cad.DesignChange{Action: "set", Parameters: params})
+	if err != nil || len(params) != 2 || len(b.Issues) != 0 || b.MeshEdgeHealth() != (cad.EdgeHealth{}) {
+		t.Fatal(err, params)
+	}
+	if e := edited.Sketches[0].Entities[3]; math.Abs(e.RadiusAt()-5.2) > 1e-6 || e.Pts[2].Dist(cad.V2(0, 36)) > 1e-6 {
+		t.Fatal(e)
+	}
+	for _, center := range []cad.Vec3{cad.V3(.1, 0, 30), z.Scale(30.1)} {
+		v.FaceGroups[3].Origin = center
+		if _, _, err := swTurnedPart(ref, 42); err == nil {
+			t.Fatal("non-coaxial or secant cap accepted", center)
+		}
+	}
+}
+
+func TestSWInferredRoundTripExact(t *testing.T) {
+	requireOCCT(t)
+	part, _, err := swTurnedPart(turnedFixture(), 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := part.ExactHistory(part.Rebuild())
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := cad.NewDocument()
+	src.Imported, err = RebuildPart(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.Imported.Format = "sldprt"
+	src.Imported.Parasolid = &cad.ParasolidInfo{SketchStatus: "defeatured"}
+	idx := &swFeatureIndex{items: []swKeyword{{ID: 42, Type: "Defeatured"}}}
+	result, err := idx.reconstruct(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := result.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := cad.UnmarshalDocument(raw)
+	if err != nil || reopened.Reconstruction == nil || reopened.Imported != nil || !reopened.RequireExact || len(reopened.Features) != 2 || reopened.Version != 44 {
+		t.Fatal(err)
+	}
+	b := reopened.Rebuild()
+	if err := ActivatePart(reopened, b, nil); err != nil || !b.HasNativeSolid() {
+		t.Fatal(err, b.Kernel)
+	}
+	reopened.Sketches[1].Entities[0].Radius += .25
+	edited := reopened.RebuildFrom(b)
+	if err := ActivatePart(reopened, edited, b); err != nil || edited.ReportedVolume() >= b.ReportedVolume() {
+		t.Fatal(err, edited.Kernel)
+	}
+}

@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 )
@@ -16,6 +17,61 @@ type FaceStep struct {
 type faceRecorder struct {
 	active faceSet
 	count  int
+}
+
+// Single picks (sketch planes and mates) do not need a map of the entire
+// history. Stop at the first break even when the same name appears later.
+func (b *BuildResult) liveFace(id TopoID) (TopoID, error) {
+	if b.HistoryLimited || b.Retained {
+		return "", fmt.Errorf("无法验证面 %s 的重建历史", id)
+	}
+	source := id
+	for _, step := range b.FaceHistory {
+		if slices.Contains(step.Deleted, id) {
+			return "", fmt.Errorf("面 %s 已删除，请重新选择参考", source)
+		}
+		for _, change := range step.Modified {
+			if change.OldTopoID != id {
+				continue
+			}
+			if change.WasSplit || len(change.NewTopoIDs) != 1 || change.NewTopoIDs[0] == "" {
+				return "", fmt.Errorf("面 %s 已分裂，请重新选择参考", source)
+			}
+			id = change.NewTopoIDs[0]
+			break
+		}
+	}
+	return id, nil
+}
+
+// Resolve aliases in reverse history order, once per selection set. Only a
+// one-to-one replacement can carry an older reference. A surviving fragment
+// or a later reuse of a deleted name must not silently acquire the old role.
+func faceAliases(history []FaceStep) map[TopoID]TopoID {
+	var aliases map[TopoID]TopoID
+	for i := len(history) - 1; i >= 0; i-- {
+		step := history[i]
+		if len(step.Modified)+len(step.Deleted) == 0 {
+			continue
+		}
+		if aliases == nil {
+			aliases = make(map[TopoID]TopoID)
+		}
+		for _, old := range step.Deleted {
+			aliases[old] = ""
+		}
+		for _, change := range step.Modified {
+			var target TopoID
+			if !change.WasSplit && len(change.NewTopoIDs) == 1 {
+				target = change.NewTopoIDs[0]
+				if next, ok := aliases[target]; ok {
+					target = next
+				}
+			}
+			aliases[change.OldTopoID] = target
+		}
+	}
+	return aliases
 }
 
 // Use actual triangle labels rather than the descriptor dictionary. The

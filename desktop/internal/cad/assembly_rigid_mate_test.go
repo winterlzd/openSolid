@@ -86,6 +86,58 @@ func TestNestedRigidTwoLevelEndFaceAndConcentricMates(t *testing.T) {
 	assertPoseNear(t, "re-solved top", top.Pose, wantTop)
 }
 
+func TestNestedMateTracksUniqueReplacementAndRejectsSplit(t *testing.T) {
+	base, leaf := NewPresetPart("block"), NewPresetPart("block")
+	top := pickFaceID(t, base, func(f FaceGroup) bool { return f.Planar && f.Normal.Z > .99 })
+	bottom := pickFaceID(t, leaf, func(f FaceGroup) bool { return f.Planar && f.Normal.Z < -.99 })
+	part := nestedBlock("member", "", 7850, Pose{Pos: V3(0, 0, 4), Rot: IdentityQuat()}, leaf)
+	group := nestedSub("group", testSubAsm("nested", part), IdentityPose())
+	group.Fixed = false
+	root := NewAssemblyDoc("face-history")
+	root.Components = []*AssemblyComponent{nestedBlock("base", "", 7850, IdentityPose(), base), group}
+	m := &Mate{ID: "end", Name: "端面", Kind: MateCoincident, Alignment: "antiAligned",
+		RefA: MateRef{ComponentID: "base", RefKind: "face", TopoID: top},
+		RefB: MateRef{ComponentID: "group", SubPath: "member", RefKind: "face", TopoID: bottom}}
+	root.Mates = []*Mate{m}
+	check := func(offset float64) {
+		t.Helper()
+		result := root.Rebuild(nil)
+		if err := root.CheckModel(result); err != nil || !result.Solve.Converged || m.RefB.TopoID != bottom || m.RefB.SubPath != "member" ||
+			math.Abs(m.RefB.LocalPoint.Z-(4-offset)) > 1e-7 || math.Abs(group.Pose.Pos.Z-(26+offset)) > 1e-5 {
+			t.Fatal(err, result.Warnings, group.Pose, m.RefB)
+		}
+	}
+	check(0)
+	move := &Feature{ID: "replace", Kind: FeatReplaceFace, TargetFaces: []FaceRef{{TopoID: bottom}}, MirrorPlane: "Front", Distance: 2}
+	leaf.Features = append(leaf.Features, move)
+	check(2)
+	data, err := root.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := UnmarshalAssembly(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result := loaded.Rebuild(nil); loaded.CheckModel(result) != nil || loaded.Mates[0].RefB.TopoID != bottom || loaded.Mates[0].RefB.LocalPoint.Z != 2 {
+		t.Fatal(result.Warnings, loaded.Mates[0].RefB)
+	}
+	move.Suppressed = true
+	check(0)
+	line := &Sketch{ID: "divider", Plane: PlaneXY(), Entities: []*Entity{{ID: "l", Kind: EntityLine, Pts: []Vec2{V2(-24, 0), V2(24, 0)}}}}
+	leaf.Sketches = append(leaf.Sketches, line)
+	split := &Feature{ID: "divide", Kind: FeatSplitLine, SketchID: line.ID, TargetFaces: []FaceRef{{TopoID: bottom}}}
+	leaf.Features = append(leaf.Features, split)
+	result := root.Rebuild(nil)
+	if split.Error != "" || result.Solve.MateStates[m.ID].Status != "dangling" || m.RepairReferences(result.ByID) == nil || m.RefB.TopoID != bottom {
+		t.Fatal(result.Warnings, m.RefB, m.Error)
+	}
+	split.Suppressed = true
+	check(0)
+	move.Suppressed, move.Distance = false, 5
+	check(5)
+}
+
 func TestNestedRigidPatternLeafPathMate(t *testing.T) {
 	plate := NewPresetPart("plate")
 	topID, botID, sideXID, holeID := plateFaceIDs(t, plate)

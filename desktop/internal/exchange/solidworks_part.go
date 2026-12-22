@@ -103,14 +103,7 @@ func swPartConfigurations(c swContainer) ([]SolidWorksPartConfiguration, error) 
 // Only exact material names are safe for assigning an engineering density.
 // The interactive material search also allows substrings, which are too broad.
 func swMaterial(name string) (cad.MaterialSpec, bool) {
-	if name != "" {
-		for _, m := range cad.StandardMaterials() {
-			if strings.EqualFold(name, m.ID) || strings.EqualFold(name, m.Name) || strings.EqualFold(name, m.NameZH) {
-				return m, true
-			}
-		}
-	}
-	return cad.MaterialSpec{}, false
+	return cad.ExactMaterial(name)
 }
 
 func swApplyConfiguration(doc *cad.Document, path string) {

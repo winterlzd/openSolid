@@ -45,9 +45,9 @@ type URDFBundle struct {
 // --- URDF XML Schema ---
 
 type urdfRobot struct {
-	XMLName xml.Name   `xml:"robot"`
-	Name    string     `xml:"name,attr"`
-	Links   []urdfLink `xml:"link"`
+	XMLName xml.Name    `xml:"robot"`
+	Name    string      `xml:"name,attr"`
+	Links   []urdfLink  `xml:"link"`
 	Joints  []urdfJoint `xml:"joint,omitempty"`
 }
 
@@ -1164,7 +1164,7 @@ func urdfMaterialRGBA(rc *cad.ResolvedComponent) string {
 
 func exportSingleMeshGLB(name string, mesh *cad.Mesh, rc *cad.ResolvedComponent) ([]byte, error) {
 	b := newGLBBuilder(GLTFExportOptions{UnitScale: 1.0})
-	matIdx := b.materialForAssemblyComp(rc, "body1")
+	matIdx := b.materialForAssemblyComp(rc, 0)
 	meshIdx, err := b.addMeshGroup(name, []*cad.Mesh{mesh}, []int{matIdx})
 	if err != nil {
 		return nil, err

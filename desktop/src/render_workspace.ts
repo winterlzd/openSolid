@@ -1,4 +1,50 @@
 import * as THREE from "three";
+import type { MaterialSpec } from "./mygo";
+
+// One immutable studio environment per WebGL context. Plain CAD views
+// should never pay for reflection filtering during startup or navigation.
+export type ReflectionMap = () => THREE.Texture | null;
+
+export function bodyMaterial(finish?: MaterialSpec): THREE.MeshStandardMaterial {
+  const Material = finish?.transmission || finish?.clearcoat ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
+  const mat = new Material({ side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  mat.shadowSide = THREE.BackSide;
+  return mat;
+}
+
+// Switch shader families only when needed. Always reset optical properties
+// for hidden-line styles, even if a previous frame used transmissive glass.
+export function applyFinish(current: THREE.MeshStandardMaterial, finish: MaterialSpec | undefined,
+  reflection: ReflectionMap, shaded: boolean, opacity?: number): THREE.MeshStandardMaterial {
+  let mat = current;
+  if (!!(finish?.transmission || finish?.clearcoat) !== (mat instanceof THREE.MeshPhysicalMaterial)) {
+    mat = bodyMaterial(finish);
+    current.dispose();
+  }
+  const spec = shaded ? finish : undefined;
+  const env = spec ? reflection() : null;
+  const alpha = opacity ?? spec?.opacity ?? 1;
+  const transparent = alpha < 1;
+  if (env !== mat.envMap || transparent !== mat.transparent) mat.needsUpdate = true;
+  mat.name = spec?.id ?? "";
+  mat.envMap = env;
+  mat.envMapIntensity = spec?.family === "metal" ? 1.15 : 0.65;
+  mat.metalness = spec?.metalness ?? (shaded ? 0.22 : 0);
+  mat.roughness = spec?.roughness ?? (shaded ? 0.42 : 1);
+  mat.transparent = transparent;
+  mat.opacity = alpha;
+  mat.depthWrite = !transparent;
+  if (mat instanceof THREE.MeshPhysicalMaterial) {
+    mat.clearcoat = spec?.clearcoat ?? 0;
+    mat.clearcoatRoughness = mat.roughness * 0.6;
+    mat.ior = spec?.ior ?? 1.5;
+    mat.transmission = spec?.transmission ?? 0;
+    // Nominal optical path in model mm. This preview does not trace
+    // successive refractive interfaces through nested solids.
+    mat.thickness = mat.transmission ? 1.5 : 0;
+  }
+  return mat;
+}
 
 export type PBRPresetId =
   | "aluminum"
@@ -357,6 +403,7 @@ export function createProceduralStudioGradientTexture(
   const top = new THREE.Color(options.topColor ?? "#f4f7fb");
   const horizon = new THREE.Color(options.horizonColor ?? "#cfd9e6");
   const bottom = new THREE.Color(options.bottomColor ?? "#55606e");
+  const rgb = new THREE.Color();
   const softbox = new THREE.Color(options.softboxColor ?? "#ffffff");
 
   const data = new Uint8Array(width * height * 4);
@@ -384,9 +431,12 @@ export function createProceduralStudioGradientTexture(
       const b = THREE.MathUtils.lerp(pixel.b, softbox.b, boost);
 
       const idx = (y * width + x) * 4;
-      data[idx] = Math.round(clamp01(r) * 255);
-      data[idx + 1] = Math.round(clamp01(g) * 255);
-      data[idx + 2] = Math.round(clamp01(b) * 255);
+      // THREE.Color stores linear components, while this RGBA8 texture
+      // is tagged sRGB and will be decoded by the sampler.
+      rgb.setRGB(r,g,b).convertLinearToSRGB();
+      data[idx] = Math.round(rgb.r * 255);
+      data[idx + 1] = Math.round(rgb.g * 255);
+      data[idx + 2] = Math.round(rgb.b * 255);
       data[idx + 3] = 255;
     }
   }

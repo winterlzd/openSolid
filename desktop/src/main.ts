@@ -315,6 +315,11 @@ let curve3DDraft: Curve3DDraft | null = null;
 let materialsCache: MaterialSpec[] | null = null;
 let selectedMaterialId = "";
 let materialTargetBodyId = "";
+
+function selectMaterialTarget(doc: Snapshot, bodyId: string) {
+  materialTargetBodyId = bodyId;
+  selectedMaterialId = doc.bodyMaterials?.[bodyId] ?? doc.material?.id ?? materialsCache?.[0]?.id ?? "";
+}
 let draftPullDir: Vec3 = { x: 0, y: 1, z: 0 };
 let draftReqAngle = 1.0;
 let draftAnalysisResult: DraftAnalysisResult | null = null;
@@ -2228,6 +2233,8 @@ function apply(nextRaw: Snapshot) {
   if (docSwitched || !next.sketch) activeSketchAdvPM = null; // port-sketch3d
 
   if (docSwitched) {
+    bodyAppearances = {};
+    materialTargetBodyId = "";
     resetTransientWorkspaceState();
     lastDocId = next.docId || "";
     lastDocType = ((next.docType as DocKind) || "part");
@@ -2258,6 +2265,19 @@ function apply(nextRaw: Snapshot) {
     lastBodyRev = next.bodyRev || lastBodyRev;
   }
 
+  if (evalPanel === "material" && snap?.bodyRev !== next.bodyRev && materialTargetBodyId) {
+    // The same ordinal may name another solid after a history edit.
+    evalPanel = null;
+    managerTab = "tree";
+    materialTargetBodyId = "";
+  }
+  if (!docSwitched && next.docType === "part") {
+    for (const id of Object.keys(bodyAppearances)) {
+      if (snap?.bodyRev !== next.bodyRev || (snap?.bodyMaterials?.[id] ?? snap?.material?.id) !== (next.bodyMaterials?.[id] ?? next.material?.id)) {
+        delete bodyAppearances[id];
+      }
+    }
+  }
   visibility = {
     ...visibility,
     planes: planeVisibilityByDocument.get(next.docId) ?? defaultStandardPlanesVisible(next),
@@ -2557,7 +2577,7 @@ function render() {
     drwStage.hidden = true;
     if(sheetTabsEl) sheetTabsEl.hidden = true;
 
-    vp.setSnapshot(snap);
+    vp.setSnapshot(snap, bodyAppearances);
     vp.setVisibility({
       planes: evalPanel === "pickPlane" || evalPanel === "relinkPlane" || visibility.planes,
       refPlanes: evalPanel === "pickPlane" || evalPanel === "relinkPlane" || (planeVisibilityByDocument.get(snap.docId) ?? !snap.sketch),
@@ -2569,9 +2589,6 @@ function render() {
       relations: visibility.relations,
       hiddenIds: expandHiddenIdsForViewport(snap.hiddenIds),
     });
-    for (const [bid, color] of Object.entries(bodyAppearances)) {
-      vp.setBodyAppearance(bid, { color });
-    }
     vp.setDisplayStyle(displayStyle);
     vp.setSelection(vpSelection);
     vp.setSketchMode(docType === "part" ? (snap.sketch ?? null) : null, true);
@@ -3640,32 +3657,28 @@ function renderProps() {
     managerTab = "props";
     renderManagerTabsOnly();
     const list = materialsCache ?? [];
+    const { docId, revision } = snap;
+    async function changeMaterial(matId: string, bodyId: string) {
+      try {
+        const next = await Solid.editMaterial(matId, bodyId, docId, revision);
+        if (snap?.docId !== docId || snap.revision > next.revision) return;
+        apply(next);
+        showToast(matId ? "已应用材质" : "已清除材质", false);
+      } catch (err) {
+        showToast(err, true);
+      }
+    }
     bindProperties(renderMaterialLibraryPanel,panel, snap, list, selectedMaterialId || snap.material?.id || list[0]?.id || "", materialTargetBodyId, {
       select(id) {
         selectedMaterialId = id;
         renderProps();
       },
       setTargetBody(bodyId) {
-        materialTargetBodyId = bodyId;
+        if (snap) selectMaterialTarget(snap, bodyId);
         renderProps();
       },
-      async apply(matId, bodyId) {
-        try {
-          const next = await Solid.setMaterial(matId, bodyId);
-          apply(next);
-          showToast(`已应用材质`, false);
-        } catch (err) {
-          showToast(err, true);
-        }
-      },
-      async clear(bodyId) {
-        try {
-          const next = await Solid.clearMaterial(bodyId);
-          apply(next);
-        } catch (err) {
-          showToast(err, true);
-        }
-      },
+      apply: changeMaterial,
+      clear: bodyId => changeMaterial("", bodyId),
       close() {
         evalPanel = null;
         managerTab = "tree";
@@ -5006,10 +5019,9 @@ async function runCommand(id: string) {
       if (color && snap) {
         const targets = vpSelection.filter((s) => s.bodyId).map((s) => s.bodyId!);
         const ids = targets.length > 0 ? targets : snap.bodies.map((b) => b.id);
-        for (const bid of ids) {
-          bodyAppearances = { ...bodyAppearances, [bid]: color };
-          vp.setBodyAppearance(bid, { color });
-        }
+        bodyAppearances = { ...bodyAppearances };
+        for (const bid of ids) bodyAppearances[bid] = color;
+        vp.setBodyColors(bodyAppearances);
         renderTreePanel();
       }
       return;
@@ -5573,6 +5585,8 @@ async function runCommand(id: string) {
 
       // port-part-adv: Material Library, Draft Analysis, Zebra Stripes & Curvature Shading
       case "evaluate:material": {
+        if (!snap || snap.docType !== "part") { showToast("请在零件文档中编辑材料"); return; }
+        const doc = snap;
         if (!materialsCache) {
           try {
             materialsCache = await Solid.listMaterials();
@@ -5581,8 +5595,10 @@ async function runCommand(id: string) {
             return;
           }
         }
-        selectedMaterialId = snap?.material?.id ?? materialsCache[0]?.id ?? "";
-        materialTargetBodyId = "";
+        if (snap !== doc) return;
+        const selected = new Set(vpSelection.map(item => item.bodyId).filter(Boolean));
+        const target = selected.size === 1 ? doc.bodies.find(b => selected.has(b.id)) : undefined;
+        selectMaterialTarget(doc, target?.id ?? "");
         evalPanel = "material";
         draft = null;
         managerTab = "props";
@@ -8886,7 +8902,7 @@ function panelState(){
     mirror:mirrorDraft,replace:replaceDraft,copyWithMates:copyWithMatesDraft,asmFeature:asmFeatureDraft,toolbox:toolboxDraft,
     standard3:drwViewDraft,editView:drwViewDraft,modelView:drwViewDraft,tool:drwToolOpts,
     section:{plane:sectionCfg.plane,offset:sectionCfg.offset,flip:sectionCfg.flipped},
-    sheetFormat:nativeSheet, draftAnalysis:{direction:draftPullDir,angle:draftReqAngle}, material:{materialId:selectedMaterialId||materialsCache?.[0]?.id||""},refPlane:refPlaneDraft,curve3d:curve3DDraft,草图:{...sketchOpts,slotWidth:sketch.slotWidth},
+    sheetFormat:nativeSheet, draftAnalysis:{direction:draftPullDir,angle:draftReqAngle}, material:{materialId:selectedMaterialId,materialBody:materialTargetBodyId},refPlane:refPlaneDraft,curve3d:curve3DDraft,草图:{...sketchOpts,slotWidth:sketch.slotWidth},
   };
   const fields:Record<string,unknown>={...(draft||wmDraft||models[kind])};
   if(kind==="bom")fields.viewId=drwSelected?.kind==="view"?drwSelected.id:snap?.drawing?.views[0]?.view.id;
@@ -8908,13 +8924,20 @@ function panelState(){
   const actions=Object.entries(nativeActions).filter(([id])=>typeof nativeHandlers[id]==="function").map(([id,label])=>({id,label}));
   if(kind==="bom")actions.unshift({id:"insertBOM",label:"插入明细表"});
   if(kind==="sheetFormat"||kind==="material")actions.unshift({id:"apply",label:"应用"});
+  if(kind==="material")actions.splice(1,0,{id:"clear",label:"清除"});
   if(kind==="pickPlane"||kind==="relinkPlane")actions.push({id:"dismiss",label:"取消"});
   if(kind==="草图"&&snap?.sketch)actions.push({id:"diagnose",label:"诊断"});
   if(kind&&!actions.length)actions.push({id:"dismiss",label:"关闭"});
   const result=({mass:massResult,asmMass:asmMassResult,check:checkResult,measure:measureResult,exact:exactResult?.massProperties} as Record<string,unknown>)[kind];
   const currentPanel=currentUIOptions().propertyPanel;
   const title=Object.values(COMMAND_GROUPS).flatMap(gs=>gs.flatMap(g=>g.items.flatMap(a=>"stack" in a?a.stack:[a]))).find(a=>a.id===currentPanel)?.label;
-  const preview=result?Object.entries(result).filter(([,v])=>typeof v==="string"||typeof v==="number").map(([k,v])=>k+"  "+v).join("\n"):"";
+  let preview=result?Object.entries(result).filter(([,v])=>typeof v==="string"||typeof v==="number").map(([k,v])=>k+"  "+v).join("\n"):"";
+  if (kind === "material" && snap) {
+    const m = materialsCache?.find(entry => entry.id === selectedMaterialId);
+    const current = snap.materialSpecs?.[snap.bodyMaterials?.[materialTargetBodyId] ?? ""] ?? snap.material;
+    if (m) preview = [`当前材质  ${current?.nameZh ?? "未指定"}`, `${m.category} · ${m.nameZh}`, `密度  ${m.density} kg/m³`,
+      `金属度  ${m.metalness}    粗糙度  ${m.roughness}`, ...(m.ior ? [`透射率  ${m.transmission}    折射率  ${m.ior}`] : [])].join("\n");
+  }
   const labels:Record<string,string>={pickPlane:"选择草图基准面",relinkPlane:"替换草图基准面",curve3d:"三维曲线",section:"剖面视图",refPlane:"基准面",sheetFormat:"图纸属性",material:"材质",mass:"质量属性",check:"检查几何体",measure:"测量",draftAnalysis:"拔模分析",mate:"配合",move:"移动零部件",insert:"插入零部件"};
   return {panel:labels[kind]||title||kind,fields,actions,preview:draft?nativePreview:preview};
 
@@ -8950,7 +8973,7 @@ async function sendNativeState(){
     for(const {view} of snap.drawing.views)add("view",view.id,view.name,"viewOrient");
   }else{
     add("annotations","annotations","注解","folder");
-    add("material","material",snap.material?.name||"材质〈未指定〉");
+    add("material","material",snap.material?.nameZh||"材质〈未指定〉");
     add("plane","Front","前视基准面");add("plane","Top","上视基准面");add("plane",sidePlane(),sidePlane()==="Left"?"左视基准面":"右视基准面");
     add("origin","origin","原点");
     for(const p of snap.refPlanes??[])add("refPlane",p.id,p.name,"plane");
@@ -8963,6 +8986,7 @@ async function sendNativeState(){
     for(const a of snap.bodies??[])add("body",a.id,a.name||a.id,"logo");
   }
   active["view:section"]=sectionCfg.enabled;
+  if (!snap.localSolidWorks) disabled.openSolidWorksHistory = "需要本地 SOLIDWORKS 读取器及 OCCT 组件";
   if(!vp.canPreviousView())disabled["view:prev"]="没有上一视图";
   const sk=snap.sketch, corners=sk?.corners??[],generated=new Set(corners.flatMap(c=>c.dimensions));
   const dims=sk?constraintsOf(sk).filter(a=>isSketchDimension(a)&&!generated.has(a.id)):[];
@@ -8975,7 +8999,7 @@ async function sendNativeState(){
     filters:filterBarOpen?filters?.kinds.map(id=>({id,label:filterLabels[id],selected:filters.has(id)})):[],
     configs:snap.design?.configurations?.map(a=>({id:a.id,label:a.name,selected:a.id===snap?.design?.activeId})),
     dimensions:[...dimensions,...(snap.modelDimensions??[]).map(a=>({id:a.spec.id,kind:"model",label:a.label}))],
-    materials:evalPanel==="material"?materialsCache?.map(m=>({id:m.id,label:m.name})):[],
+    materials:evalPanel==="material"?materialsCache?.map(m=>({id:m.id,label:m.nameZh})):[],
     style:displayStyle,side:sidePlane(),platform:snap.platform,docID:snap.docId,docType:snap.docType,title:snap.title,tab,manager:managerTab,units:currentUnits(),view:currentViewName,
     tabs:snap.tabs?.map(t=>({id:t.id,label:(t.dirty&&!t.title.startsWith("*")?"*":"")+t.title,icon:t.kind==="part"?"logo":t.kind+"Doc",selected:t.active})),tree,disabled,active,
     sheets:snap.drawing?.sheets?.map(t=>({id:t.id,label:t.name,selected:t.active})),
@@ -9062,7 +9086,11 @@ async function nativeAction({kind,id,value}:NativeAction){
       if(drwPanel==="sheetFormat"){nativeSheet=patch;break}
       if(drwPanel==="bom"){drwSelected={kind:"view",id:value};break}
       if(evalPanel==="draftAnalysis"){nativeHandlers.update(patch.direction,patch.angle);break}
-      if(evalPanel==="material"){selectedMaterialId=value;break}
+      if(evalPanel==="material"){
+        if(key==="materialBody")nativeHandlers.setTargetBody(value);
+        else if(key==="materialId")nativeHandlers.select(value);
+        break;
+      }
       const update=nativeHandlers.update??nativeHandlers.updateToolOptions;
       if(update)update({[key]:patch[key]},true);
       if(key==="previewVisible")nativeHandlers.togglePreview?.(value);
@@ -9075,6 +9103,7 @@ async function nativeAction({kind,id,value}:NativeAction){
       else if(id==="insertBOM")await nativeHandlers.insertBOM(panelState().fields.viewId);
       else if(id==="apply"&&drwPanel==="sheetFormat")await nativeHandlers.apply(nativeSheet);
       else if(id==="apply"&&evalPanel==="material")await nativeHandlers.apply(selectedMaterialId||materialsCache?.[0]?.id,materialTargetBodyId);
+      else if(id==="clear"&&evalPanel==="material")await nativeHandlers.clear(materialTargetBodyId);
       else if(id==="dismiss"){if(asmPanel)closeAssemblyPanel(true);drwPanel=null;evalPanel=null;managerTab="tree";render()}
       else await nativeHandlers[id]?.();
       break;

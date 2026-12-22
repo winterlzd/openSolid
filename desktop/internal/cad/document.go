@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 43
+const DocumentVersion = 44
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -257,9 +257,11 @@ type Document struct {
 	Curves3D      []*Curve3D        `json:"curves3d,omitempty"`
 	MaterialID    string            `json:"materialId,omitempty"`
 	BodyMaterials map[string]string `json:"bodyMaterials,omitempty"`
-	RollbackAfter string            `json:"rollbackAfter,omitempty"`
-	NextID        int               `json:"nextId"`
-	Created       time.Time         `json:"created"`
+	// The display IDs in BodyMaterials are derived from these live faces.
+	MaterialAnchors map[TopoID]string `json:"materialAnchors,omitempty"`
+	RollbackAfter   string            `json:"rollbackAfter,omitempty"`
+	NextID          int               `json:"nextId"`
+	Created         time.Time         `json:"created"`
 }
 
 const DefaultPartTitle = "零件"
@@ -487,6 +489,13 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 	rolled := d.RollbackAfter == "__start__"
 	blocked := map[string]string{}
 	var graph historyGraph
+	// Intermediate checkpoints are read-only. Detach the last one before
+	// evaluating a changed feature or publishing a result, including rollback.
+	detachPrefix := func() {
+		if previous != nil && res.Stats.Reused > 0 {
+			res.Bodies = copyBodies(res.Bodies)
+		}
+	}
 	for _, f := range d.Features {
 		f.Error = ""
 		if rolled {
@@ -521,7 +530,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			err = d.refreshFeatureReferences(f, res)
 		}
 		if err == nil {
-			err = f.resolveBodyReferences(res.Bodies)
+			err = f.resolveBodyReferences(res)
 		}
 		var digest [32]byte
 		if err == nil && res.cache != nil && res.cache.complete {
@@ -538,6 +547,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 				continue
 			}
 		}
+		detachPrefix()
 		previous = nil
 		res.Stats.Evaluated++
 		if res.Stats.FirstChanged == "" {
@@ -716,6 +726,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 
+	detachPrefix()
 	// Refresh any unconsumed sketches (e.g. a newly created sketch waiting on a body face).
 	d.updateRefPlanes(res)
 	d.updateCurves3D(res) // port-part-adv: refresh 3D curves that depend on built solid faces/edges
@@ -739,15 +750,14 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 			res.ParentChild[n.ID] = n.Children
 		}
 	}
-	// port-weldments: finalize Weldment Cut List after body list is built
-	if res.Weldment != nil {
-		res.Weldment.CutList = ComputeWeldmentCutList(d, res)
-	}
 	// Drop bodies a cut removed entirely.
 	kept := res.Bodies[:0]
 	for _, b := range res.Bodies {
-		if b != nil && b.Volume() > 1e-6 && len(b.Tris) > 0 {
-			kept = append(kept, b)
+		if b != nil && len(b.Tris) > 0 {
+			if volume := b.Volume(); volume > 1e-6 {
+				res.Volume += volume
+				kept = append(kept, b)
+			}
 		}
 	}
 	res.Bodies = kept
@@ -756,13 +766,11 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		res.BodyTess = copyDisplay(previous.display)
 		for i, b := range res.Bodies {
 			b.EnsureTopology(res.BodyTess[i].BodyID)
-			res.Volume += b.Volume()
 		}
 		res.Stats.ReusedDisplay = true
 	} else {
 		res.BodyTess = make([]*Tessellation, len(res.Bodies))
 		for i, b := range res.Bodies {
-			res.Volume += b.Volume()
 			res.BodyTess[i] = b.BuildTessellation(fmt.Sprintf("body%d", i+1))
 			if res.pristineImport() != nil {
 				res.BodyTess[i].applyFaceAreas(res.importedAreas)
@@ -771,6 +779,10 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		if res.cache != nil && res.cache.complete {
 			res.cache.rememberDisplay(res.BodyTess)
 		}
+	}
+	d.resolveBodyMaterials(res)
+	if res.Weldment != nil {
+		res.Weldment.CutList = ComputeWeldmentCutList(d, res)
 	}
 	if len(res.Bodies) == 0 && len(d.Features) > 0 && d.RollbackAfter == "" {
 		hasActive := false
@@ -1353,6 +1365,12 @@ func (d *Document) forStorage() *Document {
 	if d.Imported.hasBodyMap() {
 		cp.Version = max(cp.Version, 31)
 	}
+	if len(d.MaterialAnchors) != 0 || d.Reconstruction != nil && d.Reconstruction.Source.SketchStatus == "defeatured" {
+		cp.Version = max(cp.Version, 44)
+	}
+	if len(d.MaterialAnchors) != 0 {
+		cp.BodyMaterials = nil
+	}
 	return &cp
 }
 
@@ -1373,6 +1391,19 @@ func (f *Feature) requiresV19() bool {
 }
 
 func (d *Document) validateLoaded() error {
+	if d.Reconstruction != nil && d.Reconstruction.Source.SketchStatus == "defeatured" && d.Version < 44 {
+		return fmt.Errorf("根据已移除特征的源实体重建需要版本 44")
+	}
+	if len(d.MaterialAnchors) > 0 {
+		if d.Version < 44 || len(d.BodyMaterials) > 0 {
+			return fmt.Errorf("实体材料引用需要版本 44，不能同时指定实体序号")
+		}
+		for anchor, id := range d.MaterialAnchors {
+			if m, ok := ExactMaterial(id); anchor == "" || !ok || m.ID != id {
+				return fmt.Errorf("实体材料引用无效")
+			}
+		}
+	}
 	if err := d.Reconstruction.validate(); err != nil {
 		return err
 	}

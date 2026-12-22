@@ -40,6 +40,31 @@ function model(components: ComponentView[]) {
   return { layer, mesh, update, pick, camera };
 }
 
+test("assembly instances share geometry but only batch matching opaque finishes", () => {
+  const steel={id:"brushed_steel",family:"metal",metalness:0.92,roughness:0.36,color:"#aeb6bf",opacity:1} as NonNullable<BodyView["finish"]>;
+  const plastic={...steel,id:"polycarbonate",family:"plastic",metalness:0,clearcoat:0.5,color:"#285fa8"};
+  const glass={...plastic,id:"clear_glass",family:"glass",transmission:0.92,ior:1.52,opacity:0.36,clearcoat:0};
+  const src={...box(),finish:steel};
+  const comps=Array.from({length:9},(_,i)=>({ ...part(`${i}`,3*i-12,i?[]:[src],i?"0":undefined),defaultColor:true,
+    finish:i===8?glass:i>=4?plastic:undefined }));
+  const {layer,mesh,update,pick}=model(comps);
+  const batches=()=>layer.root.getObjectsByProperty("name","assembly-instances") as THREE.InstancedMesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>[];
+  expect(mesh("0").geometry).toBe(mesh("8").geometry);
+  expect(batches().map(m=>[m.material.name,m.count])).toEqual([[steel.id,4],[plastic.id,4]]);
+  expect(mesh("4").material.color.getHexString()).toBe("285fa8");
+  expect(mesh("8").material.transparent).toBe(true);
+  expect(pick(12,0)?.componentId).toBe("8");
+  layer.setStyle("hidden","#fff",null);
+  expect(batches()).toHaveLength(0);
+  expect((mesh("8").material as THREE.MeshPhysicalMaterial).transmission).toBe(0);
+  expect(mesh("8").material.depthWrite).toBe(true);
+  update(comps.map(c=>({...c,bodies:[],finish:undefined})),true);
+  expect(batches().map(m=>[m.material.name,m.count])).toEqual([[steel.id,9]]);
+  expect(mesh("8").material.metalness).toBeCloseTo(0.92);
+  expect(mesh("8").material).not.toBeInstanceOf(THREE.MeshPhysicalMaterial);
+  layer.dispose();
+});
+
 test("off-axis ortho picks keep distinct component and mate coordinates after a pose-only update", () => {
   const a = part("a",0,[box()]), b = part("b",15,[],"a");
   // A reference may precede its owner, e.g. a rigid leaf.

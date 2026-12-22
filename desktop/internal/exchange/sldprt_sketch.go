@@ -147,7 +147,7 @@ func recoverSketches(doc *cad.Document, keywords, features []byte) *swFeatureInd
 			byID[id] = k
 		}
 	}
-	if info.SketchesFound == 0 || info.SketchesFound > 256 || len(features) == 0 {
+	if info.SketchesFound > 256 || len(features) == 0 {
 		return nil
 	}
 	var records []swFeatureRecord
@@ -182,6 +182,25 @@ func recoverSketches(doc *cad.Document, keywords, features []byte) *swFeatureInd
 		records = append(records, swFeatureRecord{key: key, start: at, end: end})
 		hits[key]++
 		pos = end
+	}
+	// Defeature exports really have no sketch history. Do not infer this
+	// from a missing or unreadable stream. Check both ID and counted name.
+	if info.SketchesFound == 0 {
+		var source *swKeyword
+		for i := range index.Items {
+			k := &index.Items[i]
+			if k.XMLName.Local == "Feature" && k.Type == "Defeatured" {
+				if source != nil || hits[k] != 1 {
+					return nil
+				}
+				source = k
+			}
+		}
+		if source == nil {
+			return nil
+		}
+		info.SketchStatus = "defeatured"
+		return &swFeatureIndex{items: []swKeyword{*source}}
 	}
 	remaining := 4096
 	var tags swTags

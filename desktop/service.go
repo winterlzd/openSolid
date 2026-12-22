@@ -245,21 +245,22 @@ type EdgeGroupView struct {
 
 // BodyView is one solid, tessellated with logical face/edge groups for the viewport.
 type BodyView struct {
-	Surface    *SurfaceInfo    `json:"surface,omitempty"`
-	ID         string          `json:"id"`
-	Name       string          `json:"name,omitempty"`
-	FeatureID  string          `json:"featureId,omitempty"`
-	Positions  []float64       `json:"positions"`
-	Normals    []float64       `json:"normals"`
-	Edges      []float64       `json:"edges"`
-	FaceGroups []FaceGroupView `json:"faceGroups,omitempty"`
-	EdgeGroups []EdgeGroupView `json:"edgeGroups,omitempty"`
-	Volume     float64         `json:"volume"`
-	Area       float64         `json:"area"`
-	Triangles  int             `json:"triangles"`
-	Hidden     bool            `json:"hidden,omitempty"`
-	Color      string          `json:"color,omitempty"`
-	Opacity    float64         `json:"opacity,omitempty"`
+	Finish     *cad.MaterialSpec `json:"finish,omitempty"`
+	Surface    *SurfaceInfo      `json:"surface,omitempty"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name,omitempty"`
+	FeatureID  string            `json:"featureId,omitempty"`
+	Positions  []float64         `json:"positions"`
+	Normals    []float64         `json:"normals"`
+	Edges      []float64         `json:"edges"`
+	FaceGroups []FaceGroupView   `json:"faceGroups,omitempty"`
+	EdgeGroups []EdgeGroupView   `json:"edgeGroups,omitempty"`
+	Volume     float64           `json:"volume"`
+	Area       float64           `json:"area"`
+	Triangles  int               `json:"triangles"`
+	Hidden     bool              `json:"hidden,omitempty"`
+	Color      string            `json:"color,omitempty"`
+	Opacity    float64           `json:"opacity,omitempty"`
 }
 
 // SketchView is a sketch as the page draws and edits it.
@@ -488,25 +489,26 @@ type Snapshot struct {
 	RefPlanes           []RefPlaneView                `json:"refPlanes,omitempty"`
 	RefAxes             []RefAxisView                 `json:"refAxes,omitempty"`
 	// port-part-adv: 3D curves & assigned engineering materials
-	Curves3D      []Curve3DView     `json:"curves3d,omitempty"`
-	Material      *cad.MaterialSpec `json:"material,omitempty"`
-	BodyMaterials map[string]string `json:"bodyMaterials,omitempty"`
-	HiddenIDs     []string          `json:"hiddenIds,omitempty"`
-	RollbackIndex int               `json:"rollbackIndex"`
-	RollbackAfter string            `json:"rollbackAfter,omitempty"`
-	Volume        float64           `json:"volume"`
-	Warnings      []string          `json:"warnings"`
-	Message       string            `json:"message"`
-	Created       string            `json:"created"`
-	UndoLabel     string            `json:"undoLabel"`
-	RedoLabel     string            `json:"redoLabel"`
-	Platform      string            `json:"platform"`
-	DocID         string            `json:"docId"`
-	DocType       string            `json:"docType"` // "part" | "assembly" | "drawing"
-	Tabs          []DocTabSummary   `json:"tabs"`
-	Assembly      *AssemblyView     `json:"assembly,omitempty"`
-	Drawing       *DrawingSheetView `json:"drawing,omitempty"`
-	Weldment      *WeldmentView     `json:"weldment,omitempty"` // port-weldments
+	Curves3D      []Curve3DView               `json:"curves3d,omitempty"`
+	Material      *cad.MaterialSpec           `json:"material,omitempty"`
+	BodyMaterials map[string]string           `json:"bodyMaterials,omitempty"`
+	MaterialSpecs map[string]cad.MaterialSpec `json:"materialSpecs,omitempty"`
+	HiddenIDs     []string                    `json:"hiddenIds,omitempty"`
+	RollbackIndex int                         `json:"rollbackIndex"`
+	RollbackAfter string                      `json:"rollbackAfter,omitempty"`
+	Volume        float64                     `json:"volume"`
+	Warnings      []string                    `json:"warnings"`
+	Message       string                      `json:"message"`
+	Created       string                      `json:"created"`
+	UndoLabel     string                      `json:"undoLabel"`
+	RedoLabel     string                      `json:"redoLabel"`
+	Platform      string                      `json:"platform"`
+	DocID         string                      `json:"docId"`
+	DocType       string                      `json:"docType"` // "part" | "assembly" | "drawing"
+	Tabs          []DocTabSummary             `json:"tabs"`
+	Assembly      *AssemblyView               `json:"assembly,omitempty"`
+	Drawing       *DrawingSheetView           `json:"drawing,omitempty"`
+	Weldment      *WeldmentView               `json:"weldment,omitempty"` // port-weldments
 	// port-sketch3d: 3D Sketch & Sketch Blocks state
 	Sketch3DID   string                `json:"sketch3dId,omitempty"`
 	Sketch3D     *Sketch3DView         `json:"sketch3d,omitempty"`

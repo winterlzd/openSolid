@@ -1,9 +1,12 @@
 // Keep this adapter local to the fitter. Other consumers use the original
 // evaluator, including all final error checks and STEP serialization.
 const geometry = require("sldprt/src/geom/eval.js");
-const { projectSpine, evaluateSpine } = require("./project.js");
+const { projectSpine, evaluateSpine, blendStationError, fullBlendRange, cachedStation } = require("./project.js");
 module.exports = {
   ...geometry,
+  blendStationError,
+  fullBlendRange,
+  cachedStation,
   curveProject: projectSpine,
   bsplineCurve: evaluateSpine,
   curvePoint(c,t) {

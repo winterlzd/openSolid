@@ -204,7 +204,13 @@ func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 		if ref.Face.TopoID == "" {
 			return nil
 		}
-		sf, err := ResolvePlanarFace(res.ActiveFaceMeshes(), ref.Face.TopoID)
+		// Keep the original name so suppressing a replacement restores the
+		// original support. Resolve only through the current history prefix.
+		id, err := res.liveFace(ref.Face.TopoID)
+		if err != nil {
+			return fmt.Errorf("草图支撑面失效：%w", err)
+		}
+		sf, err := ResolvePlanarFace(res.ActiveFaceMeshes(), id)
 		if err != nil {
 			return err
 		}

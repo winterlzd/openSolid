@@ -683,7 +683,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
         { id: "evaluate:exact", label: "精确几何", icon: "mass", keywords: "OCCT B-Rep STEP IGES 体积" },
         { id: "evaluate:check", label: "检查几何体", icon: "check", keywords: "check geometry valid open edges" },
         // port-part-adv: Material Library, Draft Analysis, Zebra Stripes, Curvature Shading
-        { id: "evaluate:material", label: "编辑材料", icon: "material", keywords: "material library steel aluminum density" },
+        { id: "evaluate:material", label: "材质与渲染", icon: "material", keywords: "编辑材料 金属 塑料 玻璃 material library steel aluminum density glass plastic" },
         { id: "evaluate:draftAnalysis", label: "拔模分析", icon: "draftAnalysis", keywords: "draft analysis angle pull" },
         {
           stack: [
@@ -1168,7 +1168,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
     items: [
       { id: "newDialog", label: "新建文件…", icon: "new", shortcut: "Ctrl+N" },
       { id: "open", label: "打开…", icon: "open", shortcut: "Ctrl+O" },
-      { id: "openSolidWorksHistory", label: "重建 SOLIDWORKS 零件特征…", icon: "open" },
+      { id: "openSolidWorksHistory", label: "重建 SOLIDWORKS 零件特征或装配配合…", icon: "open" },
       { id: "openStepAssembly", label: "按装配体打开 STEP…", icon: "assemblyDoc" },
       { id: "recover", label: "恢复文档…", icon: "open" },
       { separator: true },
@@ -1712,6 +1712,9 @@ export function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { di
     const reason = exactUnavailable(opts.snapshot);
     return { disabled: !!reason, reason };
   }
+  if (spec.id === "evaluate:material" && opts.snapshot.docType !== "part") {
+    return { disabled: true, reason: "请在零件文档中编辑材质" };
+  }
   if (spec.id === "export:urdf") {
     if (opts.snapshot.docType !== "assembly") {
       return { disabled: true, reason: "URDF 导出仅适用于装配体文档" };
@@ -2117,7 +2120,8 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     record.dataset.docId = snap.docId;
     record.open = !!keepRecordOpen;
     const rules: Record<string, string> = { blind: "给定深度", midplane: "两侧对称", through: "贯穿",
-      upToSurface: "至指定面", rootFillet: "柱根圆角", inwardShell: "单面向内抽壳", revolve: "整周旋转" };
+      upToSurface: "至指定面", rootFillet: "柱根圆角", inwardShell: "单面向内抽壳", revolve: "整周旋转",
+      inferredRevolve: "识别回转轮廓", inferredCrossHole: "识别横向贯穿孔" };
     const summary = document.createElement("summary");
     summary.textContent = `特征重建记录（${info.steps.length} 项）`;
     record.append(summary);
@@ -2134,7 +2138,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       add(`已还原 ${info.source.sketchesRecovered} 张草图 · ${info.source.drivingDimensions ?? 0} 个驱动尺寸` +
           (info.source.labelPositions ? ` · ${info.source.labelPositions} 处文字位置` : ""));
     }
-    add("以下参数和关联含推断值，编号对应源文件特征。");
+    add(info.source.sketchStatus === "defeatured" ? "源文件已移除历史。下列草图和特征由解析面推断，编号对应源简化实体。" : "以下参数和关联含推断值，编号对应源文件特征。");
     for (const step of info.steps) {
       const name = snap.features.find(f => f.id === step.id)?.name ?? "已移除";
       add(`#${step.sourceId} ${name} · ${rules[step.rule] ?? "重建"}${step.faceSupport ? " · 面支撑" : ""}`);
@@ -2734,7 +2738,12 @@ export function renderDisplayPanel(
       <div class="pm-group">
         <div class="pm-group-hd">实体 (${snap.bodies.length})</div>
         <div class="pm-group-body">
-          ${snap.bodies.map((_, i) => `<div class="pm-note">实体${i + 1} · 默认金属外观</div>`).join("") || `<div class="pm-note">暂无实体</div>`}
+          ${snap.docType === "part" ? `<button class="relbtn" data-cmd="evaluate:material">材质与渲染…</button>` : ""}
+          ${snap.bodies.map((b, i) => {
+            const id = snap.bodyMaterials?.[b.id];
+            const finish = id ? snap.materialSpecs?.[id] : snap.material;
+            return `<div class="pm-note">实体 ${i + 1} · ${escapeHTML(finish?.nameZh ?? "未指定材质")}</div>`;
+          }).join("") || `<div class="pm-note">暂无实体</div>`}
         </div>
       </div>
       ${snap.surfaces?.length ? `<div class="pm-group">
@@ -4916,9 +4925,10 @@ export function renderHeadsUpToolbar(
   ]);
   addSep();
   addTool("appearance:menu", "appearance", "编辑外观", false, () => [
-    { id: "appearance:steel", label: "拉丝钢", icon: "material" },
-    { id: "appearance:aluminum", label: "阳极铝", icon: "material" },
-    { id: "appearance:brass", label: "黄铜", icon: "material" },
+    { id: "evaluate:material", label: "材质与渲染…", icon: "material" },
+    { id: "appearance:steel", label: "钢灰色", icon: "material" },
+    { id: "appearance:aluminum", label: "铝白色", icon: "material" },
+    { id: "appearance:brass", label: "黄铜色", icon: "material" },
     { id: "appearance:blue", label: "工程蓝", icon: "material" },
     { id: "appearance:orange", label: "警示橙", icon: "material" },
   ]);

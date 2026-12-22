@@ -5,6 +5,53 @@
 import { span, bsplineCurve, curveRange, curveProject, dot, sub, dist } from "sldprt/src/geom/eval.js";
 const grids = new WeakMap();
 
+// With two vertex-free rims there is no trim station. Projecting a
+// finite set of chart points misses part of the seam on a closed spine.
+export function fullBlendRange(sp, face, edges) {
+  if (sp.type !== "bspline" || face.loops.length !== 2 || !face.loops.every(l => {
+    if (l.coedges.length !== 1) return false;
+    const edge = edges.get(l.coedges[0].edge);
+    return edge && !edge.v;
+  })) return null;
+  const [a,b] = curveRange(sp);
+  return b > a && dist(bsplineCurve(sp,a).p,bsplineCurve(sp,b).p) < 1e-11 ? [a,b] : null;
+}
+
+// polyFn starts from immutable, per-segment feet. Adaptive fitting asks
+// for the same stations on every unchanged interval in each new round.
+export function cachedStation(fn) {
+  const points = new Map();
+  return t => {
+    if (points.has(t)) return points.get(t);
+    const p = fn(t);
+    if (points.size < 32768) points.set(t,p);
+    return p;
+  };
+}
+
+// The blend interpolator sets u linearly in the spine parameter. On tight
+// bends a local closest-point iteration can jump to another station or
+// oscillate forever. Compare with the actual rolling-ball section at u,
+// in addition to the reader's radius and boundary contact checks. A large
+// arc uses two rational quadratic spans. Reuse one section for all v probes.
+const lastSection = new WeakMap();
+export function blendStationError(point, section, t, v) {
+  let entry = lastSection.get(section);
+  if (!entry || t !== entry.t) {
+    entry = { t, row: section(t).h };
+    lastSection.set(section, entry);
+  }
+  const row = entry.row;
+  if (row.length !== 3 && row.length !== 5) throw Error("不支持的圆角截面");
+  const offset = row.length === 5 && v >= 0.5 ? 2 : 0;
+  const u = row.length === 5 ? 2*v-offset/2 : v;
+  const a = (1-u)*(1-u), b = 2*u*(1-u), c = u*u;
+  const coord = j => a*row[offset][j]+b*row[offset+1][j]+c*row[offset+2][j];
+  const w = coord(3);
+  if (!(w > 0)) throw Error("无效的圆角截面权重");
+  return Math.hypot(point[0]-coord(0)/w, point[1]-coord(1)/w, point[2]-coord(2)/w);
+}
+
 export function projectSpine(curve, p, seed, keep) {
   const n = curve.ctrl?.length;
   if (curve.type !== "bspline" || seed !== undefined || n < 16 || n > 4096)

@@ -164,7 +164,16 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	}
 	cache.entries = append(cache.entries, entry)
 	cache.bytes += entry.bytes
-	res.Bodies = copyBodies(entry.bodies)
+	// Before the first miss, only reference refresh and face recording read
+	// these meshes. A legacy mesh may need EnsureTopology during a lookup.
+	// Keep those writes off the shared checkpoint even on a cache hit.
+	res.Bodies = entry.bodies
+	for _, m := range entry.bodies {
+		if m != nil && len(m.Tris) > 0 && (len(m.FaceIDs) != len(m.Tris) || len(m.Faces) == 0) {
+			res.Bodies = copyBodies(entry.bodies)
+			break
+		}
+	}
 	res.Effects[f.ID] = entry.effect.Clone()
 	res.Ops[f.ID] = entry.op
 	if f.Kind == FeatPipe {

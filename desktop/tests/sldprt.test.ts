@@ -3,7 +3,8 @@ import { spunConic, analyticIntersections, ruledCircle } from "../integrations/s
 import { joinSphereSeams } from "../integrations/sldprt/sphere-seams.js";
 import { orientTrims } from "../integrations/sldprt/trim-charts.js";
 import { resolveEdgeBlends } from "../integrations/sldprt/blends.js";
-import { projectSpine, evaluateSpine } from "../integrations/sldprt/project.js";
+import { projectSpine, evaluateSpine, fullBlendRange, blendStationError, cachedStation } from "../integrations/sldprt/project.js";
+import { bicubic } from "../integrations/sldprt/bicubic.js";
 import { interp } from "sldprt/src/brep/fit.js";
 import { bsplineCurve, curveProject, curvePoint, bsplineSurface } from "sldprt/src/geom/eval.js";
 
@@ -12,6 +13,47 @@ import { bsplineCurve, curveProject, curvePoint, bsplineSurface } from "sldprt/s
 const spun = {type:"spun", a:[0,0,1], c:[0,0,0], curve:{type:"line",p:[1,0,0],d:[0,1,1]}};
 const plane = {type:"plane", n:[0,1,0],p:[0,0,0]};
 const a = [1,0,0], b = [Math.sqrt(2),0,1];
+test("Bezier span acceleration agrees with the independent spline evaluator at knots and tangent extensions", () => {
+  const s = {du:3,dv:3,ku:[-1,-1,-1,-1,0.2,0.2,0.2,3,3,3,3],kv:[0,0,0,0,2,2,2,2],
+    ctrl:Array.from({length:7},(_,i)=>Array.from({length:4},(_,j)=>[i+j*i,Math.sin(i*j),Math.cos(i+j)]))};
+  for (const u of [-3,-1,-0.32,0.1999999,0.2,1.1,3,4.1]) for (const v of [-0.3,0,0.65,2,2.8]) {
+    const fast=bicubic(s,u,v), ref=bsplineSurface(s,u,v);
+    for (const field of ["p","du","dv"] as const) for (let j=0;j<3;j++) {
+      expect(fast![field][j]).toBeCloseTo(ref[field][j],10);
+    }
+  }
+  for (const patch of [{weights:[]},{uClosed:true},{vPeriodic:true},{du:2},{ku:s.ku.slice(1)},
+    {ku:[-1,-1,-1,-1,0.2,0.2,0.3,3,3,3,3]}]) expect(bicubic({...s,...patch},0,1)).toBeNull();
+});
+
+test("a full rolling rim requires a closed spine and two untrimmed edges", () => {
+  const sp={type:"bspline",degree:2,knots:[2,2,2,4,4,4],ctrl:[[0,0,0],[1,1,1],[0,0,0]]};
+  const face={loops:[1,2].map(edge=>({coedges:[{edge}]}))};
+  const edges=new Map([[1,{}],[2,{}]]);
+  expect(fullBlendRange(sp,face,edges)).toEqual([2,4]);
+  edges.set(2,{v:[1,3]});
+  expect(fullBlendRange(sp,face,edges)).toBeNull();
+  edges.set(2,{});
+  sp.ctrl[2]=[0,0,0.1];
+  expect(fullBlendRange(sp,face,edges)).toBeNull();
+});
+
+test("rolling-ball verification keeps the original station and both rational arc spans",()=>{
+  let calls=0;
+  const w=Math.SQRT1_2;
+  const section=(t:number)=>{calls++;return {h:[[t,1,0,1],[t*w,w,w,w],[t,0,1,1],[t*w,-w,w,w],[t,-1,0,1]]}};
+  for (const [v,y,z] of [[0,1,0],[0.25,w,w],[0.5,0,1],[0.75,-w,w],[1,-1,0]]) {
+    expect(blendStationError([2,y,z],section,2,v)).toBeLessThan(1e-12);
+    expect(blendStationError([3,y,z],section,2,v)).toBeCloseTo(1,12);
+  }
+  expect(calls).toBe(1);
+  expect(blendStationError([3,1,0],section,3,0)).toBe(0);
+  expect(calls).toBe(2);
+  const sample=cachedStation(section);
+  expect(sample(1)).toBe(sample(1));
+  expect(calls).toBe(3);
+});
+
 test("spun line section is a rational conic on the requested branch", () => {
   const c = spunConic(spun,plane,a,b);
   expect(c.degree).toBe(2);

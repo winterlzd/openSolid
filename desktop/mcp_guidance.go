@@ -428,15 +428,15 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"sldasm": {
 		Tool: "workspace", Kind: "sldasm", Summary: "Read saved SOLIDWORKS assembly occurrences offline or import fixed parts.",
 		Required: []string{"action=open", "path"},
-		Optional: map[string]any{"params.configurationId": "source numeric ID as a string", "params.configuration": "configuration name", "params.searchRoots": "up to 8 absolute directories", "params.reportOnly": "true lists saved world poses and reference status without translating parts", "params.allowPartial": "true keeps failed references suppressed", "params.offset": "report index from zero", "params.limit": "report size 1..64", "params.onlyIssues": "report unresolved references only"},
-		Notes:    "Default uses the most recently saved configuration. Reports locate files, without proving solid validity. Import embeds exact parts and fixes placements. No mates or assembly cuts recovered. Check missing, unsupported and needsUpdate. Save to a new .osa path.",
+		Optional: map[string]any{"params.configurationId": "source numeric ID as a string", "params.configuration": "configuration name", "params.searchRoots": "up to 8 absolute directories", "params.reportOnly": "list saved world poses, reference status and indexed mateRecords without geometry", "params.allowPartial": "keep failed references suppressed", "params.recoverMates": "full import only, recover verified top-level concentric, planar coincident and distance mates where possible", "params.offset": "report index from zero", "params.limit": "report size 1..64", "params.onlyIssues": "report unresolved references only"},
+		Notes:    "Default imports fixed poses without mates. recoverMates keeps placements fixed and fails if none match. Compare recoveredMateCount with import.mateRecords. import.recoveredMates lists up to 12 source IDs. No assembly cuts, flexible or lock state recovery. Save to a new .osa path.",
 		Example:  `{"action":"open","path":"/path/to/machine.SLDASM","params":{"reportOnly":true}}`,
 	},
 	"sldprt": {
 		Tool: "workspace", Kind: "sldprt", Summary: "Open SOLIDWORKS parts offline with optional sketch and feature recovery.",
 		Required: []string{"action=open", "path"},
 		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require, rebuild", "params.reportOnly": "true lists configurations and saved partitions without opening", "params.configurationId": "saved numeric ID as a string, e.g. 0. Fails if missing"},
-		Notes:    "Use inspect what=sketches kind=dimensions, then sketch action=update_dimension sketchId=... params={sourceDimension:D1,value:8}. Or replace value by labelPos:[x,y] (local mm) or restoreLabel:true when sourcePos exists. Check referenceCount and linkedCount on each sketch. auto keeps the saved solid and detached sketches, skip omits sketches, require needs every indexed sketch. rebuild creates editable native features only for a supported single solid after both OCCT differences are empty. For OLE layout 4700: planar line profiles and a terminal single-opening inward shell. Inspect features for thickness, openingTopoIds. Inferred parameters. On failure retry auto. imported.parasolid or reconstruction gives source facts. Follow inspectSketches, inspectFeatures, nextInspect.",
+		Notes:    "Use inspect what=sketches kind=dimensions, then sketch action=update_dimension sketchId=... params={sourceDimension:D1,value:8}. Or replace value by labelPos:[x,y] (local mm) or restoreLabel:true when sourcePos exists. Check referenceCount and linkedCount on each sketch. auto keeps the saved solid and detached sketches, skip omits sketches, require needs original sketches. rebuild creates editable native features for one supported solid after both OCCT differences are empty. With sketchStatus=defeatured it may infer a turned profile with tangent spherical ends or a cross-hole (derivedFromGeometry=true). OLE 4700 supports planar line profiles and a terminal single-opening inward shell. Inspect features for thickness, openingTopoIds. Parameters may be inferred. On failure retry auto. Follow inspectSketches, inspectFeatures, nextInspect.",
 		Example:  `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`,
 	},
 	"diagnose": {
@@ -1008,6 +1008,12 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"action", "params"}, Optional: map[string]any{"featureId": "patch existing series", "drillPointAngle": "blind drill point in degrees, 0 for flat", "requireExact": "validate OCCT volume change"},
 		Example: `{"action":"assembly_hole_series","params":{"planeOrigin":{"z":30},"holeCenters":[{"x":9,"y":0}],"holeStandard":"ISO","holeSize":"M6","holeType":"counterbore","through":true,"requireExact":true}}`,
 	},
+	"materials": {
+		Tool: "ref_geom", Kind: "materials", Summary: "Assign a rendering material and density to a part or one body.",
+		Required: []string{"action=set_material|clear_material"}, Optional: map[string]any{"materialId": "catalog ID for set_material", "bodyId": "body1, body2, ... (omit for part)", "docId": "part ID", "ifRevision": "current revision"},
+		Example: `{"action":"set_material","params":{"materialId":"clear_glass","bodyId":"body1"}}`,
+		Notes:   "inspect what=materials accepts id, limit and params.category=metal|plastic|glass|wood. Body overrides win. Lost or conflicting references are suspended. build_part dryRun inspect.what=materials defaults to used materials. Use snapshot to preview or export format=glb for PBR with transmission, IOR and clearcoat.",
+	},
 	"mass": {
 		Tool: "inspect", Kind: "mass", Summary: "Part mass, equivalent density, center and inertia from the active model.",
 		Required: []string{"what=mass"}, Optional: map[string]any{"density": "positive uniform override in kg/m³", "frameId": "part frame"},
@@ -1173,7 +1179,7 @@ func schemaIndexPayload() map[string]any {
 		"primitives": prims,
 		"features":   feats,
 		"profiles":   profs,
-		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "loop", "tangent"},
+		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "materials", "loop", "tangent"},
 		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair", "diagnose", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
@@ -1609,6 +1615,14 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"params":           objDesc("Extra options via inspect schema"),
 			},
 		}
+	case "ref_geom":
+		t.InputSchema = maps.Clone(t.InputSchema)
+		props := maps.Clone(t.InputSchema["properties"].(map[string]any))
+		props["materialId"] = map[string]any{"type": "string"}
+		props["bodyId"] = map[string]any{"type": "string"}
+		props["docId"] = map[string]any{"type": "string"}
+		props["ifRevision"] = map[string]any{"type": "integer"}
+		t.InputSchema["properties"] = props
 	case "inspect":
 		t.Description = "Text CAD: views + section_view. Images: snapshot. Help: what=schema kind=views."
 		if props, ok := t.InputSchema["properties"].(map[string]any); ok {
@@ -1618,6 +1632,7 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 			}
 			cp["kind"] = strDesc("what=schema lookup (box, hole, views, ...)")
 			cp["at"] = vecDesc("v rows")
+			cp["category"] = map[string]any{"type": "string"}
 			cp["probes"] = map[string]any{"type": "array", "items": vecDesc("[u,v]")}
 			cp["mapWidth"] = map[string]any{"type": "integer"}
 			t.InputSchema = map[string]any{

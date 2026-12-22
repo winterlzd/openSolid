@@ -189,6 +189,7 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 			newWorld := make([]*Mesh, 0, len(rc.WorldMeshes))
 			newLocal := make([]*Mesh, 0, len(rc.WorldMeshes))
 			newTess := make([]*Tessellation, 0, len(rc.WorldMeshes))
+			sourceBodies := make([]int, 0, len(rc.WorldMeshes))
 			var meshBefore, vol float64
 			hasB := false
 			var bMin, bMax Vec3
@@ -212,6 +213,7 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 					continue
 				}
 				newWorld = append(newWorld, cutMesh)
+				sourceBodies = append(sourceBodies, rc.sourceBody(bi))
 				lm := cutMesh.Transform(invMat)
 				newLocal = append(newLocal, lm)
 				newTess = append(newTess, lm.BuildTessellation(fmt.Sprintf("%s_b%d", rc.Comp.ID, bi+1)))
@@ -238,6 +240,7 @@ func applyAssemblyFeatures(a *AssemblyDoc, res *AssemblyBuildResult) {
 			rc.WorldMeshes = newWorld
 			rc.LocalMeshes = newLocal
 			rc.LocalTess = newTess
+			rc.sourceBodies = sourceBodies
 			rc.Volume = vol
 			rc.BoundsMin = bMin
 			rc.BoundsMax = bMax

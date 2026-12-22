@@ -778,6 +778,64 @@ async function navigate() {
   console.log("PASS adaptive navigation at 2x, restore, CSS bounds and opt-out");
 }
 
+async function materialDisplay() {
+  await reset();
+  const plate = await rpc("BeginSketch", "Front");
+  await rpc("AddRectangle", {x:-30,y:-20}, {x:30,y:20});
+  await rpc("FinishSketch");
+  const doc = await rpc("AddFeature", {kind:"extrude",sketchId:plate.sketchId,op:"boss",depth:10});
+  const page = await open();
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+  try {
+    const command = cmd => page.evaluate(cmd => window.trigger("command",cmd),cmd);
+    for (const c of ["vis:planes","vis:origin","view:front","view:fit","evaluate:material"]) await command(c);
+    await page.locator("#mat-target").waitFor();
+    await page.waitForTimeout(500);
+    const sample = async () => {
+      const png = await page.locator("#canvas").screenshot();
+      return page.evaluate(async data => {
+        const img = new Image();
+        img.src = "data:image/png;base64," + data;
+        await img.decode();
+        const ctx = new OffscreenCanvas(img.width,img.height).getContext("2d");
+        ctx.drawImage(img,0,0);
+        return Array.from(ctx.getImageData(img.width*.56,img.height*.56,1,1).data).slice(0,3);
+      },png.toString("base64"));
+    };
+    const apply = async (id, body) => {
+      await page.locator(`[data-mat-id="${id}"]`).click();
+      const response = page.waitForResponse(res => res.url().endsWith("/rpc/Solid.EditMaterial"));
+      await page.click("#mat-apply");
+      const delta = (await (await response).json()).result;
+      assert.ok(delta.bodiesOmitted && !delta.bodies?.length && delta.bodyRev === doc.bodyRev);
+      await waitForDocument(page,d => (body ? d.bodyMaterials?.[body] : d.material?.id) === id);
+      return sample();
+    };
+    const initial = await sample();
+    const metal = await apply("brushed_steel");
+    await page.selectOption("#mat-target", "body1");
+    const plastic = await apply("polycarbonate", "body1");
+    assert.ok(plastic[2] > plastic[0]+25, `blue plastic ${plastic}`);
+    const glass = await apply("clear_glass", "body1");
+    assert.ok(glass[0] > plastic[0]+20, `transmission ${glass} vs ${plastic}`);
+    assert.match(await page.locator("#panel-display").textContent(), /实体 1 · 透明玻璃/);
+    assert.notDeepEqual(metal,initial);
+    await command("style:hidden");
+    const hidden = await sample();
+    await command("style:shadedEdges");
+    assert.notDeepEqual(hidden,glass);
+    assert.deepEqual(await sample(), glass);
+    await page.click("#mat-clear-btn");
+    await waitForDocument(page,d => !d.bodyMaterials?.body1 && d.material?.id === "brushed_steel");
+    assert.deepEqual(await sample(),metal);
+    await page.selectOption("#mat-target", "");
+    await page.click("#mat-clear-btn");
+    await waitForDocument(page,d => !d.material && !d.bodyMaterials?.body1);
+    assert.deepEqual(await sample(),initial);
+    console.log("PASS metal/plastic/glass, hidden lines, material-only deltas and clearing",{initial,metal,plastic,glass,hidden});
+  } finally { await page.close(); }
+}
+
 async function boreShadow() {
   await reset();
   const backing = await rpc("BeginSketch","Top");
@@ -1380,6 +1438,7 @@ async function coreInteractions() {
   await networkControls();
   await nurbsControls();
   await openPart();
+  await materialDisplay();
   await boreShadow();
   await settings();
   await sketch();
@@ -1393,7 +1452,9 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "settings") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "materials") {
+    await materialDisplay();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "settings") {
     await openPart();
     await settings();
     await selectOther();

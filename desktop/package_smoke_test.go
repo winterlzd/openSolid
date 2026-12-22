@@ -401,6 +401,18 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		sampleWebKitPan(t, c, "native")
 	}
+	// The native canvas must present appearance-only revisions without a
+	// second copy of the mesh. Restore the cylinder's undo stack afterwards.
+	for _, id := range []string{"brushed_steel", "polycarbonate", "clear_glass"} {
+		c.mustTool("ref_geom", map[string]any{"action": "set_material", "params": map[string]any{"materialId": id, "bodyId": "body1"}})
+		awaitFrame(1)
+		m := c.mustTool("inspect", map[string]any{"what": "materials", "id": id})
+		if materials, ok := m["bodyMaterials"].(map[string]any); !ok || materials["body1"] != id || num(m, "count") != 1 {
+			t.Fatalf("missing body material: %v", m)
+		}
+		c.mustTool("workspace", map[string]any{"action": "undo"})
+		awaitFrame(1)
+	}
 	c.mustTool("manage_feature", map[string]any{"action": "update", "featureId": str(result, "createdId"), "params": map[string]any{"depth": 24}})
 	awaitFrame(1)
 	exact := c.mustTool("inspect", map[string]any{"what": "exact"})["model"].(map[string]any)

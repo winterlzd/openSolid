@@ -44,7 +44,7 @@ func (b *AssemblyBuildResult) addRigidLeaves(root *ResolvedComponent) {
 		leaf.RelativePose = child.Comp.Pose
 		leaf.IsPattern = root.IsPattern || child.IsPattern
 		leaf.SourceID = root.SourceID
-		populateWorldGeometry(&leaf)
+		populateWorldGeometry(&leaf, child)
 		b.Components = append(b.Components, &leaf)
 		b.ByID[c.ID] = &leaf
 		root.Volume += leaf.Volume
