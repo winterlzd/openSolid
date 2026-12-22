@@ -2870,6 +2870,89 @@ func TestMCPRigidAssemblyLeafTopologyAndRefresh(t *testing.T) {
 	}
 }
 
+func TestMCPLinearTravel(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("workspace", obj{"action": "new", "docKind": "assembly"})
+	insert := func(z int) string {
+		return str(c.mustTool("assembly", obj{"action": "insert", "presetKind": "plate", "pos": []int{0, 0, z}, "fixed": true}), "createdId")
+	}
+	fixed, moving := insert(0), insert(4)
+	insert(16) // third component must not affect pair contact or mass
+	before := s.State()
+	params := obj{"againstId": fixed, "direction": []int{0, 0, 3}, "minOffset": 0, "maxOffset": 24, "intervals": 4, "tolerance": 0.001}
+	args := obj{"action": "linear_travel", "componentId": moving, "docId": before.DocID, "revision": before.Revision, "params": params}
+	c.mustTool("inspect", obj{"what": "schema", "kind": "linear_travel"})
+	r := c.mustTool("assembly", args)
+	if r["sampled"] != true || num(r, "step") != 6 || len(r["ranges"].([]any)) != 1 || num(r, "checks") > 7 || r["docId"] != before.DocID {
+		t.Fatal(r)
+	}
+	w := r["ranges"].([]any)[0].(obj)
+	first, last := w["start"].(obj), w["end"].(obj)
+	if math.Abs(num(w, "span")-16) > 0.001 || num(first, "offset") < 8-1e-6 || num(first, "blockedOffset") >= 8 || last["blockedOffset"] != nil || num(last, "offset") != 24 || math.Abs(num(first["position"].(obj), "z")-12) > 0.001 || math.Abs(num(first["centerOfMass"].(obj), "z")-12) > 0.001 || math.Abs(num(last["centerOfMass"].(obj), "z")-20) > 1e-6 {
+		t.Fatal(w)
+	}
+	if math.Abs(num(r, "mass")-2*(80*60-100*math.Pi)*12*7850e-9) > 1e-8 {
+		t.Fatal(r)
+	}
+	for _, bad := range []obj{{"direction": []int{0, 0}}, {"direction": []any{0, nil, 1}}, {"revision": 0}, {"revision": nil}, {"docId": ""}, {"tolerance": 0}, {"intervals": 0}} {
+		bad["action"], bad["componentId"], bad["params"] = "linear_travel", moving, params
+		if reply := c.rpc("tools/call", obj{"name": "assembly", "arguments": bad}); reply.Error == nil || reply.Error.Code != mcp.ErrCodeInvalidParams {
+			t.Fatal("invalid travel arguments accepted", bad, reply.Error)
+		}
+	}
+	for key, value := range map[string]any{"direction": []int{0, 0, 0}, "componentId": fixed, "againstId": "absent", "docId": "stale", "revision": before.Revision + 1, "maxOffset": 0, "tolerance": -1, "intervals": 65} {
+		bad := obj{}
+		for k, v := range args {
+			bad[k] = v
+		}
+		bad[key] = value
+		if _, failed, _ := c.callTool("assembly", bad); !failed {
+			t.Fatal("invalid study accepted", key)
+		}
+	}
+	after := s.State()
+	if after.DocID != before.DocID || after.Revision != before.Revision || after.BodyRev != before.BodyRev || after.UndoLabel != before.UndoLabel || after.Assembly.Components[1].Pose != before.Assembly.Components[1].Pose || !after.Assembly.Components[1].Fixed {
+		t.Fatal("study mutated assembly")
+	}
+}
+
+func TestMCPFlangedSlide(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	before, err := s.OpenPath("testdata/r5/flanged-slide.osa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	r := c.mustTool("assembly", obj{"action": "linear_travel", "componentId": "c3", "params": obj{"againstId": "c2", "direction": []int{0, 0, 1}, "minOffset": -100, "maxOffset": 100}})
+	if num(r, "checks") > 17 || math.Abs(num(r, "mass")-0.5314017427941262) > 1e-8 || len(r["ranges"].([]any)) != 1 || s.State().Revision != before.Revision {
+		t.Fatal(r)
+	}
+	span := r["ranges"].([]any)[0].(obj)
+	if math.Abs(num(span, "span")-160) > 1e-6 {
+		t.Fatal(span)
+	}
+	for _, tc := range []struct {
+		side      string
+		z, center float64
+	}{{"start", -80, -43.10249143}, {"end", 80, 49.77997233}} {
+		end := span[tc.side].(obj)
+		if math.Abs(num(end, "offset")-tc.z) > 1e-6 || math.Abs(num(end["centerOfMass"].(obj), "z")-tc.center) > 1e-6 || math.Abs(num(end, "blockedOffset")-tc.z) > 0.001 || math.Abs(num(end, "blockedOffset")) <= 80 {
+			t.Fatal(end)
+		}
+		// The independent limit mate clamps a commanded overshoot at the
+		// same position as the geometry-only travel check.
+		c.mustTool("assembly", obj{"action": "move", "componentId": "c3", "delta": []float64{0, 0, 3 * tc.z}})
+		if pos := s.State().Assembly.Components[1].Pose.Pos.Z; math.Abs(pos-tc.z) > 1e-5 {
+			t.Fatal(pos, tc)
+		}
+	}
+}
+
 func TestMCPAssemblyInstanceMeasurements(t *testing.T) {
 	s := newSolid()
 	doc, err := s.OpenPath("testdata/r5/rigid-guide.osa")
@@ -4373,6 +4456,17 @@ func TestMCPTokenEfficiencyAndBudgets(t *testing.T) {
 	if len(toolsRes.Result) > 8500 {
 		t.Fatalf("tools/list too large: %d bytes (target <= 8500)", len(toolsRes.Result))
 	}
+	var catalog mcp.ListToolsResult
+	if err := json.Unmarshal(toolsRes.Result, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range catalog.Tools {
+		if tool.Name == "build_part" || tool.Name == "export" {
+			if a := tool.Annotations; a != nil && a.DestructiveHint != nil && !*a.DestructiveHint {
+				t.Fatalf("%s can replace existing content", tool.Name)
+			}
+		}
+	}
 	handshakeBytes := len(initRes.Result) + len(toolsRes.Result)
 	t.Logf("MCP handshake budget: initialize=%dB (instructions=%dB), tools/list=%dB, total=%dB (~%d tokens)",
 		len(initRes.Result), len(initPayload.Instructions), len(toolsRes.Result), handshakeBytes, handshakeBytes/4)
@@ -4463,6 +4557,58 @@ func TestMCPWorkspaceTitleAndHoleTypeAliases(t *testing.T) {
 	}
 }
 
+func TestMCPSourceDensityAndOverrides(t *testing.T) {
+	type obj = map[string]any
+	for _, name := range []string{"1060 Alloy", "Unlisted alloy"} {
+		t.Run(name, func(t *testing.T) {
+			d := cad.NewPresetPart("block")
+			d.ApplySourceMaterial(&cad.ParasolidInfo{Material: name, MaterialDensity: 2765})
+			data, err := d.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(t.TempDir(), "density.osd")
+			if err = os.WriteFile(file, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := newSolid()
+			c := referenceClient(t, s)
+			c.mustTool("workspace", obj{"action": "open", "path": file})
+			check := func(rho float64, source bool) {
+				t.Helper()
+				r := c.mustTool("inspect", obj{"what": "mass"})
+				if math.Abs(num(r, "density")-rho) > 1e-8 || math.Abs(num(r, "mass")-num(r, "volume")*rho*1e-9) > 1e-10 || (r["densityBasis"] == "source_configuration") != source {
+					t.Fatal(r)
+				}
+			}
+			check(2765, true)
+			q := c.mustTool("inspect", obj{"what": "materials", "id": "aluminum_1060"})
+			if num(q, "sourceDensity") != 2765 || num(q["materials"].([]any)[0].(obj), "density") != 2700 || (q["activeMaterialId"] != nil) != (name == "1060 Alloy") {
+				t.Fatal(q)
+			}
+			if r := c.mustTool("inspect", obj{"what": "mass", "density": 5000}); r["densityBasis"] != "override" || math.Abs(num(r, "density")-5000) > 1e-8 {
+				t.Fatal(r)
+			}
+			c.mustTool("ref_geom", obj{"action": "set_material", "params": obj{"materialId": "abs", "bodyId": "body1"}})
+			check(1020, false)
+			c.mustTool("ref_geom", obj{"action": "clear_material", "bodyId": "body1"})
+			check(2765, true)
+			c.mustTool("ref_geom", obj{"action": "set_material", "materialId": "aluminum_1060"})
+			check(2700, false)
+			if v := s.Undo(); v.SourceDensity != 2765 {
+				t.Fatal("undo lost source density")
+			}
+			check(2765, true)
+			if v := s.Redo(); v.SourceDensity != 0 {
+				t.Fatal("redo retained obsolete source density")
+			}
+			check(2700, false)
+			c.mustTool("ref_geom", obj{"action": "clear_material"})
+			check(7850, false)
+		})
+	}
+}
+
 func TestMCPMaterialTransactionsAndPreviews(t *testing.T) {
 	type obj = map[string]any
 	s := newSolid()
@@ -4470,6 +4616,12 @@ func TestMCPMaterialTransactionsAndPreviews(t *testing.T) {
 	c.mustTool("create_primitive", obj{"kind": "box", "width": 40, "height": 30, "depth": 10})
 	before := s.State()
 	c.mustTool("inspect", obj{"what": "schema", "kind": "materials"})
+	for id, rho := range map[string]float64{"aluminum_1060": 2700, "aluminum_bronze": 7400} {
+		q := c.mustTool("inspect", obj{"what": "materials", "params": obj{"category": "metal", "id": id}})
+		if num(q, "count") != 1 || num(q["materials"].([]any)[0].(obj), "density") != rho {
+			t.Fatal(q)
+		}
+	}
 	glass := c.mustTool("inspect", obj{"what": "materials", "params": obj{"category": "glass"}})
 	if num(glass, "count") != 3 || str(glass, "docId") != before.DocID {
 		t.Fatal(glass)

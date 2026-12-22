@@ -193,6 +193,8 @@ export class AssemblyViewportLayer {
   private selectedCompIds = new Set<string>();
   private highlightedInterferenceIdx: number | null = null;
   private hasInterferenceOverlay = false;
+  private travelComponent: BuiltComponent | null = null;
+  private readonly travelBounds = new THREE.Sphere();
   private activeSection: AssemblySectionViewResult | null = null;
 
   // Explode triad gizmo state
@@ -252,6 +254,38 @@ export class AssemblyViewportLayer {
     return { x: p.x, y: p.y, z: p.z };
   }
 
+  // Keep the moving occurrence out of the static instance buffers for the
+  // duration of the study. Only its world matrix changes on subsequent frames.
+  previewTranslation(id: string, pos: Vec3, bounds: THREE.Sphere) {
+    const entry = this.components.get(id);
+    if (!entry || entry.comp.suppressed || this.activeSection) throw new Error("请在完整装配视图中选择活动零件");
+    if (this.travelComponent !== entry) {
+      this.endTranslation();
+      this.travelComponent = entry;
+      this.interferenceGroup.visible = false;
+      if (this.hasInterferenceOverlay) this.applyAppearanceAndStyle();
+      else if (!entry.group.visible) this.refreshBatches();
+    }
+    entry.group.position.set(pos.x, pos.y, pos.z);
+    entry.group.updateMatrixWorld(true);
+    for (const body of entry.bodies) {
+      if (body.localBox.isEmpty()) continue;
+      body.localBox.getBoundingSphere(this.travelBounds).applyMatrix4(entry.group.matrixWorld);
+      bounds.union(this.travelBounds);
+    }
+  }
+
+  endTranslation(): boolean {
+    const entry = this.travelComponent;
+    if (!entry) return false;
+    this.travelComponent = null;
+    this.interferenceGroup.visible = true;
+    this.applyPoseToGroup(entry.group, entry.comp.displayPose ?? entry.comp.pose);
+    if (this.hasInterferenceOverlay) this.applyAppearanceAndStyle();
+    else this.refreshBatches();
+    return true;
+  }
+
   /**
    * Synchronizes the assembly 3D scene with `AssemblyView`.
    * Fast-path: when `bodiesOmitted` is true, updates ONLY component poses & appearance
@@ -264,6 +298,10 @@ export class AssemblyViewportLayer {
     themeHlvFill: string,
     clipPlanes: THREE.Plane[] | null,
   ) {
+    // Every entry below is placed from the new snapshot, including a former
+    // preview. Never replay an old pose over a changed document.
+    this.travelComponent = null;
+    this.interferenceGroup.visible = true;
     this.viewportStyle = style;
     this.themeHlvFill = themeHlvFill;
     this.clipPlanes = clipPlanes;
@@ -589,8 +627,9 @@ export class AssemblyViewportLayer {
           : this.viewportStyle;
 
       const isSelected = this.selectedCompIds.has(comp.id) || (!!comp.ownerId && this.selectedCompIds.has(comp.ownerId));
-      const ghostNonInterfering = this.hasInterferenceOverlay && !this.isComponentInActiveInterference(comp.id);
-      const semiInterfering = this.hasInterferenceOverlay && this.isComponentInActiveInterference(comp.id);
+      const overlay = this.hasInterferenceOverlay && !this.travelComponent;
+      const semiInterfering = overlay && this.isComponentInActiveInterference(comp.id);
+      const ghostNonInterfering = overlay && !semiInterfering;
 
       for (const b of entry.bodies) {
         const finish = comp.finish ?? b.finish;
@@ -653,7 +692,7 @@ export class AssemblyViewportLayer {
     const groups = new Map<string, DrawCopy[]>();
     for (const { group, comp, bodies } of this.components.values()) {
       group.visible = !comp.hidden && !comp.suppressed && !this.activeSection;
-      if (!group.visible || bodies.length !== 1) continue;
+      if (!group.visible || bodies.length !== 1 || this.travelComponent?.group === group) continue;
       const { mesh, geometry, sharpEdges, hiddenEdges } = bodies[0]!;
       // Preserve individual display for temporary face masks, selections,
       // hidden-line styles, interference, wireframe and transparency.
@@ -1285,6 +1324,7 @@ export class AssemblyViewportLayer {
   }
 
   dispose() {
+    this.travelComponent = null;
     this.batches.dispose();
     for (const entry of this.components.values()) {
       disposeComponent(entry);

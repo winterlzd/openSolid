@@ -195,3 +195,23 @@ with OpenSolidClient(sys.argv[1]) as client:
         direct = client.sketch("update_dimension", sketch_id=source_sketch,
                                dimension_id=dims["dimensions"][0]["id"], value=6)
         assert abs(direct["deltaVolume"] + removed) < .001, direct
+
+# A full-profile session on the same isolated server exercises the two tools
+# outside the text-only modeling subset.
+with OpenSolidClient(sys.argv[1].partition("?")[0], timeout=130) as client:
+    client.workspace("new", doc_kind="part")
+    client.create_primitive("box", width=10, height=20, depth=30)
+    client.ref_geom("set_material", material_id="aluminum_bronze")
+    assert abs(client.inspect("mass")["density"] - 7400) < 1e-6
+    client.ref_geom("set_material", material_id="aluminum_1060", body_id="body1")
+    assert abs(client.inspect("mass")["density"] - 2700) < 1e-6
+    client.ref_geom("clear_material", body_id="body1")
+    assert abs(client.inspect("mass")["density"] - 7400) < 1e-6
+    if os.environ.get("OPEN_SOLID_OCCT_WORKER"):
+        path = Path("../../desktop/testdata/r5/flanged-slide.osa").resolve()
+        client.workspace("open", path=path)
+        doc, rev = client.doc_id, client.revision
+        scan = client.assembly("linear_travel", component_id="c3", against_id="c2", direction=(0, 0, 1),
+                               min_offset=-100, max_offset=100, intervals=4, doc_id=doc, revision=rev)
+        assert scan["sampled"] and abs(scan["ranges"][0]["span"] - 160) < 0.002, scan
+        assert (client.doc_id, client.revision) == (doc, rev)

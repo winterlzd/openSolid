@@ -684,6 +684,7 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 		start, delta, end float64
 	}{
 		{"limited-slide", "move", 2, 20, 100, 40},
+		{"flanged-slide", "move", 2, 80, 100, 160},
 		{"limited-hinge", "rotate", 3, 35, -100, 15},
 	} {
 		fixturePath := filepath.FromSlash("testdata/r5/" + joint.file + ".osa")

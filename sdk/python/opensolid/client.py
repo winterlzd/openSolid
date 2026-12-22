@@ -37,6 +37,7 @@ _READ_ONLY_ACTIONS: dict[str, set[str]] = {
         "inspect",
         "mass",
         "interference",
+        "linear_travel",
         "clearance",
         "hole_alignment",
         "toolbox_catalog",
@@ -743,6 +744,7 @@ class OpenSolidClient:
         search_roots: Sequence[str | Path] | None = None,
         report_only: bool | None = None,
         allow_partial: bool | None = None,
+        recover_mates: bool | None = None,
         only_issues: bool | None = None,
         offset: int | None = None,
         limit: int | None = None,
@@ -757,6 +759,7 @@ class OpenSolidClient:
             "searchRoots": [str(p) for p in search_roots] if search_roots is not None else None,
             "reportOnly": report_only,
             "allowPartial": allow_partial,
+            "recoverMates": recover_mates,
             "onlyIssues": only_issues,
             "offset": offset,
             "limit": limit,
@@ -1249,12 +1252,16 @@ class OpenSolidClient:
         base: str | None = None,
         face_topo_id: str | None = None,
         edge_topo_id: str | None = None,
+        material_id: str | None = None,
+        body_id: str | None = None,
         cascade: bool | None = None,
         params: Mapping[str, Any] | None = None,
         if_revision: int | None | object = _UNSET,
         **extra: Any,
     ) -> dict[str, Any]:
         """Call ``ref_geom`` tool (planes, axes, points, frames, 3D curves, materials)."""
+        opts = dict(params or {})
+        opts.update(_drop_none({"materialId": material_id, "bodyId": body_id}))
         args = _drop_none(
             {
                 "action": action,
@@ -1265,7 +1272,7 @@ class OpenSolidClient:
                 "faceTopoId": face_topo_id,
                 "edgeTopoId": edge_topo_id,
                 "cascade": cascade,
-                "params": dict(params) if params is not None else None,
+                "params": opts if opts or params is not None else None,
             }
         )
         args.update(extra)
@@ -1373,6 +1380,12 @@ class OpenSolidClient:
         action: str,
         *,
         component_id: str | None = None,
+        against_id: str | None = None,
+        direction: Sequence[float] | None = None,
+        min_offset: float | None = None,
+        max_offset: float | None = None,
+        intervals: int | None = None,
+        tolerance: float | None = None,
         feature_id: str | None = None,
         mate_id: str | None = None,
         mate_kind: str | None = None,
@@ -1385,7 +1398,16 @@ class OpenSolidClient:
         if_revision: int | None | object = _UNSET,
         **extra: Any,
     ) -> dict[str, Any]:
-        """Call ``assembly`` tool (components, toolbox, mates, explode, interference, mass)."""
+        """Call ``assembly`` for components, mates, interference, sampled travel or mass."""
+        opts = dict(params or {})
+        opts.update(_drop_none({
+            "againstId": against_id,
+            "direction": list(direction) if direction is not None else None,
+            "minOffset": min_offset,
+            "maxOffset": max_offset,
+            "intervals": intervals,
+            "tolerance": tolerance,
+        }))
         args = _drop_none(
             {
                 "action": action,
@@ -1398,7 +1420,7 @@ class OpenSolidClient:
                 "sourcePath": str(source_path) if source_path is not None else None,
                 "docId": doc_id,
                 "revision": revision,
-                "params": dict(params) if params is not None else None,
+                "params": opts if opts or params is not None else None,
             }
         )
         args.update(extra)

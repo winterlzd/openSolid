@@ -15,7 +15,7 @@ type exactMaterial struct {
 }
 
 func (d *Document) exactMaterials(build *BuildResult) []exactMaterial {
-	if len(build.Bodies) == 0 || d.MaterialID == "" && len(d.BodyMaterials) == 0 {
+	if len(build.Bodies) == 0 || d.MaterialID == "" && d.SourceDensity == 0 && len(d.BodyMaterials) == 0 {
 		return nil
 	}
 	rows := make([]exactMaterial, len(build.Bodies))

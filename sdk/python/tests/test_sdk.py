@@ -609,6 +609,9 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
 
             if name == "assembly":
                 action = args.get("action", "")
+                if action == "linear_travel":
+                    return self._json_tool_result({"docId": state.doc_id, "revision": state.revision,
+                                                   "sampled": True, "ranges": []})
                 if action == "inspect":
                     return self._json_tool_result({"docId": state.doc_id, "revision": state.revision, "components": []})
                 if action == "create_from_parts":
@@ -740,6 +743,10 @@ class TestOpenSolidMCPClient(unittest.TestCase):
         with OpenSolidClient(self.mcp_url) as c:
             c.workspace("open", path="example.sldprt", sketch_mode="require")
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"sketchMode": "require"})
+            c.workspace("open", path="example.sldasm", configuration_id=0, recover_mates=True)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"configurationId": "0", "recoverMates": True})
+            c.ref_geom("set_material", body_id="body1", material_id="aluminum_bronze")
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"bodyId": "body1", "materialId": "aluminum_bronze"})
             net = {"degreeU": 1, "degreeV": 1,
                    "points": [[[0, 0, 0], [8, 0, 0]], [[0, 6, 0], [8, 6, 4]]]}
             c.create_feature("surfaceNurbs", net=net, require_exact=True)
@@ -921,6 +928,16 @@ class TestOpenSolidMCPClient(unittest.TestCase):
 
             client.assembly("inspect")
             self.assertNotIn("ifRevision", self.state.calls[-1]["arguments"])
+
+            report = client.assembly("linear_travel", component_id="c3", against_id="c2", direction=(0, 0, 1),
+                                     min_offset=0, max_offset=100, intervals=12, tolerance=0.001,
+                                     doc_id=client.doc_id, revision=client.revision)
+            self.assertTrue(report["sampled"])
+            self.assertEqual(self.state.calls[-1]["arguments"], {
+                "action": "linear_travel", "componentId": "c3", "docId": "asm-1", "revision": 1,
+                "params": {"againstId": "c2", "direction": [0, 0, 1], "minOffset": 0, "maxOffset": 100,
+                           "intervals": 12, "tolerance": 0.001},
+            })
 
             asm_prop = client.assembly("properties", component_id="c1", params={"material": "6061"})
             self.assertTrue(asm_prop["changed"])

@@ -932,6 +932,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				resMap["materialId"] = spec.ID
 				resMap["materialName"] = spec.Name
 			}
+			if args.Density == 0 && t.partDoc.SourceDensity > 0 && (len(t.partDoc.BodyMaterials) == 0 || body != "" && t.partDoc.BodyMaterials[body] == "") {
+				resMap["densityBasis"] = "source_configuration"
+			}
 		}
 		return mcp.JSONResult(resMap), nil
 
@@ -3179,12 +3182,24 @@ type mcpAssemblyCheckOpts struct {
 	AngleTolDeg    float64 `json:"angleTolDeg,omitempty"`
 }
 
-func (a *mcpAdapter) handleAssembly(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpAssemblyArgs](flattenMCPParams(raw))
+func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+	flat := flattenMCPParams(raw)
+	args, err := mcp.DecodeArgs[mcpAssemblyArgs](flat)
 	if err != nil {
 		return nil, err
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if action == "linear_travel" {
+		opts, err := args.travelOptions(flat)
+		if err != nil {
+			return nil, err
+		}
+		r, err := a.svc.ScanLinearTravel(ctx, opts, args.DocID, args.Revision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(r), nil
+	}
 	if len(args.Fastener) > 0 && (action == "toolbox_catalog" || action == "insert_toolbox") {
 		return a.smartFastenerTool(args, action == "insert_toolbox")
 	}

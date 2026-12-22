@@ -18,16 +18,16 @@ type SolidWorksMate struct {
 }
 
 type swMateRecord struct {
-	id     uint32
-	name   string
-	kind   cad.MateKind
-	data   swRecord
-	layout uint32
+	id       uint32
+	name     string
+	kind     cad.MateKind
+	data     swRecord
+	layout   uint32
+	classTag int // cached MFC class tag, zero for inline class definitions
 }
 
-// MatesList uses an MFC object table. Only the initial class slot is known
-// without interpreting every intervening object. Other cached class indices
-// remain unsupported, even when their display names look like known mates.
+// MatesList uses an MFC object table. Require the initial slot or a verified
+// sequence of class definitions and references, never the displayed name.
 func swMateRecords(b swRecord, version string) []swMateRecord {
 	if len(b) < 12 || b.long(0) == 0 || b.long(0) >= 0x7fff || b.word(4) == 0 || b.word(4) > 256 {
 		return nil
@@ -36,12 +36,19 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 	switch version {
 	case "15000":
 		layout = 15000
+	case "17000":
+		layout = 17000
 	case "19000":
 		layout = 19000
 	default:
 		return nil
 	}
 	classes := map[string]cad.MateKind{"moMateConcentric": cad.MateConcentric, "moMateCoincident": cad.MateCoincident, "moMateDistanceDim_c": cad.MateDistance}
+	if layout == 17000 {
+		// An InPlace group counts once. Its nested planar constraints are
+		// not independent top-level mates.
+		classes = map[string]cad.MateKind{"moMateInPlace": "", "moMateConcentric": cad.MateConcentric}
+	}
 	var records []swMateRecord
 	seen := map[uint32]bool{}
 	for at := 6; at+4 <= len(b); {
@@ -55,7 +62,15 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 			continue
 		}
 		end := i + 4 + 2*int(b[i+3])
-		if end+53 > len(b) || b.long(end) != 256 || b.long(end+4) != 0xc0000000 || b.long(end+49) != layout {
+		if end+53 > len(b) || b.long(end) != 256 {
+			continue
+		}
+		if layout == 17000 {
+			if end+61 > len(b) || b.word(i-2) != 0x8008 || b.long(end+57) != layout ||
+				!(b.long(end+4) == 0x40000000 && b.long(end+49) == layout || b.long(end+4) == 0xc0000000 && b.long(end+49) == 0) {
+				continue
+			}
+		} else if b.long(end+4) != 0xc0000000 || b.long(end+49) != layout {
 			continue
 		}
 		name, _ := swUnicode(b[i:])
@@ -66,13 +81,14 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 		seen[id] = true
 		var kind cad.MateKind
 		start := i - 4
-		if b.word(start) == 0x8000|int(b.long(0)) && len(records) > 0 {
+		tag := b.word(start)
+		if layout != 17000 && tag == 0x8000|int(b.long(0)) && len(records) > 0 {
 			kind = records[0].kind
 		} else {
 			for class, k := range classes {
 				j := i - 2 - len(class) - 6
-				if j >= 6 && b.long(j) == 0x0001ffff && b.word(j+4) == len(class) && string(b[j+6:i-2]) == class {
-					kind, start = k, j
+				if j >= 6 && b[j:i-2].definesClass(class) {
+					kind, start, tag = k, j, 0
 					break
 				}
 			}
@@ -88,11 +104,14 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 			}
 			prev.data = prev.data[:length]
 		}
-		records = append(records, swMateRecord{id, name, kind, b[end:], layout})
+		records = append(records, swMateRecord{id, name, kind, b[end:], layout, tag})
 		at = end + 53
 	}
 	if len(records) != b.word(4) || len(records[len(records)-1].data) < 128 {
 		return nil
+	}
+	if layout == 17000 {
+		verifySWCylinderClasses(records, 0x8000|int(b.long(0)))
 	}
 	return records
 }
@@ -100,6 +119,19 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 type swMateSupport struct {
 	point, normal cad.Vec3 // saved world coordinates, mm
 	radius        float64
+	trimmedAxis   bool
+}
+
+func swSupportStart(b swRecord) int {
+	if len(b) < 320 || b.long(0) != 0 || b.long(4) != 1 || b[8] > 1 {
+		return 0
+	}
+	marker := []byte{4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	i := bytes.Index(b[320:min(len(b), 512)], marker)
+	if i < 0 {
+		return 0
+	}
+	return i + 320 + len(marker)
 }
 
 // The selected support is stored twice, separated by display attributes.
@@ -107,15 +139,10 @@ type swMateSupport struct {
 // plausible radius, plane or distance somewhere else in the assembly.
 func (r swMateRecord) support(b swRecord) (swMateSupport, bool) {
 	var s swMateSupport
-	if len(b) < 320 || b.long(0) != 0 || b.long(4) != 1 || b[8] > 1 {
+	i := swSupportStart(b)
+	if i == 0 {
 		return s, false
 	}
-	marker := []byte{4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
-	i := bytes.Index(b[320:min(len(b), 512)], marker)
-	if i < 0 {
-		return s, false
-	}
-	i += 320 + len(marker)
 	stride, size := 144, 56
 	if r.kind != cad.MateConcentric {
 		stride, size = 237, 48
@@ -123,7 +150,7 @@ func (r swMateRecord) support(b swRecord) (swMateSupport, bool) {
 			return s, false
 		}
 		const pl = "moAbsoluteRefPlnData_c"
-		if b.long(i) == 0x0001ffff && b.word(i+4) == len(pl) && bytes.HasPrefix(b[i+6:], []byte(pl)) {
+		if b[i:].definesClass(pl) {
 			i += 6 + len(pl)
 		} else if b.word(i)&0x8000 != 0 && b.word(i) != 0xffff {
 			i += 2
@@ -131,14 +158,26 @@ func (r swMateRecord) support(b swRecord) (swMateSupport, bool) {
 			return s, false
 		}
 	}
-	if r.layout == 19000 {
+	if r.layout == 19000 || r.layout == 17000 {
 		stride += 4
 	}
-	if i+stride+size > len(b) || !bytes.Equal(b[i:i+size], b[i+stride:i+stride+size]) {
+	if i+stride+size > len(b) {
 		return s, false
 	}
 	s.point = cad.V3(b.real(i), b.real(i+8), b.real(i+16)).Scale(1000)
 	s.normal = cad.V3(b.real(i+24), b.real(i+32), b.real(i+40))
+	if r.layout == 17000 && r.kind == cad.MateConcentric {
+		// The previous pose can use a different station on the SAME line.
+		// Radius and directed axis must still match bit for bit.
+		j := i + stride
+		other := cad.V3(b.real(j), b.real(j+8), b.real(j+16)).Scale(1000)
+		if !bytes.Equal(b[i+24:i+size], b[j+24:j+size]) || !(other.Len() <= 1e7 && other.Sub(s.point).Cross(s.normal).Len() <= 1e-8) {
+			return s, false
+		}
+		s.trimmedAxis = true
+	} else if !bytes.Equal(b[i:i+size], b[i+stride:i+stride+size]) {
+		return s, false
+	}
 	if r.kind == cad.MateConcentric {
 		s.radius = b.real(i+48) * 1000
 		if !(s.radius > 1e-6 && s.radius < 1e6) || b.long(i+56) != 1 {
@@ -152,18 +191,23 @@ func (r swMateRecord) support(b swRecord) (swMateSupport, bool) {
 // collapse them for an axis reference when two opposite generators join
 // those exact faces. Two separate coaxial bores are ambiguous.
 func swSharedCylinder(t *cad.Tessellation, a, b cad.FaceGroup) bool {
+	if a.ID == b.ID {
+		return false
+	}
 	var offsets []cad.Vec3
 	for _, e := range t.EdgeGroups {
 		if e.FaceIDs != [2]cad.TopoID{a.ID, b.ID} && e.FaceIDs != [2]cad.TopoID{b.ID, a.ID} {
 			continue
 		}
 		v := e.End.Sub(e.Start)
-		if e.CurveKind != "line" || v.Len() < 1e-7 || v.Unit().Cross(a.Normal).Len() > 1e-8 {
+		// The two seams often share a topological edge key. We need both
+		// generators as a set and never persist either ambiguous edge ID.
+		if e.CurveKind != "line" || !(v.Len() >= 1e-7 && v.Unit().Cross(a.Normal).Len() <= 1e-8) {
 			return false
 		}
 		u := e.Start.Sub(a.Origin)
 		u = u.Sub(a.Normal.Scale(u.Dot(a.Normal)))
-		if math.Abs(u.Len()-a.Radius) > 1e-6 {
+		if len(offsets) >= 2 || !(math.Abs(u.Len()-a.Radius) <= 1e-6) {
 			return false
 		}
 		offsets = append(offsets, u)
@@ -184,25 +228,37 @@ func (s swMateSupport) bind(rc *cad.ResolvedComponent) (cad.MateRef, bool) {
 		}
 		delta := rc.Comp.Pose.TransformPoint(f.Origin).Sub(s.point)
 		n := rc.Comp.Pose.TransformDir(f.Normal)
+		if !isFiniteFloat64(delta.Len()) || !isFiniteFloat64(f.Radius) || !isFiniteFloat64(f.BRepArea) {
+			return ref, false
+		}
 		if n.Cross(s.normal).Len() > 1e-8 || math.Abs(f.Radius-s.radius) > 1e-6 {
 			continue
 		}
 		if s.radius > 0 && delta.Cross(s.normal).Len() > 1e-6 || s.radius == 0 && math.Abs(delta.Dot(s.normal)) > 1e-6 {
 			continue
 		}
-		if f.Disconnected || f.ID == "" || !(f.BRepArea > 0 && math.Abs(n.Len()-1) < 1e-8) || len(hits) >= 2 {
+		if f.Disconnected || f.ID == "" || !(f.BRepArea > 0 && math.Abs(n.Len()-1) < 1e-8) || len(hits) >= 32 {
 			return ref, false
 		}
 		hits = append(hits, f)
 	}
-	if len(hits) == 0 || len(hits) == 2 && (s.radius == 0 || !swSharedCylinder(t, hits[0], hits[1])) {
+	if len(hits) == 0 {
 		return ref, false
+	}
+	if len(hits) > 1 {
+		if s.radius == 0 {
+			return ref, false
+		}
+		seam := len(hits) == 2 && swSharedCylinder(t, hits[0], hits[1])
+		if !seam && !(s.trimmedAxis && swCommonCylinderCaps(t, hits)) {
+			return ref, false
+		}
 	}
 	ref = cad.MateRef{ComponentID: rc.Comp.ID, RefKind: "face", TopoID: hits[0].ID}
 	if s.radius > 0 {
 		ref.RefKind = "axis"
-		if len(hits) == 2 {
-			ref.TopoID = min(ref.TopoID, hits[1].ID)
+		for _, hit := range hits[1:] {
+			ref.TopoID = min(ref.TopoID, hit.ID)
 		}
 	}
 	return ref, true

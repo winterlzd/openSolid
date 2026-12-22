@@ -5435,6 +5435,30 @@ func compactStepAssembly(s Snapshot) any {
 	}
 }
 
+func (args mcpAssemblyArgs) travelOptions(flat json.RawMessage) (exchange.LinearTravelOptions, error) {
+	var in struct {
+		AgainstID string     `json:"againstId"`
+		Direction []*float64 `json:"direction"`
+		MinOffset *float64   `json:"minOffset"`
+		MaxOffset *float64   `json:"maxOffset"`
+		Intervals int        `json:"intervals"`
+		Tolerance float64    `json:"tolerance"`
+	}
+	if json.Unmarshal(flat, &in) != nil || in.MinOffset == nil || in.MaxOffset == nil || len(in.Direction) != 3 || slices.Contains(in.Direction, nil) || args.ComponentID == "" || in.AgainstID == "" {
+		return exchange.LinearTravelOptions{}, mcp.InvalidParamsError("linear_travel requires componentId, againstId, direction:[x,y,z], minOffset and maxOffset")
+	}
+	// Zero is the internal sentinel for an omitted parameter. Never silently
+	// drop a supplied revision guard or replace a requested zero tolerance.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(flat, &fields) != nil || fields["revision"] != nil && args.Revision <= 0 || fields["docId"] != nil && args.DocID == "" ||
+		fields["intervals"] != nil && in.Intervals == 0 || fields["tolerance"] != nil && in.Tolerance == 0 {
+		return exchange.LinearTravelOptions{}, mcp.InvalidParamsError("linear_travel needs a valid docId, positive revision, intervals and tolerance when supplied")
+	}
+	d := in.Direction
+	return exchange.LinearTravelOptions{ComponentID: args.ComponentID, AgainstID: in.AgainstID, Direction: cad.V3(*d[0], *d[1], *d[2]),
+		MinOffset: *in.MinOffset, MaxOffset: *in.MaxOffset, Intervals: in.Intervals, Tolerance: in.Tolerance}, nil
+}
+
 // Reuse the assembly parameters object instead of widening every MCP call.
 // Preserve zero endpoints and reject misspelled keys before a trial starts.
 func (args mcpAssemblyArgs) mateInput() (MateInput, error) {

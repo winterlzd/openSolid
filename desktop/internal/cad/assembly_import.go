@@ -155,6 +155,9 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 		doc.Sketches = []*Sketch{}
 		doc.Features = []*Feature{}
 		doc.Imported = sharedBody
+		if format == "sldprt" {
+			doc.ApplySourceMaterial(part.Parasolid)
+		}
 
 		partDocs[idx] = doc
 		partNames[idx] = partName

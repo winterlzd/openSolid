@@ -105,6 +105,7 @@ func (d *Document) AssignMaterial(build *BuildResult, bodyID, id string) error {
 	bodyID = strings.TrimSpace(bodyID)
 	if bodyID == "" {
 		d.MaterialID = id
+		d.SourceDensity = 0
 		return nil
 	}
 	if build != nil && build.Retained {

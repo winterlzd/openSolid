@@ -36,7 +36,7 @@ func TestMaterialCatalogAndFamilies(t *testing.T) {
 	if _, ok := ExactMaterial("6061"); ok {
 		t.Fatal("partial engineering data matched")
 	}
-	for grade, density := range map[string]float64{"AISI 304": 8000, "1060-H18": 2705} {
+	for grade, density := range map[string]float64{"AISI 304": 8000, "1060-H18": 2705, "1060 Alloy": 2700, "Aluminum Bronze": 7400} {
 		if m, ok := ExactMaterial(grade); !ok || m.Family != "metal" || m.Density != density {
 			t.Fatal(grade, m)
 		}
@@ -46,6 +46,49 @@ func TestMaterialCatalogAndFamilies(t *testing.T) {
 	}
 	if m, ok := LookupMaterial(" Polished-Aluminum "); !ok || m.ID != "polished_aluminum" {
 		t.Fatal(m)
+	}
+}
+
+func TestSourceDensityOverridesAndPersistence(t *testing.T) {
+	for _, name := range []string{"1060 Alloy", "Unknown alloy"} {
+		d := NewPresetPart("block")
+		d.ApplySourceMaterial(&ParasolidInfo{Material: name, MaterialDensity: 2765})
+		if d.EffectiveDensity("") != 2765 || (d.MaterialID != "") != (name == "1060 Alloy") {
+			t.Fatal(d.MaterialID, d.SourceDensity)
+		}
+		b := d.Rebuild()
+		if err := d.AssignMaterial(b, "body1", "abs"); err != nil || d.EffectiveDensity("body1") != 1020 || d.SourceDensity != 2765 {
+			t.Fatal(err)
+		}
+		if err := d.AssignMaterial(b, "body1", ""); err != nil || d.EffectiveDensity("body1") != 2765 {
+			t.Fatal(err)
+		}
+		data, err := d.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := UnmarshalDocument(data)
+		if err != nil || p.Version != 45 || p.EffectiveDensity("body1") != 2765 {
+			t.Fatal(err, p)
+		}
+		if _, err := UnmarshalDocument(bytes.Replace(data, []byte(`"version": 45`), []byte(`"version": 44`), 1)); err == nil {
+			t.Fatal("source density without version gate")
+		}
+		plan, err := p.ExactHistory(p.Rebuild())
+		if err != nil {
+			t.Fatal(err)
+		}
+		densities, _, err := plan.MassInputs(0)
+		if err != nil || !slices.Equal(densities, []float64{2765}) {
+			t.Fatal(err, densities)
+		}
+		if err := p.AssignMaterial(nil, "", "aluminum_1060"); err != nil || p.SourceDensity != 0 || p.EffectiveDensity("") != 2700 {
+			t.Fatal(err)
+		}
+		d.AssignMaterial(nil, "", "")
+		if d.EffectiveDensity("") != 7850 {
+			t.Fatal("source remained after clear")
+		}
 	}
 }
 

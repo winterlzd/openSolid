@@ -927,6 +927,7 @@ export function renderMaterialLibraryPanel(
   body.appendChild(makeAdvGroup("应用范围", `
     <div class="pm-row"><label>目标</label><select id="mat-target">${bodyOpts}</select></div>
     <div class="pm-note">${targetBodyId && !override ? "继承零件材质" : "当前材质"}　<strong>${esc(current?.nameZh || "未指定")}</strong></div>
+    ${!override && snap.sourceDensity ? `<div class="pm-note">源配置密度 ${snap.sourceDensity} kg/m³。指定或清除零件材质后将替换此密度。</div>` : ""}
     <div class="pm-note">材质用于上色显示和质量计算。实体材质优先于零件材质。</div>
   `));
 

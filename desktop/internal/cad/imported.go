@@ -58,8 +58,9 @@ func finiteLength(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 // ParasolidInfo is provenance only. The stored, validated B-Rep remains
 // self-contained and reopening a part never runs the SLDPRT translator.
 type ParasolidInfo struct {
-	ConfigurationName string `json:"configurationName,omitempty"`
-	Material          string `json:"material,omitempty"`
+	ConfigurationName string  `json:"configurationName,omitempty"`
+	Material          string  `json:"material,omitempty"`
+	MaterialDensity   float64 `json:"materialDensity,omitempty"`
 	// SketchLayout is the binary record version, not a product year.
 	SketchLayout      uint32  `json:"sketchLayout,omitempty"`
 	LabelPositions    int     `json:"labelPositions,omitempty"`
@@ -71,6 +72,11 @@ type ParasolidInfo struct {
 	Configuration     string  `json:"configuration,omitempty"`
 	Fitted            int     `json:"fitted"`
 	DeviationMM       float64 `json:"deviationMM"`
+}
+
+// Only accept physically plausible, positive SI densities for solid parts.
+func ValidSourceDensity(rho float64) bool {
+	return rho > 0 && rho <= 1e5 && isFinite(1/(rho*kgM3ToKgMM3))
 }
 
 // ImportedBody is a read-only base feature. Archive carries the original OCCT

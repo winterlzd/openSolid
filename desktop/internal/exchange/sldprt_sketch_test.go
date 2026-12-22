@@ -87,6 +87,33 @@ func recoverCircle(index string, data []byte) *cad.Document {
 	return d
 }
 
+func TestSWSelectedContourSketch(t *testing.T) {
+	data := swCircleRecord()
+	end := len(data) - 12
+	data[end] = 3
+	data = append(data, 101, 0, 0, 0, 2, 0, 255, 255, 1, 0, 18, 0)
+	data = append(data, "moContourChooser_c"...)
+	d := recoverCircle(swCircleIndex, data)
+	if len(d.Sketches) != 1 || d.Sketches[0].Plane.Origin.Z != 12 || len(d.Sketches[0].Entities) != 1 || d.Sketches[0].Entities[0].Radius != 5 {
+		t.Fatal(d.Sketches)
+	}
+	for _, i := range []int{end, end + 4, end + 8, end + 18, end + 22, len(data) - 1} {
+		mut := bytes.Clone(data)
+		mut[i] ^= 1
+		if len(recoverCircle(swCircleIndex, mut).Sketches) != 0 {
+			t.Fatal("accepted ambiguous contour trailer", i)
+		}
+	}
+	if len(recoverCircle(swCircleIndex, data[:len(data)-1]).Sketches) != 0 {
+		t.Fatal("truncated class")
+	}
+	idx, src := swTrialIndex(t)
+	idx.records[0].data = data[6:]
+	if _, _, err := idx.candidate(src, nil); err == nil {
+		t.Fatal("selected regions treated as whole sketch")
+	}
+}
+
 func TestSWCheckedDimensionsAndOrigin(t *testing.T) {
 	data := swCircleRecord()
 	d := recoverCircle(swCircleIndex, data)

@@ -27,6 +27,8 @@ export function sketchOf(snap: Snapshot | null | undefined): SketchView | null {
 }
 
 export function defaultStandardPlanesVisible(snap: Snapshot): boolean {
+  // Assembly bodies live under their occurrences, including on pose-only updates.
+  if (snap.assembly) return !snap.assembly.components?.length && !snap.assembly.leaves?.length;
   return !snap.sketch && !snap.sketch3d && !snap.sketches?.length && !snap.sketches3d?.length &&
     !snap.features?.length && !snap.bodies?.length;
 }

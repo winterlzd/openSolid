@@ -10,7 +10,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 44
+const DocumentVersion = 45
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -256,6 +256,7 @@ type Document struct {
 	// port-part-adv: 3D curves & material library assignments
 	Curves3D      []*Curve3D        `json:"curves3d,omitempty"`
 	MaterialID    string            `json:"materialId,omitempty"`
+	SourceDensity float64           `json:"sourceDensity,omitempty"` // kg/m³, active until the part material is edited
 	BodyMaterials map[string]string `json:"bodyMaterials,omitempty"`
 	// The display IDs in BodyMaterials are derived from these live faces.
 	MaterialAnchors map[TopoID]string `json:"materialAnchors,omitempty"`
@@ -1371,6 +1372,9 @@ func (d *Document) forStorage() *Document {
 	if len(d.MaterialAnchors) != 0 {
 		cp.BodyMaterials = nil
 	}
+	if d.SourceDensity != 0 {
+		cp.Version = max(cp.Version, 45)
+	}
 	return &cp
 }
 
@@ -1391,6 +1395,14 @@ func (f *Feature) requiresV19() bool {
 }
 
 func (d *Document) validateLoaded() error {
+	if d.SourceDensity != 0 && (d.Version < 45 || !ValidSourceDensity(d.SourceDensity)) {
+		return fmt.Errorf("源文件密度无效或文档版本低于 45")
+	}
+	if d.Imported != nil && d.Imported.Parasolid != nil {
+		if rho := d.Imported.Parasolid.MaterialDensity; rho != 0 && !ValidSourceDensity(rho) {
+			return fmt.Errorf("导入零件的源材料密度无效")
+		}
+	}
 	if d.Reconstruction != nil && d.Reconstruction.Source.SketchStatus == "defeatured" && d.Version < 44 {
 		return fmt.Errorf("根据已移除特征的源实体重建需要版本 44")
 	}

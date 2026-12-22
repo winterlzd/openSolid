@@ -429,14 +429,14 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "workspace", Kind: "sldasm", Summary: "Read saved SOLIDWORKS assembly occurrences offline or import fixed parts.",
 		Required: []string{"action=open", "path"},
 		Optional: map[string]any{"params.configurationId": "source numeric ID as a string", "params.configuration": "configuration name", "params.searchRoots": "up to 8 absolute directories", "params.reportOnly": "list saved world poses, reference status and indexed mateRecords without geometry", "params.allowPartial": "keep failed references suppressed", "params.recoverMates": "full import only, recover verified top-level concentric, planar coincident and distance mates where possible", "params.offset": "report index from zero", "params.limit": "report size 1..64", "params.onlyIssues": "report unresolved references only"},
-		Notes:    "Default imports fixed poses without mates. recoverMates keeps placements fixed and fails if none match. Compare recoveredMateCount with import.mateRecords. import.recoveredMates lists up to 12 source IDs. No assembly cuts, flexible or lock state recovery. Save to a new .osa path.",
+		Notes:    "Default imports fixed poses without mates. recoverMates verifies top-level single-solid pairs in layouts 15000 and 19000. Layout 17000 supports verified concentric mates only, skipping nested InPlace constraints. Placements stay fixed. No verified mates means failure. Compare recoveredMateCount with import.mateRecords and check import.recoveredMates (up to 12 source IDs). No assembly cuts, flexible or lock state recovery. Save to a new .osa path.",
 		Example:  `{"action":"open","path":"/path/to/machine.SLDASM","params":{"reportOnly":true}}`,
 	},
 	"sldprt": {
 		Tool: "workspace", Kind: "sldprt", Summary: "Open SOLIDWORKS parts offline. importCacheHit reuses verified geometry for the same content and configuration. Sketch and feature recovery run independently on each open.",
 		Required: []string{"action=open", "path"},
 		Optional: map[string]any{"params.sketchMode": "auto (default), skip, require, rebuild", "params.reportOnly": "true lists configurations and saved partitions without opening", "params.configurationId": "saved numeric ID as a string, e.g. 0. Fails if missing"},
-		Notes:    "Use inspect what=sketches kind=dimensions, then sketch action=update_dimension sketchId=... params={sourceDimension:D1,value:8}. Or replace value by labelPos:[x,y] (local mm) or restoreLabel:true when sourcePos exists. Check referenceCount and linkedCount on each sketch. auto keeps the saved solid and detached sketches, skip omits sketches, require needs original sketches. rebuild creates editable native features for one supported solid after both OCCT differences are empty. With sketchStatus=defeatured it may infer a turned profile with tangent spherical ends or a cross-hole (derivedFromGeometry=true). OLE 4700 supports planar line profiles and a terminal single-opening inward shell. Inspect features for thickness, openingTopoIds. Parameters may be inferred. On failure retry auto. Follow inspectSketches, inspectFeatures, nextInspect.",
+		Notes:    "reportOnly returns materialDensity (kg/m³) for verified configuration assignments. auto keeps the saved solid and detached sketches, skip omits sketches, require needs original sketches. Layout 17000 may recover a sketch without its selected region. rebuild rejects unverified regions. It creates editable native features for a supported solid after both OCCT differences are empty. Defeatured parts may yield a turned profile with tangent spherical ends or a cross-hole (derivedFromGeometry=true). OLE 4700 supports planar line profiles and a terminal single-opening inward shell. Parameters may be inferred. On failure retry auto. Inspect sketches kind=dimensions for referenceCount, linkedCount and sourcePos. Use sketch action=update_dimension with sketchId and params={sourceDimension:D1,value:8}, labelPos:[x,y] in local mm or restoreLabel:true.",
 		Example:  `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`,
 	},
 	"diagnose": {
@@ -974,6 +974,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"kind", "scaleFactor (or scaleX+scaleY+scaleZ)"},
 		Example:  `{"kind":"scale","scaleFactor":1.2}`,
 	},
+	"linear_travel": {
+		Tool: "assembly", Kind: "linear_travel", Summary: "Sample virtual linear travel between two rigid leaves with OCCT. Read-only, including fixed parts.",
+		Required: []string{"action=linear_travel", "componentId", "params.againstId", "params.direction:[x,y,z]", "params.minOffset", "params.maxOffset"},
+		Optional: map[string]any{"params.intervals": "2..64, default 12", "params.tolerance": "0.00001..1 mm below step, default 0.001", "docId": "assembly", "revision": "current revision"},
+		Example:  `{"action":"linear_travel","componentId":"c3","params":{"againstId":"c2","direction":[0,0,1],"minOffset":-100,"maxOffset":100,"intervals":12}}`,
+		Notes:    "Offsets in mm from assembled pose along normalized world direction. Reports sampled non-overlap ranges, pair mass in kg and endpoint centers in world mm. Touching is allowed. blockedOffset marks a measured overlap next to an endpoint. Without it the scan ended. Narrow obstacles can be missed. Ignores other parts and mates. Up to 160 checks and 2 minutes.",
+	},
 	"clearance": {
 		Tool: "assembly", Kind: "clearance", Summary: "Measure minimum distance and closest points between assembled parts.",
 		Required: []string{"action"}, Optional: map[string]any{"requireExact": "OCCT solids, fail if unavailable", "componentIds": "instance or subassembly IDs", "minClearance": "mm (default 2)", "ignoreTouching": "omit contacts from violations", "limit": "up to 64 pairs", "docId": "active assembly", "revision": "from assembly inspect"},
@@ -1012,19 +1019,19 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "ref_geom", Kind: "materials", Summary: "Assign a rendering material and density to a part or one body.",
 		Required: []string{"action=set_material|clear_material"}, Optional: map[string]any{"materialId": "catalog ID for set_material", "bodyId": "body1, body2, ... (omit for part)", "docId": "part ID", "ifRevision": "current revision"},
 		Example: `{"action":"set_material","params":{"materialId":"clear_glass","bodyId":"body1"}}`,
-		Notes:   "inspect what=materials accepts id, limit and params.category=metal|plastic|glass|wood. Body overrides win. Lost or conflicting references are suspended. build_part dryRun inspect.what=materials defaults to used materials. Use snapshot to preview or export format=glb for PBR with transmission, IOR and clearcoat.",
+		Notes:   "inspect what=materials accepts id, limit and params.category=metal|plastic|glass|wood. Body overrides win. Setting or clearing the part material removes the active sourceDensity (kg/m³). Lost or conflicting references are suspended. build_part dryRun inspect.what=materials defaults to used materials. Use snapshot to preview or export format=glb for PBR with transmission, IOR and clearcoat.",
 	},
 	"mass": {
 		Tool: "inspect", Kind: "mass", Summary: "Part mass, equivalent density, center and inertia from the active model.",
 		Required: []string{"what=mass"}, Optional: map[string]any{"density": "positive uniform override in kg/m³", "frameId": "part frame"},
 		Example: `{"what":"mass"}`,
-		Notes:   "For parts, omit density to use each body's material, then the part material, then 7850 kg/m³. Check basis. Use what=exact for exact assembly measurements or a body selection.",
+		Notes:   "For parts, omit density to use each body's material, then the verified source configuration density, part material or 7850 kg/m³. Check basis and densityBasis. Use what=exact for exact assembly measurements or a body selection.",
 	},
 	"exact": {
 		Tool: "inspect", Kind: "exact", Summary: "OCCT B-Rep check, volume, area, mass and inertia. Also available after build_part dryRun.",
 		Required: []string{"what=exact"}, Optional: map[string]any{"bodyIndices": mcpBodySchema(), "bodyIndex": "single index", "density": "kg/m³", "frameId": "part frame (live only)", "docId": "part id", "ifRevision": "revision"},
 		Example: `{"what":"exact","params":{"bodyIndices":[1],"density":7850}}`,
-		Notes:   "Omit selection for the whole model. Part mass uses body and part materials unless density overrides them. massSource=occt_per_body means OCCT integrated each matched body. Indices are zero-based logical bodies. Use the same params.bodyIndices, docId and ifRevision on export with format=step-exact or iges.",
+		Notes:   "Omit selection for the whole model. Part density priority is explicit density, body material, verified source configuration, part material, then 7850 kg/m³. massSource=occt_per_body means OCCT integrated each matched body. Indices are zero-based logical bodies. Use the same params.bodyIndices, docId and ifRevision on export with format=step-exact or iges.",
 	},
 	"combine": {
 		Tool:     "create_feature",
@@ -1179,7 +1186,7 @@ func schemaIndexPayload() map[string]any {
 		"primitives": prims,
 		"features":   feats,
 		"profiles":   profs,
-		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "materials", "loop", "tangent"},
+		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "materials", "loop", "tangent", "linear_travel"},
 		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair", "diagnose", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,

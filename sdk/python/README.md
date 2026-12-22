@@ -148,6 +148,35 @@ if sheets["cachedSheets"]:
 
 Imported assemblies contain fixed placements. Use `allow_partial=True` only when you want unresolved occurrences suppressed. Check `assembly["import"]` for missing files and unsupported instances. Drawing previews retain cached pixels and source labels without live links. Do not measure distances on the preview.
 
+Pass `recover_mates=True` on a full assembly open to recover verified top-level mates. Compare `assembly["recoveredMateCount"]` with `assembly["import"]["mateRecords"]`. The import fails if no mate can be verified. Layout 17000 currently supports concentric mates only. Placements remain fixed until you explicitly float an instance.
+
+### Materials and sampled linear travel
+
+Use the full MCP profile for `ref_geom` and `assembly`. A verified SOLIDWORKS density appears in `cfg["materialDensity"]` in kg/m³. `client.inspect("materials")` reports `sourceDensity` while it is active. A body assignment overrides just that body. Setting or clearing the part material replaces the source density.
+
+```python
+client.ref_geom("set_material", material_id="clear_glass", body_id="body1")
+client.ref_geom("clear_material", body_id="body1")
+```
+
+Run this example from the repository root. The [flanged slide](../../desktop/testdata/r5/flanged-slide.osa) has physical stops at offsets of −80 and 80 mm. The command samples the two solids along a world direction and leaves the document unchanged. Allow up to two minutes for a large scan.
+
+```python
+from pathlib import Path
+from opensolid import OpenSolidClient
+
+with OpenSolidClient(timeout=130) as client:
+    client.workspace("open", path=Path("desktop/testdata/r5/flanged-slide.osa").resolve())
+    scan = client.assembly("linear_travel", component_id="c3", against_id="c2",
+                           direction=(0, 0, 1), min_offset=-100, max_offset=100,
+                           intervals=12, tolerance=0.001,
+                           doc_id=client.doc_id, revision=client.revision)
+    for interval in scan["ranges"]:
+        print(interval["span"], interval["start"]["centerOfMass"], interval["end"]["centerOfMass"])
+```
+
+The check allows touching and ignores mates and other parts. `blockedOffset` records a nearby measured overlap. An endpoint without that field is the scan boundary. Narrow obstructions can fall between samples.
+
 ### Reconstruct an editable SOLIDWORKS part
 
 Use `sketch_mode="rebuild"` to opt in to a native history. Supported single-solid cases include extrusions, cuts, full revolutions and cylinder root fillets. Parameters may be inferred. The app compares the rebuilt solid against the translated source before opening a new tab. This test covers the shape at import time. Use a fresh comparison after editing. Ordinary `auto` import keeps detached sketches and the saved solid.

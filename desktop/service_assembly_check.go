@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"time"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
@@ -13,6 +15,10 @@ import (
 func (s *Solid) assemblySelection(ids []string, docID string, revision int) (exactJob, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.assemblySelectionLocked(ids, docID, revision)
+}
+
+func (s *Solid) assemblySelectionLocked(ids []string, docID string, revision int) (exactJob, error) {
 	t, err := s.requireAssemblyTab()
 	if err != nil {
 		return exactJob{}, err
@@ -31,6 +37,37 @@ func (s *Solid) assemblySelection(ids []string, docID string, revision int) (exa
 		return exactJob{}, err
 	}
 	return exactJob{tab: t, rev: t.rev, assembly: plan}, nil
+}
+
+// ScanLinearTravel is a read-only study. It deliberately does not unfix an
+// imported assembly, drive any mates or create intermediate undo entries.
+func (s *Solid) ScanLinearTravel(ctx context.Context, opts exchange.LinearTravelOptions, docID string, revision int) (exchange.LinearTravelResult, error) {
+	if err := ctx.Err(); err != nil {
+		return exchange.LinearTravelResult{}, err
+	}
+	s.mu.Lock()
+	j, err := s.assemblySelectionLocked([]string{opts.ComponentID, opts.AgainstID}, docID, revision)
+	if err != nil {
+		s.mu.Unlock()
+		return exchange.LinearTravelResult{}, err
+	}
+	hints := j.tab.asmBuild.TravelPlaneOffsets(opts.ComponentID, opts.AgainstID, opts.Direction)
+	s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	guard := func() error { return s.checkAssemblyRevision(j) }
+	result, err := exchange.LinearTravel(ctx, j.assembly, opts, hints, guard)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = guard()
+	}
+	if err != nil {
+		return exchange.LinearTravelResult{}, err
+	}
+	result.DocID, result.Revision = j.tab.id, j.rev
+	return result, nil
 }
 
 func (s *Solid) checkAssemblyRevision(j exactJob) error {

@@ -29,7 +29,7 @@ const ready = async page => {
   await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=webgl2]');
   await page.waitForTimeout(380); // allow the 260ms Normal To / Fit transition to settle
 };
-async function open(platform = "linux", dpr = 1) {
+async function open(platform = "linux", dpr = 1, entry = "") {
   const page = await browser.newPage({ viewport: { width: 1520, height: 988 }, deviceScaleFactor: dpr });
   page.setDefaultTimeout(10000);
   page.on("pageerror", error => errors.push(error.message));
@@ -40,15 +40,21 @@ async function open(platform = "linux", dpr = 1) {
       platform, locale: "zh-CN",
       on(name, fn) { (events[name] ??= []).push(fn); return () => {}; },
       call: (method, ...args) => window.mygo.callWith(method, args),
-      callWith: async (method, args) => {
-        const response = await fetch("/rpc/" + method, { method: "POST", body: JSON.stringify(args) });
+      callWith: async (method, args, options) => {
+        // The canvas sends semantic commands to its host window. Capture the
+        // outbound panel model here. Geometry and edits still use the Go RPC.
+        if (method === "Solid.WorkspaceSync" && location.pathname === "/canvas.html") {
+          if (args[0] === "state") window.nativeState = JSON.parse(args[1]);
+          return;
+        }
+        const response = await fetch("/rpc/" + method, { method: "POST", body: JSON.stringify(args), signal: options?.signal });
         const json = await response.json();
         if (!response.ok || json.error) throw Error(json.error || response.status);
         return json.result;
       },
     };
   }, platform);
-  await page.goto(url);
+  await page.goto(url + entry);
   await ready(page);
   return page;
 }
@@ -778,6 +784,89 @@ async function navigate() {
   console.log("PASS adaptive navigation at 2x, restore, CSS bounds and opt-out");
 }
 
+async function linearTravel() {
+  await reset();
+  await rpc("NewDoc", "assembly");
+  for (const z of [0,4]) await rpc("InsertComponent", {presetKind:"plate",fixed:true,hasPos:true,pos:{x:0,y:0,z}});
+  const before = await state();
+  const page = await open();
+  try {
+    const planes = page.locator(".lbl.plane:visible");
+    assert.equal(await planes.count(), 0);
+    await page.evaluate(() => window.trigger("command", "vis:planes"));
+    await planes.first().waitFor();
+    await page.evaluate(() => window.trigger("command", "vis:planes"));
+    await planes.first().waitFor({state:"hidden"});
+    await page.evaluate(() => window.trigger("command", "asm:interference"));
+    await page.click("#int-travel");
+    const dialog = page.locator(".travel-dialog");
+    await dialog.locator("[name=hi]").fill("24");
+    await dialog.locator("[name=intervals]").fill("4");
+    const tolerance = dialog.locator("[name=tolerance]");
+    await tolerance.fill("0");
+    assert.equal(await tolerance.evaluate(e => e.validity.rangeUnderflow), true);
+    await tolerance.fill("0.001");
+    const response = page.waitForResponse(r => r.url().endsWith("/rpc/Solid.ScanLinearTravel"), {timeout:30000});
+    await dialog.locator("[type=submit]").click();
+    const data = await (await response).json();
+    assert.ok(!data.error, data.error);
+    assert.equal(data.result.ranges.length, 1);
+    assert.ok(Math.abs(data.result.ranges[0].span - 16)<0.001);
+    await dialog.locator("[data-result]:visible").waitFor();
+    assert.match(await dialog.locator("output").textContent(), /干涉边界8 mm.*扫描端点24 mm.*区间长度16 mm/s);
+    await dialog.locator("[data-play]").click();
+    await page.waitForFunction(() => document.querySelector(".travel-dialog [type=range]").valueAsNumber > 0);
+    await dialog.locator("[type=range]").press("End");
+    assert.match(await dialog.locator("[data-current]").textContent(), /24 mm/);
+    await dialog.locator("[name=lo]").fill("1");
+    assert.ok(await dialog.locator("[data-result]").isHidden());
+    await dialog.locator("[name=intervals]").fill("64");
+    const request = page.waitForRequest(r => r.url().endsWith("/rpc/Solid.ScanLinearTravel"));
+    await dialog.locator("[type=submit]").click();
+    const pending = await request;
+    const cancelled = page.waitForEvent("requestfailed", r => r === pending);
+    await page.keyboard.press("Escape");
+    await cancelled;
+    await dialog.waitFor({state:"detached"});
+    const after = await state();
+    assert.equal(before.revision, after.revision);
+    assert.deepEqual(before.assembly.components.map(c => c.pose), after.assembly.components.map(c => c.pose));
+    console.log("PASS sampled linear travel, endpoint mass, playback and restore");
+  } finally { await page.close(); }
+
+  const inches = await rpc("SetUnits", "in");
+  const canvas = await open("darwin", 1, "/canvas.html");
+  try {
+    await canvas.setViewportSize({ width: 420, height: 400 });
+    const input = (kind, id) => canvas.evaluate(action => window.trigger("workspace:input", JSON.stringify(action)), {kind, id});
+    await input("command", "asm:interference");
+    await canvas.waitForFunction(() => window.nativeState?.actions?.some(a => a.id === "travel" && a.label.includes("直线行程")));
+    await input("action", "travel");
+    const dialog = canvas.getByRole("dialog", {name:"直线行程检查"});
+    await dialog.getByLabel("结束偏移 (in)").fill("1");
+    await dialog.locator("[name=intervals]").fill("3");
+    const response = canvas.waitForResponse(r => r.url().endsWith("/rpc/Solid.ScanLinearTravel"), {timeout:30000});
+    await dialog.locator("[type=submit]").click();
+    const data = await (await response).json();
+    assert.ok(!data.error, data.error);
+    assert.ok(Math.abs(data.result.ranges[0].end.offset - 25.4)<1e-8);
+    await dialog.locator("[data-result]:visible").waitFor();
+    assert.match(await dialog.locator("output").textContent(), /扫描端点1 in/s);
+    assert.ok(await dialog.evaluate(d => {
+      const rect = d.getBoundingClientRect();
+      const section = d.querySelector("section");
+      return rect.left>=0 && rect.right<=innerWidth && rect.top>=0 && rect.bottom<=innerHeight && section.scrollWidth<=section.clientWidth+1;
+    }), "narrow canvas clipped travel fields");
+    await dialog.locator("[type=range]").press("End");
+    await input("units", "MMGS");
+    await dialog.waitFor({state:"detached"});
+    const after = await state();
+    assert.equal(after.revision, inches.revision+1);
+    assert.deepEqual(after.assembly.components.map(c => c.pose), before.assembly.components.map(c => c.pose));
+    console.log("PASS native canvas action, inch conversion, narrow layout and revision invalidation");
+  } finally { await canvas.close(); }
+}
+
 async function materialDisplay() {
   await reset();
   const plate = await rpc("BeginSketch", "Front");
@@ -788,7 +877,8 @@ async function materialDisplay() {
   page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
   try {
     const command = cmd => page.evaluate(cmd => window.trigger("command",cmd),cmd);
-    for (const c of ["vis:planes","vis:origin","view:front","view:fit","evaluate:material"]) await command(c);
+    assert.equal(await page.locator(".lbl.plane:visible").count(), 0);
+    for (const c of ["vis:origin","view:front","view:fit","evaluate:material"]) await command(c);
     await page.locator("#mat-target").waitFor();
     await page.waitForTimeout(500);
     const sample = async () => {
@@ -851,7 +941,7 @@ async function boreShadow() {
   const page = await open("darwin");
   await page.emulateMedia({colorScheme:"dark"});
   await page.setViewportSize({width:1200,height:820});
-  for (const command of ["vis:planes","vis:origin","view:top","view:fit"]) {
+  for (const command of ["vis:origin","view:top","view:fit"]) {
     await page.evaluate(command=>window.trigger("command",command),command);
     if (command.startsWith("view:")) await page.waitForTimeout(650);
   }
@@ -1454,6 +1544,8 @@ async function coreInteractions() {
 try {
   if (process.env.OPEN_SOLID_E2E_FOCUS === "materials") {
     await materialDisplay();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "travel") {
+    await linearTravel();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "settings") {
     await openPart();
     await settings();
@@ -1461,6 +1553,7 @@ try {
     await navigate();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS !== "sldprt") await coreInteractions();
   if (process.env.OPEN_SOLID_E2E_SLDPRT === "1" || process.env.OPEN_SOLID_E2E_FOCUS === "sldprt") {
+    if (process.env.OPEN_SOLID_E2E_FOCUS !== "travel") await linearTravel();
     await solidWorksSketches();
     await curveNetworkDefinition();
     await bridgeDefinition();

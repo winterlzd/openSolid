@@ -318,7 +318,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action`: `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op`: `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
-| `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/间隙/孔对齐与质量评估 | `action`: `create_from_parts` \| `insert` \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` |
+| `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/行程/间隙/孔对齐与质量评估 | `action`: `create_from_parts` \| `insert` \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `linear_travel` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、高级视图、BOM、序号、GD&T/粗糙度、焊接/孔标/中心线/详图与表格 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view`（支持 `sectionLine.mode=straight\|offset\|half\|aligned`） \| `move_view` \| `delete_view` \| `auxiliary` \| `break` \| `crop` \| `broken_out` \| `alt_pos` \| `tangent` \| `hatch` \| `ordinate` \| `chamfer` \| `import_items` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `edit_bom` \| `auto_balloon` \| `auto_centermarks` \| `add_weld` \| `add_hole_callout` \| `add_centerline` \| `auto_centerlines` \| `add_hole_table` \| `add_revision_table` \| `add_revision_row` \| `delete_annotation` \| `inspect`（支持顶层或 `params` 传参） |
 
 #### 高级实体和曲面批处理
@@ -850,6 +850,23 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `inspect` 返回 `components[].remainingDof` 和有效限位的 `mates[].limit`，后者含 `value/min/max/toLower/toUpper/unit/status`，单位为 `mm` 或 `deg`。状态有 `lower/inside/upper/locked/outside`。压缩或失效的限位只返回边界和诊断，不给出当前位置。距离配合未满足平行条件时也不会把投影距离当作有效读数。
 - 在[摆板开合](testdata/r5/limited-hinge.osa)上用 `{"action":"drive_mate","mateId":"m6","driver":"position","value":90}` 可将原 35° 的摆角调至 90°。返回新的 `limit`。定位只改变姿态，保留 15°–110° 区间。传动链上的转角按齿比、导程分步累计。相冲突的配合、越界或过期修订均不提交。支持单轴转动和直线导向的限位检查，不能替代运动仿真或通用路径碰撞检查。
 
+#### 直线行程检查
+
+用 `workspace.open` 打开[双止挡导轨](testdata/r5/flanged-slide.osa)，再将以下参数传给 `assembly`。移动件为 `c3`，参照件为 `c2`。也可用 `inspect` 查询 `{"what":"schema","kind":"linear_travel"}`。
+
+```json
+{"action":"linear_travel","componentId":"c3","params":{"againstId":"c2","direction":[0,0,1],"minOffset":-100,"maxOffset":100,"intervals":12,"tolerance":0.001}}
+```
+
+结果中 `sampled:true`，`ranges` 有一个区间，`start.offset` 约为 −80 mm，`end.offset` 约为 80 mm，`span` 为 160 mm。`mass` 约为 0.531402 kg。两端 `centerOfMass.z` 约为 −43.10249 和 49.77997 mm。
+
+使用 `inspect` 的 `{"what":"snapshot","source":"live","view":"iso"}` 可查看当前装配材质。有组件的装配默认隐藏标准基准面，手动显示后实时截图也会包含基准面。行程查询保留当前姿态，查看端点可在桌面端「直线行程检查」中拖动滑块。
+
+- 两个 ID 均为未压缩零件的完整实例路径。`direction` 为世界方向，自动归一化。偏移相对当前装配位置，单位 mm，范围在 ±10⁷ 内且从小到大。可传顶层 `docId` 和 `revision`。计算期间切换或编辑装配会使结果失效。
+- `intervals` 为 2–64，默认 12。`step` 是均匀采样步长。`tolerance` 控制干涉边界的细化宽度，范围 0.00001–1 mm，默认 0.001 mm，须小于步长。最多 160 次检查，时限两分钟。达到上限仍未完成时返回错误。
+- 每个端点包含移动件原点世界坐标 `position`、两件合计重心 `centerOfMass` 和偏移 `offset`。`blockedOffset` 为容差内另一次实测干涉位置，省略表示到达扫描边界。全部采样位置干涉时 `ranges` 为空。
+- 仅用 OCCT 检查两件在试移后的实体交集，允许接触。忽略其他组件和配合，支持固定件，不改变姿态或撤销栈。窄小的障碍和间隙可能漏检，采样结果不能证明连续路径无碰撞。
+
 #### 装配机械配合
 
 用 `workspace.open` 打开 [双齿轮样件](testdata/r5/gear-pair.osa) 的本机绝对路径。对 `assembly` 依次传入下列参数。第一步可查看配合 ID，第二步驱动小齿轮，第三步由大齿轮反向驱动。
@@ -1010,7 +1027,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 比较顶层 `recoveredMateCount` 与 `import.mateRecords`。`import.recoveredMates` 最多列出 12 组源编号 `sourceId`、当前配合 `id` 与 `kind`。其余配合可通过 `assembly` 检查。`fixed:true` 表示所有实例仍固定。需要修改距离并重新求解时，先将相应实例设为浮动。保留最新 `docId` 和 `ifRevision`。
 
-仅处理布局 15000 和 19000 中两个活动顶层单实体零件的同心、平面重合与距离配合。只能在源记录、解析面与保存姿态一致时恢复。压缩实例、支撑歧义和无法核对的记录会跳过。装配含加工、柔性、过期记录或缺件，或配合全部无法验证时，重建失败，当前文档保持不变。未恢复原始自由度锁定状态。可用 `inspect` 查询 `{"what":"schema","kind":"sldasm"}`。
+每条配合须引用两个活动的顶层单实体零件。布局 15000 和 19000 支持部分同心、平面重合与距离配合。布局 17000 仅恢复类型记录、双份圆柱支撑和保存姿态均能核对的同心配合，跳过 `InPlace` 约束组。纵槽分割的多片圆柱壁须共用两端平面且边界完整。压缩实例、支撑歧义和无法核对的记录会跳过。装配含加工、柔性、过期记录或缺件，或配合全部无法验证时，重建失败，当前文档保持不变。未恢复原始自由度锁定状态。可用 `inspect` 查询 `{"what":"schema","kind":"sldasm"}`。
 
 #### 查看 SLDPRT 配置并按编号打开
 
@@ -1020,7 +1037,9 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"action":"open","path":"/path/to/part.SLDPRT","params":{"reportOnly":true}}
 ```
 
-在 `configurations` 里选取 `partition=true` 的记录，用它的 `id` 字符串再次调用 `workspace`。可同时指定 `sketchMode`。未指定编号时仍由本地读取器判断保存时的配置。目录里有分区仅表明文件中有该记录，几何仍须经 OCCT 复核。材料按目录 ID、完整名称或已登记牌号匹配，例如 `AISI 304` 和 `1060-H18`。未知牌号不会按相似文字推断密度。
+在 `configurations` 里选取 `partition=true` 的记录，用它的 `id` 字符串再次调用 `workspace`。可同时指定 `sketchMode`。未指定编号时仍由本地读取器判断保存时的配置。目录里有分区仅表明文件中有该记录，几何仍须经 OCCT 复核。
+
+`configurations[].materialDensity` 只在源配置、材料库、材料全名、编号与密度记录能唯一核对时返回，单位 kg/m³。打开后 `imported.parasolid` 或 `reconstruction.parasolid` 保留该来源。源密度缺失时按目录 ID、完整名称或已登记牌号匹配，例如 `AISI 304`、`1060-H18`、`1060 Alloy` 和 `Aluminum Bronze`。未知牌号不会按相似文字推断密度。
 
 ```json
 {"action":"open","path":"/path/to/part.SLDPRT","params":{"configurationId":"0","sketchMode":"auto"}}
@@ -1028,7 +1047,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 从 SLDPRT 重建可编辑特征
 
-使用 `workspace` 的显式模式。普通打开保留文件里存储的实体和可识别的独立草图。重建模式需要本地读取器与 OCCT，不调用 Windows SOLIDWORKS。
+使用 `workspace` 的显式模式。普通打开保留文件里存储的实体和可识别的独立草图。布局 17000 中指定轮廓的草图可独立编辑，无法验证所选区域时拒绝重建该特征。重建模式需要本地读取器与 OCCT，不调用 Windows SOLIDWORKS。
 
 ```json
 {"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"rebuild"}}
@@ -1112,7 +1131,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 在 `build_part` 中使用 `dryRun:true` 时可增加一次精确查询。试算不打开新标签，不修改当前模型。查询按零件世界坐标执行，须结束草图编辑，不接受 `frameId`、`bodyIndex` 或局部选择参数。
 
-- `"inspect":{"what":"exact","density":2700}` 调用 OCCT，`inspection.model` 返回实体和曲面计数、体积及面积。含闭合实体时，`inspection.massProperties` 返回质量、质心和惯量。统一密度单位 kg/m³，省略时依次采用实体材料、零件材料和默认值 7850。
+- `"inspect":{"what":"exact","density":2700}` 调用 OCCT，`inspection.model` 返回实体和曲面计数、体积及面积。含闭合实体时，`inspection.massProperties` 返回质量、质心和惯量。统一密度单位 kg/m³，省略时依次采用实体材料、源配置密度、零件材料和默认值 7850。
 - `"inspect":{"what":"compare"}` 比较试算结果与修改前的零件。检查另一件时加 `params.referenceDocId`，可同时提供 `params.referenceRevision`。双方都需要单一精确实体，不含独立曲面。差集方向和容差见[两个零件的几何比较](#两个零件的几何比较)。
 - `inspection.comparison.missing` 是试算后去掉的材料，`extra` 为新增材料。即使总体积相同，两个方向也可能都有实体。比较结果由调用方判断，`ok:true` 只表示操作成功。预期修改形状时，`match:false` 很正常。
 - `volumeResidualMM3` 是（候选体积 − 参考体积）−（新增体积 − 移除体积）。`volumeToleranceMM3` 取 0.000001 mm³ 和两件较大体积乘 10⁻⁸ 中的更大值。残差绝对值未超限，且各方向的残余体积未超出对应原实体体积和容差之和时，`volumeConsistent` 才为真。这项检查不能替代位置和形状检查。
@@ -1251,7 +1270,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 对含闭合实体的文档，`inspect` 的 `what:"exact"` 另返回 `massProperties`，包括 `mass`（kg）、`density`（kg/m³）、`centerOfMass`（mm）、`inertiaCom` 和 `inertiaOrigin`（kg·mm²）。两组张量均含 `ixx, iyy, izz, ixy, ixz, iyz`，非对角分量采用负积惯量。独立开放曲面不计入质量，纯曲面不返回该字段。
 
-- 零件可指定 `density` 与 `frameId` 试算，密度为 0 或省略时按实体材料计算，未设置的实体采用零件材料，两者均未设置时使用 7850。以[夹具样件](testdata/r3/fixture-frame.osd)为例，`{"what":"exact","density":2700,"frameId":"cs19"}` 的质量约为 0.14456364 kg，原点张量中的 `ixz` 约为 26.15676 kg·mm²。查询不修改文档。
+- 零件可指定 `density` 与 `frameId` 试算，密度为 0 或省略时依次采用实体材料、源配置密度、零件材料和默认值 7850 kg/m³。以[夹具样件](testdata/r3/fixture-frame.osd)为例，`{"what":"exact","density":2700,"frameId":"cs19"}` 的质量约为 0.14456364 kg，原点张量中的 `ixz` 约为 26.15676 kg·mm²。查询不修改文档。
 - 多种密度的零件用 `massSource:"occt_per_body"` 标识。通过 `ref_geom` 的 `{"action":"set_material","params":{"bodyId":"body2","materialId":"brass"}}` 指定第二个实体的材料，再用 `inspect` 的 `{"what":"exact"}` 查询组合质量和体积加权密度。按 `params.bodyIndices` 选择子集时沿用各实体原有材料。多材料精确计算要求 1–256 个实体的解析支撑可唯一匹配。匹配失败时可省略异材质测量，明确传入统一密度试算。
 - 装配返回 `densityBasis:"per-component"`，按单件材料和装配姿态计算，报告等效密度，不接受全局密度覆盖或局部坐标系。[双工位样件](testdata/r5/rigid-guide.osa)的质量约为 1.32051819 kg，质心为 (52.5, 0, 13.21312) mm。
 
@@ -1446,8 +1465,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
   - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
 - **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
 - **Token 效率实测（零原始网格泄漏）**：
-  - `tools/list`（全部 11 个工具）在草图约束诊断回归中为 `10234 bytes`，上限为 10240 字节。
-  - `create_primitive` 响应：`216 bytes`（约 `54 tokens`）
+  - `TestMCPTokenEfficiencyAndBudgets` 实测 `tools/list` 共 11 个工具，占 8463 字节，上限为 8500 字节。加上 `initialize` 合计 10275 字节。`build_part` 可删除既有内容，`export` 可替换目标文件，两者沿用 MCP 默认的 `destructiveHint=true`。
+  - 创建一个长方体的 `create_primitive` 响应占 381 字节，约 95 个 token。
   - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
   - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）
   - `inspect(summary)` 响应：`993 bytes`（约 `248 tokens`）
@@ -1466,12 +1485,14 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
   - `action: "set_material"`（`materialId`，可选 `bodyId`）与 `clear_material` 更新材质、显示和 `inspect(what="mass")` 采用的默认密度。
 - **`inspect`（零原始网格输出）**：
   - `what: "curves"` 返回 3D 曲线紧凑摘要（`id`/`name`/`kind`/`length`/`pointCount`/`closed`）；
-  - `what: "materials"` 返回 20 种工程材料及当前零件和实体的指定情况。
+  - `what: "materials"` 返回 22 种工程材料及当前零件和实体的指定情况。
   - `what: "draft_analysis"`（可选 `normal` 拔模方向与 `angle` 基准角）返回正拔模/需要拔模/负拔模面计数、面积与逐面 `topoId` 角度分类。
 
 ---
 
 ### 材质查询、预演与导出
+
+`inspect` 的 `what="materials"` 以 `sourceDensity` 单独返回当前有效的源配置密度。目录 `materials[].density` 保持标准值。`what="mass"` 使用源密度时返回 `densityBasis:"source_configuration"`，显式试算密度返回 `override`，多实体分配返回 `per-body`。`ref_geom` 指定或清除整个零件材质会取消源密度，指定单个 `bodyId` 只覆盖该实体。撤销或清除该实体的指定可恢复继承。
 
 把[叶轮视窗 JSON](testdata/advanced/impeller-window.json) 整体作为 `build_part` 的参数，可在新零件中创建并指定 30 个实体的材质。`inspect` 使用 `{"what":"faces","bodyIndex":5}` 可查第一片叶片的两个端面和四个圆柱侧壁。`{"what":"exact"}` 的 `massSource` 应为 `occt_per_body`，总体积约 139816.178 mm³，质量约 0.373515 kg。将[配套零件](testdata/advanced/impeller-window.osd) 重开后可重复核对。
 

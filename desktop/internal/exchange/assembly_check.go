@@ -2,6 +2,7 @@ package exchange
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -48,6 +49,10 @@ type AssemblyCheck struct {
 // native worker bounds result size independently of the number of collisions.
 // A zero threshold requests intersections and optional touching pairs only.
 func CheckAssembly(plan *cad.ExactAssemblyPlan, threshold float64, ignoreTouching bool, limit int) (AssemblyCheck, error) {
+	return checkAssembly(context.Background(), plan, threshold, ignoreTouching, limit)
+}
+
+func checkAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, threshold float64, ignoreTouching bool, limit int) (AssemblyCheck, error) {
 	var out AssemblyCheck
 	if plan == nil || len(plan.Instances) < 2 {
 		return out, fmt.Errorf("精确间隙检查至少需要两个未压缩的零件实例")
@@ -73,7 +78,7 @@ func CheckAssembly(plan *cad.ExactAssemblyPlan, threshold float64, ignoreTouchin
 		}
 		return writeAssemblyRequest(w, &flat)
 	}
-	err := run("check-assembly", prepareHistory(encode), func(_ string, data []byte) error {
+	err := runContext(ctx, "check-assembly", prepareHistory(encode), func(_ string, data []byte) error {
 		var err error
 		out, err = readCheck(data, plan, threshold, ignore, limit)
 		return err

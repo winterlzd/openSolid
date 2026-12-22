@@ -193,7 +193,6 @@ func recoverSolidWorksPart(body *cad.ImportedBody, input, mode string, directory
 			if err != nil {
 				return nil, fmt.Errorf("SOLIDWORKS 特征重建未通过：%w。可用普通打开保留导入实体及独立草图", err)
 			}
-			candidate.MaterialID = doc.MaterialID
 			return candidate, nil
 		}
 	}

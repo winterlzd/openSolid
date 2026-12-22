@@ -157,6 +157,7 @@ import {
   type ModelViewDraft,
 } from "./ui_drawing";
 import { isMechanical, showDriveEditor } from "./ui_drive";
+import { showTravelStudy } from "./ui_travel";
 import { canFlipLimit, isLimit, limitDefaults, refreshMoveLimits, renderTravel } from "./ui_limit";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
 import { pipeInput, refreshPipePreview } from "./ui_pipe";
@@ -2200,6 +2201,7 @@ function apply(nextRaw: Snapshot) {
     managerTab = next.sketch ? "props" : "tree";
   }
   const revised = snap?.docId !== next.docId || snap?.revision !== next.revision;
+  if (revised) document.querySelector<HTMLDialogElement>(".travel-dialog[open]")?.close();
   if (revised && (asmPanel === "asmMass" || evalPanel === "mass")) {
     measureVersion++;
     if (asmPanel === "asmMass") { asmMassResult = null; asmPanel = null; }
@@ -2278,10 +2280,6 @@ function apply(nextRaw: Snapshot) {
       }
     }
   }
-  visibility = {
-    ...visibility,
-    planes: planeVisibilityByDocument.get(next.docId) ?? defaultStandardPlanesVisible(next),
-  };
   snap = next;
   if (!wasSketch && next.sketch && lastDocType === "part") {
     tab = "sketch";
@@ -2407,6 +2405,9 @@ function currentUIOptions() {
 
 function render() {
   if (!snap) return;
+  // A document already open at launch reaches render without going through apply.
+  const planes = planeVisibilityByDocument.get(snap.docId) ?? defaultStandardPlanesVisible(snap);
+  if (planes !== visibility.planes) visibility = { ...visibility, planes };
   if (drwPanel !== "geometric" && drwPanel !== "datumTag" && drwPanel !== "surfaceFinish" && controlEditor) {
     controlEditor.dispose();
     controlEditor = null;
@@ -7358,6 +7359,22 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
           interferenceIncludeCoinc = v;
           renderProps();
         },
+        travel() {
+          if (!snap?.assembly || interferenceRunning) return;
+          if (explodeAnimTimer !== null || asm.explodeFactor > 0 && asm.activeExplodeId) return showToast("请先折叠爆炸视图", true);
+          if (sectionCfg.enabled) return showToast("请先退出剖面视图", true);
+          const { docId, revision } = snap;
+          const parts = [...asm.components, ...asm.leaves ?? []].filter(c => !c.suppressed && !c.rigid && !c.flexible);
+          if (parts.length < 2) return showToast("行程检查需要两个活动零件", true);
+          showTravelStudy(parts, selectedAsmCompIds, units, {
+            scan: (opts, signal) => Solid.scanLinearTravel.with({signal})(opts, docId, revision),
+            present(id, pos) {
+              if (snap?.docId !== docId || snap.revision !== revision || !snap.assembly) throw new Error("装配已更改，请重新检查");
+              vp.previewTranslation(id, pos);
+            },
+            restore() { if (snap?.docId === docId) vp.endTranslation(); },
+          });
+        },
         async calculate() {
           interferenceRunning = true;
           interferenceSelectedPair = null;
@@ -8890,7 +8907,7 @@ function bindProperties<A extends unknown[]>(renderWeb:(...args:A)=>unknown,...a
 }
 const nativeActions:Record<string,string>={
   ok:"确定",finish:"完成",commit:"确定",commitAndClose:"确定",insert:"插入",browseFile:"浏览",run:"运行",
-  calculate:"计算",applyMove:"移动",applyRotate:"旋转",createView:"创建",addStep:"添加步骤",
+  calculate:"计算",travel:"直线行程检查…",applyMove:"移动",applyRotate:"旋转",createView:"创建",addStep:"添加步骤",
   cancel:"取消",close:"关闭"
 };
 function panelState(){
@@ -8935,7 +8952,7 @@ function panelState(){
   if (kind === "material" && snap) {
     const m = materialsCache?.find(entry => entry.id === selectedMaterialId);
     const current = snap.materialSpecs?.[snap.bodyMaterials?.[materialTargetBodyId] ?? ""] ?? snap.material;
-    if (m) preview = [`当前材质  ${current?.nameZh ?? "未指定"}`, `${m.category} · ${m.nameZh}`, `密度  ${m.density} kg/m³`,
+    if (m) preview = [`当前材质  ${current?.nameZh ?? "未指定"}`, ...(!snap.bodyMaterials?.[materialTargetBodyId] && snap.sourceDensity ? [`源配置密度  ${snap.sourceDensity} kg/m³`] : []), `${m.category} · ${m.nameZh}`, `密度  ${m.density} kg/m³`,
       `金属度  ${m.metalness}    粗糙度  ${m.roughness}`, ...(m.ior ? [`透射率  ${m.transmission}    折射率  ${m.ior}`] : [])].join("\n");
   }
   const labels:Record<string,string>={pickPlane:"选择草图基准面",relinkPlane:"替换草图基准面",curve3d:"三维曲线",section:"剖面视图",refPlane:"基准面",sheetFormat:"图纸属性",material:"材质",mass:"质量属性",check:"检查几何体",measure:"测量",draftAnalysis:"拔模分析",mate:"配合",move:"移动零部件",insert:"插入零部件"};

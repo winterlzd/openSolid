@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -35,6 +36,55 @@ type ExactInstance struct {
 	Part  int
 	Group int
 	Pose  Pose
+}
+
+// TravelPlaneOffsets proposes face coincidences along a translation. These are
+// search hints only. The caller must verify both sides against the solid pair.
+func (build *AssemblyBuildResult) TravelPlaneOffsets(moving, fixed string, direction Vec3) []float64 {
+	axis := direction.Unit()
+	var ends [2][]float64
+	for _, rc := range build.Components {
+		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
+			continue
+		}
+		index := 0
+		switch rc.Comp.ID {
+		case moving:
+		case fixed:
+			index = 1
+		default:
+			continue
+		}
+		for _, t := range rc.LocalTess {
+			if t == nil {
+				continue
+			}
+			for _, f := range t.FaceGroups {
+				if !f.Planar || math.Abs(rc.Comp.Pose.TransformDir(f.Normal).Dot(axis)) < 1-1e-10 {
+					continue
+				}
+				at := rc.Comp.Pose.TransformPoint(f.Origin).Dot(axis)
+				if !isFinite(at) {
+					continue
+				}
+				if len(ends[index]) >= 512 {
+					return nil
+				}
+				ends[index] = append(ends[index], at)
+			}
+		}
+	}
+	if len(ends[0])*len(ends[1]) > 4096 {
+		return nil
+	}
+	var offsets []float64
+	for _, a := range ends[0] {
+		for _, b := range ends[1] {
+			offsets = append(offsets, b-a)
+		}
+	}
+	slices.Sort(offsets)
+	return slices.Compact(offsets)
 }
 
 // ExactAssembly validates the assembly model and builds a deterministic exact

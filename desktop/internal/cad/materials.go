@@ -110,6 +110,16 @@ var materialCatalog = []MaterialSpec{
 		Color: "#cbd0d5", Metalness: 0.81, Roughness: 0.36, Opacity: 1,
 	},
 	{
+		ID: "aluminum_1060", Name: "1060 Alloy", NameZH: "1060 铝合金", Category: "铝合金",
+		Density: 2700, YieldStrengthMPa: 27.57, TensileStrengthMPa: 68.94, ElasticModulusGPa: 69, ThermalConductivity: 200,
+		Color: "#c9d1d7", Metalness: 0.85, Roughness: 0.32, Opacity: 1,
+	},
+	{
+		ID: "aluminum_bronze", Name: "Aluminum Bronze", NameZH: "铝青铜", Category: "铜合金",
+		Density: 7400, YieldStrengthMPa: 275.74, TensileStrengthMPa: 551.49, ElasticModulusGPa: 110, ThermalConductivity: 56,
+		Color: "#b68451", Metalness: 0.9, Roughness: 0.24, Opacity: 1,
+	},
+	{
 		ID: "abs_plastic", Name: "Graphite ABS", NameZH: "石墨黑 ABS", Category: "塑料",
 		Density: 1020, YieldStrengthMPa: 40, TensileStrengthMPa: 45, ElasticModulusGPa: 2, ThermalConductivity: 0.225,
 		Color: "#2c3440", Roughness: 0.38, Clearcoat: 0.35, Opacity: 1,
@@ -209,7 +219,11 @@ func (d *Document) MaterialForBody(bodyID string) (MaterialSpec, bool) {
 		}
 	}
 	if d.MaterialID != "" {
-		return LookupMaterial(d.MaterialID)
+		m, ok := LookupMaterial(d.MaterialID)
+		if ok && d.SourceDensity > 0 {
+			m.Density = d.SourceDensity
+		}
+		return m, ok
 	}
 	return MaterialSpec{}, false
 }
@@ -219,7 +233,25 @@ func (d *Document) EffectiveDensity(bodyID string) float64 {
 	if spec, ok := d.MaterialForBody(bodyID); ok && spec.Density > 0 {
 		return spec.Density
 	}
+	if d != nil && d.SourceDensity > 0 {
+		return d.SourceDensity
+	}
 	return 7850
+}
+
+// Initialize an independent assignment from the selected configuration. The
+// source record remains unchanged when a user replaces or clears the finish.
+func (d *Document) ApplySourceMaterial(p *ParasolidInfo) {
+	if p == nil {
+		return
+	}
+	d.MaterialID, d.SourceDensity = "", 0
+	if ValidSourceDensity(p.MaterialDensity) {
+		d.SourceDensity = p.MaterialDensity
+	}
+	if m, ok := ExactMaterial(p.Material); ok {
+		d.MaterialID = m.ID
+	}
 }
 
 // ComputeDocumentMassProperties evaluates mass properties using assigned part/body materials

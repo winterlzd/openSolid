@@ -995,6 +995,8 @@ export interface Document {
   /** port-part-adv: 3D curves & material library assignments */
   curves3d?: (Curve3D | null)[];
   materialId?: string;
+  /** kg/m³, active until the part material is edited */
+  sourceDensity?: number;
   bodyMaterials?: Record<string, string>;
   /** The display IDs in BodyMaterials are derived from these live faces. */
   materialAnchors?: Record<string, string>;
@@ -2435,6 +2437,35 @@ export interface Line2D {
   edgeKind?: string;
 }
 
+/**
+ * LinearTravelOptions describes a virtual translation from the assembled pose.
+ * The two IDs refer to physical leaves, including nested occurrences.
+ */
+export interface LinearTravelOptions {
+  componentId: string;
+  againstId: string;
+  direction: Vec3;
+  minOffset: number;
+  maxOffset: number;
+  intervals: number;
+  tolerance: number;
+}
+
+export interface LinearTravelResult {
+  docId: string;
+  revision: number;
+  componentId: string;
+  againstId: string;
+  direction: Vec3;
+  kernel: string;
+  sampled: boolean;
+  step: number;
+  tolerance: number;
+  checks: number;
+  mass: number;
+  ranges: TravelRange[];
+}
+
 /** MassResult summarizes solid mass properties across all bodies. */
 export interface MassResult {
   basis: string;
@@ -2699,6 +2730,7 @@ export interface NormalWallReport {
 export interface ParasolidInfo {
   configurationName?: string;
   material?: string;
+  materialDensity?: number;
   /** SketchLayout is the binary record version, not a product year. */
   sketchLayout?: number;
   labelPositions?: number;
@@ -3518,6 +3550,7 @@ export interface Snapshot {
   /** port-part-adv: 3D curves & assigned engineering materials */
   curves3d?: Curve3DView[];
   material?: MaterialSpec;
+  sourceDensity?: number;
   bodyMaterials?: Record<string, string>;
   materialSpecs?: Record<string, MaterialSpec>;
   hiddenIds?: string[];
@@ -3774,6 +3807,20 @@ export interface ToolboxSpec {
  * across parametric rebuilds instead of relying solely on coordinates.
  */
 export type TopoID = string;
+
+export interface TravelEndpoint {
+  offset: number;
+  position: Vec3;
+  centerOfMass: Vec3;
+  /** Absent at a scan boundary. Zero can be an interfering sample. */
+  blockedOffset?: number;
+}
+
+export interface TravelRange {
+  start: TravelEndpoint;
+  end: TravelEndpoint;
+  span: number;
+}
 
 /** Vec2 is a point or vector in a sketch's plane, in millimetres. */
 export interface Vec2 {
@@ -4616,6 +4663,11 @@ export const Solid = {
   saveAs: bind<[], string>("Solid.SaveAs", () => []),
   /** SavePath writes the active document (.osd, .osa, or .osdrw) to path. */
   savePath: bind<[string], void>("Solid.SavePath", (path: string) => [path]),
+  /**
+   * ScanLinearTravel is a read-only study. It deliberately does not unfix an
+   * imported assembly, drive any mates or create intermediate undo entries.
+   */
+  scanLinearTravel: bind<[LinearTravelOptions, string, number], LinearTravelResult>("Solid.ScanLinearTravel", (opts: LinearTravelOptions, docID: string, revision: number) => [opts, docID, revision]),
   /**
    * SectionView slices all current bodies against the specified plane and returns
    * clipped tessellations and watertight cross-section caps.

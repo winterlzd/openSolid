@@ -33,7 +33,7 @@ func (r *SolidWorksReconstruction) validate() error {
 	}
 	bad := fmt.Errorf("SOLIDWORKS 重建来源记录无效")
 	derived := r.Source.SketchStatus == "defeatured"
-	if len(r.Steps) == 0 || len(r.Steps) > MaxReconstructedSteps || len(r.Source.Configuration) > 512 ||
+	if r.Source.MaterialDensity != 0 && !ValidSourceDensity(r.Source.MaterialDensity) || len(r.Steps) == 0 || len(r.Steps) > MaxReconstructedSteps || len(r.Source.Configuration) > 512 ||
 		r.Source.SketchesFound > len(r.Steps) || r.Source.SketchesFound != r.Source.SketchesRecovered || r.ToleranceMM != 1e-6 {
 		return bad
 	}

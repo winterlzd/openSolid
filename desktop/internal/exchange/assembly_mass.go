@@ -89,31 +89,38 @@ func decodeMoments(data []byte, count int, expectedVolume float64) ([]cad.SolidM
 // Verify the aggregate against the separately integrated world shape
 // before returning an inspection or publishing an exchange file.
 func readExactMass(data []byte, volume float64, plan *cad.ExactAssemblyPlan, density float64) (cad.ExactMass, error) {
+	moments, err := readProductMoments(data, volume, plan)
+	if err != nil {
+		return cad.ExactMass{}, err
+	}
+	return cad.CombineExactMass(moments, plan, density)
+}
+
+func readProductMoments(data []byte, volume float64, plan *cad.ExactAssemblyPlan) ([]cad.SolidMoments, error) {
 	count, expect := 1, volume
 	if plan != nil {
 		count, expect = len(plan.Parts), 0
 	}
 	if len(data) == 0 {
-		return cad.ExactMass{}, fmt.Errorf("请更新与应用配套的 OCCT 组件以读取实体质量")
+		return nil, fmt.Errorf("请更新与应用配套的 OCCT 组件以读取实体质量")
 	}
 	moments, err := decodeMoments(data, count, expect)
 	if err != nil {
-		return cad.ExactMass{}, err
-	}
-	mass, err := cad.CombineExactMass(moments, plan, density)
-	if err != nil {
-		return cad.ExactMass{}, err
+		return nil, err
 	}
 	if plan != nil {
 		var sum float64
 		for _, inst := range plan.Instances {
+			if inst.Part < 0 || inst.Part >= len(moments) {
+				return nil, fmt.Errorf("装配实例引用无效的零件定义")
+			}
 			sum += moments[inst.Part].Volume
 		}
 		if !isFiniteFloat64(sum) || math.Abs(sum-volume) > math.Max(1e-5, volume*1e-6) {
-			return cad.ExactMass{}, fmt.Errorf("装配体积 %.12g 与零件合计 %.12g 不一致", volume, sum)
+			return nil, fmt.Errorf("装配体积 %.12g 与零件合计 %.12g 不一致", volume, sum)
 		}
 	}
-	return mass, nil
+	return moments, nil
 }
 
 // A heterogeneous part is integrated once as a whole and independently

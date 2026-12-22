@@ -16,6 +16,9 @@ func materialReport(t *docTab, args mcpInspectArgs, preview bool) map[string]any
 	}
 	used := map[string]bool{}
 	if d := t.partDoc; d != nil && t.kind == DocKindPart {
+		if d.SourceDensity > 0 {
+			out["sourceDensity"] = d.SourceDensity
+		}
 		if d.MaterialID != "" {
 			out["activeMaterialId"] = d.MaterialID
 			used[d.MaterialID] = true

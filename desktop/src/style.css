@@ -2978,6 +2978,13 @@ dialog.drive-dialog {
 .drive-dialog output { display: grid; grid-template-columns: 1fr auto; gap: 5px; background: white; padding: 9px 10px; border: 1px solid var(--panel-line); }
 .drive-dialog output strong { text-align: right; }
 .drive-dialog footer { justify-content: flex-end; }
+dialog.travel-dialog { width: min(355px,94vw); }
+.travel-dialog fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.travel-dialog fieldset label { display: grid; grid-template-columns: 105px minmax(0,1fr); align-items: center; margin-bottom: 6px; }
+.travel-dialog select { min-width: 0; width: 100%; }
+.travel-dialog [role=status] { color: var(--ink); line-height: 1.6; }
+.travel-dialog [name=range] { margin: 8px 0; }
+.travel-dialog output { grid-template-columns: 58px minmax(0,1fr); overflow-wrap: anywhere; }
 
 .hole-preview:not(:empty) {
   display: grid; grid-template-columns: minmax(42px, 34%) minmax(0, 1fr); gap: 8px; align-items: center;

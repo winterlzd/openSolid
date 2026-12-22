@@ -1220,6 +1220,20 @@ export class Viewport {
     this.invalidate();
   }
 
+  previewTranslation(id: string, pos: Vec3) {
+    const radius = this.depthBounds.radius;
+    this.assemblyLayer.previewTranslation(id, pos, this.depthBounds);
+    if (this.depthBounds.radius !== radius) this.lastCamDist = NaN;
+    this.frames.request(true);
+  }
+
+  endTranslation() {
+    if (this.assemblyLayer.endTranslation()) {
+      this.refreshDepthBounds();
+      this.frames.request(true);
+    }
+  }
+
   setAssemblySection(result: AssemblySectionViewResult | null): void {
     this.assemblyLayer.setAssemblySection(result);
     this.invalidate();

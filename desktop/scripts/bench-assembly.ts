@@ -52,3 +52,39 @@ for (const orbit of [false, true]) {
   times.sort((a,b)=>a-b);
   console.log({ orbit, medianMs:+times[120]!.toFixed(4), p95Ms:+times[227]!.toFixed(4), counts, fingerprint });
 }
+
+// Same rigid translation and world depth bounds, without WebGL submission.
+// Include detaching and restoring the moving instance once per playback.
+const bounds = new THREE.Sphere(), box = new THREE.Box3();
+const moving = components[60]!;
+function playback(single: boolean) {
+  const start = performance.now();
+  for (let i=0; i<60; i++) {
+    const pos = {...moving.pose.pos, z:i*2};
+    if (single) layer.previewTranslation(moving.id, pos, bounds);
+    else {
+      const preview = components.map(c => c === moving ? {...c, displayPose:{...c.pose, pos}} : c);
+      layer.update({components:preview} as AssemblyView, true, "shadedEdges", "#fff", null);
+      layer.computeWorldBounds(box.makeEmpty());
+      box.getBoundingSphere(bounds);
+    }
+  }
+  if (layer.getComponentWorldPosition(moving.id)?.z !== 118) throw new Error("missing preview");
+  if (single) layer.endTranslation();
+  else layer.update({components} as AssemblyView, true, "shadedEdges", "#fff", null);
+  layer.computeWorldBounds(box.makeEmpty());
+  box.getBoundingSphere(bounds);
+  return performance.now() - start;
+}
+const full: number[] = [], single: number[] = [];
+for (let i=-4; i<21; i++) {
+  for (const mode of i%2 ? [true,false] : [false,true]) {
+    const ms = playback(mode);
+    if (i>=0) (mode ? single : full).push(ms);
+  }
+}
+for (const [mode,times] of Object.entries({full,single})) {
+  times.sort((a,b)=>a-b);
+  console.log({mode, frames:60, medianMs:+times[10]!.toFixed(3), p95Ms:+times[19]!.toFixed(3)});
+}
+layer.dispose();

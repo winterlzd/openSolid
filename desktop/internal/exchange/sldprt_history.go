@@ -1,6 +1,7 @@
 package exchange
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"strconv"
@@ -62,6 +63,7 @@ func (idx *swFeatureIndex) reconstruct(source *cad.Document) (*cad.Document, err
 		return nil, fmt.Errorf("重建几何与导入实体不一致，缺少 %.9g mm³，多出 %.9g mm³，表面积差 %.9g mm²", diff.Missing.Volume, diff.Extra.Volume, diff.Candidate.Area-diff.Reference.Area)
 	}
 	doc.Reconstruction = &cad.SolidWorksReconstruction{Source: *info, Reference: diff.Reference, Initial: diff.Candidate, ToleranceMM: diff.Tolerance, Steps: steps}
+	doc.MaterialID, doc.SourceDensity = source.MaterialID, source.SourceDensity
 	return doc, nil
 }
 
@@ -113,6 +115,9 @@ func (idx *swFeatureIndex) candidate(source *cad.Document, reference *cad.BuildR
 			sk := sketches[id]
 			if sk == nil {
 				return nil, nil, fmt.Errorf("草图 %s 无解析记录", k.Name)
+			}
+			if bytes.Contains(rec.data, []byte(swContourClass)) {
+				return nil, nil, fmt.Errorf("草图 %s 使用了指定轮廓，尚无法核对特征所用区域", k.Name)
 			}
 			if profile := sk.ExactProfile(); !profile.Eligible {
 				return nil, nil, fmt.Errorf("草图 %s 没有可精确建模的轮廓：%s", k.Name, profile.Error)

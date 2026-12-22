@@ -491,6 +491,7 @@ type Snapshot struct {
 	// port-part-adv: 3D curves & assigned engineering materials
 	Curves3D      []Curve3DView               `json:"curves3d,omitempty"`
 	Material      *cad.MaterialSpec           `json:"material,omitempty"`
+	SourceDensity float64                     `json:"sourceDensity,omitempty"`
 	BodyMaterials map[string]string           `json:"bodyMaterials,omitempty"`
 	MaterialSpecs map[string]cad.MaterialSpec `json:"materialSpecs,omitempty"`
 	HiddenIDs     []string                    `json:"hiddenIds,omitempty"`

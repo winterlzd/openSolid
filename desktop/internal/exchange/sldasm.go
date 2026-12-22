@@ -418,7 +418,9 @@ func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOc
 		return
 	}
 	node.Style.Material = meta.Material
-	if material, ok := swMaterial(meta.Material); ok {
+	if meta.MaterialDensity > 0 {
+		node.Style.Density = meta.MaterialDensity
+	} else if material, ok := cad.ExactMaterial(meta.Material); ok {
 		node.Style.Density = material.Density
 	}
 	node.Part, node.Suppressed = result.index, false

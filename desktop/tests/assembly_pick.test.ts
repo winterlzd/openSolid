@@ -1,9 +1,10 @@
 import { test, expect } from "bun:test";
 import * as THREE from "three";
 import { OtherFaces } from "../src/other_faces";
+import { defaultStandardPlanesVisible } from "../src/doc";
 import { AssemblyViewportLayer, type AssemblyPickResult } from "../src/viewport_assembly";
 import { pickFrame, type PickFrame } from "../src/screen_pick";
-import type { AssemblyView, BodyView, ComponentView } from "../src/mygo";
+import type { AssemblyView, BodyView, ComponentView, Snapshot } from "../src/mygo";
 
 function box(n = 1, width = 2): BodyView {
   const g = new THREE.BoxGeometry(width, 2, 2, n, n, n).toNonIndexed();
@@ -40,6 +41,15 @@ function model(components: ComponentView[]) {
   return { layer, mesh, update, pick, camera };
 }
 
+test("standard planes do not tint populated assemblies or reappear on pose-only updates", () => {
+  const planes = (components: ComponentView[], leaves: ComponentView[] = [], bodiesOmitted = false) =>
+    defaultStandardPlanesVisible({ docType: "assembly", assembly: { components, leaves }, bodiesOmitted } as Snapshot);
+  expect(planes([])).toBeTrue();
+  expect(planes([part("c2", 0, [box()])])).toBeFalse();
+  expect(planes([part("c2", 5, [])], [], true)).toBeFalse();
+  expect(planes([], [part("c2/c3", 0, [])], true)).toBeFalse();
+});
+
 test("assembly instances share geometry but only batch matching opaque finishes", () => {
   const steel={id:"brushed_steel",family:"metal",metalness:0.92,roughness:0.36,color:"#aeb6bf",opacity:1} as NonNullable<BodyView["finish"]>;
   const plastic={...steel,id:"polycarbonate",family:"plastic",metalness:0,clearcoat:0.5,color:"#285fa8"};
@@ -62,6 +72,57 @@ test("assembly instances share geometry but only batch matching opaque finishes"
   expect(batches().map(m=>[m.material.name,m.count])).toEqual([[steel.id,9]]);
   expect(mesh("8").material.metalness).toBeCloseTo(0.92);
   expect(mesh("8").material).not.toBeInstanceOf(THREE.MeshPhysicalMaterial);
+  layer.dispose();
+});
+
+test("travel playback moves one occurrence without rewriting other instance buffers or poses", () => {
+  const parts = Array.from({length:6}, (_,i) => part(`p${i}`, i*4-10, i ? [] : [box()], i ? "p0" : undefined));
+  const {layer, mesh, pick, update} = model(parts);
+  const bounds = new THREE.Sphere(new THREE.Vector3(), 12);
+  const batch = layer.root.getObjectByName("assembly-instances") as THREE.InstancedMesh;
+  layer.previewTranslation("p0", {x:13,y:3,z:2}, bounds);
+  expect(batch.count).toBe(5);
+  expect(pick(-10,0)).toBeNull();
+  const version = batch.instanceMatrix.version;
+  for (let i=0; i<60; i++) layer.previewTranslation("p0", {x:13+i/20,y:3,z:2}, bounds);
+  expect(batch.instanceMatrix.version).toBe(version);
+  expect(pick(16,3,"body")?.componentId).toBe("p0");
+  expect(bounds.containsPoint(new THREE.Vector3(16.95,4,3))).toBe(true);
+  expect(parts[0]!.pose.pos.x).toBe(-10);
+  layer.highlightComponents(["p1"]);
+  expect(batch.count).toBe(4);
+  expect(mesh("p0").parent!.visible).toBe(true);
+  expect(layer.endTranslation()).toBe(true);
+  expect(batch.count).toBe(5);
+  expect(pick(-10,0)?.componentId).toBe("p0");
+  expect(pick(16,3)).toBeNull();
+  layer.previewTranslation("p0", {x:-15,y:0,z:0}, bounds);
+  update([part("p0", -12, []), ...parts.slice(1)], true);
+  expect(layer.endTranslation()).toBe(false);
+  expect(pick(-12,0)?.componentId).toBe("p0");
+  expect(pick(-15,0)).toBeNull();
+  layer.dispose();
+});
+
+test("travel preview hides interference and restores the selected pair and original display pose", () => {
+  const parts = [part("a",0,[box()]), part("b",1,[],"a"), part("c",5,[],"a")];
+  parts[0]!.displayPose = {...parts[0]!.pose, pos:{x:-1,y:0,z:0}};
+  const {layer, mesh} = model(parts);
+  const pairs = [{compA:"a",compB:"b",volume:1,body:box()}];
+  layer.update({components:parts,interference:{pairs}} as AssemblyView, true, "shadedEdges", "#fff", null);
+  layer.highlightInterferencePair(0);
+  const overlay = layer.root.children.find(g => g.children.some(ch => ch.renderOrder === 5))!;
+  const highlight = (overlay.children[0] as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>).material;
+  expect(highlight.opacity).toBe(0.96);
+  expect(mesh("c").material.opacity).toBe(0.2);
+  layer.previewTranslation("a", {x:10,y:0,z:0}, new THREE.Sphere());
+  expect(overlay.visible).toBe(false);
+  expect(mesh("c").material.opacity).toBe(1);
+  layer.endTranslation();
+  expect(layer.getComponentWorldPosition("a")?.x).toBe(-1);
+  expect(overlay.visible).toBe(true);
+  expect(highlight.opacity).toBe(0.96);
+  expect(mesh("c").material.opacity).toBe(0.2);
   layer.dispose();
 });
 

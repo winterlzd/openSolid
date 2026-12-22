@@ -1,0 +1,1053 @@
+{
+  "version": 5,
+  "docKind": "assembly",
+  "title": "双止挡导轨 · 160 mm",
+  "units": "mm",
+  "components": [
+    {
+      "id": "c2",
+      "name": "空心双止挡导杆\u003c1\u003e",
+      "partName": "空心双止挡导杆",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "requireExact": true,
+        "version": 18,
+        "title": "空心双止挡导杆",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "草图1",
+            "support": "右视基准面",
+            "supportRef": {
+              "kind": "standard",
+              "id": "Right"
+            },
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 0,
+                "y": 0,
+                "z": -1
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e3",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -114,
+                    "y": 5
+                  },
+                  {
+                    "x": -114,
+                    "y": 19
+                  }
+                ]
+              },
+              {
+                "id": "e4",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -114,
+                    "y": 19
+                  },
+                  {
+                    "x": -112,
+                    "y": 21
+                  }
+                ]
+              },
+              {
+                "id": "e5",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -112,
+                    "y": 21
+                  },
+                  {
+                    "x": -109,
+                    "y": 21
+                  }
+                ]
+              },
+              {
+                "id": "e6",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -109,
+                    "y": 21
+                  },
+                  {
+                    "x": -109,
+                    "y": 20
+                  }
+                ]
+              },
+              {
+                "id": "e7",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -109,
+                    "y": 20
+                  },
+                  {
+                    "x": -107,
+                    "y": 20
+                  }
+                ]
+              },
+              {
+                "id": "e8",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -107,
+                    "y": 20
+                  },
+                  {
+                    "x": -107,
+                    "y": 21
+                  }
+                ]
+              },
+              {
+                "id": "e9",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -107,
+                    "y": 21
+                  },
+                  {
+                    "x": -101,
+                    "y": 21
+                  }
+                ]
+              },
+              {
+                "id": "e10",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -101,
+                    "y": 21
+                  },
+                  {
+                    "x": -100,
+                    "y": 20
+                  }
+                ]
+              },
+              {
+                "id": "e11",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -100,
+                    "y": 20
+                  },
+                  {
+                    "x": -100,
+                    "y": 10
+                  }
+                ]
+              },
+              {
+                "id": "e12",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -100,
+                    "y": 10
+                  },
+                  {
+                    "x": 100,
+                    "y": 10
+                  }
+                ]
+              },
+              {
+                "id": "e13",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 100,
+                    "y": 10
+                  },
+                  {
+                    "x": 100,
+                    "y": 20
+                  }
+                ]
+              },
+              {
+                "id": "e14",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 100,
+                    "y": 20
+                  },
+                  {
+                    "x": 101,
+                    "y": 21
+                  }
+                ]
+              },
+              {
+                "id": "e15",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 101,
+                    "y": 21
+                  },
+                  {
+                    "x": 107,
+                    "y": 21
+                  }
+                ]
+              },
+              {
+                "id": "e16",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 107,
+                    "y": 21
+                  },
+                  {
+                    "x": 107,
+                    "y": 20
+                  }
+                ]
+              },
+              {
+                "id": "e17",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 107,
+                    "y": 20
+                  },
+                  {
+                    "x": 109,
+                    "y": 20
+                  }
+                ]
+              },
+              {
+                "id": "e18",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 109,
+                    "y": 20
+                  },
+                  {
+                    "x": 109,
+                    "y": 21
+                  }
+                ]
+              },
+              {
+                "id": "e19",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 109,
+                    "y": 21
+                  },
+                  {
+                    "x": 112,
+                    "y": 21
+                  }
+                ]
+              },
+              {
+                "id": "e20",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 112,
+                    "y": 21
+                  },
+                  {
+                    "x": 114,
+                    "y": 19
+                  }
+                ]
+              },
+              {
+                "id": "e21",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 114,
+                    "y": 19
+                  },
+                  {
+                    "x": 114,
+                    "y": 5
+                  }
+                ]
+              },
+              {
+                "id": "e22",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 114,
+                    "y": 5
+                  },
+                  {
+                    "x": -114,
+                    "y": 5
+                  }
+                ]
+              }
+            ],
+            "constraints": null,
+            "hidden": true
+          }
+        ],
+        "features": [
+          {
+            "profileNames": {
+              "3:sk2:line:e10": "f23:rev:0:0:13",
+              "3:sk2:line:e11": "f23:rev:0:0:12",
+              "3:sk2:line:e12": "f23:rev:0:0:11",
+              "3:sk2:line:e13": "f23:rev:0:0:10",
+              "3:sk2:line:e14": "f23:rev:0:0:9",
+              "3:sk2:line:e15": "f23:rev:0:0:8",
+              "3:sk2:line:e16": "f23:rev:0:0:7",
+              "3:sk2:line:e17": "f23:rev:0:0:6",
+              "3:sk2:line:e18": "f23:rev:0:0:5",
+              "3:sk2:line:e19": "f23:rev:0:0:4",
+              "3:sk2:line:e20": "f23:rev:0:0:3",
+              "3:sk2:line:e21": "f23:rev:0:0:2",
+              "3:sk2:line:e22": "f23:rev:0:0:1",
+              "3:sk2:line:e3": "f23:rev:0:0:0",
+              "3:sk2:line:e4": "f23:rev:0:0:19",
+              "3:sk2:line:e5": "f23:rev:0:0:18",
+              "3:sk2:line:e6": "f23:rev:0:0:17",
+              "3:sk2:line:e7": "f23:rev:0:0:16",
+              "3:sk2:line:e8": "f23:rev:0:0:15",
+              "3:sk2:line:e9": "f23:rev:0:0:14"
+            },
+            "id": "f23",
+            "name": "空心双止挡导杆",
+            "kind": "revolve",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 0,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 360,
+            "axis": "x",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "merge": true,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          }
+        ],
+        "materialId": "aluminum_1060",
+        "nextId": 23,
+        "created": "2026-12-22T08:33:58.564597Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      },
+      "fixed": true,
+      "material": "aluminum_1060",
+      "density": 2700
+    },
+    {
+      "id": "c3",
+      "name": "法兰滑套\u003c1\u003e",
+      "partName": "法兰滑套",
+      "instanceNum": 1,
+      "embeddedPart": {
+        "requireExact": true,
+        "version": 18,
+        "title": "法兰滑套",
+        "units": "mm",
+        "sketches": [
+          {
+            "id": "sk2",
+            "name": "草图1",
+            "support": "右视基准面",
+            "supportRef": {
+              "kind": "standard",
+              "id": "Right"
+            },
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 0
+              },
+              "xdir": {
+                "x": 0,
+                "y": 0,
+                "z": -1
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e3",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -20,
+                    "y": 10.02
+                  },
+                  {
+                    "x": -20,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e4",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -20,
+                    "y": 30
+                  },
+                  {
+                    "x": -19,
+                    "y": 31
+                  }
+                ]
+              },
+              {
+                "id": "e5",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -19,
+                    "y": 31
+                  },
+                  {
+                    "x": -13,
+                    "y": 31
+                  }
+                ]
+              },
+              {
+                "id": "e6",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -13,
+                    "y": 31
+                  },
+                  {
+                    "x": -12,
+                    "y": 30
+                  }
+                ]
+              },
+              {
+                "id": "e7",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -12,
+                    "y": 30
+                  },
+                  {
+                    "x": -12,
+                    "y": 20
+                  }
+                ]
+              },
+              {
+                "id": "e8",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -12,
+                    "y": 20
+                  },
+                  {
+                    "x": -10,
+                    "y": 18
+                  }
+                ]
+              },
+              {
+                "id": "e9",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -10,
+                    "y": 18
+                  },
+                  {
+                    "x": -5,
+                    "y": 18
+                  }
+                ]
+              },
+              {
+                "id": "e10",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -5,
+                    "y": 18
+                  },
+                  {
+                    "x": -5,
+                    "y": 17
+                  }
+                ]
+              },
+              {
+                "id": "e11",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -5,
+                    "y": 17
+                  },
+                  {
+                    "x": -3,
+                    "y": 17
+                  }
+                ]
+              },
+              {
+                "id": "e12",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -3,
+                    "y": 17
+                  },
+                  {
+                    "x": -3,
+                    "y": 18
+                  }
+                ]
+              },
+              {
+                "id": "e13",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": -3,
+                    "y": 18
+                  },
+                  {
+                    "x": 7,
+                    "y": 18
+                  }
+                ]
+              },
+              {
+                "id": "e14",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 7,
+                    "y": 18
+                  },
+                  {
+                    "x": 7,
+                    "y": 17
+                  }
+                ]
+              },
+              {
+                "id": "e15",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 7,
+                    "y": 17
+                  },
+                  {
+                    "x": 9,
+                    "y": 17
+                  }
+                ]
+              },
+              {
+                "id": "e16",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 9,
+                    "y": 17
+                  },
+                  {
+                    "x": 9,
+                    "y": 18
+                  }
+                ]
+              },
+              {
+                "id": "e17",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 9,
+                    "y": 18
+                  },
+                  {
+                    "x": 17,
+                    "y": 18
+                  }
+                ]
+              },
+              {
+                "id": "e18",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 17,
+                    "y": 18
+                  },
+                  {
+                    "x": 20,
+                    "y": 15
+                  }
+                ]
+              },
+              {
+                "id": "e19",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 20,
+                    "y": 15
+                  },
+                  {
+                    "x": 20,
+                    "y": 10.02
+                  }
+                ]
+              },
+              {
+                "id": "e20",
+                "kind": "line",
+                "pts": [
+                  {
+                    "x": 20,
+                    "y": 10.02
+                  },
+                  {
+                    "x": -20,
+                    "y": 10.02
+                  }
+                ]
+              }
+            ],
+            "constraints": null,
+            "hidden": true
+          },
+          {
+            "id": "sk22",
+            "name": "草图2",
+            "support": "前视基准面 +20.00mm",
+            "plane": {
+              "origin": {
+                "x": 0,
+                "y": 0,
+                "z": 20
+              },
+              "xdir": {
+                "x": 1,
+                "y": 0,
+                "z": 0
+              },
+              "ydir": {
+                "x": 0,
+                "y": 1,
+                "z": 0
+              }
+            },
+            "entities": [
+              {
+                "id": "e23",
+                "kind": "point",
+                "pts": [
+                  {
+                    "x": 25,
+                    "y": 0
+                  }
+                ]
+              },
+              {
+                "id": "e24",
+                "kind": "point",
+                "pts": [
+                  {
+                    "x": 12.500000000000004,
+                    "y": 21.650635094610966
+                  }
+                ]
+              },
+              {
+                "id": "e25",
+                "kind": "point",
+                "pts": [
+                  {
+                    "x": -12.499999999999995,
+                    "y": 21.65063509461097
+                  }
+                ]
+              },
+              {
+                "id": "e26",
+                "kind": "point",
+                "pts": [
+                  {
+                    "x": -25,
+                    "y": 3.0616169978683787e-15
+                  }
+                ]
+              },
+              {
+                "id": "e27",
+                "kind": "point",
+                "pts": [
+                  {
+                    "x": -12.50000000000001,
+                    "y": -21.65063509461096
+                  }
+                ]
+              },
+              {
+                "id": "e28",
+                "kind": "point",
+                "pts": [
+                  {
+                    "x": 12.5,
+                    "y": -21.650635094610966
+                  }
+                ]
+              }
+            ],
+            "constraints": null,
+            "hidden": true
+          }
+        ],
+        "features": [
+          {
+            "profileNames": {
+              "3:sk2:line:e10": "f21:rev:0:0:11",
+              "3:sk2:line:e11": "f21:rev:0:0:10",
+              "3:sk2:line:e12": "f21:rev:0:0:9",
+              "3:sk2:line:e13": "f21:rev:0:0:8",
+              "3:sk2:line:e14": "f21:rev:0:0:7",
+              "3:sk2:line:e15": "f21:rev:0:0:6",
+              "3:sk2:line:e16": "f21:rev:0:0:5",
+              "3:sk2:line:e17": "f21:rev:0:0:4",
+              "3:sk2:line:e18": "f21:rev:0:0:3",
+              "3:sk2:line:e19": "f21:rev:0:0:2",
+              "3:sk2:line:e20": "f21:rev:0:0:1",
+              "3:sk2:line:e3": "f21:rev:0:0:0",
+              "3:sk2:line:e4": "f21:rev:0:0:17",
+              "3:sk2:line:e5": "f21:rev:0:0:16",
+              "3:sk2:line:e6": "f21:rev:0:0:15",
+              "3:sk2:line:e7": "f21:rev:0:0:14",
+              "3:sk2:line:e8": "f21:rev:0:0:13",
+              "3:sk2:line:e9": "f21:rev:0:0:12"
+            },
+            "id": "f21",
+            "name": "法兰滑套",
+            "kind": "revolve",
+            "sketchId": "sk2",
+            "op": "boss",
+            "depth": 0,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 360,
+            "axis": "x",
+            "through": false,
+            "holeDiameter": 0,
+            "counterbore": 0,
+            "counterboreDepth": 0,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "merge": true,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          },
+          {
+            "id": "f29",
+            "name": "法兰安装孔",
+            "kind": "hole",
+            "sketchId": "sk22",
+            "op": "cut",
+            "depth": 0,
+            "reverse": false,
+            "midplane": false,
+            "both": false,
+            "angle": 0,
+            "axis": "",
+            "through": true,
+            "holeDiameter": 5.2,
+            "counterbore": 8,
+            "counterboreDepth": 3,
+            "countersink": 0,
+            "countersinkAngle": 0,
+            "holeType": "counterbore",
+            "sourceFeature": "",
+            "count": 0,
+            "spacing": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "spacing2": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "distance": 0,
+            "radius": 0,
+            "delta": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "rotOrigin": {
+              "x": 0,
+              "y": 0,
+              "z": 0
+            },
+            "suppressed": false
+          }
+        ],
+        "materialId": "aluminum_bronze",
+        "nextId": 29,
+        "created": "2026-12-22T08:33:58.691841Z"
+      },
+      "pose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 1.0146536357569526e-17,
+          "w": 1
+        }
+      },
+      "fixed": false,
+      "material": "aluminum_bronze",
+      "density": 7400
+    }
+  ],
+  "mates": [
+    {
+      "id": "m4",
+      "name": "同轴导向",
+      "kind": "concentric",
+      "refA": {
+        "sourceClass": "face:cylinder",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f23:rev:0:0:11",
+        "localPoint": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "radius": 10
+      },
+      "refB": {
+        "sourceClass": "face:cylinder",
+        "componentId": "c3",
+        "refKind": "face",
+        "topoId": "f21:rev:0:0:1",
+        "localPoint": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "radius": 10.02
+      },
+      "alignment": "aligned",
+      "min": 0,
+      "max": 0,
+      "lockRotation": true,
+      "lockRelPose": {
+        "pos": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rot": {
+          "x": 0,
+          "y": 0,
+          "z": 0,
+          "w": 1
+        }
+      }
+    },
+    {
+      "id": "m5",
+      "name": "轴向限位",
+      "kind": "limitDistance",
+      "refA": {
+        "sourceClass": "face:plane",
+        "componentId": "c2",
+        "refKind": "face",
+        "topoId": "f23:rev:0:0:10",
+        "localPoint": {
+          "x": 1.843444912735177e-15,
+          "y": 1.9464983770794195e-15,
+          "z": -99.99999999999997
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "refB": {
+        "sourceClass": "face:plane",
+        "componentId": "c3",
+        "refKind": "face",
+        "topoId": "f21:rev:0:0:2",
+        "localPoint": {
+          "x": 1.040878236388119e-15,
+          "y": -9.686034405030698e-17,
+          "z": -20.00000000000001
+        },
+        "localNormal": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "localAxis": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      "alignment": "antiAligned",
+      "min": 0,
+      "max": 160
+    }
+  ],
+  "nextId": 5,
+  "created": "2026-12-22T08:33:58.564403Z"
+}

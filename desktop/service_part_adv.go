@@ -255,11 +255,9 @@ func populatePartAdvSnapshot(t *docTab, p *Snapshot) {
 		}
 		p.Curves3D = curves
 	}
-	if t.partDoc.MaterialID != "" {
-		if spec, ok := cad.LookupMaterial(t.partDoc.MaterialID); ok {
-			sc := spec
-			p.Material = &sc
-		}
+	p.SourceDensity = t.partDoc.SourceDensity
+	if spec, ok := t.partDoc.MaterialForBody(""); ok {
+		p.Material = &spec
 	}
 	if len(t.partDoc.BodyMaterials) > 0 {
 		bm := make(map[string]string, len(t.partDoc.BodyMaterials))

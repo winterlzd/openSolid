@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
@@ -84,7 +85,7 @@ func (b *e2eBridge) handler(distDir string) http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		res, code, err := invokeSolidRPC(b.current(), methodName, body)
+		res, code, err := invokeSolidRPC(r.Context(), b.current(), methodName, body)
 		if err != nil {
 			writeJSON(w, code, map[string]any{"error": err.Error()})
 			return
@@ -107,7 +108,7 @@ func (b *e2eBridge) handler(distDir string) http.Handler {
 	return mux
 }
 
-func invokeSolidRPC(svc *Solid, methodName string, rawArgs []byte) (any, int, error) {
+func invokeSolidRPC(ctx context.Context, svc *Solid, methodName string, rawArgs []byte) (any, int, error) {
 	v := reflect.ValueOf(svc)
 	m := v.MethodByName(methodName)
 	if !m.IsValid() && len(methodName) > 0 {
@@ -126,14 +127,18 @@ func invokeSolidRPC(svc *Solid, methodName string, rawArgs []byte) (any, int, er
 			return nil, http.StatusBadRequest, fmt.Errorf("invalid args array: %w", err)
 		}
 	}
-	if len(argsRaw) != mType.NumIn() {
-		return nil, http.StatusBadRequest, fmt.Errorf("Solid.%s expects %d args, got %d", methodName, mType.NumIn(), len(argsRaw))
-	}
-
 	in := make([]reflect.Value, mType.NumIn())
-	for i := 0; i < mType.NumIn(); i++ {
+	// Like mygo, supply the caller context separately from serialized arguments.
+	first := 0
+	if len(in) != 0 && mType.In(0) == reflect.TypeFor[context.Context]() {
+		in[0], first = reflect.ValueOf(ctx), 1
+	}
+	if len(argsRaw) != len(in)-first {
+		return nil, http.StatusBadRequest, fmt.Errorf("Solid.%s expects %d args, got %d", methodName, len(in)-first, len(argsRaw))
+	}
+	for i := first; i < len(in); i++ {
 		argPtr := reflect.New(mType.In(i))
-		if err := json.Unmarshal(argsRaw[i], argPtr.Interface(), e2eJSONOpts); err != nil {
+		if err := json.Unmarshal(argsRaw[i-first], argPtr.Interface(), e2eJSONOpts); err != nil {
 			return nil, http.StatusBadRequest, fmt.Errorf("arg %d for Solid.%s: %w", i, methodName, err)
 		}
 		in[i] = argPtr.Elem()

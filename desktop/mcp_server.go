@@ -286,7 +286,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Annotations: mut,
+		Annotations: dest, // A batch may delete an existing feature or datum.
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"ops"},
@@ -367,7 +367,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Annotations: mut,
+		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"format", "path"},
@@ -388,7 +388,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "clearance", "hole_alignment", "mass", "inspect"}},
+				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "linear_travel", "clearance", "hole_alignment", "mass", "inspect"}},
 				"componentId": strT,
 				"featureId":   strT,
 				"mateId":      strT,
@@ -703,6 +703,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"solidWorksHelp":          map[string]string{"what": "schema", "kind": "sldprt"},
 		"solidWorksDrawingHelp":   map[string]string{"what": "schema", "kind": "slddrw"},
 		"solidWorksAssemblyHelp":  map[string]string{"what": "schema", "kind": "sldasm"},
+		"linearTravelHelp":        map[string]string{"what": "schema", "kind": "linear_travel"},
 		"docType":                 string(t.kind),
 		"title":                   t.displayTitle(),
 		"units":                   t.units(),

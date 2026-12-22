@@ -1833,6 +1833,7 @@ export function renderInterferencePM(
   },
   handlers: {
     setIncludeCoincidence(v: boolean): void;
+    travel(): void;
     calculate(): void;
     selectPair(index: number | null): void;
     clear(): void;
@@ -1860,6 +1861,7 @@ export function renderInterferencePM(
             <button type="button" class="pm-primary-btn" id="int-calc" style="flex:1" ${opts.running ? "disabled" : ""}>${opts.running ? "计算中…" : "计算"}</button>
             <button type="button" class="relbtn" id="int-clear">清除高亮</button>
           </div>
+          <button type="button" class="relbtn" id="int-travel" style="width:100%;margin-top:6px" ${opts.running ? "disabled" : ""}>直线行程检查…</button>
         </div>
       </div>
 
@@ -1890,6 +1892,7 @@ export function renderInterferencePM(
     handlers.setIncludeCoincidence((e.target as HTMLInputElement).checked);
   });
   wrap.querySelector("#int-calc")?.addEventListener("click", handlers.calculate);
+  wrap.querySelector("#int-travel")?.addEventListener("click", handlers.travel);
   wrap.querySelector("#int-clear")?.addEventListener("click", handlers.clear);
   wrap.querySelectorAll<HTMLButtonElement>("[data-pair]").forEach((b) => {
     b.addEventListener("click", () => {

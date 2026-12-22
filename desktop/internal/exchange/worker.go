@@ -78,11 +78,15 @@ func (b *errorLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 func run(mode string, prepare func(dir string) error, consume func(dir string, data []byte) error) error {
+	return runContext(context.Background(), mode, prepare, consume)
+}
+
+func runContext(ctx context.Context, mode string, prepare func(dir string) error, consume func(dir string, data []byte) error) error {
 	return withWorkerDir(func(exe, dir string) error {
 		if err := prepare(dir); err != nil {
 			return err
 		}
-		return runPrepared(exe, dir, mode, consume)
+		return runPreparedContext(ctx, exe, dir, mode, consume)
 	})
 }
 
@@ -100,7 +104,11 @@ func withWorkerDir(job func(exe, dir string) error) error {
 }
 
 func runPrepared(exe, dir, mode string, consume func(string, []byte) error) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	return runPreparedContext(context.Background(), exe, dir, mode, consume)
+}
+
+func runPreparedContext(parent context.Context, exe, dir, mode string, consume func(string, []byte) error) error {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, mode)
 	configureWorker(cmd)
@@ -108,6 +116,9 @@ func runPrepared(exe, dir, mode string, consume func(string, []byte) error) erro
 	var log errorLog
 	cmd.Stderr = &log
 	if err := cmd.Run(); err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("精确几何处理超时")
 		}

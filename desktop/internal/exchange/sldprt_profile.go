@@ -21,6 +21,26 @@ func (b swRecord) real(at int) float64 {
 
 func swCoordinate(x float64) bool { return math.Abs(x) <= 1e7 }
 
+// A class definition includes the schema version and a counted ASCII name.
+// A cached type number by itself is not a definition.
+func (b swRecord) definesClass(name string) bool {
+	return len(b) >= 6+len(name) && b.long(0) == 0x0001ffff && b.word(4) == len(name) && string(b[6:6+len(name)]) == name
+}
+
+const swContourClass = "moContourChooser_c"
+
+func swProfileTrailer(b swRecord, layout uint32) bool {
+	if len(b) < 12 || b.long(4) != 0xffffffff || b.long(8) != 0 {
+		return false
+	}
+	if b.long(0) == 4 {
+		return true
+	}
+	// Selected regions follow the sketch plane in this layout. The original
+	// sketch can be edited independently of the downstream region choice.
+	return layout == 17000 && b.long(0) == 3 && len(b) >= 18 && b.long(12) > 0 && b.word(16) > 0 && b[18:].definesClass(swContourClass)
+}
+
 // The last transform can be a separate sketch-display alignment. Select
 // the model-to-sketch transform preceding it, including its translation.
 // Compact forms omit an identity rotation, not an arbitrary support.
@@ -83,22 +103,25 @@ func swProfileData(b swRecord) (swRecord, cad.Plane) {
 	}
 	// This trailer follows the sketch support. Requiring exactly one
 	// recognized trailer prevents a missing matrix binding to another feature.
-	tail := []byte{4, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0}
+	tail := []byte{255, 255, 255, 255, 0, 0, 0, 0}
 	var result swRecord
 	var plane cad.Plane
-	for at := headerSize + 256; at < len(b); {
+	for at := headerSize + 256 + 4; at < len(b); {
 		p := bytes.Index(b[at:], tail)
 		if p < 0 {
 			break
 		}
-		at += p
-		if pl, ok := swPlane(b[:at]); ok {
+		end := at + p - 4
+		at += p + len(tail)
+		if !swProfileTrailer(b[end:], b.long(49)) {
+			continue
+		}
+		if pl, ok := swPlane(b[:end]); ok {
 			if result != nil {
 				return nil, cad.Plane{}
 			}
-			result, plane = b[headerSize:at], pl
+			result, plane = b[headerSize:end], pl
 		}
-		at += len(tail)
 	}
 	return result, plane
 }

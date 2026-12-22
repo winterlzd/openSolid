@@ -1288,6 +1288,8 @@ func (s *Solid) attachOpenedTabLocked(newTab *docTab) {
 func initialPartStyle(c *cad.AssemblyComponent, d *cad.Document) {
 	if spec, ok := d.MaterialForBody(""); ok {
 		c.Material, c.Density = "", spec.Density
+	} else if d != nil && d.SourceDensity > 0 {
+		c.Material, c.Density = "", d.SourceDensity
 	} else if d != nil && (len(d.BodyMaterials) > 0 || len(d.MaterialAnchors) > 0) {
 		c.Material = ""
 	}
