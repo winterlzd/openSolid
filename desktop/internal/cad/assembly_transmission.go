@@ -20,6 +20,7 @@ type TransmissionSpec struct {
 	RiseDeg   float64 `json:"riseDeg,omitempty"`
 	DwellDeg  float64 `json:"dwellDeg,omitempty"`
 	ReturnDeg float64 `json:"returnDeg,omitempty"`
+	CamLaw    string  `json:"camLaw,omitempty"` // empty or harmonic, cycloidal, poly345, poly4567
 }
 
 // TransmissionPath is the ideal two-pulley pitch line in A's transverse
@@ -49,23 +50,26 @@ func (a *AssemblyDoc) motionVersion() int {
 	version := 0
 	var visit func(*AssemblyDoc)
 	visit = func(doc *AssemblyDoc) {
-		if doc == nil || seen[doc] || version >= motorKeysAssemblyVersion {
+		if doc == nil || seen[doc] || version >= camLawAssemblyVersion {
 			return
 		}
 		seen[doc] = true
 		if doc.Study != nil {
+			version = max(version, transmissionAssemblyVersion)
 			if doc.Study.Profile == "keyframes" || len(doc.Study.Keys) > 0 {
-				version = motorKeysAssemblyVersion
+				version = max(version, motorKeysAssemblyVersion)
+			}
+		}
+		for _, m := range doc.Mates {
+			if m == nil {
+				continue
+			}
+			if m.Transmission != nil && m.Transmission.CamLaw != "" {
+				version = camLawAssemblyVersion
 				return
 			}
-			version = transmissionAssemblyVersion
-		}
-		if version == 0 {
-			for _, m := range doc.Mates {
-				if m != nil && m.Kind.PowerTransmission() {
-					version = transmissionAssemblyVersion
-					break
-				}
+			if m.Kind.PowerTransmission() {
+				version = max(version, transmissionAssemblyVersion)
 			}
 		}
 		for _, c := range doc.Components {
@@ -105,6 +109,7 @@ func (p *TransmissionSpec) value(kind MateKind, flip bool) (float64, error) {
 		value = float64(p.TeethA) / float64(p.TeethB)
 	case MateCam:
 		used.Lift, used.Lobes, used.PhaseDeg = p.Lift, p.Lobes, p.PhaseDeg
+		used.CamLaw = p.CamLaw
 		used.RiseDeg, used.DwellDeg, used.ReturnDeg = p.RiseDeg, p.DwellDeg, p.ReturnDeg
 		if err := p.checkCam(); err != nil {
 			return 0, err
@@ -123,6 +128,11 @@ func (p *TransmissionSpec) checkCam() error {
 	if p == nil || !isFinite(p.Lift) || p.Lift < .01 || p.Lift > 1e5 || p.Lobes < 0 || p.Lobes > 32 || !isFinite(p.PhaseDeg) || math.Abs(p.PhaseDeg) > 360 {
 		return fmt.Errorf("请检查升程、凸轮周期数 (1 至 32) 和初始相位 (±360°)")
 	}
+	switch p.CamLaw {
+	case "", "harmonic", "cycloidal", "poly345", "poly4567":
+	default:
+		return fmt.Errorf("请选择简谐、摆线、五次或七次多项式运动规律")
+	}
 	_, rise, dwell, ret := p.camAngles()
 	if !isFinite(rise+dwell+ret) || rise < 1 || ret < 1 || dwell < 0 || rise+dwell+ret > 360+1e-9 {
 		return fmt.Errorf("每周期推程角和回程角至少 1°，远休止角非负，三者之和不能超过 360°")
@@ -139,29 +149,10 @@ func (p *TransmissionSpec) camAngles() (lobes, rise, dwell, ret float64) {
 	return
 }
 
-// position and derivative in mm and mm/rad. Simple harmonic rise and
-// return keep the velocity continuous across both dwell boundaries.
+// Position and derivative in mm and mm/rad, continuous across dwells.
 func (p *TransmissionSpec) camPosition(theta float64) (float64, float64) {
-	lobes, rise, dwell, ret := p.camAngles()
-	x := math.Mod(theta*(180/math.Pi)*lobes+p.PhaseDeg, 360)
-	if x < 0 {
-		x += 360
-	}
-	segment := func(a, span float64) (float64, float64) {
-		sn, cs := math.Sincos(math.Pi * a / span)
-		return .5 * p.Lift * (1 - cs), .5 * p.Lift * sn * 180 * lobes / span
-	}
-	if x < rise {
-		return segment(x, rise)
-	}
-	if x < rise+dwell {
-		return p.Lift, 0
-	}
-	if x < rise+dwell+ret {
-		h, slope := segment(x-rise-dwell, ret)
-		return p.Lift - h, -slope
-	}
-	return 0, 0
+	h, slope, _ := p.camKinematics(theta)
+	return h, slope
 }
 
 func (m *Mate) pitchPath(st MechanicalPhaseState, pa, pb Pose) (*TransmissionPath, error) {

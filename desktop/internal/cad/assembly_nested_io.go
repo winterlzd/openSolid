@@ -154,6 +154,9 @@ func (a *AssemblyDoc) checkVersionLoaded() error {
 		}
 	}
 	if required := a.motionVersion(); a.Version < required {
+		if required == camLawAssemblyVersion {
+			return fmt.Errorf("显式凸轮运动规律需要装配版本 %d", required)
+		}
 		if required == motorKeysAssemblyVersion {
 			return fmt.Errorf("马达关键帧需要装配版本 %d", required)
 		}

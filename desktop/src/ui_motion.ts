@@ -2,6 +2,7 @@ import type { AssemblyView, MotionExport, MotionPreview, MotionStudy, Snapshot }
 import { curveData, defaultSeries, initialMotor, motionNumber, motorChoices, motorProfiles, playbackFrame, seriesLabel, type MotionMetric } from "./motion_chart";
 import { escapeHTML } from "./ui_values";
 import { motorKeyError, motorPattern, rescaleKeys, type MotorKey, type MotorSettings } from "./motor_keys";
+import { downloadMotionCSV } from "./motion_csv";
 import { openMotorKeys } from "./ui_motor_keys";
 
 type Handlers = {
@@ -116,8 +117,7 @@ export class MotionEditor {
     this.find("rate").onchange=()=>{ if(this.playing){ this.pause(); this.toggle() } };
     const slider=this.find<HTMLInputElement>("frame");
     slider.onpointerdown=()=>this.pause();
-    slider.oninput=()=>this.seek(slider.valueAsNumber,true);
-    slider.onchange=()=>this.paint(false);
+    slider.oninput=()=>this.seek(slider.valueAsNumber);
     document.addEventListener("visibilitychange",this.hidden);
     this.schedule(0);
   }
@@ -375,6 +375,11 @@ export class MotionEditor {
     if(!s)return;
     this.channelKey=s.mateId+"/"+s.quantity;
     const c=this.curve=curveData(s,this.metric);
+    const metric=this.find<HTMLSelectElement>("metric");
+    const method=s.analytic?"解析":"差分";
+    metric.options[1]!.text="速度 · "+method;
+    metric.options[2]!.text="加速度 · "+method;
+    metric.title=s.analytic?"根据马达和已核实的传动关系求导":"由求解位置差分得到，提高帧率可减小误差";
     this.dock.querySelector("#ms-line")!.setAttribute("d",c.path);
     const ticks=(node:HTMLElement,labels:string[])=>node.replaceChildren(...labels.map(text=>{
       const el=document.createElement("span");el.textContent=text;return el;
@@ -437,11 +442,13 @@ export class MotionEditor {
     }
   }
 
-  private seek(i:number,drag=false){
+  private seek(i:number){
     if(this.saving||!this.data)return;
     this.pause();
-    this.index=Math.max(0,Math.min(this.last,i));
-    this.safePaint(drag);
+    const next=Math.max(0,Math.min(this.last,i));
+    if(this.index===next)return;
+    this.index=next;
+    this.safePaint(true);
   }
 
   private setPlaying(on:boolean){
@@ -520,13 +527,7 @@ export class MotionEditor {
     try{
       const out=await this.h.export({...this.spec},job.signal);
       if(job.signal.aborted||this.disposed)return;
-      if(out.csv){
-        const link=document.createElement("a");
-        link.download=out.name;
-        link.href=URL.createObjectURL(new Blob([out.csv],{type:"text/csv;charset=utf-8"}));
-        link.click();
-        window.setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-      }
+      downloadMotionCSV(out);
       if(out.csv||out.path)this.h.notice("已导出 "+(out.path||out.name));
     }catch(e){
       if(!job.signal.aborted&&!this.disposed)this.error=failure(e);

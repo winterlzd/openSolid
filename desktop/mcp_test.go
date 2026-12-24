@@ -9470,7 +9470,7 @@ func TestMCPMotionStudy(t *testing.T) {
 	}
 	c.mustTool("inspect", objMap{"what": "schema", "kind": "motion_study"})
 	rows, bad, text := c.callTool("assembly", objMap{"action": "motion_study", "params": objMap{"channel": 6, "start": 30, "limit": 3}})
-	if bad || len(text) > 2048 || strings.Contains(text, "poses") || num(rows, "frameCount") != 61 || num(rows, "nextStart") != 33 {
+	if bad || len(text) > 2048 || strings.Contains(text, "poses") || rows["analytic"] != true || num(rows, "frameCount") != 61 || num(rows, "nextStart") != 33 {
 		t.Fatal(text)
 	}
 	frame := rows["samples"].([]any)[0].([]any)
@@ -9638,5 +9638,54 @@ func TestMCPPlasticRibbedBoss(t *testing.T) {
 	boss := info["plastic"].(objMap)
 	if info["ribSpacingDeg"] != nil || boss["ribCount"] != nil || boss["ribLength"] != nil || boss["ribThickness"] != nil || num(boss, "bore") != 3 {
 		t.Fatal(info)
+	}
+}
+
+func TestMCPCamCurve(t *testing.T) {
+	s := newSolid()
+	start, err := s.NewDoc("assembly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	c.mustTool("inspect", objMap{"what": "schema", "kind": "cam_curve"})
+	spec := objMap{"lift": 10, "camLaw": "poly345"}
+	params := objMap{"transmission": spec, "rpm": 30, "limit": 3}
+	rows, bad, text := c.callTool("assembly", objMap{"action": "cam_curve", "params": params})
+	if bad || len(text) > 1600 || num(rows, "period") != 2 || num(rows, "nextStart") != 3 || num(rows, "pointCount") < 180 ||
+		math.Abs(num(rows, "peakSpeed")-18.75) > 1e-9 || math.Abs(num(rows, "peakAcceleration")-100/math.Sqrt(3)) > 1e-9 ||
+		rows["accelerationJump"] != false || rows["law"] != "poly345" || len(rows["points"].([]any)) != 3 {
+		t.Fatal(text)
+	}
+	end := int(num(rows, "pointCount")) - 1
+	params["start"] = end
+	last := c.mustTool("assembly", objMap{"action": "cam_curve", "params": params})
+	if last["nextStart"] != nil || num(last["points"].([]any)[0].(objMap), "time") != 2 {
+		t.Fatal(last)
+	}
+	for _, p := range []objMap{{}, {"transmission": spec, "start": end + 1}, {"transmission": spec, "limit": 17}, {"transmission": spec, "frame": 1}, {"transmission": spec, "rpm": nil}, {"transmission": objMap{"lift": 10, "profile": "poly345"}}} {
+		reply := c.rpc("tools/call", objMap{"name": "assembly", "arguments": objMap{"action": "cam_curve", "params": p}})
+		if reply.Error == nil {
+			t.Fatal("accepted", p)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "trial.csv")
+	request := objMap{"format": "cam-csv", "path": path, "params": params}
+	if reply := c.rpc("tools/call", objMap{"name": "export", "arguments": request}); reply.Error == nil {
+		t.Fatal("paged export")
+	}
+	delete(params, "start")
+	delete(params, "limit")
+	c.mustTool("export", request)
+	data, err := os.ReadFile(path)
+	if err != nil || bytes.Count(data, []byte("\n")) != end+2 || !bytes.HasPrefix(data, []byte("angle_deg,time_s,phase,travel_mm")) || s.State().Revision != start.Revision {
+		t.Fatal(err)
+	}
+	params["rpm"] = 0
+	if _, bad, _ := c.callTool("export", request); !bad {
+		t.Fatal("invalid rpm")
+	}
+	if latest, err := os.ReadFile(path); err != nil || !bytes.Equal(data, latest) {
+		t.Fatal("overwritten")
 	}
 }

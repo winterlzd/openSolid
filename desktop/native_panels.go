@@ -600,6 +600,7 @@ var fieldLabels = map[string]string{
 	"phaseDeg":            "初始相位",
 	"lift":                "升程",
 	"transmission":        "传动参数",
+	"camLaw":              "凸轮规律",
 	"motorMate":           "驱动配合",
 	"motorSide":           "输入端",
 	"motorProfile":        "速度曲线",

@@ -3270,7 +3270,7 @@ type mcpExportArgs struct {
 	SketchID    string         `json:"sketchId,omitempty"`
 }
 
-func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	raw = flattenMCPParams(raw)
 	args, err := mcp.DecodeArgs[mcpExportArgs](raw)
 	if err != nil {
@@ -3323,6 +3323,18 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		metrics = compactExact(report)
+	} else if format == "cam-csv" {
+		in, err := decodeCamInput(raw, true)
+		if err != nil {
+			return nil, err
+		}
+		d, err := a.svc.PreviewCamDiagram(*in.Transmission, in.Flip, in.RPM)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		if err := a.svc.exportCam(ctx, path, d, target); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
 	} else if format == "dxf" && kind == DocKindPart {
 		if sketchID == "" {
 			return mcp.ErrorResult("no sketch available to export as DXF"), nil
@@ -3476,6 +3488,9 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 	}
 	if action == "motion_study" {
 		return a.motionStudy(ctx, flat, args)
+	}
+	if action == "cam_curve" {
+		return a.camCurve(flat)
 	}
 	if action == "linear_travel" {
 		opts, err := args.travelOptions(flat)

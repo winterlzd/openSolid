@@ -423,6 +423,30 @@ export interface BrokenOutSpec {
   depth: number;
 }
 
+export interface CamDiagram {
+  law: string;
+  degrees: number;
+  period: number;
+  peakSpeed: number;
+  peakAcceleration: number;
+  accelerationJump: boolean;
+  points: CamPoint[];
+}
+
+/**
+ * CamPoint is a kinematic measurement relative to the current mate zero.
+ * Angle is in degrees, time in seconds and displacement in millimetres.
+ */
+export interface CamPoint {
+  angle: number;
+  time: number;
+  phase: string;
+  travel: number;
+  speed: number;
+  acceleration: number;
+  incomingAcceleration?: number;
+}
+
 /** CheckGeometryResult reports solid B-Rep/mesh health across built bodies. */
 export interface CheckGeometryResult {
   nonManifoldEdges: number;
@@ -2850,8 +2874,8 @@ export interface MotionResult {
 /**
  * MotionSeries is columnar to avoid repeating labels and IDs every frame.
  * Positions are unwrapped degrees or mm. Derivatives use seconds, including
- * for angular quantities. Motor derivatives are analytic, joint derivatives
- * are computed from the actual solved positions.
+ * for angular quantities. Fixed-axis derivatives use a verified transmission
+ * ratio and the chain rule. Other joints use the actual sampled positions.
  */
 export interface MotionSeries {
   mateId: string;
@@ -2861,6 +2885,7 @@ export interface MotionSeries {
   position: number[];
   speed: number[];
   acceleration: number[];
+  analytic?: boolean;
 }
 
 /**
@@ -4131,6 +4156,8 @@ export interface TransmissionSpec {
   riseDeg?: number;
   dwellDeg?: number;
   returnDeg?: number;
+  /** empty or harmonic, cycloidal, poly345, poly4567 */
+  camLaw?: string;
 }
 
 export interface TravelEndpoint {
@@ -4839,6 +4866,7 @@ export const Solid = {
   exactReadiness: bind<[], ExactReadinessSummary>("Solid.ExactReadiness", () => []),
   /** ExportBodiesInFrame ties a selection to the revision shown in the panel. */
   exportBodiesInFrame: bind<[string, string, number[], string, number], string>("Solid.ExportBodiesInFrame", (format: string, frameID: string, indices: number[], docID: string, revision: number) => [format, frameID, indices, docID, revision]),
+  exportCamCSV: bind<[TransmissionSpec, boolean, number], MotionExport>("Solid.ExportCamCSV", (spec: TransmissionSpec, flip: boolean, rpm: number) => [spec, flip, rpm]),
   /** ExportDrawingFile prompts for a destination file in GUI mode and exports the active sheet as PDF, SVG or DXF. */
   exportDrawingFile: bind<[string], string>("Solid.ExportDrawingFile", (format: string) => [format]),
   /** ExportDrawingPath exports the active drawing sheet to path in "pdf", "svg" or "dxf" format. Use "pdf-all" for every sheet. */
@@ -5013,6 +5041,11 @@ export const Solid = {
   plasticPoint: bind<[FaceRef], Vec2>("Solid.PlasticPoint", (ref: FaceRef) => [ref]),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
+  /**
+   * PreviewCamDiagram needs neither a mate nor selected faces. Trial RPM is
+   * local to this chart, independent of any assembly motor or saved study.
+   */
+  previewCamDiagram: bind<[TransmissionSpec, boolean, number], CamDiagram | null>("Solid.PreviewCamDiagram", (spec: TransmissionSpec, flip: boolean, rpm: number) => [spec, flip, rpm]),
   previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
   previewDimensionPosition: bind<[string, Vec2, string, number], DimensionLayout>("Solid.PreviewDimensionPosition", (id: string, pos: Vec2, docID: string, revision: number) => [id, pos, docID, revision]),
   previewDrawingControl: bind<[ControlEdit, string, number], ControlView>("Solid.PreviewDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),

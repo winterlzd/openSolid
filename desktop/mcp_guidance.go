@@ -436,7 +436,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"assembly": {
 		Tool: "assembly", Kind: "assembly", Summary: "Insert parts, mate, pattern, then check the assembly and generate_bom.", Required: []string{"action"},
 		Optional: map[string]any{"docId|revision": "active assembly from inspect", "insert": "sourceDocId or sourcePath, pos or position [x,y,z]", "mate": "mateKind, refA and refB {componentId,refKind,topoId}", "pattern": "params.pattern {kind:circular,sourceIds,count1,axisOrigin,axisDir,angleDeg,equalSpacing} or {kind:pattern_driven,hostCompId,hostFeatureId,sourceIds}", "params.requireExact": "mass, generate_bom, interference, clearance"},
-		Notes:    "Nested axisOrigin, axisDir, dir1 and dir2 accept [x,y,z] or {x,y,z}. count1 includes the seed. For a belt use params.transmission {diameterA,diameterB} in mm and flip for crossing. Chain uses {teethA,teethB,pitch}. Cam uses {lift,phaseDeg,lobes,riseDeg,dwellDeg,returnDeg}. Drive with drive_mate, driver A and value in degrees. Use inspect measure with two cylindrical faceTopoId and componentId refs and requireExact:true for radial clearance.",
+		Notes:    "Nested axisOrigin, axisDir, dir1 and dir2 accept [x,y,z] or {x,y,z}. count1 includes the seed. For a belt use params.transmission {diameterA,diameterB} in mm and flip for crossing. Chain uses {teethA,teethB,pitch}. Cam uses {lift,camLaw,phaseDeg,lobes,riseDeg,dwellDeg,returnDeg}. Trial with cam_curve. Drive with drive_mate, driver A and value in degrees. Use inspect measure with two cylindrical faceTopoId and componentId refs and requireExact:true for radial clearance.",
 		Example:  `{"action":"pattern","docId":"a1","revision":5,"params":{"pattern":{"kind":"circular","sourceIds":["c9"],"count1":6,"axisOrigin":[0,0,0],"axisDir":[0,1,0],"angleDeg":360,"equalSpacing":true}}}`,
 	},
 	"drawing": {
@@ -1079,12 +1079,19 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"kind", "scaleFactor (or scaleX+scaleY+scaleZ)"},
 		Example:  `{"kind":"scale","scaleFactor":1.2}`,
 	},
+	"cam_curve": {
+		Tool: "assembly", Kind: "cam_curve", Summary: "Read-only follower diagram for one lobe. No mate or selected faces required.",
+		Required: []string{"action=cam_curve", "params.transmission.lift (mm)"},
+		Optional: map[string]any{"params.transmission.camLaw": "harmonic (default), cycloidal, poly345 or poly4567", "params.transmission": "{lift,camLaw,lobes:1..32,phaseDeg:-360..360,riseDeg,dwellDeg,returnDeg}. Lobe angles default 180/0/180. Rise and return >=1 deg each, sum including dwell <=360. Rest uses remaining angle", "params.rpm": "0.001..6000, default 60", "params.flip": "reverse travel", "params.start": "first point, default 0", "params.limit": "1..16 points, default 4"},
+		Example:  `{"action":"cam_curve","params":{"transmission":{"lift":10,"camLaw":"poly345","riseDeg":90,"dwellDeg":60,"returnDeg":120},"rpm":30}}`,
+		Notes:    "Shaft degrees, seconds, mm and derivatives per second. Travel relative to zero shaft angle. Constant speed, analytic peaks. Incoming acceleration only at jumps. Use export format=cam-csv and the same params without start/limit for all points. No contact dynamics.",
+	},
 	"motion_study": {
 		Tool: "assembly", Kind: "motion_study", Summary: "Run a rotary motor on a mechanical mate. Kinematic samples only. Default preview preserves all poses and undo history.",
 		Required: []string{"action=motion_study"},
 		Optional: map[string]any{"params.study": "{mateId,driver:A|B,profile:constant|smooth|oscillate|keyframes,rpm:signed peak,duration:seconds,fps:1..120}. Omit to run the saved study", "params.study.keys": "For keyframes only: 2..32 {time:seconds,percent:-100..100} with times 0..duration, increasing by at least 0.0001 s. Linear interpolation of signed speed relative to rpm. At least one nonzero", "params.mode": "preview, save, apply (requires frame) or remove", "params.frame": "zero-based playhead index for apply", "params.channel": "curve index, default 0 (motor)", "params.start": "first frame, default 0", "params.limit": "1..32 frames per response", "docId": "assembly ID", "revision": "current revision"},
 		Example:  `{"action":"motion_study","params":{"study":{"mateId":"m14","driver":"A","profile":"constant","rpm":30,"duration":2,"fps":30},"channel":0,"limit":4}}`,
-		Notes:    "At most 1200 intervals. Motor angle is relative to the current pose. Mate positions use unwrapped reference angles or mm. Joint derivatives are numerical. No force/contact dynamics. Save parameters for export format=motion-csv. Apply saves settings and one pose as one undo step.",
+		Notes:    "At most 1200 intervals. Motor angle is relative to the current pose. Mate positions use unwrapped reference angles or mm. Verified shaft trains use analytic derivatives (analytic=true), others use sampled differences. No force/contact dynamics. Save parameters for export format=motion-csv. Apply saves settings and one pose as one undo step.",
 	},
 	"linear_travel": {
 		Tool: "assembly", Kind: "linear_travel", Summary: "Sample virtual linear travel between two rigid leaves with OCCT. Read-only, including fixed parts.",
@@ -1305,7 +1312,7 @@ func schemaIndexPayload() map[string]any {
 		"primitives": prims,
 		"features":   mcpFeatureKinds,
 		"profiles":   profs,
-		"inspection": []string{"flat", "wall", "measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "motion_study", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
+		"inspection": []string{"flat", "wall", "measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "motion_study", "cam_curve", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
 		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,

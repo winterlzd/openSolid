@@ -112,22 +112,26 @@ func TestCamLawAndDerivative(t *testing.T) {
 }
 
 func TestCamNarrowDwellRollback(t *testing.T) {
-	a := buildRackLimitDoc(t, 0, 15, 20, 10, 24, false)
-	m := a.Mate("mRack")
-	m.Kind = MateCam
-	m.Transmission = &TransmissionSpec{Lift: 10, Lobes: 3, RiseDeg: 35, DwellDeg: 1, ReturnDeg: 40}
-	if err := m.ResetTransmission(a); err != nil {
-		t.Fatal(err)
-	}
-	if !SolveAssembly(a, AssemblySolveOptions{}).Converged {
-		t.Fatal("initial")
-	}
-	// The endpoints at 0 and 60° are both at rest, but the cam raises the
-	// follower to 25 mm at 35/3°. Even that very short stroke must be checked.
-	assertSweptDriveRejectedAndRolledBack(t, a, "mRack", "A", 60, func() string { return "outside travel" })
-	assertSweptDriveRejectedAndRolledBack(t, a, "mRack", "A", -360, func() string { return "reverse" })
-	if err := a.DriveMate("mRack", "A", 5); err != nil {
-		t.Fatal(err)
+	for _, law := range []string{"", "cycloidal", "poly345", "poly4567"} {
+		t.Run("law_"+law, func(t *testing.T) {
+			a := buildRackLimitDoc(t, 0, 15, 20, 10, 24, false)
+			m := a.Mate("mRack")
+			m.Kind = MateCam
+			m.Transmission = &TransmissionSpec{CamLaw: law, Lift: 10, Lobes: 3, RiseDeg: 35, DwellDeg: 1, ReturnDeg: 40}
+			if err := m.ResetTransmission(a); err != nil {
+				t.Fatal(err)
+			}
+			if !SolveAssembly(a, AssemblySolveOptions{}).Converged {
+				t.Fatal("initial")
+			}
+			// The endpoints at 0 and 60° are both at rest, but the cam raises the
+			// follower to 25 mm at 35/3°. Even that very short stroke must be checked.
+			assertSweptDriveRejectedAndRolledBack(t, a, "mRack", "A", 60, func() string { return "outside travel" })
+			assertSweptDriveRejectedAndRolledBack(t, a, "mRack", "A", -360, func() string { return "reverse" })
+			if err := a.DriveMate("mRack", "A", 5); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

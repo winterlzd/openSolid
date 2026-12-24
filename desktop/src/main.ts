@@ -162,6 +162,8 @@ import {
 import { isMechanical, showDriveEditor } from "./ui_drive";
 import { powerKind, transmissionFields, transmissionReferencePatch, transmissionPatch, transmissionSummary,
   transmissionOptions, renderTransmissionPM, transmissionLabels } from "./ui_transmission";
+import { setCamLaw } from "./cam_chart";
+import { openCamCurve } from "./ui_cam_curve";
 import { showTravelStudy } from "./ui_travel";
 import { MotionEditor } from "./ui_motion";
 import { canFlipLimit, isLimit, limitDefaults, refreshMoveLimits, renderTravel } from "./ui_limit";
@@ -2371,6 +2373,7 @@ function apply(nextRaw: Snapshot) {
     closeFlatView?.();
   }
   if (revised) document.querySelector<HTMLDialogElement>(".travel-dialog[open]")?.close();
+  if (revised) document.querySelector<HTMLDialogElement>(".cam-dialog[open]")?.close();
   if (revised && (asmPanel === "asmMass" || evalPanel === "mass")) {
     measureVersion++;
     if (asmPanel === "asmMass") { asmMassResult = null; asmPanel = null; }
@@ -7211,6 +7214,25 @@ function buildMateInputFromDraft(): MateInput | null {
   };
 }
 
+function camCurve(){
+  const spec=mateDraft.transmission;
+  if(!spec||!snap||mateSaving||asmPanel!=="mate"||mateDraft.kind!=="cam"||!mateDraft.transmissionPanel)return;
+  if(!validMechanicalFields(true)||mateDraft.invalidInput||document.querySelector(".cam-dialog[open]"))return;
+  const {docId,revision}=snap;
+  const flip=mateDraft.flip;
+  openCamCurve(spec,flip,currentUnits(),{
+    preview:(p,rpm,signal)=>Solid.previewCamDiagram.with({signal})(p,flip,rpm),
+    export:(p,rpm,signal)=>Solid.exportCamCSV.with({signal})(p,flip,rpm),
+    apply(law){
+      if(snap?.docId!==docId||snap.revision!==revision||asmPanel!=="mate"||mateSaving||
+        mateDraft.transmission!==spec||mateDraft.flip!==flip||mateDraft.kind!=="cam")return;
+      if(law===(spec.camLaw||"harmonic"))return;
+      updateMatePanel({transmission:setCamLaw(spec,law)});
+      renderProps();
+    }
+  });
+}
+
 function refreshTransmissionReport(){
   if (!mateDraft.transmissionPanel) return;
   if(nativeCanvas){scheduleNative();return}
@@ -7284,7 +7306,7 @@ async function previewActiveMate() {
 }
 
 async function commitActiveMate(keepOpen: boolean) {
-  if(mateSaving || asmPanel!=="mate")return;
+  if(mateSaving || asmPanel!=="mate" || document.querySelector(".cam-dialog[open]"))return;
   if(mateDraft.transmissionPanel && (!validMechanicalFields(true)||mateDraft.invalidInput))return;
   window.clearTimeout(matePreviewTimer);
   matePreviewQueued=false;
@@ -7528,6 +7550,7 @@ function openMotionStudy(selected?:string) {
 
 function closeAssemblyPanel(revertPreview: boolean) {
   if(motionEditor?.locked)return;
+  document.querySelector<HTMLDialogElement>(".cam-dialog[open]")?.close();
   disposeStudy();
   if(asmPanel==="mate" && mateSaving)return;
   stopExplodeAnimation();
@@ -7834,7 +7857,7 @@ function renderAssemblyPropsPanel(panel: HTMLElement, asm: NonNullable<Snapshot[
         closeAssemblyPanel(true);
       },
     };
-    if(mateDraft.transmissionPanel)bindProperties(renderTransmissionPM,panel,asm,mateDraft,units,handlers);
+    if(mateDraft.transmissionPanel)bindProperties(renderTransmissionPM,panel,asm,mateDraft,units,{...handlers,camCurve});
     else bindProperties(renderMatePM,panel,mateDraft,units,handlers);
     return true;
   }
@@ -9951,7 +9974,9 @@ async function nativeAction({kind,id,value}:NativeAction){
         if (key==="shaftA"||key==="shaftB"){
           const i=key==="shaftA"?0:1;
           updateMatePanel(transmissionReferencePatch(mateDraft,i,transmissionOptions(snap.assembly,mateDraft,i).get(value)));
-        }else if(key==="transmission")updateMatePanel({transmission:patch.transmission,customPitch:true});
+        }else if(key==="camLaw"&&mateDraft.kind==="cam"&&mateDraft.transmission)
+          updateMatePanel({transmission:setCamLaw(mateDraft.transmission,value)});
+        else if(key==="transmission")updateMatePanel({transmission:{...mateDraft.transmission,...patch.transmission},customPitch:true});
         else updateMatePanel({[key]:value});
         break;
       }

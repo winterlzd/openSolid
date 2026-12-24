@@ -270,6 +270,7 @@ async function mechanicalMotion() {
     assert.equal(await ms("value").textContent(),"10 mm");
     assert.equal((await state()).revision,base.revision);
     await ms("metric").selectOption("acceleration");
+    assert.match(await ms("metric").locator("option:checked").textContent(),/解析/);
     assert.match(await ms("value").textContent(),/^-49\.34\d* mm\/s²/);
     await ms("metric").selectOption("position");
     const before=await page.locator("#canvas").evaluate(e=>({bottom:e.getBoundingClientRect().bottom,ink:e.toDataURL().length}));
@@ -544,6 +545,113 @@ async function quickMates() {
     release?.();
     await page.close();
   }
+}
+
+async function camCurveInteractions() {
+  await reset();
+  const base=await rpc("NewDoc","driveTrain");
+  const page=await open("linux",1,"","all");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const cam=id=>page.locator("#cam-"+id), tr=id=>page.locator("#tr-"+id);
+  const modal=page.locator(".cam-dialog");
+  const closed=()=>modal.waitFor({state:"detached"});
+  try{
+    await page.setViewportSize({width:1170,height:760});
+    await button("传动与运动").click();
+    await button("凸轮").click();
+    await tr("curve").click();
+    await cam("chart").waitFor();
+    assert.equal(await cam("law").inputValue(),"harmonic");
+    assert.equal(await cam("period").textContent(),"360° / 1 s");
+    await cam("law").selectOption("cycloidal");
+    await cam("vmax").filter({hasText:"40 mm/s"}).waitFor();
+    await cam("rpm").fill("0");
+    await cam("error").filter({hasText:"试算转速"}).waitFor();
+    assert.ok(await cam("csv").isDisabled());
+    await cam("rpm").press("Escape");
+    await closed();
+    assert.equal(await tr("camLaw").inputValue(),"harmonic");
+    await tr("riseDeg").fill("280");
+    await tr("curve").click();
+    await cam("error").filter({hasText:"360"}).waitFor();
+    assert.ok(await cam("ok").isDisabled());
+    await cam("cancel").click();
+    await closed();
+    await page.keyboard.press("Escape");
+    await tr("curve").waitFor({state:"detached"});
+    assert.equal((await state()).revision,base.revision);
+    await page.locator('.node[data-kind="mate"]').filter({hasText:"凸轮1"}).dblclick();
+    await tr("riseDeg").fill("90");
+    await tr("dwellDeg").fill("60");
+    await tr("returnDeg").fill("120");
+    await tr("report").filter({hasText:"配合有效"}).waitFor();
+    await tr("curve").click();
+    await cam("note").filter({hasText:"突变"}).waitFor();
+    assert.match(await page.locator(".cam-acceleration .cam-line").getAttribute("d"),/V/);
+    await cam("rpm").fill("30");
+    await cam("law").selectOption("poly4567");
+    await cam("law").selectOption("poly345");
+    await cam("vmax").filter({hasText:"37.5 mm/s"}).waitFor();
+    assert.equal(await modal.locator(".cam-ghost").count(),3);
+    await cam("compare").uncheck();
+    assert.equal(await modal.locator(".cam-ghost").count(),0);
+    await cam("compare").check();
+    const tracker=cam("tracker");
+    await tracker.press("End");
+    assert.equal(await cam("angle").textContent(),"主动轴 360°");
+    await tracker.press("Home");
+    await tracker.press("ArrowRight");
+    assert.ok(Number(await tracker.getAttribute("aria-valuenow"))>0);
+    const area=await tracker.boundingBox();
+    await page.mouse.move(area.x+area.width/8,area.y+area.height/3);
+    await cam("angle").filter({hasText:"45°"}).waitFor();
+    assert.equal(await page.locator(".cam-speed strong").textContent(),"37.5");
+    assert.equal(await page.locator(".cam-travel strong").textContent(),"5");
+    if(process.env.OPEN_SOLID_CAM_SCREENSHOT)await page.screenshot({path:process.env.OPEN_SOLID_CAM_SCREENSHOT});
+    const collect=page.waitForEvent("download");
+    await cam("csv").click();
+    const download=await collect;
+    assert.equal(download.suggestedFilename(),"凸轮运动曲线.csv");
+    const csv=(await import("node:fs")).readFileSync(await download.path(),"utf8").trim().split(/\r?\n/);
+    assert.ok(csv.length>190&&csv.length<401);
+    assert.ok(csv.some(row=>row.startsWith("45,0.25,rise,5,37.5,")));
+    await cam("ok").click();
+    await closed();
+    assert.equal(await tr("camLaw").inputValue(),"poly345");
+    await tr("lift").fill("12");
+    assert.equal((await state()).revision,base.revision);
+    await tr("lift").press("Enter");
+    const changed=await waitForDocument(page,d=>d.revision>base.revision);
+    const spec=changed.assembly.mates[10].transmission;
+    assert.equal(spec.camLaw,"poly345");
+    assert.equal(spec.lift,12);
+    assert.equal(changed.assembly.study.rpm,30);
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>!d.assembly.mates[10].transmission.camLaw&&d.assembly.mates[10].value===10);
+    console.log("PASS cam phase plot, jumps, RPM, reference curves, cursor, CSV, draft, edit and undo");
+  }catch(e){
+    console.error("Cam",await modal.allInnerTexts(),await page.locator("#panel-props").allInnerTexts(),errors);
+    throw e;
+  }finally{await page.close()}
+  const native=await open("linux",1,"/canvas.html","all");
+  try{
+    const input=(kind,id,value)=>native.evaluate(action=>window.trigger("workspace:input",JSON.stringify(action)),{kind,id,value});
+    await input("command","asm:transmission:cam");
+    await native.waitForFunction(()=>window.nativeState?.choices?.camLaw?.length===4);
+    await input("field","camLaw","poly4567");
+    await native.waitForFunction(()=>window.nativeState?.fields?.camLaw==="poly4567");
+    await input("field","transmission.lift",16);
+    await native.waitForFunction(()=>window.nativeState?.fields?.transmission?.lift===16);
+    await input("action","camCurve");
+    await native.locator("#cam-chart").waitFor();
+    assert.equal(await native.locator("#cam-law").inputValue(),"poly4567");
+    await native.locator("#cam-law").selectOption("cycloidal");
+    await native.locator("#cam-vmax").filter({hasText:"64 mm/s"}).waitFor();
+    await native.locator("#cam-ok").click();
+    await native.waitForFunction(()=>window.nativeState?.fields?.camLaw==="cycloidal");
+    await input("action","cancel");
+    console.log("PASS native cam law field, numeric edits and trial");
+  }finally{await native.close()}
 }
 
 async function mechanicalTransmission() {
@@ -1435,6 +1543,88 @@ async function linuxHover() {
     assert.ok(original.equals(await canvas.screenshot()),"highlight survived moving off the part");
     assert.equal((await state()).revision,doc.revision);
     if(process.env.OPEN_SOLID_HOVER_REFERENCE!=="1")assert.ok(results.during<6,"excess redraws on transient hover");
+  }finally{await page.close()}
+}
+
+// Compare an isolated keyboard step with repeated timeline input. A CPU
+// surface must hold the latest pose until full-resolution WebGL is back.
+async function linuxStudy() {
+  await reset();
+  const base=await rpc("NewDoc","driveTrain");
+  const page=await open("linux",2);
+  try{
+    const button=name=>page.getByRole("button",{name,exact:true});
+    await button("传动与运动").click();
+    await button("运动研究").click();
+    await page.locator("#ms-summary").filter({hasText:"61 帧"}).waitFor();
+    const count=Math.min(16,Math.max(1,Number(process.env.OPEN_SOLID_STUDY_TRIALS)||2));
+    const reference=process.env.OPEN_SOLID_STUDY_REFERENCE==="1";
+    const sample=await page.locator("#canvas").evaluate(async(c,count)=>{
+      const gl=c.getContext("webgl2"), slider=document.querySelector("#ms-frame");
+      const next=()=>new Promise(requestAnimationFrame);
+      const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+      const completed=async()=>{
+        const start=performance.now(), sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+        if(!sync)throw Error("no study fence");
+        gl.flush();
+        try{
+          while(true){
+            const status=gl.clientWaitSync(sync,0,0);
+            if(status===gl.ALREADY_SIGNALED||status===gl.CONDITION_SATISFIED)return;
+            if(status===gl.WAIT_FAILED||performance.now()-start>20000)throw Error("study completion timeout");
+            await sleep(1);
+          }
+        }finally{gl.deleteSync(sync)}
+      };
+      const scrub=index=>{
+        slider.valueAsNumber=index;
+        slider.dispatchEvent(new Event("input",{bubbles:true}));
+      };
+      await sleep(450);
+      await next();await completed();
+      const initial=[c.width,c.height], timings=[];
+      for(let i=0;i<count;i++){
+        await sleep(310);
+        const start=performance.now();
+        slider.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true,cancelable:true}));
+        if(slider.valueAsNumber!==i+1)throw Error("keyboard step");
+        await next();
+        const cpu=document.querySelector(".cpu-navigation:not([hidden])");
+        if(cpu)cpu.getContext("2d").getImageData(0,0,1,1);
+        else await completed();
+        const feedback=performance.now()-start;
+        while(c.dataset.motionBackend){
+          if(performance.now()-start>20000)throw Error("timeline never settled");
+          await next();
+        }
+        await completed();
+        timings.push({backend:cpu?"canvas2d":"webgl2",feedbackMs:+feedback.toFixed(1),fullMs:+(performance.now()-start).toFixed(1)});
+      }
+      const start=performance.now();
+      for(let i=1;i<=120;i++)scrub(i%61);
+      scrub(30);
+      slider.dispatchEvent(new Event("change",{bubbles:true}));
+      const burstMs=performance.now()-start;
+      await next();
+      const a=document.querySelector(".cpu-navigation:not([hidden])");
+      if(!a||slider.valueAsNumber!==30||document.querySelector("#ms-value").textContent!=="10 mm")throw Error("incorrect playhead after input burst");
+      const atHalf=a.toDataURL();
+      scrub(1);
+      await next();
+      const changed=atHalf!==a.toDataURL();
+      return {initial,timings,burstMs:+burstMs.toFixed(1),changed,glError:gl.getError()};
+    },count);
+    console.log("Linux timeline",JSON.stringify(sample));
+    for(const m of sample.timings)assert.equal(m.backend,reference?"webgl2":"canvas2d");
+    assert.ok(sample.changed,"stale preview after timeline scrub");
+    assert.equal(sample.glError,0);
+    await page.keyboard.press("Escape");
+    await page.locator("#ms-frame").waitFor({state:"detached"});
+    const canvas=page.locator('#canvas[data-renderer="webgl2"]:not([data-motion-backend])');
+    await canvas.waitFor();
+    assert.equal((await state()).revision,base.revision);
+    assert.equal(await page.locator(".cpu-navigation:visible").count(),0);
+    console.log("PASS Linux motion study step, burst, latest pose and escape");
   }finally{await page.close()}
 }
 
@@ -3628,6 +3818,8 @@ try {
     await mechanicalShortcuts();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-handle") {
     await linuxHandle();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-study") {
+    await linuxStudy();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-wheel") {
     await linuxWheel();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-hover") {
@@ -3650,6 +3842,7 @@ try {
       await mechanicalPlastics();
       await quickMates();
       await mechanicalTransmission();
+      await camCurveInteractions();
       await mechanicalMotion();
       await motorKeyframes();
       if (process.env.OPEN_SOLID_E2E_GPU!=="1") {
@@ -3657,6 +3850,7 @@ try {
         await linuxContextRecovery();
         await linuxHandle();
         await linuxWheel();
+        await linuxStudy();
         await linuxHover();
       }
     }
@@ -3667,6 +3861,8 @@ try {
     await motorKeyframes();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "quick-mates") {
     await quickMates();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "cam") {
+    await camCurveInteractions();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "transmission") {
     await mechanicalTransmission();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "plastic") {

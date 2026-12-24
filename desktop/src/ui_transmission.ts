@@ -2,6 +2,7 @@ import type { AssemblyView, MateRef, TransmissionSpec } from "./mygo";
 import type { MateDraft } from "./ui_assembly";
 import type { CommandGroupSpec, UnitSystem } from "./ui";
 import { escapeHTML, formatUnitValue, fromUserUnit, unitLabel } from "./ui_values";
+import { camLaws, setCamLaw } from "./cam_chart";
 import type { FieldChoices } from "./mechanical_input";
 
 export const TRANSMISSION_ICONS:Record<string,string>={
@@ -19,7 +20,7 @@ export const TRANSMISSION_COMMANDS:CommandGroupSpec[]=[
   {id:"tr-power",label:"传动配合",items:[
     {id:"asm:transmission:belt",label:"皮带",icon:"belt",keywords:"belt pulley 皮带轮 开口交叉"},
     {id:"asm:transmission:chain",label:"链条",icon:"chain",keywords:"chain sprocket 链轮节距"},
-    {id:"asm:transmission:cam",label:"凸轮",icon:"cam",keywords:"cam follower 从动件 升程"},
+    {id:"asm:transmission:cam",label:"凸轮",icon:"cam",keywords:"cam follower 从动件 升程 运动规律 试算 摆线 多项式"},
   ]},
   {id:"tr-mates",label:"机构联动",items:[
     {id:"asm:transmission:gear",label:"齿轮",icon:"gearMate",keywords:"gear 齿轮比"},
@@ -40,13 +41,13 @@ export const transmissionLabels:Record<string,string>={belt:"皮带",chain:"链�
 const notes:Record<string,string>={
   belt:"选两个平行轴。按节径计算无滑动传动，Tab 切换交叉。视口显示理想节线。",
   chain:"选两个平行轴。按齿数比同向驱动，建议偶数节数需结合张紧量校核。",
-  cam:"A 为转轴，B 为垂直于转轴的直动方向。每个周期采用简谐推程和回程，其余角度为近休止。Tab 反向。",
+  cam:"A 为转轴，B 为垂直于 A 的直动方向。按 Tab 反向。各段角度按一个周期 360° 输入。",
   gear:"选两个平行转轴。默认外啮合，按 Tab 切换为同向。",
   rack:"A 为旋转轴，B 为垂直于 A 的直动方向。按 Tab 反向。",
   screw:"两个参考必须同轴。每转行程为沿轴的相对位移，按 Tab 反向。",
 };
 type RefItem=MateDraft["refs"][number];
-type Dimension=keyof TransmissionSpec;
+type Dimension=Exclude<keyof TransmissionSpec,"camLaw">;
 const labels:Record<Dimension,string>={
   diameterA:"节径 A",diameterB:"节径 B",teethA:"齿数 A",teethB:"齿数 B",pitch:"链节距",
   lift:"升程",phaseDeg:"初始相位",lobes:"每转周期数",riseDeg:"推程角",dwellDeg:"远休止角",returnDeg:"回程角"
@@ -121,7 +122,7 @@ export function transmissionSummary(d:MateDraft,units:UnitSystem){
   if(d.previewError)return d.previewError;
   const lines:string[]=[];
   if(d.kind==="cam" && p){
-    const rest=360-(p.riseDeg??180)-(p.dwellDeg??0)-(p.returnDeg??180);
+    const rest=!p.riseDeg&&!p.dwellDeg&&!p.returnDeg?0:360-(p.riseDeg||0)-(p.dwellDeg||0)-(p.returnDeg||0);
     if(rest>=0) lines.push(`近休止角 ${Number(rest.toFixed(5))}°`);
     lines.push(`${p.lobes||1} 周期/转 · 升程 ${fmt(p.lift??0)}`);
   } else if(d.kind==="belt"||d.kind==="chain"){
@@ -162,17 +163,23 @@ export function transmissionFields(asm:AssemblyView,d:MateDraft,units:UnitSystem
         ((key==="riseDeg"||key==="returnDeg") && !d.transmission.riseDeg&&!d.transmission.dwellDeg&&!d.transmission.returnDeg);
       values[key]=useDefault?def[key]:n??def[key];
     }
+    if (d.kind==="cam") {
+      fields.camLaw=d.transmission.camLaw||"harmonic";
+      choices.camLaw=camLaws;
+    }
     fields.transmission=values;
   }
   else fields.value=d.value;
   if(d.kind!=="chain")fields.flip=d.flip;
-  return {fields,choices,actions:[{id:"commitAndClose",label:"确定"},...d.editId?[]:[{id:"commitAndContinue",label:"添加并继续"}],{id:"cancel",label:"取消"}],
+  const trial=d.kind==="cam"?[{id:"camCurve",label:"试算运动曲线…"}]:[];
+  return {fields,choices,actions:[...trial,{id:"commitAndClose",label:"确定"},...d.editId?[]:[{id:"commitAndContinue",label:"添加并继续"}],{id:"cancel",label:"取消"}],
     panel:transmissionLabels[d.kind]+"配合",preview:transmissionSummary(d,units)+"\n"+notes[d.kind]};
 }
 
 
 export type TransmissionHandlers={
   update(patch:Partial<MateDraft>):void;
+  camCurve():void;
   commitAndClose():void;
   commitAndContinue():void;
   cancel():void;
@@ -195,7 +202,7 @@ export function renderTransmissionPM(host:HTMLElement,asm:AssemblyView,d:MateDra
       data-transmission="${k}" data-linear="${linear}" type="number" step="${integer?1:"any"}" aria-label="${label}"
       min="${min}" ${max===undefined?"":`max="${max}"`} value="${value}"><span class="unit">${angular?"°":linear?unitLabel(units):""}</span></label>`;
   };
-  const dimensions=fields.transmission as TransmissionSpec|undefined;
+  const dimensions=fields.transmission as Pick<TransmissionSpec,Dimension>|undefined;
   host.innerHTML=`<div class="property wm-panel transmission-panel">
     <div class="pm-head"><div class="pm-title-row">
       <strong>${d.editId?"编辑":""}${panel}</strong>
@@ -216,8 +223,10 @@ export function renderTransmissionPM(host:HTMLElement,asm:AssemblyView,d:MateDra
         <div class="pm-hint">${notes[d.kind]}</div>
       </div>
       <div class="pm-group"><div class="pm-group-title">${d.kind==="cam"?"运动规律":"传动参数"}</div>
+        ${d.kind==="cam"?options("camLaw","凸轮规律",0):""}
         ${dimensions?Object.entries(dimensions).map(([k,n])=>numeric(k as Dimension,n)).join(""):numeric("value",d.value)}
         ${d.kind==="chain"?"":`<label class="pm-check"><input id="mate-reverse" type="checkbox" ${d.flip?"checked":""}/>${d.kind==="belt"?"交叉皮带":d.kind==="cam"?"反转从动方向":"反转传动方向"}</label>`}
+        ${d.kind==="cam"?`<button id="tr-curve" class="tr-continue" type="button">试算运动曲线…</button>`:""}
       </div>
       <div class="pm-group"><div class="pm-group-title">计算结果</div>
         <div id="tr-report" aria-live="polite" class="pm-hint">${escapeHTML(d.previewError?"":transmissionSummary(d,units))}</div>
@@ -235,16 +244,20 @@ export function renderTransmissionPM(host:HTMLElement,asm:AssemblyView,d:MateDra
     const select=host.querySelector<HTMLSelectElement>("#tr-"+key)!;
     select.onchange=()=>h.update(transmissionReferencePatch(d,i,transmissionOptions(asm,d,i).get(select.value)));
   }
+  const law=host.querySelector<HTMLSelectElement>("#tr-camLaw");
   const changed:TransmissionSpec={};
+  const spec=()=>law?setCamLaw({...dimensions,...changed},law.value):{...dimensions,...changed};
+  if(law)law.onchange=()=>h.update({transmission:spec()});
+  host.querySelector("#tr-curve")?.addEventListener("click",h.camCurve);
   host.querySelectorAll<HTMLInputElement>("[data-transmission]").forEach(el=>el.oninput=()=>{
     const key=el.dataset.transmission! as Dimension|"value";
-    if (!el.validity.valid){h.update({invalidInput:true,transmission:dimensions?{...dimensions,...changed}:undefined});return}
+    if (!el.validity.valid){h.update({invalidInput:true,transmission:dimensions?spec():undefined});return}
     const value=el.dataset.linear==="true"?fromUserUnit(el.valueAsNumber,units):el.valueAsNumber;
     const invalidInput=!!host.querySelector("input:invalid");
     if(key==="value")h.update({value,invalidInput});
     else{
       changed[key]=value;
-      h.update({transmission:{...dimensions,...changed},customPitch:true,invalidInput});
+      h.update({transmission:spec(),customPitch:true,invalidInput});
     }
   });
 }

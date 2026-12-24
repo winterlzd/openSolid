@@ -170,7 +170,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files, tabs, links and formulas.",
+		Description: "Files/tabs/links/formulas",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -375,7 +375,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
 				"params":   objT,
-				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "motion-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "motion-csv", "cam-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,
 				"sketchId": strT,
@@ -385,13 +385,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Mate/BOM. inspect params.start,limit",
+		Description: "Mate/BOM. Paged inspect.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "motion_study", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "linear_travel", "clearance", "hole_alignment", "mass", "inspect", "generate_bom"}},
+				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "motion_study", "cam_curve", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "linear_travel", "clearance", "hole_alignment", "mass", "inspect", "generate_bom"}},
 				"componentId": strT,
 				"featureId":   strT,
 				"mateId":      strT,
@@ -726,6 +726,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"solidWorksHelp":          map[string]string{"what": "schema", "kind": "sldprt"},
 		"solidWorksDrawingHelp":   map[string]string{"what": "schema", "kind": "slddrw"},
 		"solidWorksAssemblyHelp":  map[string]string{"what": "schema", "kind": "sldasm"},
+		"camCurveHelp":            map[string]string{"what": "schema", "kind": "cam_curve"},
 		"motionStudyHelp":         map[string]string{"what": "schema", "kind": "motion_study"},
 		"weldBeadHelp":            map[string]string{"what": "schema", "kind": "weldBead"},
 		"plasticHelp":             map[string]string{"what": "schema", "kind": "plastic"},

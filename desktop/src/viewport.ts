@@ -797,6 +797,11 @@ export class Viewport {
     this.drawTriad();
     if (this.anim) this.invalidate();
   }, () => {
+    if (this.studyDock) {
+      const radius = this.depthBounds.radius;
+      this.assemblyLayer.flushStudy(this.depthBounds);
+      if (radius !== this.depthBounds.radius) this.lastCamDist = NaN;
+    }
     this.flushNavigation();
     this.flushPendingPointerMove();
     const preview = this.hoverPreview.take();
@@ -1403,9 +1408,7 @@ export class Viewport {
       throw new Error("装配已更改，请重新计算运动研究");
     }
     if (!this.pendingBounds.bounds.isEmpty()) throw new Error("装配几何仍在载入，请稍后重试");
-    const radius = this.depthBounds.radius;
-    this.assemblyLayer.previewStudy(preview,frame,this.depthBounds);
-    if (radius !== this.depthBounds.radius) this.lastCamDist = NaN;
+    this.assemblyLayer.stageStudy(preview,frame);
     if (moving && this.linuxViewport && this.adaptiveMotion) this.motion.moved(performance.now(), true);
     this.frames.request(true);
   }

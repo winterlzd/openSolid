@@ -25,8 +25,8 @@ type MotionStudy struct {
 
 // MotionSeries is columnar to avoid repeating labels and IDs every frame.
 // Positions are unwrapped degrees or mm. Derivatives use seconds, including
-// for angular quantities. Motor derivatives are analytic, joint derivatives
-// are computed from the actual solved positions.
+// for angular quantities. Fixed-axis derivatives use a verified transmission
+// ratio and the chain rule. Other joints use the actual sampled positions.
 type MotionSeries struct {
 	MateID       string    `json:"mateId"`
 	Name         string    `json:"name"`
@@ -34,6 +34,7 @@ type MotionSeries struct {
 	Position     []float64 `json:"position"`
 	Speed        []float64 `json:"speed"`
 	Acceleration []float64 `json:"acceleration"`
+	Analytic     bool      `json:"analytic,omitempty"`
 }
 
 type MotionResult struct {
@@ -164,6 +165,7 @@ func (a *AssemblyDoc) SimulateMotion(ctx context.Context, s MotionStudy, visit f
 		r.Series = append(r.Series, MotionSeries{MateID: id, Name: name, Quantity: quantity, Position: make([]float64, n+1), Speed: make([]float64, n+1), Acceleration: make([]float64, n+1)})
 	}
 	add(s.MateID, "旋转马达", "motor")
+	r.Series[0].Analytic = true
 	for i, j := range joints {
 		if len(r.Series)*(n+1) > 100000 {
 			return nil, fmt.Errorf("运动曲线数据量过大，请降低采样率")
@@ -248,10 +250,13 @@ func (a *AssemblyDoc) SimulateMotion(ctx context.Context, s MotionStudy, visit f
 			}
 		}
 	}
+	trial.deriveMotion(r, joints)
 	dt := s.Duration / float64(n)
 	for i := 1; i < len(r.Series); i++ {
 		series := &r.Series[i]
-		series.derivatives(dt)
+		if !series.Analytic {
+			series.derivatives(dt)
+		}
 		for k := 1; k <= n; k++ {
 			if series.Quantity != "travel" && math.Abs(series.Position[k]-series.Position[k-1]) > 90 && r.Warning == "" {
 				r.Warning = "相邻帧转角较大，建议提高采样率或降低转速"

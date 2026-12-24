@@ -200,7 +200,7 @@ export class AssemblyViewportLayer {
   private highlightedInterferenceIdx: number | null = null;
   private hasInterferenceOverlay = false;
   private travelComponent: BuiltComponent | null = null;
-  private study?: { preview: MotionPreview; entries: BuiltComponent[]; ids: Set<string> };
+  private study?: { preview: MotionPreview; entries: BuiltComponent[]; ids: Set<string>; pending?: number };
   private readonly travelBounds = new THREE.Sphere();
   private activeSection: AssemblySectionViewResult | null = null;
 
@@ -288,11 +288,12 @@ export class AssemblyViewportLayer {
 
   // Detach only moving occurrences from instancing once per solved study.
   // Static hardware stays batched even while the playhead is moving.
-  previewStudy(preview: MotionPreview, frame: number, bounds: THREE.Sphere) {
+  stageStudy(preview: MotionPreview, frame: number) {
     const result = preview.result;
     if (!result || this.activeSection || this.clipPlanes?.length || this.travelComponent) {
       throw new Error("请关闭剖面视图并结束其他预览");
     }
+    if (!Number.isInteger(frame) || frame < 0 || frame >= result.times.length) throw new Error("运动帧超出时间轴范围");
     if (this.study?.preview !== preview) {
       const entries = preview.tracks.map(track => {
         const e = this.components.get(track.id);
@@ -303,13 +304,24 @@ export class AssemblyViewportLayer {
       this.interferenceGroup.visible = false;
       this.applyAppearanceAndStyle();
     }
+    this.study.pending = frame;
+  }
+
+  // Timeline input can outpace painting by many events per frame. Poses
+  // are absolute, so only the last request needs matrices or depth bounds.
+  // Closing or replacing the study drops its pending frame with it.
+  flushStudy(bounds: THREE.Sphere) {
+    const study = this.study;
+    if (study?.pending === undefined) return;
+    const {preview, pending: frame} = study;
+    study.pending = undefined;
     this.pickIndex = undefined;
     for (let i=0; i<preview.tracks.length; ++i) {
-      const entry = this.study.entries[i]!;
+      const entry = study.entries[i]!;
       this.applyPoseToGroup(entry.group, preview.tracks[i]!.poses[frame]);
       if (entry.group.visible) this.includeDepth(entry, bounds);
     }
-    for (const c of result.series) {
+    for (const c of preview.result!.series) {
       if (c.quantity === "angleA") this.transmissionGuides.phase(c.mateId, c.position[frame]!);
     }
   }

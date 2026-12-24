@@ -3706,3 +3706,80 @@ dialog.ms-key-dialog {
 }
 #wm-section { white-space:pre-line; line-height:1.6; font-variant-numeric:tabular-nums; color:#175e91; }
 #wm-section:empty { display:none; }
+
+/* Cam trial and the three angle-synchronized readouts */
+dialog.cam-dialog {
+  --track-h:clamp(60px,13vh,112px);
+  width:min(786px,96vw); max-height:95vh; padding:0; border:1px solid #7990a6; border-radius:4px;
+  background:var(--panel); color:var(--ink); font:13px var(--font); font-variant-numeric:tabular-nums;
+  box-shadow:0 10px 38px #15334a40;
+}
+.cam-dialog::backdrop { background:#102c4438; }
+.cam-dialog :is(header,footer,.cam-tools,.cam-stats,.cam-readout) { display:flex; align-items:center; gap:12px; padding:9px 15px; }
+.cam-dialog header { justify-content:space-between; color:#17436b; background:linear-gradient(white,#e7edf4); border-bottom:1px solid var(--panel-line); }
+.cam-dialog header strong { font-size:15px; }
+.cam-dialog header span, #cam-status, #cam-note { font-size:12px; color:var(--ink-muted); }
+.cam-dialog :is(input,select,button) { font:inherit; }
+.cam-dialog :is(input[type=number],select,button) { background:white; border:1px solid #aebdca; border-radius:3px; color:var(--ink); padding:3px 6px; min-height:26px; }
+.cam-dialog input:invalid { border-color:#bf3b1b; background:#fff2ed; }
+.cam-dialog button { cursor:pointer; min-width:76px; }
+.cam-dialog button:enabled:hover { border-color:var(--accent); background:var(--accent-soft); }
+.cam-dialog :disabled { opacity:.45; cursor:default; }
+.cam-dialog :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.cam-tools, .cam-stats, .cam-readout { flex-wrap:wrap; }
+.cam-tools label { display:flex; align-items:center; gap:5px; white-space:nowrap; }
+#cam-rpm { width:84px; }
+#cam-overlay { margin-left:auto; font-size:12px; color:var(--ink-muted); }
+#cam-overlay i { width:18px; border-top:2px dashed #8194a5; }
+.cam-stats { color:var(--ink-muted); background:white; border-block:1px solid var(--panel-line); justify-content:space-between; }
+.cam-stats b { margin-left:3px; color:#173c61; font-weight:600; }
+.cam-stats small { color:#576b7f; font-weight:400; }
+#cam-scales { --meta:145px; position:relative; margin:10px 28px 0 var(--meta); padding:22px 0; }
+#cam-axis, #cam-bands { position:absolute; width:100%; height:22px; color:#46627d; font-size:11px; }
+#cam-bands { top:0; display:flex; align-items:start; }
+#cam-bands span, #cam-phase { text-align:center; line-height:19px; white-space:nowrap; overflow:hidden; }
+#cam-bands span { border-right:1px solid white; }
+#cam-axis { bottom:0; }
+#cam-axis span { position:absolute; top:2px; transform:translateX(-50%); }
+.cam-rise { background:#dceefd; color:#155b95; }
+.cam-return { background:#d8efe9; color:#0a6556; }
+.cam-dwell, .cam-rest { background:#e5e9f0; color:#485f75; }
+.cam-track { height:var(--track-h); position:relative; background:white; box-shadow:0 0 0 1px #c3cfda; }
+.cam-track + .cam-track { margin-top:6px; }
+.cam-travel { color:#0a70bc; }
+.cam-speed { color:#00806f; }
+.cam-acceleration { color:#b85b11; }
+.cam-meta,.cam-yticks { position:absolute; display:flex; flex-direction:column; top:0; bottom:0; pointer-events:none; }
+.cam-meta { left:calc(14px - var(--meta)); justify-content:center; gap:2px; font-size:12px; }
+.cam-meta strong { font-size:15px; font-weight:600; }
+.cam-yticks { right:calc(100% + 6px); justify-content:space-between; color:#587085; font-size:11px; }
+.cam-track svg { width:100%; height:100%; display:block; }
+.cam-track path { stroke-width:1; vector-effect:non-scaling-stroke; fill:none; }
+.cam-track .cam-grid { stroke:#e1e9f1; }
+.cam-track .cam-joins { stroke:#a5bacc; stroke-dasharray:3 3; }
+.cam-track .cam-zero { stroke:#aabccd; }
+.cam-track .cam-ghost { stroke:#8194a5; stroke-width:1.6; stroke-dasharray:5 3; }
+.cam-track .cam-line { stroke:currentColor; stroke-width:2; }
+.cam-point { position:absolute; width:9px; height:9px; border-radius:50%; background:currentColor; border:1px solid white; transform:translate(-50%,-50%); z-index:2; pointer-events:none; }
+#cam-tracker { position:absolute; inset:22px 0; cursor:crosshair; touch-action:none; }
+#cam-cross { position:absolute; height:100%; border-left:1px solid #244d6e; pointer-events:none; }
+.cam-readout { padding-block:4px !important; color:#2f4c66; min-height:29px; }
+#cam-phase { padding:0 9px; border-radius:2px; min-width:57px; }
+#cam-jump { color:#a14d09; }
+#cam-note { padding:1px 15px 9px; }
+#cam-note.warning { color:#8a5003; }
+#cam-error { color:#a0370b; padding:12px 16px; }
+#cam-pending, #cam-error:has(+ #cam-chart[hidden]) { min-height:calc(3 * var(--track-h) + 158px); padding:36px 16px; text-align:center; }
+#cam-pending { color:var(--ink-muted); }
+.cam-dialog footer { border-top:1px solid var(--panel-line); background:var(--panel-alt); position:sticky; bottom:0; z-index:4; gap:6px; }
+#cam-status { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#cam-ok { color:white; background:#1d6fc3; border-color:#11589a; }
+#cam-ok:enabled:hover { background:#165c9d; }
+@media (max-width:600px) {
+  #cam-scales { --meta:118px; margin-right:22px; }
+  .cam-dialog :is(header,footer,.cam-tools,.cam-stats,.cam-readout) { padding:6px 8px; gap:5px; }
+  .cam-dialog header span, .cam-meta, .cam-yticks { font-size:10px; }
+  .cam-meta strong { font-size:12px; }
+  #cam-bands span { font-size:10px; }
+  #cam-overlay { margin-left:0; }
+}

@@ -196,3 +196,67 @@ func TestMotionStudyKeyframesSnapshotAndUndo(t *testing.T) {
 		t.Fatal("redo")
 	}
 }
+
+func TestCamPreviewAndCSV(t *testing.T) {
+	s := newSolid()
+	start, err := s.NewDoc("assembly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cad.TransmissionSpec{Lift: 14, RiseDeg: 90, DwellDeg: 45, ReturnDeg: 90}
+	d, err := s.PreviewCamDiagram(p, true, 30)
+	if err != nil || !d.AccelerationJump || d.Period != 2 {
+		t.Fatal("cam trial", err)
+	}
+	download, err := s.ExportCamCSV(t.Context(), p, true, 30)
+	if err != nil || download.Path != "" || filepath.Ext(download.Name) != ".csv" {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(download.CSV)).ReadAll()
+	if err != nil || len(rows) != len(d.Points)+1 || len(rows[0]) != 7 || rows[0][6] != "incoming_mm_s2" {
+		t.Fatal("cam CSV", err)
+	}
+	jumps := 0
+	for _, row := range rows[1:] {
+		if row[6] != "" {
+			jumps++
+		}
+		if row[0] == "90" && (row[1] != "0.5" || row[2] != "dwell" || row[3] != "-14" || row[6] == "") {
+			t.Fatal("cam join", row)
+		}
+	}
+	if jumps != 5 {
+		t.Fatal(jumps)
+	} // 0 and 360 both include the cycle join
+	dest := filepath.Join(t.TempDir(), "trial")
+	s.saveDialog = func(o mygo.SaveDialogOptions) (string, error) {
+		if o.DefaultPath != download.Name || len(o.Filters) != 1 {
+			t.Fatal(o.DefaultPath)
+		}
+		return dest, nil
+	}
+	out, err := s.ExportCamCSV(t.Context(), p, true, 30)
+	if err != nil || out.Path != dest+".csv" || out.CSV != "" {
+		t.Fatal(err)
+	}
+	target := exportTarget{id: start.DocID, rev: start.Revision + 1}
+	if err = s.exportCam(t.Context(), out.Path, d, target); err == nil {
+		t.Fatal("stale export")
+	}
+	if err = s.exportCam(t.Context(), dest+".osa", d, exportTarget{}); err == nil {
+		t.Fatal("extension")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = s.exportCam(ctx, out.Path, d, exportTarget{}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	s.saveDialog = func(mygo.SaveDialogOptions) (string, error) { return "", nil }
+	if out, e := s.ExportCamCSV(t.Context(), p, false, 60); e != nil || out.Name != "" {
+		t.Fatal(e)
+	}
+	data, err := os.ReadFile(out.Path)
+	if err != nil || string(data) != download.CSV || s.State().Revision != start.Revision || s.State().CanUndo {
+		t.Fatal("cam export changed document or CSV", err)
+	}
+}

@@ -1799,9 +1799,25 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 | --- | --- | --- |
 | `belt` | `{"diameterA":28,"diameterB":56}` | 两平行转轴，`flip:true` 表示交叉。角速度比的绝对值为 A、B 节径之比 |
 | `chain` | `{"teethA":24,"teethB":12,"pitch":6.35}` | 两平行转轴，同向，齿数为 3 到 5000 的整数。按齿数比驱动，建议偶数节数需另校核张紧量 |
-| `cam` | `{"lift":10,"lobes":1,"phaseDeg":0,"riseDeg":120,"dwellDeg":60,"returnDeg":120}` | A 为转轴，B 为与其垂直的直动方向。每周期采用简谐推程、远休止、简谐回程及剩余角度的近休止 |
+| `cam` | `{"lift":10,"lobes":1,"phaseDeg":0,"riseDeg":120,"dwellDeg":60,"returnDeg":120}` | A 为转轴，B 为与其垂直的直动方向。每周期为推程、远休止、回程、近休止。可指定 `camLaw`，默认简谐 |
 
 皮带和链条的中心距必须大于两节圆半径之和。`drive.path` 返回中心距、包角、节线长，链条还给出建议节数和对应长度。先用普通配合支撑各轴。用 `drive_mate` 对输入端增加角位移时，求解器同步传播各级旋转和从动件行程，并检查已有配合与限位。
+
+凸轮的 `transmission.camLaw` 可选 `harmonic`（简谐）、`cycloidal`（摆线）、`poly345`（五次多项式）、`poly4567`（七次多项式）。省略时用简谐。显式给出该字段的配合随装配保存为 v13。`lobes` 为每转 1 至 32 个周期，各段角度与相位都以单周期 360° 表示。推程、回程均至少 1°，远休止非负，三者之和不超过 360°，缺省为 180°、0°、180°。改变运动规律不会生成或替换实体轮廓。
+
+用 `inspect {"what":"schema","kind":"cam_curve"}` 查询参数。以下 `assembly` 请求在未选参考时也可试算，`flip` 反向时行程、速度与加速度变号。`rpm` 为正数，范围 0.001 到 6000，默认 60。
+
+```json
+{"action":"cam_curve","params":{"transmission":{"lift":10,"camLaw":"poly345","riseDeg":90,"dwellDeg":60,"returnDeg":120},"rpm":30,"limit":3}}
+```
+
+返回每周期主动轴转角 `degrees`、周期 `period`（s）、速度峰值 `peakSpeed`（此例 37.5 mm/s）、加速度峰值 `peakAcceleration`（约 230.94 mm/s²）和 `accelerationJump`。`points` 每页 1 至 16 行，默认 4 行，用 `nextStart` 续取。行程相对轴角 0°。在加速度突变处，`incomingAcceleration` 为轴角增大到交界前的值，`acceleration` 为交界后的值。用 `export` 导出所有非等间距采样点时去掉分页参数。
+
+```json
+{"format":"cam-csv","path":"cam.csv","params":{"transmission":{"lift":10,"camLaw":"poly345","riseDeg":90,"dwellDeg":60,"returnDeg":120},"rpm":30}}
+```
+
+**马达与运动研究**
 
 1. 用 `workspace {"action":"new","docKind":"driveTrain"}` 创建联动样件。用 `assembly {"action":"inspect"}` 查看驱动配合和已保存的 `study`。
 2. 用以下 `assembly` 参数读取第 6 通道，首行对应 1 秒时凸轮从动件的 10 mm 升程。查询不提交位姿。
@@ -1818,7 +1834,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 4. 使用 `export` 的 `format:"motion-csv"` 和绝对 `path` 导出已保存研究的全部通道。要把第 30 帧的位置提交给模型，用 `assembly {"action":"motion_study","params":{"mode":"apply","frame":30}}`，可一步撤销。`mode:"remove"` 只删除研究定义。
 
-分段速度曲线使用 `profile:"keyframes"` 和 `study.keys`。2 至 32 个节点均需填写 `time`（秒）和 `percent`（相对带符号 `rpm` 的 −100 至 100，至少一个非零）。首末时刻为 0 和 `duration`，相邻节点至少相隔 0.0001 秒。速度线性插值。保存该定义使用装配格式 v12。其他曲线不传 `keys`。
+分段速度曲线使用 `profile:"keyframes"` 和 `study.keys`。2 至 32 个节点均需填写 `time`（秒）和 `percent`（相对带符号 `rpm` 的 −100 至 100，至少一个非零）。首末时刻为 0 和 `duration`，相邻节点至少相隔 0.0001 秒。速度线性插值。保存该定义至少使用装配格式 v12。其他曲线不传 `keys`。
 
 下面的 `assembly` 示例可用于联动装配。预览第 10 帧时，马达在 1.25 s 反向，返回 `[1.25,157.5,0,-720]`。每个转速过零点都参与行程限位检查。导出的等间隔帧不额外插入极值点。
 
@@ -1826,7 +1842,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 {"action":"motion_study","params":{"study":{"mateId":"m15","driver":"A","profile":"keyframes","rpm":30,"duration":2,"fps":8,"keys":[{"time":0,"percent":0},{"time":0.5,"percent":100},{"time":1,"percent":100},{"time":1.5,"percent":-100},{"time":2,"percent":0}]},"channel":0,"start":10,"limit":1}}
 ```
 
-预览默认返回 8 行，每次最多 32 行。`channel` 与 `start` 均从 0 开始，按 `nextStart` 续取。每行依次为时间、位置、速度、加速度，单位见 `columns`。马达角是从当前位姿起算的增量，配合读数为连续角度或直线行程，配合速度与加速度由采样差分估计。请关注 `warning` 并核对采样率。结果不含碰撞检测、力或载荷。
+预览默认返回 8 行，每次最多 32 行。`channel` 与 `start` 均从 0 开始，按 `nextStart` 续取。每行依次为时间、位置、速度、加速度，单位见 `columns`。马达角是从当前位姿起算的增量，配合读数为连续角度或直线行程，`analytic:true` 表示马达或逐帧核实的传动关系使用解析导数，`false` 表示由位置差分估计。请关注 `warning` 并核对采样率。结果不含碰撞检测、力或载荷。
 
 ### W3-A 焊件（Weldments）、结构型材库与工程图切割清单（MCP 扩展）
 

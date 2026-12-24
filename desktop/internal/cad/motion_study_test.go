@@ -119,20 +119,24 @@ func TestMotionStudyProfilesCancellationAndValidation(t *testing.T) {
 }
 
 func TestMotionStudyChecksLimitsBetweenFrames(t *testing.T) {
-	a := buildRackLimitDoc(t, 0, 15, 20, 10, 24, false)
-	m := a.Mate("mRack")
-	m.Kind = MateCam
-	m.Transmission = &TransmissionSpec{Lift: 10, Lobes: 3, RiseDeg: 35, DwellDeg: 1, ReturnDeg: 40}
-	if err := m.ResetTransmission(a); err != nil {
-		t.Fatal(err)
-	}
-	before := a.Components[1].Pose
-	s := MotionStudy{MateID: m.ID, Driver: "A", RPM: 40, Duration: 1, FPS: 4, Profile: "constant"}
-	if r, err := a.SimulateMotion(t.Context(), s, nil); err == nil || r != nil || !strings.Contains(err.Error(), "第 1 帧") {
-		t.Fatal(r, err)
-	}
-	if a.Components[1].Pose != before || m.Motion.AngleA != 0 {
-		t.Fatal("failed study mutated input")
+	for _, law := range []string{"", "cycloidal", "poly345", "poly4567"} {
+		t.Run("law_"+law, func(t *testing.T) {
+			a := buildRackLimitDoc(t, 0, 15, 20, 10, 24, false)
+			m := a.Mate("mRack")
+			m.Kind = MateCam
+			m.Transmission = &TransmissionSpec{CamLaw: law, Lift: 10, Lobes: 3, RiseDeg: 35, DwellDeg: 1, ReturnDeg: 40}
+			if err := m.ResetTransmission(a); err != nil {
+				t.Fatal(err)
+			}
+			before := a.Components[1].Pose
+			s := MotionStudy{MateID: m.ID, Driver: "A", RPM: 40, Duration: 1, FPS: 4, Profile: "constant"}
+			if r, err := a.SimulateMotion(t.Context(), s, nil); err == nil || r != nil || !strings.Contains(err.Error(), "第 1 帧") {
+				t.Fatal(r, err)
+			}
+			if a.Components[1].Pose != before || m.Motion.AngleA != 0 {
+				t.Fatal("failed study mutated input")
+			}
+		})
 	}
 }
 

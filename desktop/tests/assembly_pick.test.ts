@@ -498,3 +498,35 @@ test("batched instances remain independently selectable through masking, pose ch
   layer.dispose();
   expect(solid.boundsTree).toBeUndefined();
 });
+
+test("timeline stages the last pose once per frame and discards pending motion on cancel", () => {
+  const components=[part("out",0,[box()]),part("base",-8,[box()])];
+  const {layer,mesh,pick}=model(components);
+  const poses=[0,60,10,5].map(x=>part("out",x,[]).pose);
+  const preview={tracks:[{id:"out",poses}],result:{times:[0,.1,.2,.3],series:[]}} as import("../src/mygo").MotionPreview;
+  const bounds=new THREE.Sphere();
+  const group=mesh("out").parent!;
+  let updates=0;
+  const update=group.updateMatrixWorld.bind(group);
+  group.updateMatrixWorld=(force?:boolean)=>{updates++;update(force)};
+  layer.stageStudy(preview,0);
+  updates=0;
+  for(let i=0;i<24;i++)layer.stageStudy(preview,1+i%3);
+  expect(group.position.x).toBe(0);
+  expect(updates).toBe(0);
+  layer.flushStudy(bounds);
+  expect(group.position.x).toBe(5);
+  expect(updates).toBe(1);
+  expect(bounds.radius).toBeLessThan(3);
+  layer.flushStudy(bounds);
+  expect(updates).toBe(1);
+  expect(pick(5,0)?.componentId).toBe("out");
+  expect(()=>layer.stageStudy(preview,4)).toThrow();
+  layer.stageStudy(preview,1);
+  layer.endStudy({components,mates:[]} as unknown as AssemblyView);
+  layer.flushStudy(bounds);
+  expect(group.position.x).toBe(0);
+  expect(bounds.radius).toBeLessThan(3);
+  expect(pick(0,0)?.componentId).toBe("out");
+  layer.dispose();
+});

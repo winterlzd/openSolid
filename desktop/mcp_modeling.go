@@ -5754,7 +5754,7 @@ func (args mcpAssemblyArgs) mateInput() (MateInput, error) {
 		decoder := json.NewDecoder(bytes.NewReader(args.Transmission))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&in.Transmission); err != nil || in.Transmission == nil {
-			return MateInput{}, mcp.InvalidParamsError("use params.transmission for belt {diameterA,diameterB}, chain {teethA,teethB,pitch}, cam {lift,phaseDeg,lobes,riseDeg,dwellDeg,returnDeg}")
+			return MateInput{}, mcp.InvalidParamsError("use params.transmission for belt {diameterA,diameterB}, chain {teethA,teethB,pitch}, cam {lift,camLaw,phaseDeg,lobes,riseDeg,dwellDeg,returnDeg}")
 		}
 	}
 	if cad.IsExtendedMateKind(kind) {
@@ -6220,12 +6220,79 @@ func (a *mcpAdapter) motionStudy(ctx context.Context, flat json.RawMessage, args
 	}
 	out := map[string]any{"docId": run.preview.DocID, "revision": run.preview.Revision, "study": r.Study,
 		"columns": []string{"time_s", unit, unit + "/s", unit + "/s2"}, "channelCount": len(r.Series), "channels": catalog, "channel": in.Channel,
-		"frameCount": len(r.Times), "start": in.Start, "samples": rows}
+		"frameCount": len(r.Times), "start": in.Start, "samples": rows, "analytic": channel.Analytic}
 	if end < len(r.Times) {
 		out["nextStart"] = end
 	}
 	if r.Warning != "" {
 		out["warning"] = r.Warning
+	}
+	return mcp.JSONResult(out), nil
+}
+
+// The same strict request feeds a bounded JSON page and a complete CSV.
+// A diagram is independent of the active document and its motor settings.
+type mcpCamInput struct {
+	mcpRevisionGuard
+	Action       string                `json:"action"`
+	Params       json.RawMessage       `json:"params"`
+	Revision     int                   `json:"revision"`
+	Format       string                `json:"format"`
+	Path         string                `json:"path"`
+	Transmission *cad.TransmissionSpec `json:"transmission"`
+	Flip         bool                  `json:"flip"`
+	RPM          float64               `json:"rpm"`
+	Start        int                   `json:"start"`
+	Limit        int                   `json:"limit"`
+}
+
+func decodeCamInput(raw json.RawMessage, export bool) (mcpCamInput, error) {
+	in := mcpCamInput{RPM: 60, Limit: 4}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return in, mcp.InvalidParamsError("cam_curve: %s", err.Error())
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || in.Transmission == nil {
+		return in, mcp.InvalidParamsError("supply params.transmission including lift")
+	}
+	for name, value := range fields {
+		if string(value) == "null" || export && (name == "start" || name == "limit" || name == "action" || name == "revision") ||
+			!export && (name == "format" || name == "path") {
+			return in, mcp.InvalidParamsError("unexpected cam curve field or null: %s", name)
+		}
+	}
+	if fields["docId"] != nil && in.DocID == "" || fields["revision"] != nil && in.Revision <= 0 || in.IfRevision != nil && *in.IfRevision <= 0 {
+		return in, mcp.InvalidParamsError("invalid revision guard")
+	}
+	if in.Start < 0 || in.Limit < 1 || in.Limit > 16 {
+		return in, mcp.InvalidParamsError("start must be nonnegative and limit 1..16")
+	}
+	return in, nil
+}
+
+func (a *mcpAdapter) camCurve(flat json.RawMessage) (*mcp.ToolResult, error) {
+	in, err := decodeCamInput(flat, false)
+	if err != nil {
+		return nil, err
+	}
+	d, err := a.svc.PreviewCamDiagram(*in.Transmission, in.Flip, in.RPM)
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	if in.Start >= len(d.Points) {
+		return nil, mcp.InvalidParamsError("start outside cam curve")
+	}
+	end := min(in.Start+in.Limit, len(d.Points))
+	out := map[string]any{
+		"law": d.Law, "rpm": in.RPM, "degrees": d.Degrees, "period": d.Period,
+		"peakSpeed": d.PeakSpeed, "peakAcceleration": d.PeakAcceleration, "accelerationJump": d.AccelerationJump,
+		"units": "deg, s, mm, mm/s, mm/s2", "pointCount": len(d.Points),
+		"start": in.Start, "points": d.Points[in.Start:end],
+	}
+	if end < len(d.Points) {
+		out["nextStart"] = end
 	}
 	return mcp.JSONResult(out), nil
 }
