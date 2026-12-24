@@ -11,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 47
+const DocumentVersion = 48
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -33,6 +33,7 @@ const (
 	FeatShell    FeatureKind = "shell"
 	FeatRib      FeatureKind = "rib"
 	FeatSheet    FeatureKind = "sheet"
+	FeatPlastic  FeatureKind = "plastic"
 	FeatDraft    FeatureKind = "draft"
 	FeatCombine  FeatureKind = "combine"
 	// port-part-adv: advanced part features & body operations
@@ -54,6 +55,7 @@ const (
 	FeatWeldmentTrim     FeatureKind = "weldmentTrim"
 	FeatEndCap           FeatureKind = "endCap"
 	FeatGusset           FeatureKind = "gusset"
+	FeatWeldBead         FeatureKind = "weldBead"
 )
 
 // RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.).
@@ -125,71 +127,72 @@ type Feature struct {
 	LoftContinuity string              `json:"loftContinuity,omitempty"`
 	LoftContours   map[string][]string `json:"loftContours,omitempty"` // outer and port anchors by profile sketch
 
-	ExtendSide       string      `json:"extendSide,omitempty"`
-	TrimPlane        string      `json:"trimPlane,omitempty"`
-	TrimOffset       float64     `json:"trimOffset,omitempty"`
-	Sheet            *SheetSpec  `json:"sheet,omitempty"`
-	ID               string      `json:"id"`
-	Name             string      `json:"name"`
-	Kind             FeatureKind `json:"kind"`
-	SketchID         string      `json:"sketchId"`
-	Op               string      `json:"op"` // "boss", "cut" or "surface"
-	Depth            float64     `json:"depth"`
-	Depth2           float64     `json:"depth2,omitempty"`
-	EndCondition     string      `json:"endCondition,omitempty"`
-	Reverse          bool        `json:"reverse"`
-	Midplane         bool        `json:"midplane"`
-	Both             bool        `json:"both"`
-	Thin             bool        `json:"thin,omitempty"`
-	RibMode          string      `json:"ribMode,omitempty"`
-	ThinType         string      `json:"thinType,omitempty"`
-	ContourIDs       []string    `json:"contourIds,omitempty"`
-	ThinThickness    float64     `json:"thinThickness,omitempty"`
-	Angle            float64     `json:"angle"`
-	Angle2           float64     `json:"angle2,omitempty"`
-	Axis             string      `json:"axis"`
-	AxisEntityID     string      `json:"axisEntityId,omitempty"`
-	Through          bool        `json:"through"`
-	HoleDiameter     float64     `json:"holeDiameter"`
-	Counterbore      float64     `json:"counterbore"`
-	CounterboreDepth float64     `json:"counterboreDepth"`
-	Countersink      float64     `json:"countersink"`
-	CountersinkAngle float64     `json:"countersinkAngle"`
-	DrillPointAngle  *float64    `json:"drillPointAngle,omitempty"` // degrees. 0 = flat bottom, nil = legacy rule
-	HoleStandard     string      `json:"holeStandard,omitempty"`
-	HoleSize         string      `json:"holeSize,omitempty"`
-	HoleType         string      `json:"holeType,omitempty"`
-	SourceFeature    string      `json:"sourceFeature"`
-	Count            int         `json:"count"`
-	Count2           int         `json:"count2,omitempty"`
-	Spacing          Vec3        `json:"spacing"`
-	Spacing2         Vec3        `json:"spacing2,omitempty"`
-	Distance         float64     `json:"distance"`
-	ChamferAngle     float64     `json:"chamferAngle,omitempty"`
-	ShellOutward     bool        `json:"shellOutward,omitempty"`
-	Distance2        float64     `json:"distance2,omitempty"`
-	Radius           float64     `json:"radius"`
-	Edges            []EdgeRef   `json:"edges,omitempty"`
-	Draft            float64     `json:"draft,omitempty"`
-	Draft2           float64     `json:"draft2,omitempty"`
-	DraftOutward     bool        `json:"draftOutward,omitempty"`
-	Thickness        float64     `json:"thickness,omitempty"`
-	Faces            []FaceRef   `json:"faces,omitempty"`
-	TargetFaces      []FaceRef   `json:"targetFaces,omitempty"`
-	BendRadius       float64     `json:"bendRadius,omitempty"`
-	PathSketchID     string      `json:"pathSketchId,omitempty"`
-	SecondSketchID   string      `json:"secondSketchId,omitempty"`
-	Ruled            bool        `json:"ruled,omitempty"`
-	ProfileSketchIDs []string    `json:"profileSketchIds,omitempty"`
-	GuideSketchIDs   []string    `json:"guideSketchIds,omitempty"`
-	TwistDeg         float64     `json:"twistDeg,omitempty"`
-	MirrorPlane      string      `json:"mirrorPlane,omitempty"`
-	MirrorPlaneFace  *FaceRef    `json:"mirrorPlaneFace,omitempty"`
-	Merge            bool        `json:"merge,omitempty"`
-	ScaleFactor      float64     `json:"scaleFactor,omitempty"`
-	AxisRef          *EdgeRef    `json:"axisRef,omitempty"`
-	TangentProp      bool        `json:"tangentProp,omitempty"`
-	CombineOp        string      `json:"combineOp,omitempty"`
+	ExtendSide       string       `json:"extendSide,omitempty"`
+	TrimPlane        string       `json:"trimPlane,omitempty"`
+	TrimOffset       float64      `json:"trimOffset,omitempty"`
+	Sheet            *SheetSpec   `json:"sheet,omitempty"`
+	Plastic          *PlasticSpec `json:"plastic,omitempty"`
+	ID               string       `json:"id"`
+	Name             string       `json:"name"`
+	Kind             FeatureKind  `json:"kind"`
+	SketchID         string       `json:"sketchId"`
+	Op               string       `json:"op"` // "boss", "cut" or "surface"
+	Depth            float64      `json:"depth"`
+	Depth2           float64      `json:"depth2,omitempty"`
+	EndCondition     string       `json:"endCondition,omitempty"`
+	Reverse          bool         `json:"reverse"`
+	Midplane         bool         `json:"midplane"`
+	Both             bool         `json:"both"`
+	Thin             bool         `json:"thin,omitempty"`
+	RibMode          string       `json:"ribMode,omitempty"`
+	ThinType         string       `json:"thinType,omitempty"`
+	ContourIDs       []string     `json:"contourIds,omitempty"`
+	ThinThickness    float64      `json:"thinThickness,omitempty"`
+	Angle            float64      `json:"angle"`
+	Angle2           float64      `json:"angle2,omitempty"`
+	Axis             string       `json:"axis"`
+	AxisEntityID     string       `json:"axisEntityId,omitempty"`
+	Through          bool         `json:"through"`
+	HoleDiameter     float64      `json:"holeDiameter"`
+	Counterbore      float64      `json:"counterbore"`
+	CounterboreDepth float64      `json:"counterboreDepth"`
+	Countersink      float64      `json:"countersink"`
+	CountersinkAngle float64      `json:"countersinkAngle"`
+	DrillPointAngle  *float64     `json:"drillPointAngle,omitempty"` // degrees. 0 = flat bottom, nil = legacy rule
+	HoleStandard     string       `json:"holeStandard,omitempty"`
+	HoleSize         string       `json:"holeSize,omitempty"`
+	HoleType         string       `json:"holeType,omitempty"`
+	SourceFeature    string       `json:"sourceFeature"`
+	Count            int          `json:"count"`
+	Count2           int          `json:"count2,omitempty"`
+	Spacing          Vec3         `json:"spacing"`
+	Spacing2         Vec3         `json:"spacing2,omitempty"`
+	Distance         float64      `json:"distance"`
+	ChamferAngle     float64      `json:"chamferAngle,omitempty"`
+	ShellOutward     bool         `json:"shellOutward,omitempty"`
+	Distance2        float64      `json:"distance2,omitempty"`
+	Radius           float64      `json:"radius"`
+	Edges            []EdgeRef    `json:"edges,omitempty"`
+	Draft            float64      `json:"draft,omitempty"`
+	Draft2           float64      `json:"draft2,omitempty"`
+	DraftOutward     bool         `json:"draftOutward,omitempty"`
+	Thickness        float64      `json:"thickness,omitempty"`
+	Faces            []FaceRef    `json:"faces,omitempty"`
+	TargetFaces      []FaceRef    `json:"targetFaces,omitempty"`
+	BendRadius       float64      `json:"bendRadius,omitempty"`
+	PathSketchID     string       `json:"pathSketchId,omitempty"`
+	SecondSketchID   string       `json:"secondSketchId,omitempty"`
+	Ruled            bool         `json:"ruled,omitempty"`
+	ProfileSketchIDs []string     `json:"profileSketchIds,omitempty"`
+	GuideSketchIDs   []string     `json:"guideSketchIds,omitempty"`
+	TwistDeg         float64      `json:"twistDeg,omitempty"`
+	MirrorPlane      string       `json:"mirrorPlane,omitempty"`
+	MirrorPlaneFace  *FaceRef     `json:"mirrorPlaneFace,omitempty"`
+	Merge            bool         `json:"merge,omitempty"`
+	ScaleFactor      float64      `json:"scaleFactor,omitempty"`
+	AxisRef          *EdgeRef     `json:"axisRef,omitempty"`
+	TangentProp      bool         `json:"tangentProp,omitempty"`
+	CombineOp        string       `json:"combineOp,omitempty"`
 	// port-part-adv: advanced part feature & body op parameters
 	PathCurveID       string           `json:"pathCurveId,omitempty"`
 	FilletType        string           `json:"filletType,omitempty"` // ""|"constant"|"variable"|"full_round"
@@ -578,6 +581,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			res.Stats.FirstChanged = f.ID
 		}
 		var surface SurfaceBody
+		var plasticBodies []*Mesh
 		if err == nil {
 			switch {
 			case f.KnitSolid():
@@ -586,6 +590,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 				mesh, surface, err = d.evaluateSurface(f, res)
 			case f.Kind == FeatThicken:
 				mesh, err = d.thickenMesh(f, res)
+			case f.Kind == FeatPlastic:
+				mesh, plasticBodies, err = buildPlastic(f, res)
 			case IsWeldmentFeature(f.Kind): // port-weldments
 				mesh, err = d.applyWeldmentFeature(f, res)
 			case f.Kind == FeatReplaceFace:
@@ -652,7 +658,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			}
 		case FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatReplaceFace, FeatMoveFace, FeatDeleteFace, FeatCombine,
 			FeatSplitLine, FeatThread, FeatDome, FeatWrap, FeatSplitBody, FeatMoveCopyBody, FeatDeleteKeepBody, // port-part-adv
-			FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset: // port-weldments
+			FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset, FeatWeldBead: // port-weldments
 			ops = "detail"
 		case FeatMirror:
 			if f.SourceFeature != "" && res.Ops[f.SourceFeature] == "cut" {
@@ -667,10 +673,12 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 		}
 		res.Ops[f.ID] = ops
 
-		switch ops {
-		case "surface":
+		switch {
+		case plasticBodies != nil:
+			res.Bodies = plasticBodies
+		case ops == "surface":
 			// Open sheets are never part of the solid body stack.
-		case "cut":
+		case ops == "cut":
 			if cutBodies != nil {
 				res.Bodies = cutBodies
 				break
@@ -678,9 +686,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			for i := range res.Bodies {
 				res.Bodies[i] = Subtract(res.Bodies[i], mesh)
 			}
-		case "detail":
+		case ops == "detail":
 			// already applied in place
-		case "merge":
+		case ops == "merge":
 			if f.Kind == FeatMirror {
 				if len(res.Bodies) == 0 {
 					res.Bodies = append(res.Bodies, mesh)
@@ -694,7 +702,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 				break
 			}
 			res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
-		case "replace":
+		case ops == "replace":
 			if f.Kind != FeatScale {
 				res.Bodies = append(res.Bodies, mesh)
 				break
@@ -1304,6 +1312,9 @@ func (d *Document) forStorage() *Document {
 		if f.Kind == FeatMoveFace || f.Kind == FeatDeleteFace {
 			cp.Version = max(cp.Version, 39)
 		}
+		if f.Kind == FeatPlastic || f.Kind == FeatWeldBead || f.Sheet != nil && f.Sheet.specialEnds() {
+			cp.Version = max(cp.Version, 48)
+		}
 		if f.Sheet != nil && len(f.Sheet.Cutouts) > 0 {
 			cp.Version = max(cp.Version, 38)
 		}
@@ -1582,6 +1593,15 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		}
 		if d.Version < 39 && (f.Kind == FeatMoveFace || f.Kind == FeatDeleteFace) {
 			return fmt.Errorf("移动面与删除补面需要版本 39 或更高的文档")
+		}
+		if d.Version < 48 && f.Kind == FeatPlastic {
+			return fmt.Errorf("塑料件特征需要版本 48")
+		}
+		if d.Version < 48 && f.Kind == FeatWeldBead {
+			return fmt.Errorf("焊缝需要版本 48 或更高的文档")
+		}
+		if d.Version < 48 && f.Sheet != nil && f.Sheet.specialEnds() {
+			return fmt.Errorf("斜接法兰、撕裂和圆卷边要求版本 48 或更高的文档")
 		}
 		if d.Version < 38 && f.Sheet != nil && len(f.Sheet.Cutouts) > 0 {
 			return fmt.Errorf("钣金槽孔和矩形开孔要求版本 38 或更高的文档")

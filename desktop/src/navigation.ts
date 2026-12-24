@@ -1,14 +1,27 @@
-// Only the WebGL backing buffer changes. All picking, HUD and camera math
-// continues to use CSS pixels. Do not downsample a 1x display.
-export function viewportPixelRatio(width: number, height: number, dpr: number, moving: boolean, macViewport = false) {
+// Keep camera, picking and labels in CSS pixels. The lower floor applies
+// only while navigating on a known Linux software rasterizer.
+export function viewportPixelRatio(width: number, height: number, dpr: number, moving: boolean,
+                                   singleScale = false, software = false) {
   const area = Math.max(1, width * height);
   const full = Math.max(1, Math.min(dpr || 1, 2, Math.sqrt(4_200_000 / area)));
+  if (moving && software) {
+    const target = Math.max(.625, Math.min(1, Math.sqrt(640_000 / area)));
+    return target < full * .89 ? target : full;
+  }
   if (!moving || area * full * full < 1_200_000) return full;
-  // A second WebKit buffer allocation mid-gesture can block on pending draws.
-  // Choose the Mac backing size once, before submitting the first moving frame.
-  const reduced = macViewport ? 1 : Math.max(1, Math.min(1.4, Math.sqrt(1_650_000 / area)));
+  // Choose the WebKit backing size before the first moving frame. A
+  // second allocation mid-gesture can block on pending draws.
+  const reduced = singleScale ? 1 : Math.max(1, Math.min(1.4, Math.sqrt(1_650_000 / area)));
   // Buffer resize has a cost. Skip it when it would save <20% of the pixels.
   return reduced < full * 0.89 ? reduced : full;
+}
+
+export function softwareRasterizer(gl: WebGL2RenderingContext): boolean {
+  // Extension availability varies by WebKit version and privacy settings.
+  // Query once at setup, never synchronously query the driver during a drag.
+  const info = gl.getExtension("WEBGL_debug_renderer_info");
+  const renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+  return /llvmpipe|softpipe|swiftshader|software rasterizer|swrast/i.test(renderer ?? "");
 }
 
 // A single wheel notch should not reallocate the drawing buffer twice.

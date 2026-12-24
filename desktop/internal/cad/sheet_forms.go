@@ -10,23 +10,36 @@ import (
 // stock radius. Keys preserve face names through a prepend or panel split.
 type BendDetail struct {
 	Kind      string  `json:"kind,omitempty"`
+	AtStart   bool    `json:"atStart,omitempty"` // curl free end, independent of the fixed panel
 	Radius    float64 `json:"radius,omitempty"`
 	JogHeight float64 `json:"jogHeight,omitempty"`
 	Key       int     `json:"key,omitempty"`
 }
 
+// Beyond a half-turn, the outside tangents no longer define a virtual
+// sharp on the stock. Use a neutral arc (K or BA) for both types of hem.
+func (d BendDetail) noDeduction() bool { return d.Kind == "hem" || d.Kind == "curl" }
+
+func (p SheetSpec) specialEnds() bool {
+	return len(p.EndCuts) != 0 || slices.ContainsFunc(p.BendDetails, func(d BendDetail) bool {
+		return d.Kind == "curl"
+	})
+}
+
 // SheetForm is applied to the current straight panels. The stored result
 // remains ordinary editable panels, bends, holes and process rules.
 type SheetForm struct {
-	Kind    string  `json:"kind"`
-	Edge    string  `json:"edge,omitempty"`
-	Length  float64 `json:"length,omitempty"`
-	Angle   float64 `json:"angle,omitempty"`
-	Radius  float64 `json:"radius,omitempty"`
-	Gap     float64 `json:"gap,omitempty"`
-	Height  float64 `json:"height,omitempty"`
-	Segment int     `json:"segment,omitempty"`
-	At      float64 `json:"at,omitempty"`
+	Kind       string  `json:"kind"`
+	Edge       string  `json:"edge,omitempty"`
+	Length     float64 `json:"length,omitempty"`
+	Angle      float64 `json:"angle,omitempty"`
+	Radius     float64 `json:"radius,omitempty"`
+	Gap        float64 `json:"gap,omitempty"`
+	Height     float64 `json:"height,omitempty"`
+	Segment    int     `json:"segment,omitempty"`
+	At         float64 `json:"at,omitempty"`
+	MiterAngle float64 `json:"miterAngle,omitempty"`
+	Side       string  `json:"side,omitempty"`
 }
 
 func (p SheetSpec) advancedBends() bool {
@@ -90,11 +103,22 @@ func (p SheetSpec) validateBendDetails() error {
 		if d.Kind != "jog" && d.JogHeight != 0 {
 			return fmt.Errorf("只有转折起点可指定高度")
 		}
+		if d.Kind != "curl" && d.AtStart {
+			return fmt.Errorf("只有圆卷边需要记录自由端位置")
+		}
 		switch d.Kind {
 		case "", "flange", "bend":
 		case "hem":
 			if math.Abs(a) != 180 {
 				return fmt.Errorf("第 %d 处开口褶边需要 180° 折弯", i+1)
+			}
+		case "curl":
+			if math.Abs(a) <= 180 || math.Abs(a) >= 360 {
+				return fmt.Errorf("第 %d 处圆卷边的角度绝对值须大于 180° 且小于 360°", i+1)
+			}
+			// The short tangent beyond the roll must stay a free end.
+			if d.AtStart && i != 0 || !d.AtStart && i != len(p.Angles)-1 {
+				return fmt.Errorf("第 %d 处圆卷边必须保留在自由边，不能继续折弯", i+1)
 			}
 		case "jog":
 			if !isFinite(d.JogHeight) || d.JogHeight <= 0 || d.JogHeight > sheetMaxDim ||
@@ -130,15 +154,24 @@ func (p *SheetSpec) refreshWebs() {
 	}
 }
 
-// Form adds a full-width flange, open hem, jog, or bend across a panel.
+// Form adds a flange, hem, curl, jog, bend, closed corner or free-edge cut.
 // An invalid result cannot partially edit the input or its process table.
 func (p SheetSpec) Form(op SheetForm) (*SheetSpec, error) {
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
 	if !isFinite(op.Angle) || !isFinite(op.Radius) || op.Radius < 0 || !isFinite(op.Length) ||
-		!isFinite(op.Gap) || !isFinite(op.Height) || !isFinite(op.At) {
+		!isFinite(op.Gap) || !isFinite(op.Height) || !isFinite(op.At) || !isFinite(op.MiterAngle) {
 		return nil, fmt.Errorf("成形尺寸无效")
+	}
+	if op.Kind != "miter" && (op.Side != "" || op.MiterAngle != 0) {
+		return nil, fmt.Errorf("只有斜接法兰使用斜接角和裁剪侧")
+	}
+	if op.Kind == "closedCorner" || op.Kind == "rip" {
+		return p.finishEdge(op)
+	}
+	if op.Kind != "bend" && p.hasEndCut(op.Edge == "start") {
+		return nil, fmt.Errorf("所选自由边已有斜接或撕裂，请先移除该处裁剪")
 	}
 	q := p.Copy()
 	n := len(p.Lengths)
@@ -176,6 +209,9 @@ func (p SheetSpec) Form(op SheetForm) (*SheetSpec, error) {
 			return nil, fmt.Errorf("板内折弯需要直段号 segment 及从该段起点量取的展开中心距离 at")
 		}
 		panel, bend = op.Segment, op.Segment-1
+		if p.trimmedPanel(panel) {
+			return nil, fmt.Errorf("请先在所选直段插入折弯，再执行斜接或撕裂")
+		}
 		if p.bend(bend).Kind == "return" {
 			return nil, fmt.Errorf("不能在转折的中间直段插入折弯")
 		}
@@ -184,6 +220,13 @@ func (p SheetSpec) Form(op SheetForm) (*SheetSpec, error) {
 	}
 	switch op.Kind {
 	case "flange", "bend":
+	case "curl":
+		detail.AtStart = atStart
+	case "miter":
+		detail.Kind = "flange"
+		q.EndCuts = append(q.EndCuts, SheetEndCut{
+			Kind: "miter", Edge: sheetEdge(atStart), Angle: op.MiterAngle, Side: op.Side,
+		})
 	case "jog":
 		detail.JogHeight = op.Height
 		if atStart {
@@ -308,7 +351,7 @@ func (p SheetSpec) WithForms(ops []SheetForm) (*SheetSpec, error) {
 	for i, op := range ops {
 		var err error
 		if q, err = q.Form(op); err != nil {
-			return nil, fmt.Errorf("第 %d 个钣金成形操作 %s，%w", i+1, op.Kind, err)
+			return nil, fmt.Errorf("第 %d 个钣金成形操作，%w", i+1, err)
 		}
 	}
 	return q, nil

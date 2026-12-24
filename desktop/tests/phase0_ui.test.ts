@@ -164,12 +164,14 @@ describe("Phase 0 Module 3: Weldments & Cut List UI Helpers", () => {
       "weld:weldmentTrim",
       "weld:endCap",
       "weld:gusset",
+      "weld:weldBead",
       "weld:cutList",
     ]);
     expect(weldmentFeatureIcon("structuralMember")).toBe("structuralMember");
     expect(weldmentFeatureIcon("weldmentTrim")).toBe("weldmentTrim");
     expect(weldmentFeatureIcon("endCap")).toBe("endCap");
     expect(weldmentFeatureIcon("gusset")).toBe("gusset");
+    expect(weldmentFeatureIcon("weldBead")).toBe("weldBead");
     expect(weldmentFeatureIcon("extrude")).toBeNull();
 
     const snap = {
@@ -193,6 +195,9 @@ describe("Phase 0 Module 3: Weldments & Cut List UI Helpers", () => {
     expect(d.toolKind).toBe("body");
     expect(d.targetBodyIds).toEqual(["m1"]);
     expect(d.toolBodyIds).toEqual(["m2"]);
+    expect(defaultWeldmentDraft("weldBead",snap,[])).toMatchObject({
+      weldLeg:3, weldPitch:0, weldLength:0, weldOffset:0, reverse:false, previewVisible:true,
+    });
   });
 });
 

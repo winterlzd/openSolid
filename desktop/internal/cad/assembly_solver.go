@@ -1080,7 +1080,7 @@ func (s *asmSolver) assemble(includeDrag bool, opts AssemblySolveOptions, forDOF
 		}
 
 		switch m.Kind {
-		case MateGear, MateRack, MateScrew:
+		case MateGear, MateRack, MateScrew, MateBelt, MateChain, MateCam:
 			st, ok := s.transmissions[m]
 			if !ok {
 				continue

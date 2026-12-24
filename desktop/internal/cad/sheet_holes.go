@@ -71,6 +71,63 @@ func (p SheetSpec) panelWithHoles(m *Mesh, id string, segment, i, j int, front, 
 	inward := m.Verts[i+1].Sub(origin)
 	at := func(u, v float64) Vec3 { return origin.Add(x.Scale(u)).Add(y.Scale(v)) }
 	want := length * p.Width
+	if p.trimmedPanel(segment) {
+		outer := p.trimmedOutline(length, segment == 1, segment == len(p.Lengths))
+		loops[0], want = outer, SignedArea(outer)
+		// Reuse all four stations, moving the two terminal vertices for
+		// tapered flanges. Vertices at bend tangencies remain untouched.
+		for _, end := range []struct {
+			start bool
+			u     float64
+			idx   int
+		}{{true, 0, i}, {false, length, j}} {
+			if end.start && segment != 1 || !end.start && segment != len(p.Lengths) {
+				continue
+			}
+			s := p.endShape(end.start)
+			for k, z := range []float64{s.near, p.Width - s.far} {
+				idx := end.idx + 2*k
+				delete(indices, V2(end.u, float64(k)*p.Width))
+				indices[V2(end.u, z)] = idx
+				m.Verts[idx] = at(end.u, z)
+				m.Verts[idx+1] = m.Verts[idx].Add(inward)
+			}
+		}
+		for _, pt := range outer {
+			if _, ok := indices[pt]; ok {
+				continue
+			}
+			indices[pt] = len(m.Verts)
+			q := at(pt.X, pt.Y)
+			m.Verts = append(m.Verts, q, q.Add(inward))
+		}
+		for k, a := range outer {
+			b := outer[(k+1)%len(outer)]
+			role := fmt.Sprintf("panel:%d:trim:%d", p.panelKey(segment-1), k+1)
+			switch {
+			case a.X == 0 && b.X == 0:
+				if segment != 1 {
+					continue
+				}
+				role = "start"
+			case a.X == length && b.X == length:
+				if segment != len(p.Lengths) {
+					continue
+				}
+				role = "end"
+			case a.Y == 0 && b.Y == 0:
+				role = "cap_bot"
+			case a.Y == p.Width && b.Y == p.Width:
+				role = "cap_top"
+			}
+			u, v := indices[a], indices[b]
+			fid := makeFaceID(id, role)
+			if _, ok := m.Faces[fid]; !ok {
+				m.Faces[fid] = FaceSurface{ID: fid, FeatureID: id, Kind: SurfacePlane, Planar: true, Origin: m.Verts[u], Normal: inward.Cross(m.Verts[v].Sub(m.Verts[u])).Unit()}
+			}
+			quad(v, u, u+1, v+1, fid)
+		}
+	}
 	for k, h := range p.Holes {
 		if h.Segment != segment {
 			continue
@@ -173,6 +230,37 @@ func (p SheetSpec) exactPanelHoles(id string, profile *Sketch) ([]ExactStep, err
 	for k, c := range p.Cutouts {
 		if err := appendCut(c.Segment, "cutout", k, c.flat(0).edges()); err != nil {
 			return nil, err
+		}
+	}
+	for k, c := range p.EndCuts {
+		segment := len(p.Lengths)
+		if c.Edge == "start" {
+			segment = 1
+		}
+		length := p.panelLength(segment - 1)
+		x, sign := length, -1.
+		if c.Edge == "start" {
+			x, sign = 0, 1
+		}
+		if c.Kind == "rip" {
+			r := FlatCutout{Kind: "rect", X: x + sign*c.Depth/2, Y: c.At, Length: c.Depth, Width: c.Gap}
+			if err := appendCut(segment, "rip", k, r.edges()); err != nil {
+				return nil, err
+			}
+		} else {
+			s := p.endShape(c.Edge == "start")
+			for _, m := range []struct {
+				role string
+				y, d float64
+			}{{"miterNear", 0, s.near}, {"miterFar", p.Width, -s.far}} {
+				if m.d == 0 {
+					continue
+				}
+				loop := []Vec2{V2(x, m.y), V2(x+sign*length, m.y), V2(x, m.y+m.d)}
+				if err := appendCut(segment, m.role, k, sheetPolygon(loop)); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	return steps, nil

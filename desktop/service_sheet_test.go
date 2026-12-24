@@ -422,3 +422,128 @@ func TestSheetRejectRuleThatWouldInvalidateAnotherRow(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestSheetFreeEdgesAndFlatPreview(t *testing.T) {
+	s := newSolid()
+	spec := cad.SheetSpec{Lengths: []float64{75}, Width: 65, Thickness: 1.5, InsideRadius: 2, KFactor: .4}
+	sheet, err := s.FormSheet(spec, []cad.SheetForm{
+		{Kind: "miter", Edge: "start", Length: 15, Angle: 90, MiterAngle: 45},
+		{Kind: "rip", Edge: "start", At: 22, Length: 4, Gap: 1},
+		{Kind: "hem", Length: 14, Gap: 2, Angle: -180},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.AddFeature(FeatureInput{Kind: "sheet", Sheet: sheet})
+	if err != nil || !s.CheckGeometry().Valid {
+		t.Fatal(err)
+	}
+	flat, err := s.PreviewFlatSheet()
+	if err != nil || flat.Flat == nil || len(flat.Bodies) != 1 || len(flat.Bodies[0].Positions) < 9 || len(flat.Flat.Outline) != 10 || s.State().Revision != snap.Revision {
+		t.Fatalf("flat preview failed %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "box.osd")
+	if err = s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if !bytes.Contains(data, []byte(`"version": 48`)) {
+		t.Fatal("end cuts version")
+	}
+	other := newSolid()
+	if _, err = other.OpenPath(path); err != nil || !other.CheckGeometry().Valid {
+		t.Fatal(err)
+	}
+	spec2, err := other.GetFeature(snap.Features[0].ID)
+	if err != nil || len(spec2.Sheet.EndCuts) != 2 {
+		t.Fatal(err)
+	}
+	if len(s.Undo().Features) != 0 {
+		t.Fatal("preview or save consumed undo")
+	}
+}
+
+func TestSheetEdgeOCCT(t *testing.T) {
+	requireOCCT(t)
+	for _, edge := range []string{"start", "end"} {
+		s := newSolid()
+		spec := cad.SheetSpec{Lengths: []float64{70}, Width: 50, Thickness: 2, InsideRadius: 3, KFactor: .5}
+		sheet, err := spec.WithForms([]cad.SheetForm{
+			{Kind: "miter", Edge: edge, Angle: 90, Length: 14, MiterAngle: 45},
+			{Kind: "rip", Edge: edge, At: 19, Length: 6, Gap: 2},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.AddFeature(FeatureInput{Kind: "sheet", Sheet: sheet}); err != nil {
+			t.Fatal(err)
+		}
+		want := 2 * (50*(84+2*math.Pi) - 14*14 - 12)
+		report, err := s.exportExact("step-exact", filepath.Join(t.TempDir(), "bracket.step"))
+		if err != nil || report.Readback == nil {
+			t.Fatal(err)
+		}
+		checkExactVolume(t, report.Model, want)
+		checkExactVolume(t, *report.Readback, want)
+		if err = s.ExportPath("flat-step", filepath.Join(t.TempDir(), "blank.step")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSheetCurlDesignAndArchive(t *testing.T) {
+	s := newSolid()
+	spec := cad.SheetSpec{Lengths: []float64{72}, Width: 50, Thickness: 2, InsideRadius: 3, KFactor: .4}
+	sheet, err := s.FormSheet(spec, []cad.SheetForm{{Kind: "curl", Edge: "start", Angle: 270, Radius: 5, Length: 1.5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet.FixedPanel = 1 // the short end can be stationary during a refold
+	snap, err := s.AddFeature(FeatureInput{Kind: "sheet", Sheet: sheet})
+	if err != nil || !s.CheckGeometry().Valid {
+		t.Fatal(err)
+	}
+	id := snap.Features[0].ID
+	key := id + ".curlAngle1"
+	assertDesignRejected(t, s, cad.DesignChange{Action: "set", Parameters: map[string]string{key: "180"}})
+	designEdit(t, s, cad.DesignChange{Action: "set", Parameters: map[string]string{key: "-240", id + ".bendRadius1": "4"}})
+	path := filepath.Join(t.TempDir(), "curl.osd")
+	if err = s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	other := newSolid()
+	if _, err = other.OpenPath(path); err != nil {
+		t.Fatal(err)
+	}
+	got, err := other.GetFeature(id)
+	if err != nil || got.Sheet.Angles[0] != -240 || got.Sheet.BendDetails[0].Radius != 4 ||
+		!got.Sheet.BendDetails[0].AtStart || got.Sheet.FixedPanel != 1 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestSheetCurlOCCT(t *testing.T) {
+	requireOCCT(t)
+	for _, edge := range []string{"start", "end"} {
+		s := newSolid()
+		spec := cad.SheetSpec{Lengths: []float64{70}, Width: 50, Thickness: 2, InsideRadius: 3, KFactor: .4}
+		a := 270.
+		if edge == "start" {
+			a = -a
+		}
+		sheet, err := spec.Form(cad.SheetForm{Kind: "curl", Edge: edge, Angle: a, Length: 1.5, Radius: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.AddFeature(FeatureInput{Kind: "sheet", Sheet: sheet}); err != nil {
+			t.Fatal(err)
+		}
+		report, err := s.exportExact("step-exact", filepath.Join(t.TempDir(), "roll.step"))
+		if err != nil || report.Readback == nil {
+			t.Fatal(err)
+		}
+		want := 2 * 50 * (71.5 + 1.5*math.Pi*6)
+		checkExactVolume(t, report.Model, want)
+		checkExactVolume(t, *report.Readback, want)
+	}
+}

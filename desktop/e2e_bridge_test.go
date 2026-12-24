@@ -258,6 +258,11 @@ func TestE2EServe(t *testing.T) {
 	defer ln.Close()
 
 	bridge := newE2EBridge()
+	if path := os.Getenv("OPEN_SOLID_E2E_EXAMPLE"); path != "" {
+		if _, err := bridge.current().OpenPath(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 	srv := &http.Server{Handler: bridge.handler(distDir)}
 
 	fmt.Printf("E2E_LISTEN=http://%s\n", ln.Addr().String())
@@ -281,7 +286,11 @@ func TestBrowserInteractions(t *testing.T) {
 	if os.Getenv("OPEN_SOLID_E2E_BROWSER") != "1" {
 		t.Skip("run bun run test:interactions with Node and Chrome/Chromium installed")
 	}
-	server := httptest.NewServer(newE2EBridge().handler("dist"))
+	dist := os.Getenv("OPEN_SOLID_E2E_DIST")
+	if dist == "" {
+		dist = "dist"
+	}
+	server := httptest.NewServer(newE2EBridge().handler(dist))
 	defer server.Close()
 	cmd := exec.CommandContext(t.Context(), "node", "scripts/verify-interactions.mjs", server.URL)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

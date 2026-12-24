@@ -49,6 +49,12 @@ func (p parameterBinding) validate(v float64) error {
 		}
 		return nil
 	}
+	if p.Unit == "°" && strings.HasPrefix(suffix, "curlAngle") {
+		if math.Abs(v) <= 180 || math.Abs(v) >= 360 {
+			return fmt.Errorf("%s 绝对值应大于 180° 且小于 360°", p.Label)
+		}
+		return nil
+	}
 	if p.Unit == "°" && strings.HasPrefix(suffix, "bend") {
 		if math.Abs(v) < sheetMinAngleDeg || math.Abs(v) >= sheetMaxAngleDeg {
 			return fmt.Errorf("%s 绝对值应大于等于 0.001° 且小于 180°", p.Label)
@@ -118,6 +124,37 @@ func (d *Document) designBindings() []parameterBinding {
 			}
 		}
 		switch f.Kind {
+		case FeatPlastic:
+			if p := f.Plastic; p != nil {
+				length("nominalWall", "名义壁厚", &p.NominalWall)
+				length("thickness", "特征厚度", &p.Thickness)
+				length("height", "高度或槽深", &p.Height)
+				length("width", "宽度", &p.Width)
+				length("length", "长度", &p.Length)
+				length("bore", "底孔直径", &p.Bore)
+				length("hookDepth", "扣合量", &p.HookDepth)
+				length("hookHeight", "钩端高度", &p.HookHeight)
+				field("leadAngle", "导入角", "°", &p.LeadAngle)
+				for _, v := range []struct {
+					key, label, unit string
+					value            *float64
+				}{
+					{"x", "局部 X", "mm", &p.X}, {"y", "局部 Y", "mm", &p.Y}, {"rotation", "旋转角", "°", &p.Rotation},
+					{"cornerRadius", "外圆角", "mm", &p.CornerRadius}, {"clearance", "单侧间隙", "mm", &p.Clearance}, {"draft", "单侧拔模", "°", &p.Draft},
+				} {
+					if v.key == "cornerRadius" && p.Kind != "lip" && p.Kind != "groove" || v.key == "clearance" && p.Kind != "groove" || v.key == "draft" && p.Kind != "rib" {
+						continue
+					}
+					add(f.ID+"."+v.key, prefix+" · "+v.label, v.unit, *v.value, func(x float64) { *v.value = x }, nil)
+				}
+			}
+		case FeatWeldBead:
+			if w := f.Weldment; w != nil {
+				length("weldLeg", "焊脚尺寸", &w.WeldLeg)
+				length("weldLength", "焊段长度", &w.WeldLength)
+				length("weldPitch", "焊缝节距", &w.WeldPitch)
+				length("weldOffset", "起始偏移", &w.WeldOffset)
+			}
 		case FeatSheet:
 			if sheet := f.Sheet; sheet != nil {
 				length("width", "板宽", &sheet.Width)
@@ -130,6 +167,18 @@ func (d *Document) designBindings() []parameterBinding {
 					}
 					num := strconv.Itoa(sheet.panelKey(i))
 					length("length"+num, "直段 "+strconv.Itoa(i+1), &sheet.Lengths[i])
+				}
+				for i := range sheet.EndCuts {
+					c := &sheet.EndCuts[i]
+					id := "endCut" + strconv.Itoa(i+1)
+					title := "边线裁剪 " + strconv.Itoa(i+1)
+					if c.Kind == "miter" {
+						add(f.ID+"."+id+"Angle", prefix+" · "+title+" 斜接角", "°", c.Angle, func(v float64) { c.Angle = v }, nil)
+					} else {
+						length(id+"Depth", title+" 撕裂深度", &c.Depth)
+						length(id+"Gap", title+" 缝宽", &c.Gap)
+						length(id+"At", title+" 宽向距离", &c.At)
+					}
 				}
 				for i := range sheet.Cutouts {
 					c := &sheet.Cutouts[i]
@@ -164,7 +213,11 @@ func (d *Document) designBindings() []parameterBinding {
 							length("jogHeight"+num, "转折高度 "+strconv.Itoa(i+1), &detail.JogHeight)
 						}
 					}
-					if d.Kind != "hem" && d.Kind != "return" {
+					if d.Kind == "curl" {
+						add(f.ID+".curlAngle"+num, prefix+" · 圆卷边 "+strconv.Itoa(i+1), "°", angle, func(v float64) {
+							sheet.Angles[i] = v
+						}, nil)
+					} else if d.Kind != "hem" && d.Kind != "return" {
 						add(f.ID+".bend"+num, prefix+" · 折弯 "+strconv.Itoa(i+1), "°", angle, func(v float64) {
 							sheet.Angles[i] = v
 							if d.Kind == "jog" && i+1 < len(sheet.Angles) {

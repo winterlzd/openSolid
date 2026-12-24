@@ -36,6 +36,20 @@ func (s *Solid) SheetPattern() (*cad.FlatPattern, error) {
 	return sheet.FlatPattern()
 }
 
+// PreviewFlatSheet is a temporary viewport replacement. Never move the
+// rollback bar, dirty the part or change references held by other features.
+func (s *Solid) PreviewFlatSheet() (FeaturePreview, error) {
+	flat, err := s.SheetPattern()
+	if err != nil {
+		return FeaturePreview{}, err
+	}
+	mesh, err := flat.BlankMesh()
+	if err != nil {
+		return FeaturePreview{}, err
+	}
+	return FeaturePreview{Flat: flat, Bodies: buildBodyViewsFromMeshes([]*cad.Mesh{mesh}), Op: "detail"}, nil
+}
+
 func (s *Solid) exportSheet(ext, path string, target exportTarget) error {
 	stock, err := s.sheetStock(target)
 	if err != nil {

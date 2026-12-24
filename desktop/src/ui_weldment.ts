@@ -1,12 +1,14 @@
+import { planarOptions } from "./mechanical_input";
 import { planeName, standardPlanes } from "./standard_planes";
 import type {
   DrawingCutListTable,
   FaceRef,
   Snapshot,
   StructuralProfileSpec,
+  WeldmentFeature,
 } from "./mygo";
 import type { CommandGroupSpec, UnitSystem } from "./ui";
-import { fromUserUnit, toUserUnit, unitLabel } from "./ui";
+import { fromUserUnit, unitLabel } from "./ui";
 
 // W3-A: SolidWorks-style Weldments (焊件) Icons, CommandManager, PropertyManagers & Drawing Table SVG.
 
@@ -16,6 +18,7 @@ export const WELDMENT_ICONS: Record<string, string> = {
   weldmentTrim: `<rect x="3" y="13" width="14" height="5" fill="#7fc3fa" stroke="#245d96" stroke-width="1.2"/><rect x="13" y="4" width="5" height="14" fill="#fae28c" stroke="#855b0c" stroke-width="1.2"/><line x1="12" y1="12" x2="19" y2="19" stroke="#e55a47" stroke-width="1.7" stroke-linecap="round"/>`,
   endCap: `<rect x="4" y="9" width="12" height="10" fill="#c7d4e2" stroke="#4f6174" stroke-width="1.2"/><rect x="6.5" y="11.5" width="7" height="5" fill="#ffffff" stroke="#4f6174" stroke-width="1"/><rect x="3" y="5" width="14" height="4" rx="0.8" fill="#fae28c" stroke="#855b0c" stroke-width="1.2"/>`,
   gusset: `<rect x="3" y="16" width="18" height="4" fill="#c7d4e2" stroke="#4f6174" stroke-width="1.2"/><rect x="3" y="4" width="4" height="12" fill="#c7d4e2" stroke="#4f6174" stroke-width="1.2"/><polygon points="7,16 7,7 16,16" fill="#fae28c" stroke="#855b0c" stroke-width="1.3" stroke-linejoin="round"/>`,
+  weldBead: `<path d="M3 3h4v14h14v4H3z" fill="#c3d2e1" stroke="#3d5e7a" stroke-width="1.2"/><path d="M7 17V8q2 7 9 9z" fill="#ffba4f" stroke="#9c5b09" stroke-width="1.3"/><path d="m11 10 6-6h5" stroke="#386ea4" fill="none" stroke-width="1.3"/>`,
   cutList: `<rect x="3" y="4" width="18" height="16" rx="1" fill="#ffffff" stroke="#3c5e80" stroke-width="1.3"/><rect x="3" y="4" width="18" height="4.5" fill="#f7dfa0" stroke="#855b0c" stroke-width="1"/><line x1="8" y1="4" x2="8" y2="20" stroke="#3c5e80" stroke-width="1"/><line x1="14" y1="4" x2="14" y2="20" stroke="#3c5e80" stroke-width="1"/><line x1="3" y1="12.5" x2="21" y2="12.5" stroke="#3c5e80" stroke-width="0.9"/><line x1="3" y1="16.2" x2="21" y2="16.2" stroke="#3c5e80" stroke-width="0.9"/>`,
   cutListTable: `<rect x="3" y="4" width="18" height="16" rx="1" fill="#ffffff" stroke="#47607a" stroke-width="1.3"/><rect x="3" y="4" width="18" height="4.5" fill="#fae28c" stroke="#855b0c" stroke-width="1"/><line x1="8.5" y1="4" x2="8.5" y2="20" stroke="#47607a" stroke-width="1"/><line x1="14.5" y1="4" x2="14.5" y2="20" stroke="#47607a" stroke-width="1"/><line x1="3" y1="12.5" x2="21" y2="12.5" stroke="#47607a" stroke-width="0.9"/><line x1="3" y1="16.2" x2="21" y2="16.2" stroke="#47607a" stroke-width="0.9"/>`,
 };
@@ -35,6 +38,7 @@ export const WELDMENT_COMMAND_GROUPS: CommandGroupSpec[] = [
     items: [
       { id: "weld:endCap", label: "顶端盖", icon: "endCap", keywords: "end cap plate tube cover 顶端盖" },
       { id: "weld:gusset", label: "角撑板", icon: "gusset", keywords: "gusset rib triangular polygonal stiffening 角撑板" },
+      { id: "weld:weldBead", label: "角焊缝", icon: "weldBead", keywords: "weld bead fillet intermittent stitch 角焊缝 焊脚 断续焊 连续焊" },
     ],
   },
   {
@@ -52,6 +56,7 @@ export function weldmentFeatureIcon(kind: string): string | null {
     case "weldmentTrim": return "weldmentTrim";
     case "endCap": return "endCap";
     case "gusset": return "gusset";
+    case "weldBead": return "weldBead";
     default: return null;
   }
 }
@@ -61,11 +66,19 @@ export type WeldmentCommandKind =
   | "weldmentTrim"
   | "endCap"
   | "gusset"
+  | "weldBead"
   | "cutList";
 
 export interface WeldmentDraft {
   kind: WeldmentCommandKind;
   editId?: string;
+  original?: WeldmentFeature;
+  previewVisible: boolean;
+  weldLeg: number;
+  weldLength: number;
+  weldPitch: number;
+  weldOffset: number;
+  reverse: boolean;
   // Structural Member
   sketchId: string;
   standard: string;
@@ -134,6 +147,12 @@ export function defaultWeldmentDraft(
   const toolIds = members.length > 1 ? [members[1]!.id] : [];
   return {
     kind,
+    previewVisible: true,
+    weldLeg: 3,
+    weldLength: 0,
+    weldPitch: 0,
+    weldOffset: 0,
+    reverse: false,
     sketchId: defaultSketch,
     standard: "ISO",
     profileType: "square_tube",
@@ -186,13 +205,13 @@ export function renderWeldmentPropertyManager(
   catalog: StructuralProfileSpec[],
   units: UnitSystem,
   handlers: {
-    update: (patch: Partial<WeldmentDraft>) => void;
+    update: (patch: Partial<WeldmentDraft>, keepForm?: boolean) => void;
     commit: () => void;
     cancel: () => void;
   },
 ) {
   const uLbl = unitLabel(units);
-  const toU = (mm: number) => Number(toUserUnit(mm, units).toFixed(2));
+  const toU = (mm: number) => Number((mm/fromUserUnit(1,units)).toPrecision(12));
   const fromU = (v: number) => fromUserUnit(v, units);
 
   const titles: Record<WeldmentCommandKind, string> = {
@@ -200,6 +219,7 @@ export function renderWeldmentPropertyManager(
     weldmentTrim: draft.editId ? "编辑剪裁/延伸" : "剪裁/延伸",
     endCap: draft.editId ? "编辑顶端盖" : "顶端盖",
     gusset: draft.editId ? "编辑角撑板" : "角撑板",
+    weldBead: draft.editId ? "编辑角焊缝" : "角焊缝",
     cutList: "焊件切割清单",
   };
 
@@ -233,6 +253,21 @@ export function renderWeldmentPropertyManager(
   ];
   const members = snap.weldment?.members ?? [];
   const structMembers = members.filter((m) => m.kind === "structural_member");
+
+  const pair = draft.kind === "weldBead" || draft.kind === "gusset";
+  const faceMenu = pair ? planarOptions(snap, draft.gussetFaces) : new Map<never, never>();
+  const supports = !pair ? "" : `
+    <div class="pm-group">
+      <div class="pm-group-title">支撑面 (${draft.gussetFaces.length}/2)</div>
+      <div class="pm-hint">依次单击相邻的两个平面，或从列表选择。选择空项可移除。</div>
+      ${[0,1].map(i => `<label class="pm-row"><span>面 ${i+1}</span>
+        <select id="wm-support-${i}" ${i>draft.gussetFaces.length?"disabled":""}>
+          <option value="">选择平面…</option>
+          ${Array.from(faceMenu.entries()).map(([id,f]) => `<option value="${escapeHTML(id)}"
+            ${draft.gussetFaces[i]?.topoId === id ? "selected" : ""}
+            ${draft.gussetFaces[1-i]?.topoId === id ? "disabled" : ""}>${escapeHTML(f.label)}</option>`).join("")}
+        </select></label>`).join("")}
+    </div>`;
 
   let bodyHTML = "";
 
@@ -271,6 +306,8 @@ export function renderWeldmentPropertyManager(
       <div class="pm-group">
         <div class="pm-group-title">轮廓方位</div>
         <label class="pm-row"><span>旋转角度 (°)</span><input id="wm-rot" type="number" step="15" value="${draft.rotationDeg}"/></label>
+        <label class="pm-row"><span>偏移 X (${uLbl})</span><input id="wm-locate-x" type="number" value="${toU(draft.locateOffsetX)}"/></label>
+        <label class="pm-row"><span>偏移 Y (${uLbl})</span><input id="wm-locate-y" type="number" value="${toU(draft.locateOffsetY)}"/></label>
         <label class="pm-check"><input id="wm-mirror" type="checkbox" ${draft.mirrorProfile ? "checked" : ""}/> 镜像轮廓</label>
         ${draft.mirrorProfile ? `
           <label class="pm-row"><span>镜像轴</span>
@@ -385,12 +422,22 @@ export function renderWeldmentPropertyManager(
         }
       </div>
     `;
-  } else if (draft.kind === "gusset") {
-    bodyHTML = `
+  } else if (draft.kind === "weldBead") {
+    bodyHTML = `${supports}
       <div class="pm-group">
-        <div class="pm-group-title">支撑面 (${draft.gussetFaces.length}/2)</div>
-        <div class="pm-hint">${draft.gussetFaces.length >= 2 ? "已选择 2 个相邻支撑平面" : "请在 3D 视口中按住 Ctrl 选择 2 个相邻结构构件平面"}</div>
+        <div class="pm-group-title">等脚角焊缝</div>
+        <label class="pm-row"><span>焊脚 (${uLbl})</span><input id="wm-leg" type="number" min="0.01" value="${toU(draft.weldLeg)}"/></label>
+        <label class="pm-row"><span>起始偏移 (${uLbl})</span><input id="wm-offset" type="number" min="0" value="${toU(draft.weldOffset)}"/></label>
+        <label class="pm-check"><input id="wm-reverse" type="checkbox" ${draft.reverse?"checked":""}/> 反向焊接</label>
       </div>
+      <div class="pm-group">
+        <div class="pm-group-title">焊段分布</div>
+        <label class="pm-row"><span>焊段长度 (${uLbl})</span><input id="wm-length" type="number" min="0" value="${toU(draft.weldLength)}"/></label>
+        <label class="pm-row"><span>节距 (${uLbl})</span><input id="wm-pitch" type="number" min="0" value="${toU(draft.weldPitch)}"/></label>
+        <div class="pm-hint">长度为 0 时焊至末端。节距为 0 时只焊一段。断续焊仅保留完整焊段，节距须大于焊段长度。</div>
+      </div>`;
+  } else if (draft.kind === "gusset") {
+    bodyHTML = `${supports}
       <div class="pm-group">
         <div class="pm-group-title">轮廓</div>
         <label class="pm-row"><span>轮廓类型</span>
@@ -433,7 +480,7 @@ export function renderWeldmentPropertyManager(
     bodyHTML = `
       <div class="pm-group">
         <div class="pm-group-title">汇总 (${items.length} 项 / ${cl?.totalBodies ?? 0} 个实体)</div>
-        <div class="pm-hint">总型材长度：${(cl?.totalLengthMm ?? 0).toFixed(1)} mm · 总质量：${(cl?.totalMassKg ?? 0).toFixed(2)} kg</div>
+        <div class="pm-hint">型材 ${(cl?.totalLengthMm ?? 0).toFixed(1)} mm · 焊长 ${(cl?.weldLengthMm ?? 0).toFixed(1)} mm · 总质量 ${(cl?.totalMassKg ?? 0).toFixed(2)} kg</div>
       </div>
       <div class="pm-group">
         <div class="pm-group-title">切割清单明细</div>
@@ -470,7 +517,7 @@ export function renderWeldmentPropertyManager(
   }
 
   panel.innerHTML = `
-    <div class="property">
+    <div class="property wm-panel">
       <div class="pm-head">
         <div class="pm-title-row">
           <strong>${escapeHTML(titles[draft.kind])}</strong>
@@ -479,6 +526,8 @@ export function renderWeldmentPropertyManager(
             <button type="button" class="iconbtn cancel" id="wm-cancel" title="关闭">✕</button>
           </div>
         </div>
+        ${draft.kind !== "cutList" ? `<label class="pm-check"><input id="wm-preview" type="checkbox" ${draft.previewVisible?"checked":""}/> 显示预览</label>` : ""}
+        <div id="pm-error" class="pm-error" role="alert" hidden></div>
       </div>
       <div class="pm-body">${bodyHTML}</div>
     </div>
@@ -486,6 +535,41 @@ export function renderWeldmentPropertyManager(
 
   panel.querySelector("#wm-ok")?.addEventListener("click", handlers.commit);
   panel.querySelector("#wm-cancel")?.addEventListener("click", handlers.cancel);
+
+  panel.querySelector<HTMLInputElement>("#wm-preview")?.addEventListener("change", (e) => {
+    handlers.update({previewVisible: (e.target as HTMLInputElement).checked}, true);
+  });
+  panel.querySelector<HTMLInputElement>("#wm-reverse")?.addEventListener("change", (e) => {
+    handlers.update({reverse: (e.target as HTMLInputElement).checked}, true);
+  });
+  for (const i of [0, 1]) {
+    const sel = panel.querySelector<HTMLSelectElement>("#wm-support-"+i);
+    sel?.addEventListener("change", () => {
+      const list = draft.gussetFaces.slice();
+      const face = faceMenu.get(sel.value);
+      if (face) list[i] = face.ref;
+      else list.splice(i,1);
+      handlers.update({gussetFaces:list});
+    });
+  }
+  const numeric:Record<string,keyof WeldmentDraft> = {
+    "gap":"weldGap", "rot":"rotationDeg", "locate-x":"locateOffsetX", "locate-y":"locateOffsetY",
+    "cap-thick":"capThickness", "cap-ratio":"thicknessRatio", "cap-inset":"insetOffset", "cap-csize":"cornerSize",
+    "gus-d1":"d1", "gus-d2":"d2", "gus-d3":"d3", "gus-d4":"d4", "gus-thick":"gussetThickness", "gus-off":"locationOffset",
+    "leg":"weldLeg", "length":"weldLength", "pitch":"weldPitch", "offset":"weldOffset",
+  };
+  panel.querySelectorAll<HTMLInputElement>('input[type="number"]').forEach(el => {
+    const key = numeric[el.id.slice(3)];
+    if (!key) return;
+    const isLength = key !== "rotationDeg" && key !== "thicknessRatio";
+    if (isLength && el.min) el.min = String(toU(Number(el.min)));
+    el.required = true;
+    el.step = "any";
+    el.addEventListener("input", () => {
+      const value = el.valueAsNumber;
+      handlers.update(el.validity.valid ? { [key]:isLength ? fromU(value) : value } : {}, true);
+    });
+  });
 
   // Structural Member bindings
   panel.querySelector<HTMLSelectElement>("#wm-std")?.addEventListener("change", (e) => {
@@ -512,12 +596,6 @@ export function renderWeldmentPropertyManager(
   });
   panel.querySelector<HTMLSelectElement>("#wm-corner")?.addEventListener("change", (e) => {
     handlers.update({ cornerTreatment: (e.target as HTMLSelectElement).value as WeldmentDraft["cornerTreatment"] });
-  });
-  panel.querySelector<HTMLInputElement>("#wm-gap")?.addEventListener("change", (e) => {
-    handlers.update({ weldGap: Math.max(0, fromU(parseFloat((e.target as HTMLInputElement).value) || 0)) });
-  });
-  panel.querySelector<HTMLInputElement>("#wm-rot")?.addEventListener("change", (e) => {
-    handlers.update({ rotationDeg: parseFloat((e.target as HTMLInputElement).value) || 0 });
   });
   panel.querySelector<HTMLInputElement>("#wm-mirror")?.addEventListener("change", (e) => {
     handlers.update({ mirrorProfile: (e.target as HTMLInputElement).checked });
@@ -562,52 +640,22 @@ export function renderWeldmentPropertyManager(
   panel.querySelector<HTMLSelectElement>("#wm-cap-dir")?.addEventListener("change", (e) => {
     handlers.update({ capDirection: (e.target as HTMLSelectElement).value as WeldmentDraft["capDirection"] });
   });
-  panel.querySelector<HTMLInputElement>("#wm-cap-thick")?.addEventListener("change", (e) => {
-    handlers.update({ capThickness: Math.max(0.5, fromU(parseFloat((e.target as HTMLInputElement).value) || 5)) });
-  });
   panel.querySelector<HTMLInputElement>("#wm-cap-use-ratio")?.addEventListener("change", (e) => {
     handlers.update({ useThicknessRatio: (e.target as HTMLInputElement).checked });
   });
-  panel.querySelector<HTMLInputElement>("#wm-cap-ratio")?.addEventListener("change", (e) => {
-    handlers.update({ thicknessRatio: Math.max(0, Math.min(1, parseFloat((e.target as HTMLInputElement).value) || 0)) });
-  });
-  panel.querySelector<HTMLInputElement>("#wm-cap-inset")?.addEventListener("change", (e) => {
-    handlers.update({ insetOffset: Math.max(0, fromU(parseFloat((e.target as HTMLInputElement).value) || 0)) });
-  });
   panel.querySelector<HTMLSelectElement>("#wm-cap-corner")?.addEventListener("change", (e) => {
     handlers.update({ cornerTreatmentCap: (e.target as HTMLSelectElement).value as WeldmentDraft["cornerTreatmentCap"] });
-  });
-  panel.querySelector<HTMLInputElement>("#wm-cap-csize")?.addEventListener("change", (e) => {
-    handlers.update({ cornerSize: Math.max(0.2, fromU(parseFloat((e.target as HTMLInputElement).value) || 3)) });
   });
 
   // Gusset bindings
   panel.querySelector<HTMLSelectElement>("#wm-gus-prof")?.addEventListener("change", (e) => {
     handlers.update({ gussetProfile: (e.target as HTMLSelectElement).value as WeldmentDraft["gussetProfile"] });
   });
-  panel.querySelector<HTMLInputElement>("#wm-gus-d1")?.addEventListener("change", (e) => {
-    handlers.update({ d1: Math.max(2, fromU(parseFloat((e.target as HTMLInputElement).value) || 40)) });
-  });
-  panel.querySelector<HTMLInputElement>("#wm-gus-d2")?.addEventListener("change", (e) => {
-    handlers.update({ d2: Math.max(2, fromU(parseFloat((e.target as HTMLInputElement).value) || 40)) });
-  });
-  panel.querySelector<HTMLInputElement>("#wm-gus-d3")?.addEventListener("change", (e) => {
-    handlers.update({ d3: Math.max(1, fromU(parseFloat((e.target as HTMLInputElement).value) || 15)) });
-  });
-  panel.querySelector<HTMLInputElement>("#wm-gus-d4")?.addEventListener("change", (e) => {
-    handlers.update({ d4: Math.max(1, fromU(parseFloat((e.target as HTMLInputElement).value) || 15)) });
-  });
-  panel.querySelector<HTMLInputElement>("#wm-gus-thick")?.addEventListener("change", (e) => {
-    handlers.update({ gussetThickness: Math.max(0.5, fromU(parseFloat((e.target as HTMLInputElement).value) || 6)) });
-  });
   panel.querySelector<HTMLSelectElement>("#wm-gus-tside")?.addEventListener("change", (e) => {
     handlers.update({ thicknessSide: (e.target as HTMLSelectElement).value as WeldmentDraft["thicknessSide"] });
   });
   panel.querySelector<HTMLSelectElement>("#wm-gus-loc")?.addEventListener("change", (e) => {
     handlers.update({ location: (e.target as HTMLSelectElement).value as WeldmentDraft["location"] });
-  });
-  panel.querySelector<HTMLInputElement>("#wm-gus-off")?.addEventListener("change", (e) => {
-    handlers.update({ locationOffset: fromU(parseFloat((e.target as HTMLInputElement).value) || 0) });
   });
 }
 

@@ -160,6 +160,11 @@ func validateWeldmentFeatureInput(t *docTab, f *cad.Feature, in FeatureInput) er
 			wf.CapDirection = "outward"
 		}
 		f.Op = "detail"
+	case cad.FeatWeldBead:
+		if len(f.Faces) != 2 {
+			return fmt.Errorf("焊缝需要两个相邻平面")
+		}
+		f.Op = "detail"
 	case cad.FeatGusset:
 		if len(wf.GussetFaces) == 0 && len(f.Faces) > 0 {
 			wf.GussetFaces = slices.Clone(f.Faces)
@@ -206,6 +211,8 @@ func weldmentFeatureBaseName(k cad.FeatureKind) string {
 		return "顶端盖"
 	case cad.FeatGusset:
 		return "角撑板"
+	case cad.FeatWeldBead:
+		return "角焊缝"
 	default:
 		return ""
 	}
@@ -585,6 +592,22 @@ func buildWeldmentFeatureFromMCP(kind cad.FeatureKind, a *mcpFeatureArgs, fi *Fe
 		}
 		if len(fi.Faces) > 0 && len(wf.CapFaces) == 0 {
 			wf.CapFaces = slices.Clone(fi.Faces)
+		}
+	case cad.FeatWeldBead:
+		if a.WeldLeg != 0 {
+			wf.WeldLeg = a.WeldLeg
+		}
+		if a.WeldLength != 0 {
+			wf.WeldLength = a.WeldLength
+		}
+		if a.WeldPitch != 0 {
+			wf.WeldPitch = a.WeldPitch
+		}
+		if a.WeldOffset != 0 {
+			wf.WeldOffset = a.WeldOffset
+		}
+		if a.Material != "" {
+			wf.Material = a.Material
 		}
 	case cad.FeatGusset:
 		if a.GussetProfile != "" {

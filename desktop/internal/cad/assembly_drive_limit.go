@@ -172,8 +172,16 @@ func (gs driveAngleLimitGuards) maxDrivenTurn(doc *AssemblyDoc, leadID string, l
 		}
 		a, b := m.RefA.ComponentID, m.RefB.ComponentID
 		switch m.Kind {
-		case MateGear:
+		case MateGear, MateBelt, MateChain:
 			connect(node{a, false}, node{b, false}, m.Value)
+		case MateCam:
+			// The inverse is multivalued. Only propagate the peak slope
+			// from shaft to follower, e.g. a second pinion on its slide.
+			if m.Transmission != nil && movable[a] && movable[b] {
+				lobes, rise, _, ret := m.Transmission.camAngles()
+				rate := math.Pi * lobes * m.Value / (2 * min(rise, ret))
+				links[node{a, false}] = append(links[node{a, false}], edge{node{b, true}, rate})
+			}
 		case MateRack:
 			connect(node{a, false}, node{b, true}, m.Value/360)
 		case MateScrew:
@@ -414,7 +422,7 @@ func collectCoaxialComponentAxes(doc *AssemblyDoc, driven *Mate, drivenState Mec
 			}
 		}
 		setAxis(mm.RefA.ComponentID, st.AxisA.WorldAxis)
-		if mm.Kind == MateGear || mm.Kind == MateScrew {
+		if mm.Kind.rotaryPair() || mm.Kind == MateScrew {
 			setAxis(mm.RefB.ComponentID, st.AxisB.WorldAxis)
 		}
 	}

@@ -61,6 +61,9 @@ func (a *AssemblyDoc) usesFlexible() bool {
 }
 
 func (a *AssemblyDoc) assemblyMarshalVersion() int {
+	if a.usesMotionFeatures() {
+		return transmissionAssemblyVersion
+	}
 	if a.usesFlexible() {
 		return flexibleAssemblyVersion
 	}
@@ -149,6 +152,9 @@ func (a *AssemblyDoc) checkVersionLoaded() error {
 				return err
 			}
 		}
+	}
+	if a.Version < transmissionAssemblyVersion && a.usesMotionFeatures() {
+		return fmt.Errorf("皮带、链条、凸轮和运动研究需要装配版本 %d", transmissionAssemblyVersion)
 	}
 	if a.Version < flexibleAssemblyVersion && a.usesFlexible() {
 		return fmt.Errorf("柔性子装配需要版本 %d", flexibleAssemblyVersion)
@@ -281,6 +287,11 @@ func checkAssemblyNode(doc *AssemblyDoc, depth int, nested bool, ancestors map[*
 	}
 	if depth > 0 && len(doc.Components) == 0 {
 		return 0, fmt.Errorf("子装配体不能为空")
+	}
+	if doc.Study != nil {
+		if _, err := doc.Study.Intervals(); err != nil {
+			return 0, fmt.Errorf("运动研究参数无效，%w", err)
+		}
 	}
 	ancestors[doc] = true
 	defer delete(ancestors, doc)

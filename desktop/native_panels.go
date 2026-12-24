@@ -473,6 +473,77 @@ func (s *nativeWorkspace) manager() {
 }
 
 var fieldLabels = map[string]string{
+	"sheet":               "钣金参数",
+	"plastic":             "塑料件尺寸 (mm)",
+	"plasticSupport":      "支撑面",
+	"pointPlacement":      "点选定位",
+	"nominalWall":         "名义壁厚",
+	"width":               "宽度",
+	"bore":                "底孔直径",
+	"hookHeight":          "钩端高度",
+	"hookDepth":           "扣合量",
+	"leadAngle":           "导入角 (°)",
+	"cornerRadius":        "外圆角",
+	"clearance":           "单侧间隙",
+	"x":                   "局部 X",
+	"y":                   "局部 Y",
+	"rotation":            "旋转角 (°)",
+	"wall":                "壁厚规则 (mm)",
+	"minimum":             "厚度下限",
+	"maximum":             "厚度上限",
+	"samples":             "采样点数",
+	"wholeBody":           "检查整个实体",
+	"weldLeg":             "焊脚 (mm)",
+	"weldLength":          "焊段长度 (mm)",
+	"weldPitch":           "节距 (mm)",
+	"weldOffset":          "起始偏移 (mm)",
+	"support1":            "支撑面 1",
+	"support2":            "支撑面 2",
+	"gussetProfile":       "角撑板轮廓",
+	"gussetThickness":     "角撑板厚度",
+	"thicknessSide":       "厚度方向",
+	"location":            "放置点",
+	"locationOffset":      "位置偏移",
+	"profileType":         "型材类型",
+	"profileSize":         "型材规格",
+	"cornerTreatment":     "边角处理",
+	"weldGap":             "焊缝间隙",
+	"locateOffsetX":       "偏移 X",
+	"locateOffsetY":       "偏移 Y",
+	"mirrorAxis":          "镜像轴",
+	"mirrorProfile":       "镜像轮廓",
+	"rotationDeg":         "旋转角 (°)",
+	"toolKind":            "边界类型",
+	"toolPlane":           "剪裁基准面",
+	"trimType":            "剪裁方式",
+	"targetBodyIds":       "目标构件",
+	"toolBodyIds":         "边界构件",
+	"allowExtension":      "允许延伸",
+	"capBodyIdx":          "管端构件",
+	"capEnd":              "封盖端",
+	"capThickness":        "端盖厚度",
+	"capDirection":        "厚度方向",
+	"useThicknessRatio":   "按厚度比例",
+	"thicknessRatio":      "厚度比例",
+	"insetOffset":         "向内偏置",
+	"cornerTreatmentCap":  "边角处理",
+	"cornerSize":          "边角尺寸",
+	"sheetForm":           "成形参数",
+	"lengths":             "直段长度",
+	"angles":              "折弯角",
+	"insideRadius":        "内半径",
+	"fixedPanel":          "固定直段",
+	"kFactor":             "K 因子",
+	"miterAngle":          "斜接角",
+	"edge":                "自由边",
+	"segment":             "直段编号",
+	"length":              "长度",
+	"at":                  "中心位置",
+	"gap":                 "间隙",
+	"side":                "裁剪侧",
+	"endCuts":             "边线裁剪",
+	"bendDetails":         "折弯明细",
+	"bendRules":           "补偿方式",
 	"taperAngleDeg":       "锥度角 (°)",
 	"taperOutward":        "向外倾斜",
 	"helixMode":           "定义方式",
@@ -504,6 +575,27 @@ var fieldLabels = map[string]string{
 	"materialBody":        "应用范围",
 	"direction":           "方向",
 	"limits":              "公差",
+	"shaftA":              "输入轴 A",
+	"shaftB":              "从动件 B",
+	"diameterA":           "节径 A",
+	"diameterB":           "节径 B",
+	"teethA":              "齿数 A",
+	"teethB":              "齿数 B",
+	"lobes":               "每转周期数",
+	"riseDeg":             "推程角",
+	"dwellDeg":            "远休止角",
+	"returnDeg":           "回程角",
+	"phaseDeg":            "初始相位",
+	"lift":                "升程",
+	"transmission":        "传动参数",
+	"motorMate":           "驱动配合",
+	"motorSide":           "输入端",
+	"motorProfile":        "速度曲线",
+	"motorRPM":            "峰值 r/min",
+	"motorReverse":        "反向旋转",
+	"motorDuration":       "时长 (s)",
+	"motorFPS":            "采样率 (帧/s)",
+	"motorApply":          "应用当前帧的位置",
 	"upper":               "上偏差",
 	"lower":               "下偏差",
 	"precision":           "小数位数",
@@ -629,7 +721,7 @@ func propertyRows(st *workspaceState) []propertyRow {
 	for k := range st.Fields {
 		fields = append(fields, k)
 	}
-	order := strings.Fields("name op sketchId pathSketchId secondSketchId depth depth2 axis angle helixMode pitch revolutions height startAngleDeg taperAngleDeg ccw reverse taperOutward")
+	order := strings.Fields("motorMate motorSide motorProfile motorRPM motorReverse motorDuration motorFPS motorApply name op sketchId pathSketchId secondSketchId depth depth2 axis angle helixMode pitch revolutions height startAngleDeg taperAngleDeg ccw reverse taperOutward")
 	rank := func(k string) int {
 		if i := slices.Index(order, k); i >= 0 {
 			return i
@@ -688,6 +780,19 @@ type fieldOptions struct{ ids, names []string }
 
 func optionsFor(st *workspaceState, path, k string) fieldOptions {
 	var ids, names []string
+	if choices := st.Choices[path]; len(choices) > 0 {
+		for _, choice := range choices {
+			ids = append(ids, choice.ID)
+			names = append(names, choice.Label)
+		}
+		return fieldOptions{ids, names}
+	}
+	if path == "sheetForm.edge" || strings.HasPrefix(path, "sheet.endCuts.") && k == "edge" {
+		return fieldOptions{[]string{"start", "end"}, []string{"起边", "末边"}}
+	}
+	if path == "sheetForm.side" || strings.HasPrefix(path, "sheet.endCuts.") && k == "side" {
+		return fieldOptions{[]string{"both", "near", "far"}, []string{"两侧", "近侧", "远侧"}}
+	}
 	switch k {
 	case "materialBody":
 		ids, names = []string{""}, []string{"整个零件"}
@@ -765,6 +870,9 @@ func optionsFor(st *workspaceState, path, k string) fieldOptions {
 
 func (s *nativeWorkspace) field(r propertyRow) {
 	label := fieldLabels[r.key]
+	if r.path == "transmission.pitch" {
+		label = "链节距 (mm)"
+	}
 	if label == "" {
 		label = r.key
 	}

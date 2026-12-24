@@ -1,4 +1,5 @@
 import { AssemblyBatches, MIN_COPIES, type DrawCopy } from "./assembly_batches";
+import { TransmissionGuides } from "./transmission_path";
 import { applyFinish, bodyMaterial, type ReflectionMap } from "./render_workspace";
 import { geometryPickBounds, indexPickBoxes, nearbyEdges, nearbyVertices, type PickCache, type PickFrame } from "./screen_pick";
 import { indexBodyForPicking } from "./body_picking";
@@ -16,6 +17,7 @@ import type {
   EdgeRef,
   FaceRef,
   InterferenceView,
+  MotionPreview,
   Pose,
   Vec3,
 } from "./mygo";
@@ -182,6 +184,7 @@ function disposeObject3D(obj: THREE.Object3D) {
 export class AssemblyViewportLayer {
   readonly root = new THREE.Group();
   private readonly componentsGroup = new THREE.Group();
+  private readonly transmissionGuides=new TransmissionGuides();
   private readonly interferenceGroup = new THREE.Group();
   private readonly sectionGroup = new THREE.Group();
   private readonly triadGroup = new THREE.Group();
@@ -197,6 +200,7 @@ export class AssemblyViewportLayer {
   private highlightedInterferenceIdx: number | null = null;
   private hasInterferenceOverlay = false;
   private travelComponent: BuiltComponent | null = null;
+  private study?: { preview: MotionPreview; entries: BuiltComponent[]; ids: Set<string> };
   private readonly travelBounds = new THREE.Sphere();
   private activeSection: AssemblySectionViewResult | null = null;
 
@@ -217,7 +221,7 @@ export class AssemblyViewportLayer {
     this.root.name = "assembly-layer";
     this.componentsGroup.add(this.batches.root);
     this.root.visible = false;
-    this.root.add(this.componentsGroup, this.sectionGroup, this.interferenceGroup, this.triadGroup);
+    this.root.add(this.componentsGroup, this.sectionGroup, this.interferenceGroup, this.triadGroup,this.transmissionGuides.root);
     this.triadGroup.visible = false;
     this.sectionGroup.visible = false;
   }
@@ -232,6 +236,15 @@ export class AssemblyViewportLayer {
 
   instancedCopies(): number {
     return this.activeSection ? 0 : this.batches.copies;
+  }
+
+  projectionSources() {
+    return this.root.visible && !this.activeSection && !this.clipPlanes?.length
+      ? this.batches.projections : undefined;
+  }
+
+  setMovingLOD(constrained: boolean) {
+    this.batches.setMovingLOD(constrained && this.viewportStyle === "shadedEdges");
   }
 
   visibleLeafCount(): number {
@@ -271,6 +284,46 @@ export class AssemblyViewportLayer {
       if (entry.group.visible) this.includeDepth(entry, bounds);
     }
     return true;
+  }
+
+  // Detach only moving occurrences from instancing once per solved study.
+  // Static hardware stays batched even while the playhead is moving.
+  previewStudy(preview: MotionPreview, frame: number, bounds: THREE.Sphere) {
+    const result = preview.result;
+    if (!result || this.activeSection || this.clipPlanes?.length || this.travelComponent) {
+      throw new Error("请关闭剖面视图并结束其他预览");
+    }
+    if (this.study?.preview !== preview) {
+      const entries = preview.tracks.map(track => {
+        const e = this.components.get(track.id);
+        if (!e || track.poses.length !== result.times.length) throw new Error("运动轨迹与当前零部件不匹配");
+        return e;
+      });
+      this.study = { preview, entries, ids: new Set(preview.tracks.map(t => t.id)) };
+      this.interferenceGroup.visible = false;
+      this.applyAppearanceAndStyle();
+    }
+    this.pickIndex = undefined;
+    for (let i=0; i<preview.tracks.length; ++i) {
+      const entry = this.study.entries[i]!;
+      this.applyPoseToGroup(entry.group, preview.tracks[i]!.poses[frame]);
+      if (entry.group.visible) this.includeDepth(entry, bounds);
+    }
+    for (const c of result.series) {
+      if (c.quantity === "angleA") this.transmissionGuides.phase(c.mateId, c.position[frame]!);
+    }
+  }
+
+  endStudy(asm: AssemblyView) {
+    if (!this.study) return;
+    for (const entry of this.study.entries) {
+      this.applyPoseToGroup(entry.group, entry.comp.displayPose ?? entry.comp.pose);
+    }
+    this.study = undefined;
+    this.interferenceGroup.visible = true;
+    this.pickIndex = undefined;
+    this.transmissionGuides.update(asm);
+    this.applyAppearanceAndStyle();
   }
 
   // Keep the moving occurrence out of the static instance buffers for the
@@ -327,6 +380,7 @@ export class AssemblyViewportLayer {
     // preview. Never replay an old pose over a changed document.
     this.pickIndex = undefined;
     this.travelComponent = null;
+    this.study = undefined;
     this.interferenceGroup.visible = true;
     this.viewportStyle = style;
     this.themeHlvFill = themeHlvFill;
@@ -371,6 +425,8 @@ export class AssemblyViewportLayer {
     }
 
     this.updateInterference(asm.interference);
+    this.transmissionGuides.update(asm);
+    this.transmissionGuides.root.visible=!this.activeSection&&!clipPlanes?.length;
     this.applyAppearanceAndStyle();
   }
 
@@ -501,6 +557,7 @@ export class AssemblyViewportLayer {
   }
 
   setStyle(style: AssemblyDisplayStyle, themeHlvFill: string, clipPlanes: THREE.Plane[] | null) {
+    this.transmissionGuides.root.visible=!this.activeSection&&!clipPlanes?.length;
     this.viewportStyle = style;
     this.themeHlvFill = themeHlvFill;
     this.clipPlanes = clipPlanes;
@@ -660,7 +717,7 @@ export class AssemblyViewportLayer {
           : this.viewportStyle;
 
       const isSelected = this.selectedCompIds.has(comp.id) || (!!comp.ownerId && this.selectedCompIds.has(comp.ownerId));
-      const overlay = this.hasInterferenceOverlay && !this.travelComponent;
+      const overlay = this.hasInterferenceOverlay && !this.travelComponent && !this.study;
       const semiInterfering = overlay && this.isComponentInActiveInterference(comp.id);
       const ghostNonInterfering = overlay && !semiInterfering;
 
@@ -727,7 +784,7 @@ export class AssemblyViewportLayer {
     for (const { group, comp, bodies } of this.components.values()) {
       group.visible = !comp.hidden && !comp.suppressed && !this.activeSection;
       if (group.visible && comp.ownerId && bodies.length) this.displayedLeaves++;
-      if (!group.visible || bodies.length !== 1 || this.travelComponent?.group === group) continue;
+      if (!group.visible || bodies.length !== 1 || this.travelComponent?.group === group || this.study?.ids.has(comp.id)) continue;
       const { mesh, geometry, sharpEdges, hiddenEdges } = bodies[0]!;
       // Preserve individual display for temporary face masks, selections,
       // hidden-line styles, interference, wireframe and transparency.
@@ -749,6 +806,7 @@ export class AssemblyViewportLayer {
 
   setAssemblySection(result: AssemblySectionViewResult | null) {
     this.activeSection = result?.components?.length ? result : null;
+    this.transmissionGuides.root.visible=!this.activeSection&&!this.clipPlanes?.length;
     for (const child of [...this.sectionGroup.children]) {
       this.sectionGroup.remove(child);
       disposeObject3D(child);
@@ -1378,6 +1436,8 @@ export class AssemblyViewportLayer {
       disposeComponent(entry);
     }
     this.components.clear();
+    this.study = undefined;
+    this.transmissionGuides.update();
     this.componentsGroup.clear();
     this.componentsGroup.add(this.batches.root);
     this.updateInterference(undefined);

@@ -436,7 +436,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"assembly": {
 		Tool: "assembly", Kind: "assembly", Summary: "Insert parts, mate, pattern, then check the assembly and generate_bom.", Required: []string{"action"},
 		Optional: map[string]any{"docId|revision": "active assembly from inspect", "insert": "sourceDocId or sourcePath, pos or position [x,y,z]", "mate": "mateKind, refA and refB {componentId,refKind,topoId}", "pattern": "params.pattern {kind:circular,sourceIds,count1,axisOrigin,axisDir,angleDeg,equalSpacing} or {kind:pattern_driven,hostCompId,hostFeatureId,sourceIds}", "params.requireExact": "mass, generate_bom, interference, clearance"},
-		Notes:    "Nested axisOrigin, axisDir, dir1 and dir2 accept [x,y,z] or {x,y,z}. count1 includes the seed. Component minimum distance can be zero at shoulders. Use inspect measure with two cylindrical faceTopoId and componentId refs and requireExact:true for radial clearance.",
+		Notes:    "Nested axisOrigin, axisDir, dir1 and dir2 accept [x,y,z] or {x,y,z}. count1 includes the seed. For a belt use params.transmission {diameterA,diameterB} in mm and flip for crossing. Chain uses {teethA,teethB,pitch}. Cam uses {lift,phaseDeg,lobes,riseDeg,dwellDeg,returnDeg}. Drive with drive_mate, driver A and value in degrees. Use inspect measure with two cylindrical faceTopoId and componentId refs and requireExact:true for radial clearance.",
 		Example:  `{"action":"pattern","docId":"a1","revision":5,"params":{"pattern":{"kind":"circular","sourceIds":["c9"],"count1":6,"axisOrigin":[0,0,0],"axisDir":[0,1,0],"angleDeg":360,"equalSpacing":true}}}`,
 	},
 	"drawing": {
@@ -973,6 +973,26 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"capDirection": "outward|inward|internal", "capEnd": "start|end|both", "insetOffset": "mm", "thicknessRatio": "0..1", "cornerTreatmentCap": "chamfer|fillet", "cornerSize": "mm"},
 		Example:  `{"kind":"endCap","bodyIndex":0,"capEnd":"both","capThickness":4,"capDirection":"inward"}`,
 	},
+	"plastic": {
+		Tool: "create_feature", Kind: "plastic", Summary: "Parametric moulded part details on a planar face or as an independent front-plane solid.",
+		Required: []string{"kind", "plastic.kind", "plastic.nominalWall", "plastic.thickness", "plastic.height"},
+		Optional: map[string]any{"faceTopoId": "one planar face, required for groove", "plastic.x|y|rotation": "offset from support bounds centre (mm), then rotate (degrees)", "merge": "default true with support, false without", "boss": "plastic.bore diameter", "rib": "length, draft per side", "snapHook": "width, hookDepth, hookHeight, leadAngle", "lip|groove": "length, width, optional outer cornerRadius. Groove also accepts per-side clearance."},
+		Example:  `{"kind":"plastic","params":{"plastic":{"kind":"boss","bore":3,"height":8,"thickness":1.2,"nominalWall":2.4}}}`,
+		Notes:    "Use manage_feature update params.plastic for edits. Inspect features for section rules, inspect wall for directional thickness sampling. Guidance is not material or fatigue certification.",
+	},
+	"wall": {
+		Tool: "inspect", Kind: "wall", Summary: "Sample inward normal thickness on one face or its entire solid, in mm.",
+		Required: []string{"minimum", "maximum"}, Optional: map[string]any{"faceTopoId": "required unless wholeBody on a single solid", "wholeBody": "sample the whole owning solid, reject spans obstructed by thinner sections", "samples": "1 to 512, default 128 (512 for wholeBody)"},
+		Example: `{"what":"wall","params":{"faceTopoId":"f3:cap_top","minimum":1.5,"maximum":2.5}}`,
+		Notes:   "Tessellated surface, area-weighted sampling. Rejects first exits more than 20 degrees from the opposite normal. No global minimum guarantee.",
+	},
+	"weldBead": {
+		Tool: "create_feature", Kind: "weldBead", Summary: "Straight equal-leg fillet weld on two adjacent planar faces. One solid per complete bead.",
+		Required: []string{"kind", "faceTopoIds", "weldLeg"},
+		Optional: map[string]any{"weldOffset": "start clearance (mm)", "weldLength": "mm, 0 = remaining seam", "weldPitch": "mm, greater than weldLength for intermittent welds", "reverse": "measure from opposite end", "material": "material ID"},
+		Notes:    "Pick the two outward faces at an inside corner. The complete leg footprint must lie on both faces. Maximum 128 segments. Edit dimensions in params.weldment.",
+		Example:  `{"kind":"weldBead","faceTopoIds":["f3:cap_top","f5:side:0:1"],"weldLeg":3,"weldLength":12,"weldPitch":24}`,
+	},
 	"gusset": {
 		Tool: "create_feature", Kind: "gusset", Summary: "Create a plate between two intersecting support planes.",
 		Required: []string{"kind", "faceTopoIds", "d1", "d2", "gussetThickness"},
@@ -1058,6 +1078,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Summary:  "Uniform or non-uniform scale of active solid.",
 		Required: []string{"kind", "scaleFactor (or scaleX+scaleY+scaleZ)"},
 		Example:  `{"kind":"scale","scaleFactor":1.2}`,
+	},
+	"motion_study": {
+		Tool: "assembly", Kind: "motion_study", Summary: "Run a rotary motor on a mechanical mate. Kinematic samples only. Default preview preserves all poses and undo history.",
+		Required: []string{"action=motion_study"},
+		Optional: map[string]any{"params.study": "{mateId,driver:A|B,profile:constant|smooth|oscillate,rpm:signed peak,duration:seconds,fps:1..120}. Omit to run the saved study", "params.mode": "preview, save, apply (requires frame) or remove", "params.frame": "zero-based playhead index for apply", "params.channel": "curve index, default 0 (motor)", "params.start": "first frame, default 0", "params.limit": "1..32 frames per response", "docId": "assembly ID", "revision": "current revision"},
+		Example:  `{"action":"motion_study","params":{"study":{"mateId":"m14","driver":"A","profile":"constant","rpm":30,"duration":2,"fps":30},"channel":0,"limit":4}}`,
+		Notes:    "At most 1200 intervals. Motor angle is relative to the current pose. Mate positions use unwrapped reference angles or mm. Joint derivatives are numerical. No force/contact dynamics. Save parameters for export format=motion-csv. Apply saves settings and one pose as one undo step.",
 	},
 	"linear_travel": {
 		Tool: "assembly", Kind: "linear_travel", Summary: "Sample virtual linear travel between two rigid leaves with OCCT. Read-only, including fixed parts.",
@@ -1146,7 +1173,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	},
 	"flat": {
 		Tool: "inspect", Kind: "flat", Summary: "Unfold a sheet metal base. Return bend lines, holes, cutouts, blankArea and netArea in mm² and total cutLength in mm.",
-		Required: []string{"what"}, Optional: map[string]any{"limit": "Per-list limit. Stock figures use all contours."},
+		Required: []string{"what"}, Optional: map[string]any{"limit": "Per-list limit. Stock figures use all contours.", "start": "Zero-based offset for outline, bends, holes and cutouts. Continue with nextStart."},
 		Example: `{"what":"flat"}`, Notes: "Export flat-dxf or bend-csv for production data. flat-step and flat-iges create the net blank in XY, thickness along +Z, without cutting bend marks.",
 	},
 	"sheet": {
@@ -1157,9 +1184,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{
 			"sheet":         "{width,thickness,insideRadius,kFactor,lengths:[mm],angles:[degrees],holes?:[{segment,offset,across,diameter}],bendRules?,bendDetails?:[{radius}],fixedPanel?}. One more straight length than angles.",
 			"sheet.cutouts": "[{kind:slot|rect,segment,offset,across,length,width,angle?,radius?}]. Overall length, width and panel-local centre in mm. Angle in degrees. Only rect takes a corner radius.",
-			"sheetOps":      "1..64 sequential forms on the full width. For flange, hem or jog use {kind,edge?:start|end,length,...}, where length is the new straight tangent length. Flange adds angle and optional radius. Jog adds height, angle (up to +/-90) and optional radius. Hem requires gap and optionally angle=180|-180. Use {kind:bend,segment,at,angle,radius?} to fold across the existing blank at a neutral-axis distance within a straight panel.",
+			"sheetOps":      "1..64 sequential forms. For flange, miter, hem, curl or jog use {kind,edge?:start|end,length,...}, where length is the new straight tangent length. Flange adds angle and optional radius. Miter also needs miterAngle (0..90 exclusive, from longitudinal axis) and side?:near|far|both. Jog adds height, angle (up to +/-90) and optional radius. Hem requires gap and optionally angle=180|-180. Curl takes 180<abs(angle)<360 (e.g. 270), radius and a short clear terminal tangent length. Use {kind:bend,segment,at,angle,radius?} to fold at a neutral-axis distance within a straight panel. Use {kind:rip,edge,at,gap,length} for a slit centered at width coordinate at, width gap and depth length. Use {kind:closedCorner,edge,gap} for perpendicular free ends, edge is the covering end.",
 		},
-		Notes:   "Use 1-based segment numbers. Sheet holes stay on straight panels. Inspect flat, export flat-dxf, flat-step, flat-iges or bend-csv. Append using manage_feature update with params.sheetOps alone. An open hem uses K or allowance only.",
+		Notes:   "Use 1-based segment numbers. Sheet holes stay on straight panels. Inspect flat, export flat-dxf, flat-step, flat-iges or bend-csv. Append using manage_feature update with params.sheetOps alone. Hems and curls use K or allowance only.",
 		Example: `{"kind":"sheet","sheet":{"width":40,"thickness":2,"insideRadius":3,"kFactor":0.4,"lengths":[80],"angles":[]},"sheetOps":[{"kind":"flange","length":25,"angle":90},{"kind":"hem","length":10,"gap":2,"angle":-180}]}`,
 	},
 	"sketch": {
@@ -1278,7 +1305,7 @@ func schemaIndexPayload() map[string]any {
 		"primitives": prims,
 		"features":   mcpFeatureKinds,
 		"profiles":   profs,
-		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
+		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "motion_study", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
 		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,

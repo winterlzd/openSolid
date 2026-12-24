@@ -397,16 +397,16 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
-| `workspace` | 系统设置查询、多文档标签、文件读写、单位、撤销/重做、配置、设计意图与重建 | `action` 支持 `status` \| `settings` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `cancel_rebuild` \| `set_kernel` \| `configure` \| `design_intent`。可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace`、`params`。保存装配或工程图可传 `params.relativeSources`。取消重建需 `docId` 和 `ifRevision` |
-| `inspect` | 只读查询几何、拓扑、设计验收与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `ray` \| `holes` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `validate_part` \| `manufacturability` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards` \| `compare`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`direction`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50）；`compare` 支持 `params.undoSteps` |
+| `workspace` | 系统设置查询、多文档标签、文件读写、单位、撤销/重做、配置、设计意图与重建 | `action` 支持 `status` \| `settings` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `cancel_rebuild` \| `set_kernel` \| `configure` \| `design_intent`。可选 `docKind` (`part`\|`assembly`\|`drawing`\|`driveTrain`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace`、`params`。保存装配或工程图可传 `params.relativeSources`。取消重建需 `docId` 和 `ifRevision` |
+| `inspect` | 只读查询几何、拓扑、设计验收与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `ray` \| `holes` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `validate_part` \| `manufacturability` \| `profile` \| `flat` \| `wall` \| `cut_list` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards` \| `compare`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`direction`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50）；`compare` 支持 `params.undoSteps` |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `torus` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`majorRadius`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
-| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
+| `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `plastic` \| `weldBead` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops` 中每项有 `type` 和 `params`。类型为 `primitive` \| `feature` \| `ref_geom` \| `manage_feature` \| `sketch` \| `configure` \| `design_intent` \| `pmi`。可选 `dryRun`、`inspect`、`newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史，以及修复失效拓扑引用 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `repair` \| `repair_references` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action` 支持 `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `repair_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op` 指定 `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
-| `export` | 导出活动零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId`；可用顶层或 `params` 内 `docId`/`ifRevision` 保护活动页，不选择其他标签 |
-| `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/行程/间隙/孔对齐、质量评估与 BOM | `action`: `create_from_parts` \| `insert`（`pos` 或 `position:[x,y,z]` 绝对位置；未知字段报错，平移用 `move`） \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `linear_travel` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` \| `generate_bom`；`docId`/`revision`（或 `ifRevision`）保护活动装配 |
+| `export` | 导出活动零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `motion-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId`；可用顶层或 `params` 内 `docId`/`ifRevision` 保护活动页，不选择其他标签 |
+| `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/行程/间隙/孔对齐、质量评估与 BOM | `action`: `create_from_parts` \| `insert`（`pos` 或 `position:[x,y,z]` 绝对位置；未知字段报错，平移用 `move`） \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `motion_study` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `linear_travel` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` \| `generate_bom`；`docId`/`revision`（或 `ifRevision`）保护活动装配 |
 | `drawing` | 2D 工程图创建、高级视图、BOM、序号、GD&T/粗糙度、焊接/孔标/中心线/详图、表格与交付校验 | `action` 支持 `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view`（支持 `sectionLine.mode=straight\|offset\|half\|aligned`） \| `move_view` \| `delete_view` \| `auxiliary` \| `break` \| `crop` \| `broken_out` \| `alt_pos` \| `tangent` \| `hatch` \| `ordinate` \| `chamfer` \| `import_items` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `update_note` \| `add_bom` \| `edit_bom` \| `refresh_bom` \| `auto_balloon` \| `auto_centermarks` \| `add_weld` \| `add_hole_callout` \| `add_centerline` \| `auto_centerlines` \| `add_hole_table` \| `add_revision_table` \| `add_revision_row` \| `cut_list_table` \| `delete_annotation` \| `inspect` \| `validate_drawing`（支持顶层或 `params` 传参） |
 
 #### 高级实体和曲面批处理
@@ -827,9 +827,17 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `sheetOps` 中的一步 | 几何含义 |
 | --- | --- |
 | `{"kind":"flange","angle":90,"length":25,"radius":3}` | 全板宽边线法兰。`length` 是新增直段的切线长度。端部操作的 `edge` 省略时用 `end`，也可用 `start`。 |
+| `{"kind":"miter","angle":90,"length":15,"miterAngle":30,"side":"both"}` | 斜接法兰。两侧从折弯切点开始斜切，每侧缩进 `length × tan(miterAngle)`。可改用 `near` 或 `far` 只切一侧，斜接角必须在 0° 与 90° 之间。 |
+| `{"kind":"rip","edge":"end","at":27,"gap":2,"length":8}` | 从自由边向直段内撕裂。槽中心距板宽起点 27 mm，净宽 2 mm，深 8 mm。可在已斜接的端部追加。 |
+| `{"kind":"closedCorner","edge":"start","gap":0.5}` | 两端互相垂直、至少三处平行折弯、自由边均未裁剪时，起边覆盖末边，留 0.5 mm 净距。保存调整后的首末段长度，不建立随动配合。 |
 | `{"kind":"jog","edge":"start","height":20,"angle":60,"length":24,"radius":2}` | 两次反向等角折弯成转折。角度绝对值不超过 90°。高度为平行板中面间距，必须容得下两段圆弧和中间直段。 |
 | `{"kind":"hem","length":10,"gap":2,"angle":-180}` | 开口褶边，`gap` 为两内侧的净距。默认向上折 180°，负角向下。`noDeduction:true` 表示折弯扣除不适用。 |
+| `{"kind":"curl","edge":"start","length":1.5,"radius":5,"angle":270}` | 圆卷边。180° < 角度绝对值 < 360°，末端直长不能引起自交。仅支持 K 因子和余量。起边卷曲时 `sheet.bendDetails[i].atStart=true`，切换固定面不改变自由端。 |
 | `{"kind":"bend","segment":1,"at":36,"angle":60,"radius":4}` | 横贯指定直段，在距起点 36 mm 的展开中心线折弯。保持展开总长和孔心位置，孔不得进入折弯区。 |
+
+端部裁剪记录在 `sheet.endCuts`。直接编辑时斜接角用 `angle`，撕裂深度用 `depth`。设置 `endCuts:[]` 可移除裁剪。先折弯，最后裁剪。已有裁剪的端部不能继续追加法兰，槽口不得跨入折弯区、斜切边或相交的孔槽。单个钣金基体最多 64 次切除，双侧斜接占两次。
+
+对[斜接支架](testdata/mechanical/miter-bracket.osd) 调用 `inspect {"what":"flat"}` 可读取实际外轮廓 `outline` 和点数 `outlineCount`。用 `params.start` 与 `limit` 分页，`nextStart` 给出下一页的起点。`blankArea` 仍为矩形毛坯面积，`netArea` 和 `cutLength` 使用斜切、撕裂后的轮廓。展开查询及导出不会改变折叠模型。
 
 `sheet.bendDetails` 按 `angles` 顺序，每项可用 `radius` 覆盖全局 `insideRadius`。转折起点有 `jogHeight`，紧接着的 `return` 角与起点相反。`fixedPanel` 是固定直段，`panelKeys` 和折弯 `key` 是持久编号，修改尺寸时保留。用 `inspect {"what":"flat"}` 查展开结果及实际内半径。
 
@@ -847,8 +855,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 }
 ```
 
-- 单位为 mm 和度。直段 `lengths` 按切点计算，折弯 `angles` 个数比直段数少 1，绝对值至少 0.001° 且小于 180°。正角上折、负角下折。K 因子在 0 到 1 之间。孔的 `segment` 从 1 计，`offset` 沿该段从起点量，`across` 从板宽的 Z = 0 边量。仅支持直段内部互不相交的圆孔。
-- `manage_feature` 的 `update` 可用 `params.sheet` 局部修改字段，数组整组替换。配置可用 `$last.width`、`$last.thickness`、`$last.insideRadius`、`$last.kFactor`、`$last.length1`、`$last.bend1`、`$last.hole1Diameter`、`$last.hole1Offset`、`$last.hole1Across` 等参数。
+- 单位为 mm 和度。直段 `lengths` 按切点计算，折弯 `angles` 个数比直段数少 1。常规折弯角绝对值至少 0.001° 且小于 180°，`hem` 与 `curl` 的角度见上表。正角上折、负角下折。K 因子在 0 到 1 之间。孔的 `segment` 从 1 计，`offset` 沿该段从起点量，`across` 从板宽的 Z = 0 边量。仅支持直段内部互不相交的圆孔。
+- `manage_feature` 的 `update` 可用 `params.sheet` 局部修改字段，数组整组替换。配置可用 `$last.width`、`$last.thickness`、`$last.insideRadius`、`$last.kFactor`、`$last.length1`、`$last.bend1`、`$last.curlAngle1`（圆卷边）、`$last.bendRadius1`（局部半径）、`$last.hole1Diameter`、`$last.hole1Offset`、`$last.hole1Across` 等参数。
 - `inspect` 的 `what:"flat"` 返回展开长宽、板厚、折弯与孔总数、折弯中心及余量、孔中心及直径，数组受 `limit` 限制，可检查 `truncated`。示例应得 101.938052 × 45 mm。用 `export` 的 `format:"flat-dxf"` 导出毫米展开图，用 `step-exact` 导出折叠实体。展开要求历史位于末尾，所有后续特征已压缩。
 
 ##### 逐弯补偿和 CSV
@@ -1598,7 +1606,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
   - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
 - **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
 - **Token 效率实测（零原始网格泄漏）**：
-  - `TestMCPTokenEfficiencyAndBudgets` 实测 `tools/list` 共 11 个工具，占 8463 字节，上限为 8500 字节。加上 `initialize` 合计 10275 字节。`build_part` 可删除既有内容，`export` 可替换目标文件，两者沿用 MCP 默认的 `destructiveHint=true`。
+  - `TestMCPTokenEfficiencyAndBudgets` 实测 `tools/list` 共 11 个工具，占 8486 字节，上限为 8500 字节。加上 `initialize` 合计 9859 字节。`build_part` 可删除既有内容，`export` 可替换目标文件，两者沿用 MCP 默认的 `destructiveHint=true`。
   - 创建一个长方体的 `create_primitive` 响应占 381 字节，约 95 个 token。
   - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
   - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）
@@ -1715,6 +1723,84 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 `distance` 的正方向为实体外法向。`delta` 使用模型坐标，单位 mm。平面取法向投影，完整圆柱壁可横移或改变半径。删除并修补仅接受独立直通孔、平底盲孔或实心圆柱凸台的完整圆柱壁。多层沉孔、断开的面、相交孔和含过渡面的端口不能作为一个完整孔删除。指定 `requireExact:true` 时，OCCT 不能验证结果会使操作失败。
 
 `inspect(what="features")` 给出 `faceTopoIds`、移动距离及向量。可用 `manage_feature(action="update",featureId="…",params={"distance":0.5,"delta":[-10,3,0]})` 修改移动面。设计表以 `<featureId>.moveOffset`、`.moveX`、`.moveY`、`.moveZ` 传递带符号的长度。参见[配置驱动孔位](testdata/advanced/direct-faces.json)。
+
+### 专业机械设计
+
+以下示例沿用现有工具。尺寸用 mm，角度用度。几何 ID 随文档而异，请从当前文档的 `inspect` 或 `assembly` 查询结果中取值。可用 `inspect {"what":"schema","kind":"plastic"}` 查参数，也可查询 `sheet`、`wall`、`weldBead` 或 `motion_study`。钣金操作见[成形与展开](#钣金折弯圆孔与展开)。
+
+#### 角焊缝
+
+在两相邻平面的内角选择两个面 ID，将下列参数传给 `create_feature`。面 ID 来自[断续焊样件](testdata/mechanical/stitch-weld.osd)的两个方管。样件已带有此焊缝，试建前先回退该特征，或直接编辑已有的 `f6`。
+
+```json
+{"kind":"weldBead","faceTopoIds":["f5:wm1:side:0:1","f5:wm2:side:0:3"],"params":{"weldLeg":4,"weldLength":10,"weldPitch":18,"weldOffset":3}}
+```
+
+每段为直线等焊脚三角截面实体。`weldOffset` 为起端留空，`reverse:true` 从另一端起算。`weldPitch` 为起点间距，非零时必须大于单段长度。只建立能完整落在两面的焊段，最多 128 段，焊脚跨孔或越界会拒绝。该例得到三段共 30 mm。`inspect {"what":"cut_list"}` 使用 `weldLengthMm` 单独汇总。用下列 `manage_feature` 参数改为连续焊，从距端部 2 mm 处焊到另一端。
+
+```json
+{"action":"update","featureId":"f6","params":{"weldment":{"weldLeg":3,"weldLength":0,"weldPitch":0,"weldOffset":2}}}
+```
+
+#### 塑料件与壁厚
+
+下例为 `build_part` 的单步操作，创建独立的中空螺丝柱。若要合并到已有实体，在特征参数中加上平面 `faceTopoId`。使用 `create_feature` 时可将 `plastic` 放在 `params` 内。位置 `x,y` 相对支撑面局部包围框中心，未选择面时相对前视基准面原点。`rotation` 为平面内旋转角。
+
+```json
+{"ops":[{"type":"feature","params":{"kind":"plastic","plastic":{"kind":"boss","bore":3,"height":9,"thickness":1.25,"nominalWall":2.5}}}]}
+```
+
+| `plastic.kind` | 除 `thickness`、`nominalWall`、`height` 外的尺寸 |
+| --- | --- |
+| `boss` | `bore` 为底孔直径，外径等于孔径加两倍柱壁厚 |
+| `rib` | `length` 为筋长，`draft` 为单侧拔模角，范围 0° 到 20° |
+| `snapHook` | `width`、`hookDepth`、`hookHeight`、`leadAngle` 分别为宽度、扣合量、钩端高度和导入角 |
+| `lip`、`groove` | `length`、`width` 和可选的外圆角 `cornerRadius`。凹槽必须有支撑面，`clearance` 是单侧间隙 |
+
+用 `manage_feature` 的 `params.plastic` 局部更新尺寸。`inspect` 的 `what:"features"` 返回 `plastic` 和 `plasticRules`。下例在 `inspect` 中测量指定实体面，请将 ID 替换为当前面的拓扑 ID。
+
+```json
+{"what":"wall","params":{"faceTopoId":"f15:cap_top","minimum":2,"maximum":4,"samples":128}}
+```
+
+结果含有效数 `accepted`、剔除数 `rejected`、均值 `mean`、超出上下限的数量 `thin` 和 `thick`、极值点 `thinnest` 和 `thickest`。按网格面面积分配 1 到 512 个采样点，默认 128 点。取沿内法线第一次出射距离，对壁法线偏角大于 20° 时剔除。该方法不能保证找出全件最薄处。
+
+单实体可直接检查整个零件。多实体时还要给出目标实体上任意面的 `faceTopoId`。
+
+```json
+{"what":"wall","params":{"wholeBody":true,"minimum":2,"maximum":4}}
+```
+
+整实体模式默认 512 点。`measuredFaces` 是存在有效测点的面数。若射线中点附近有更薄的截面，该射线计入 `obstructed` 和 `rejected`。因此在薄板上，沿侧面测得的板长通常不会算作壁厚。极值包含来源 `faceTopoId`，不返回测点云。
+
+#### 传动与运动研究
+
+传给 `assembly` 的 `action:"mate"` 或 `"update_mate"` 应带有 `refA`、`refB`。下表中的参数放在 `params.transmission` 内，传动比和升程自动计算，省略 `value`。
+
+| `mateKind` | `transmission` 示例 | 约束与读数 |
+| --- | --- | --- |
+| `belt` | `{"diameterA":28,"diameterB":56}` | 两平行转轴，`flip:true` 表示交叉。角速度比的绝对值为 A、B 节径之比 |
+| `chain` | `{"teethA":24,"teethB":12,"pitch":6.35}` | 两平行转轴，同向，齿数为 3 到 5000 的整数。按齿数比驱动，建议偶数节数需另校核张紧量 |
+| `cam` | `{"lift":10,"lobes":1,"phaseDeg":0,"riseDeg":120,"dwellDeg":60,"returnDeg":120}` | A 为转轴，B 为与其垂直的直动方向。每周期采用简谐推程、远休止、简谐回程及剩余角度的近休止 |
+
+皮带和链条的中心距必须大于两节圆半径之和。`drive.path` 返回中心距、包角、节线长，链条还给出建议节数和对应长度。先用普通配合支撑各轴。用 `drive_mate` 对输入端增加角位移时，求解器同步传播各级旋转和从动件行程，并检查已有配合与限位。
+
+1. 用 `workspace {"action":"new","docKind":"driveTrain"}` 创建联动样件。用 `assembly {"action":"inspect"}` 查看驱动配合和已保存的 `study`。
+2. 用以下 `assembly` 参数读取第 6 通道，首行对应 1 秒时凸轮从动件的 10 mm 升程。查询不提交位姿。
+
+   ```json
+   {"action":"motion_study","params":{"channel":6,"start":30,"limit":3}}
+   ```
+
+3. 下列 `assembly` 参数保存一个马达。负转速表示反转。`constant` 为恒速，`smooth` 为余弦平滑启停，`oscillate` 为一次往复。时长 0.05 到 600 秒，采样率 1 到 120 帧/秒。采样间隔至少 4 个、至多 1200 个，包含起止帧。
+
+   ```json
+   {"action":"motion_study","params":{"mode":"save","study":{"mateId":"m15","driver":"A","profile":"constant","rpm":30,"duration":2,"fps":30}}}
+   ```
+
+4. 使用 `export` 的 `format:"motion-csv"` 和绝对 `path` 导出已保存研究的全部通道。要把第 30 帧的位置提交给模型，用 `assembly {"action":"motion_study","params":{"mode":"apply","frame":30}}`，可一步撤销。`mode:"remove"` 只删除研究定义。
+
+预览默认返回 8 行，每次最多 32 行。`channel` 与 `start` 均从 0 开始，按 `nextStart` 续取。每行依次为时间、位置、速度、加速度，单位见 `columns`。马达角是从当前位姿起算的增量，配合读数为连续角度或直线行程，配合速度与加速度由采样差分估计。请关注 `warning` 并核对采样率。结果不含碰撞检测、力或载荷。
 
 ### W3-A 焊件（Weldments）、结构型材库与工程图切割清单（MCP 扩展）
 

@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"fmt"
 	"math"
 )
@@ -9,8 +10,12 @@ import (
 // all phase changes on an unambiguous branch of atan2, including the follower.
 // Solve on private pose/mate records; callers never observe a partial drive.
 func (a *AssemblyDoc) DriveMate(id, driver string, degrees float64) error {
+	return a.driveMateContext(context.Background(), id, driver, degrees)
+}
+
+func (a *AssemblyDoc) driveMateContext(ctx context.Context, id, driver string, degrees float64) error {
 	if a.HasFlexible() {
-		return a.driveFlexible(id, driver, degrees, false)
+		return a.driveFlexible(ctx, id, driver, degrees, false)
 	}
 	m := a.Mate(id)
 	if m == nil || !m.Kind.Mechanical() || m.Suppressed || len(m.BrokenRefs) > 0 || m.Error != "" {
@@ -19,8 +24,8 @@ func (a *AssemblyDoc) DriveMate(id, driver string, degrees float64) error {
 	if driver == "" {
 		driver = "A"
 	}
-	if driver != "A" && driver != "B" || driver == "B" && m.Kind == MateRack {
-		return fmt.Errorf("请选择旋转输入端，齿条配合须由 A 端驱动")
+	if driver != "A" && driver != "B" || driver == "B" && m.Kind.linearFollower() {
+		return fmt.Errorf("请选择旋转输入端，齿条或凸轮配合须由 A 端驱动")
 	}
 	if !isFinite(degrees) || math.Abs(degrees) < 1e-8 {
 		return fmt.Errorf("请输入非零转角")
@@ -35,14 +40,11 @@ func (a *AssemblyDoc) DriveMate(id, driver string, degrees float64) error {
 		return fmt.Errorf("配合零部件不可用")
 	}
 	lead, follow := first, second
-	leadAxis, followAxis := st.AxisA, st.AxisB
+	leadAxis := st.AxisA
 	factor := m.Value
 	if driver == "B" {
 		lead, follow = second, first
-		leadAxis, followAxis = st.AxisB, st.AxisA
-		if m.Kind == MateGear {
-			factor = 1 / factor
-		}
+		leadAxis = st.AxisB
 	}
 	if lead.Fixed {
 		return fmt.Errorf("输入零部件已固定，请更换输入端或解除固定")
@@ -60,23 +62,28 @@ func (a *AssemblyDoc) DriveMate(id, driver string, degrees float64) error {
 		return fmt.Errorf("单次输入或输出转角过大，请分次驱动")
 	}
 	n := max(1, int(math.Ceil(maxTurn/60)))
-	step := degrees * (math.Pi / 180) / float64(n)
+	plan, err := trial.driveTrain(lead, leadAxis)
+	if err != nil {
+		return err
+	}
+	steps, err := plan.steps(degrees, n)
+	if err != nil {
+		return err
+	}
 	if m.Flip {
 		factor = -factor
 	}
 	// The driver is locked only during each solve. The requested angular
 	// motion must not be silently split between unconstrained components.
 	lead.Fixed = true
-	for i := 0; i < n; i++ {
+	for _, step := range steps {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		limitGuards.captureStepStart(trial)
 		distGuards.captureStepStart(trial)
-		spinAround(lead, leadAxis, step)
-		switch m.Kind {
-		case MateGear:
-			spinAround(follow, followAxis, -step*factor)
-		case MateRack:
-			follow.Pose.Pos = follow.Pose.Pos.Add(followAxis.WorldAxis.Scale(step * factor / (2 * math.Pi)))
-		case MateScrew:
+		plan.advance(step)
+		if m.Kind == MateScrew {
 			advance := step * factor / (2 * math.Pi)
 			if follow.Fixed {
 				lead.Pose.Pos = lead.Pose.Pos.Add(leadAxis.WorldAxis.Scale(advance))

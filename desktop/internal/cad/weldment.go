@@ -51,6 +51,12 @@ type WeldmentFeature struct {
 	LocateOffset    Vec2     `json:"locateOffset,omitempty"`    // optional pierce-point offset (u, v) in mm
 	Material        string   `json:"material,omitempty"`        // optional material ID override
 
+	// Equal-leg fillet weld. The two support references are Feature.Faces.
+	WeldLeg    float64 `json:"weldLeg,omitempty"`
+	WeldLength float64 `json:"weldLength,omitempty"` // zero = remaining span
+	WeldPitch  float64 `json:"weldPitch,omitempty"`  // zero = one bead
+	WeldOffset float64 `json:"weldOffset,omitempty"`
+
 	// Trim / Extend parameters
 	TrimType       string    `json:"trimType,omitempty"`       // "end_trim"|"end_miter"|"end_butt1"|"end_butt2"
 	TargetBodyIDs  []string  `json:"targetBodyIds,omitempty"`  // member IDs or body IDs ("wm1", "body1")
@@ -157,6 +163,7 @@ type WeldmentCutList struct {
 	Items         []CutListItem `json:"items"`
 	TotalBodies   int           `json:"totalBodies"`
 	TotalLengthMM float64       `json:"totalLengthMm"`
+	WeldLengthMM  float64       `json:"weldLengthMm,omitempty"`
 	TotalMassKg   float64       `json:"totalMassKg"`
 }
 
@@ -191,7 +198,7 @@ type DrawingCutListTable struct {
 // IsWeldmentFeature reports whether kind is a W3-A weldment feature.
 func IsWeldmentFeature(kind FeatureKind) bool {
 	switch kind {
-	case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset:
+	case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset, FeatWeldBead:
 		return true
 	}
 	return false
@@ -202,6 +209,7 @@ func CloneWeldmentCutList(cl WeldmentCutList) WeldmentCutList {
 	out := WeldmentCutList{
 		TotalBodies:   cl.TotalBodies,
 		TotalLengthMM: cl.TotalLengthMM,
+		WeldLengthMM:  cl.WeldLengthMM,
 		TotalMassKg:   cl.TotalMassKg,
 		Items:         make([]CutListItem, len(cl.Items)),
 	}
@@ -567,6 +575,8 @@ func (d *Document) applyWeldmentFeature(f *Feature, res *BuildResult) (*Mesh, er
 		effect, err = d.buildEndCap(f, res)
 	case FeatGusset:
 		effect, err = d.buildGusset(f, res)
+	case FeatWeldBead:
+		effect, err = d.buildWeldBead(f, res)
 	default:
 		err = fmt.Errorf("不支持的焊件特征类型: %s", f.Kind)
 	}
@@ -2454,7 +2464,7 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 	groups := make(map[groupKey]*CutListItem)
 
 	res.Weldment.locateMembers(res.Bodies)
-	var totalLen, totalMass float64
+	var totalLen, weldLength, totalMass float64
 	totalBodies := 0
 
 	for i := range res.Weldment.Members {
@@ -2512,6 +2522,8 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 		totalBodies++
 		if m.Kind == "structural_member" {
 			totalLen += m.CutLength
+		} else if m.Kind == "weld_bead" {
+			weldLength += m.CutLength
 		}
 		totalMass += m.MassKg
 	}
@@ -2553,6 +2565,7 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 		Items:         items,
 		TotalBodies:   totalBodies,
 		TotalLengthMM: math.Round(totalLen*10) / 10,
+		WeldLengthMM:  math.Round(weldLength*100) / 100,
 		TotalMassKg:   math.Round(totalMass*1000) / 1000,
 	}
 }

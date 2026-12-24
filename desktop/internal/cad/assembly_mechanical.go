@@ -14,7 +14,7 @@ type TransmissionReference struct {
 	AngleB float64 `json:"angleB"`
 }
 
-func (k MateKind) Mechanical() bool { return k == MateGear || k == MateRack || k == MateScrew }
+func (k MateKind) Mechanical() bool { return k.rotaryPair() || k.linearFollower() || k == MateScrew }
 
 func (a *AssemblyDoc) hasTransmission() bool {
 	for _, m := range a.Mates {
@@ -26,6 +26,15 @@ func (a *AssemblyDoc) hasTransmission() bool {
 }
 
 func (m *Mate) checkTransmission() error {
+	if m.Kind.PowerTransmission() || m.Transmission != nil {
+		value, err := m.Transmission.value(m.Kind, m.Flip)
+		if err != nil {
+			return err
+		}
+		if math.Abs(m.Value-value) > 1e-10*math.Max(1, value) {
+			return fmt.Errorf("传动参数与保存的配合值不一致")
+		}
+	}
 	if !m.Kind.Mechanical() {
 		return nil
 	}
@@ -55,6 +64,13 @@ func (m *Mate) checkTransmission() error {
 // ResetTransmission is called on an explicit create, edit or reference repair.
 // Rebuilding an existing mate never silently captures a new zero.
 func (m *Mate) ResetTransmission(doc *AssemblyDoc) error {
+	if m.Kind.PowerTransmission() || m.Transmission != nil {
+		value, err := m.Transmission.value(m.Kind, m.Flip)
+		if err != nil {
+			return err
+		}
+		m.Value = value
+	}
 	m.Motion = nil
 	if !m.Kind.Mechanical() {
 		return nil
@@ -74,11 +90,18 @@ func (m *Mate) transmissionState() (MechanicalPhaseState, error) {
 		return empty, err
 	}
 	spec := MechanicalSpec{Kind: MechanicalKind(m.Kind), Reverse: m.Flip, Ratio: m.Value, Lead: m.Value, Scale: 50}
+	if m.Kind == MateBelt || m.Kind == MateChain {
+		// A normal loop turns both shafts in the same direction. Use the
+		// gear phase equation with its sign reversed, including for a drag.
+		spec.Kind, spec.Reverse = MechanicalGear, !m.Flip
+	} else if m.Kind == MateCam {
+		spec.Cam = m.Transmission
+	}
 	for i, r := range []MateRef{m.RefA, m.RefB} {
 		kind := classifyMateRefKind(r)
-		if m.Kind == MateRack && i == 1 {
+		if m.Kind.linearFollower() && i == 1 {
 			if kind != "axis" && kind != "plane" {
-				return empty, fmt.Errorf("齿条参考 B 需要直线、轴或平面法向")
+				return empty, fmt.Errorf("从动件参考 B 需要直线、轴或平面法向")
 			}
 		} else if kind != "axis" && kind != "cyl" {
 			return empty, fmt.Errorf("参考 %s 需要圆柱面、圆边或轴线", string(rune('A'+i)))
@@ -92,8 +115,11 @@ func (m *Mate) transmissionState() (MechanicalPhaseState, error) {
 	if err != nil {
 		return empty, fmt.Errorf("请先将两根旋转轴调整为平行或同轴")
 	}
-	if m.Kind == MateRack && math.Abs(st.AxisA.WorldAxis.Dot(st.AxisB.WorldAxis)) > 1e-5 {
-		return empty, fmt.Errorf("齿条运动方向必须垂直于小齿轮轴线")
+	if m.Kind.linearFollower() && math.Abs(st.AxisA.WorldAxis.Dot(st.AxisB.WorldAxis)) > 1e-5 {
+		return empty, fmt.Errorf("从动件运动方向必须垂直于输入轴线")
+	}
+	if _, err = m.pitchPath(st, ref.ZeroA, ref.ZeroB); err != nil {
+		return empty, err
 	}
 	if m.Kind == MateScrew && st.AxisA.WorldPoint.Sub(st.AxisB.WorldPoint).Cross(st.AxisA.WorldAxis).Len() > 1e-5 {
 		return empty, fmt.Errorf("螺旋配合需要同轴参考，请先对齐两根轴")
@@ -117,6 +143,9 @@ func (m *Mate) transmissionPose(st MechanicalPhaseState, pa, pb Pose) (Mechanica
 	if m.Kind == MateScrew && pa.TransformPoint(m.RefA.LocalPoint).Sub(pb.TransformPoint(m.RefB.LocalPoint)).Cross(st.AxisA.WorldAxis).Len() > 1e-5 {
 		return MechanicalEval{}, fmt.Errorf("螺旋配合的两根轴已偏离")
 	}
+	if _, err := m.pitchPath(st, pa, pb); err != nil {
+		return MechanicalEval{}, err
+	}
 	e, err := st.Evaluate(pa, pb)
 	if err != nil || !isFinite(e.Residual) {
 		return MechanicalEval{}, fmt.Errorf("无法解析传动相位")
@@ -125,9 +154,10 @@ func (m *Mate) transmissionPose(st MechanicalPhaseState, pa, pb Pose) (Mechanica
 }
 
 type DriveReadout struct {
-	AngleA float64 `json:"angleA"` // degrees
-	AngleB float64 `json:"angleB"`
-	Travel float64 `json:"travel"` // rack B or relative screw travel (B-A), mm
+	Path   *TransmissionPath `json:"path,omitempty"`
+	AngleA float64           `json:"angleA"` // degrees
+	AngleB float64           `json:"angleB"`
+	Travel float64           `json:"travel"` // rack B or relative screw travel (B-A), mm
 }
 
 func (m *Mate) DriveReadout(doc *AssemblyDoc) *DriveReadout {
@@ -146,7 +176,8 @@ func (m *Mate) DriveReadout(doc *AssemblyDoc) *DriveReadout {
 	if err != nil {
 		return nil
 	}
-	return &DriveReadout{AngleA: e.PhaseA * 180 / math.Pi, AngleB: e.PhaseB * 180 / math.Pi, Travel: e.DispB - e.DispA}
+	path, _ := m.pitchPath(st, a.Pose, b.Pose)
+	return &DriveReadout{Path: path, AngleA: e.PhaseA * 180 / math.Pi, AngleB: e.PhaseB * 180 / math.Pi, Travel: e.DispB - e.DispA}
 }
 
 func (s *asmSolver) prepareTransmissions() {

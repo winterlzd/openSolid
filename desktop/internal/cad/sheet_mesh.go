@@ -48,7 +48,9 @@ func (p SheetSpec) foldedMesh(id string, sk *Sketch) (*Mesh, error) {
 	segments := len(sk.Entities)/2 - 1
 	start := sk.Entities[len(sk.Entities)-1]
 	i := station(start.Pts[1], start.Pts[0])
-	quad(i+1, i, i+2, i+3, side(start))
+	if !p.trimmedPanel(1) {
+		quad(i+1, i, i+2, i+3, side(start))
+	}
 	for k := 0; k < segments; k++ {
 		r, l := sk.Entities[k], sk.Entities[2*segments-k]
 		rID, lID := side(r), side(l)
@@ -73,9 +75,12 @@ func (p SheetSpec) foldedMesh(id string, sk *Sketch) (*Mesh, error) {
 				}
 			}
 			next := station(pr, pl)
-			quad(i, i+1, next+1, next, bottom)
-			quad(i+2, next+2, next+3, i+3, upper)
-			if r.Kind == EntityLine && p.segmentHasHoles(k/2+1) {
+			trimmed := r.Kind == EntityLine && p.trimmedPanel(k/2+1)
+			if !trimmed {
+				quad(i, i+1, next+1, next, bottom)
+				quad(i+2, next+2, next+3, i+3, upper)
+			}
+			if r.Kind == EntityLine && (trimmed || p.segmentHasHoles(k/2+1)) {
 				if err := p.panelWithHoles(m, id, k/2+1, i, next, rID, lID, quad); err != nil {
 					return nil, err
 				}
@@ -86,10 +91,12 @@ func (p SheetSpec) foldedMesh(id string, sk *Sketch) (*Mesh, error) {
 			i = next
 		}
 	}
-	quad(i, i+1, i+3, i+2, side(sk.Entities[segments]))
-	if len(p.Holes)+len(p.Cutouts) > 0 {
+	if !p.trimmedPanel(len(p.Lengths)) {
+		quad(i, i+1, i+3, i+2, side(sk.Entities[segments]))
+	}
+	if len(p.Holes)+len(p.Cutouts)+len(p.EndCuts) > 0 {
 		if diag := m.Diagnose(); diag.OpenEdges != 0 || diag.Inverted {
-			return nil, fmt.Errorf("安装孔导致板件未闭合，请调整孔位")
+			return nil, fmt.Errorf("板件未闭合，请检查孔位与边线裁剪")
 		}
 	}
 	if v := m.Volume(); !isFinite(v) || v < 1e-9 {

@@ -70,8 +70,9 @@ func (r *BendRule) UnmarshalJSON(raw []byte) error {
 
 // SheetSpec describes a constant-thickness bent sheet with parallel bend axes.
 // Lengths are straight tangent-to-tangent lengths in mm; Angles are signed bend
-// turn angles in degrees (0 < |angle| < 180), with len(Angles) == len(Lengths)-1.
+// turn angles in degrees (|angle| < 180, except hem and curl), one per joint.
 type SheetSpec struct {
+	EndCuts      []SheetEndCut `json:"endCuts,omitempty"`
 	Cutouts      []SheetCutout `json:"cutouts,omitempty"`
 	BendDetails  []BendDetail  `json:"bendDetails,omitempty"`
 	FixedPanel   int           `json:"fixedPanel,omitempty"`
@@ -118,7 +119,7 @@ func (p SheetSpec) validate() error {
 	}
 	for i, a := range p.Angles {
 		aa := math.Abs(a)
-		if !isFinite(a) || aa < sheetMinAngleDeg || aa >= sheetMaxAngleDeg && p.bend(i).Kind != "hem" {
+		if !isFinite(a) || aa < sheetMinAngleDeg || aa >= sheetMaxAngleDeg && !p.bend(i).noDeduction() {
 			return fmt.Errorf("第 %d 处折弯角无效：%v", i+1, a)
 		}
 		rad := aa * (math.Pi / 180)
@@ -129,7 +130,10 @@ func (p SheetSpec) validate() error {
 			return err
 		}
 	}
-	return p.validateHoles()
+	if err := p.validateHoles(); err != nil {
+		return err
+	}
+	return p.validateEndCuts()
 }
 
 // A list of inherited slots is equivalent to an absent rules array.
@@ -175,8 +179,8 @@ func (p SheetSpec) ChangeBendMode(index int, mode string) (BendRule, error) {
 	}
 	one := SheetSpec{Thickness: p.Thickness, InsideRadius: p.bend(index).Radius, Width: p.Width, KFactor: p.KFactor,
 		Angles: []float64{p.Angles[index]}, Lengths: []float64{1, 1}}
-	if p.bend(index).Kind == "hem" {
-		one.BendDetails = []BendDetail{{Kind: "hem"}}
+	if d := p.bend(index); d.noDeduction() {
+		one.BendDetails = []BendDetail{{Kind: d.Kind}}
 	}
 	if len(p.BendRules) > 0 {
 		one.BendRules = []BendRule{p.BendRules[index]}
@@ -211,6 +215,7 @@ func (p *SheetSpec) Copy() *SheetSpec {
 	q.BendDetails = slices.Clone(p.BendDetails)
 	q.Holes = slices.Clone(p.Holes)
 	q.Cutouts = slices.Clone(p.Cutouts)
+	q.EndCuts = slices.Clone(p.EndCuts)
 	q.BendRules = slices.Clone(p.BendRules)
 	q.Lengths = slices.Clone(p.Lengths)
 	q.Angles = slices.Clone(p.Angles)
@@ -231,6 +236,7 @@ type BendLine struct {
 	Mode         string  `json:"mode"`
 }
 type FlatPattern struct {
+	Outline      []Vec2       `json:"outline,omitempty"`
 	BlankArea    float64      `json:"blankArea"`
 	NetArea      float64      `json:"netArea"`
 	CutLength    float64      `json:"cutLength"`
@@ -266,10 +272,10 @@ func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effect
 	radius := detail.Radius
 	aa := math.Abs(p.Angles[i])
 	rad := aa * (math.Pi / 180)
-	// A 180-degree hem has parallel flanks, no virtual sharp corner.
+	// Hems and curls have no usable outside virtual sharp.
 	// Its neutral arc is well defined but outside setback and BD are not.
 	ossb2 := 0.
-	if detail.Kind != "hem" {
+	if !detail.noDeduction() {
 		ossb2 = sheetBendOSSB2(radius+p.Thickness, aa)
 	}
 	if !isFinite(ossb2) {
@@ -312,8 +318,8 @@ func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effect
 		deduction = ossb2 - allowance
 		effectiveK = math.Max(0, math.Min(1, (allowance/rad-radius)/p.Thickness))
 	case "deduction":
-		if detail.Kind == "hem" {
-			return "", 0, 0, 0, fmt.Errorf("第 %d 处开口褶边没有外侧交点，请使用 K 因子或折弯余量", i+1)
+		if detail.noDeduction() {
+			return "", 0, 0, 0, fmt.Errorf("第 %d 处卷边没有可用的外侧交点，请使用 K 因子或折弯余量", i+1)
 		}
 		if 1e-14*math.Abs(ossb2) > 1e-6*(maxBA-minBA) {
 			return "", 0, 0, 0, fmt.Errorf("第 %d 处折弯扣除模式数值精度不足，请改用余量或 K 因子", i+1)
@@ -330,7 +336,7 @@ func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effect
 	default:
 		return "", 0, 0, 0, fmt.Errorf("第 %d 处折弯补偿模式无效: %q", i+1, rule.Mode)
 	}
-	if detail.Kind == "hem" {
+	if detail.noDeduction() {
 		deduction = 0
 	}
 	if !isFinite(allowance) || !isFinite(deduction) || !isFinite(effectiveK) {
@@ -506,6 +512,9 @@ func (p SheetSpec) FlatPattern() (*FlatPattern, error) {
 		return nil, err
 	}
 	pattern := &FlatPattern{Length: length, Width: p.Width, Thickness: p.Thickness, Bends: make([]BendLine, 0, len(p.Angles))}
+	if len(p.EndCuts) != 0 {
+		pattern.Outline = p.trimmedOutline(length, true, true)
+	}
 	segStarts := make([]float64, len(p.Lengths))
 	x := 0.0
 	for i, a := range p.Angles {
@@ -516,7 +525,7 @@ func (p SheetSpec) FlatPattern() (*FlatPattern, error) {
 		}
 		detail := p.bend(i)
 		pattern.Bends = append(pattern.Bends, BendLine{
-			Kind: detail.Kind, InsideRadius: detail.Radius, JogHeight: detail.JogHeight, NoDeduction: detail.Kind == "hem",
+			Kind: detail.Kind, InsideRadius: detail.Radius, JogHeight: detail.JogHeight, NoDeduction: detail.noDeduction(),
 			Center:     x + allowance/2,
 			Angle:      a,
 			Allowance:  allowance,
@@ -538,7 +547,7 @@ func (p SheetSpec) FlatPattern() (*FlatPattern, error) {
 	return pattern, nil
 }
 
-// WriteFlatDXF writes a millimetre-unit ASCII R12 DXF containing the rectangular
+// WriteFlatDXF writes a millimetre-unit ASCII R12 DXF containing the developed
 // blank outline (OUTLINE), circles (HOLES) and bend midlines (BEND_UP / BEND_DOWN).
 func (p SheetSpec) WriteFlatDXF(w io.Writer) error {
 	if w == nil {
@@ -548,7 +557,6 @@ func (p SheetSpec) WriteFlatDXF(w io.Writer) error {
 	if err != nil {
 		return err
 	}
-	flatLen := pattern.Length
 
 	bw := bufio.NewWriter(w)
 	dxfLine := func(layer string, x0, y0, x1, y1 float64) {
@@ -570,10 +578,11 @@ func (p SheetSpec) WriteFlatDXF(w io.Writer) error {
 	fmt.Fprintln(bw, "0\nENDTAB\n0\nENDSEC")
 
 	fmt.Fprintln(bw, "0\nSECTION\n2\nENTITIES")
-	dxfLine("OUTLINE", 0, 0, flatLen, 0)
-	dxfLine("OUTLINE", flatLen, 0, flatLen, p.Width)
-	dxfLine("OUTLINE", flatLen, p.Width, 0, p.Width)
-	dxfLine("OUTLINE", 0, p.Width, 0, 0)
+	pts := pattern.outerLoop()
+	for i, a := range pts {
+		b := pts[(i+1)%len(pts)]
+		dxfLine("OUTLINE", a.X, a.Y, b.X, b.Y)
+	}
 
 	for _, h := range pattern.Holes {
 		fmt.Fprintf(bw, "0\nCIRCLE\n8\nHOLES\n10\n%.9f\n20\n%.9f\n30\n0\n40\n%.9f\n", h.X, h.Y, h.Diameter/2)

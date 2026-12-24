@@ -13,6 +13,7 @@ const (
 	MechanicalGear  MechanicalKind = "gear"
 	MechanicalRack  MechanicalKind = "rack"
 	MechanicalScrew MechanicalKind = "screw"
+	MechanicalCam   MechanicalKind = "cam"
 )
 
 // MechanicalEndpoint selects which mate endpoint translates in a rack-and-pinion coupling.
@@ -33,7 +34,8 @@ const (
 // MechanicalSpec configures a mechanical transmission coupling between two
 // independently pre-supported components with fixed world axis directions.
 type MechanicalSpec struct {
-	Kind           MechanicalKind     // gear, rack, or screw
+	Kind           MechanicalKind     // gear, rack, screw or cam
+	Cam            *TransmissionSpec  // cam only
 	Ratio          float64            // Gear only: |dThetaB / dThetaA| = zA / zB (> 0)
 	Lead           float64            // Rack & Screw: linear travel per full revolution in mm/rev (> 0)
 	Reverse        bool               // Flips coupling sense (internal gear, reversed rack, left-hand screw)
@@ -119,7 +121,7 @@ func CaptureMechanicalPhase(spec MechanicalSpec, refA, refB MateRef, poseA, pose
 		// is independent of arbitrary opposite LocalAxis orientations.
 		axisA = captureAxisState(refA.LocalPoint, uLocA, nA, pA)
 		axisB = captureAxisState(refB.LocalPoint, uLocB, nA, pB)
-	case MechanicalRack:
+	case MechanicalRack, MechanicalCam:
 		axisA = captureAxisState(refA.LocalPoint, uLocA, nA, pA)
 		axisB = captureAxisState(refB.LocalPoint, uLocB, nB, pB)
 	}
@@ -176,6 +178,19 @@ func (s MechanicalPhaseState) Evaluate(poseA, poseB Pose) (MechanicalEval, error
 			PhaseB:   thetaB,
 			GradRotA: gThetaA.Scale(kA),
 			GradRotB: gThetaB.Scale(scale),
+		}, nil
+
+	case MechanicalCam:
+		_, thetaA, gThetaA, err := evalAxisPhase(s.AxisA, pA)
+		if err != nil {
+			return MechanicalEval{}, fmt.Errorf("endpoint A: %w", err)
+		}
+		dispB, gtB, grB := evalAxisDisp(s.AxisB, pB)
+		pos, slope := s.Spec.Cam.camPosition(thetaA)
+		zero, _ := s.Spec.Cam.camPosition(0)
+		return MechanicalEval{
+			Residual: dispB - dirSign*(pos-zero), PhaseA: thetaA, DispB: dispB,
+			GradRotA: gThetaA.Scale(-dirSign * slope), GradTransB: gtB, GradRotB: grB,
 		}, nil
 
 	case MechanicalRack:
@@ -258,7 +273,7 @@ func (s MechanicalPhaseState) Commit(poseA, poseB Pose) (MechanicalPhaseState, e
 	pB := poseB.Normalized()
 	next := s
 
-	rotA := s.Spec.Kind == MechanicalGear || s.Spec.Kind == MechanicalScrew ||
+	rotA := s.Spec.Kind == MechanicalGear || s.Spec.Kind == MechanicalScrew || s.Spec.Kind == MechanicalCam ||
 		(s.Spec.Kind == MechanicalRack && s.Spec.LinearEndpoint == MechanicalEndpointB)
 	rotB := s.Spec.Kind == MechanicalGear || s.Spec.Kind == MechanicalScrew ||
 		(s.Spec.Kind == MechanicalRack && s.Spec.LinearEndpoint == MechanicalEndpointA)
@@ -336,6 +351,8 @@ func validateMechanicalSpec(spec MechanicalSpec) error {
 		return fmt.Errorf("mechanical phase: invalid scale %g", spec.Scale)
 	}
 	switch spec.Kind {
+	case MechanicalCam:
+		return spec.Cam.checkCam()
 	case MechanicalGear:
 		if !isFinite(spec.Ratio) || spec.Ratio <= 0 {
 			return fmt.Errorf("mechanical gear: ratio must be positive and finite (got %g)", spec.Ratio)

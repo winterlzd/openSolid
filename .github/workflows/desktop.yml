@@ -95,6 +95,14 @@ jobs:
           OPEN_SOLID_E2E_BROWSER: "1"
         run: go test -count=1 -timeout=300s -v -run '^TestBrowserInteractions$' .
 
+      - name: 在 Linux Chrome 中验证专业机械设计和软件渲染交互
+        if: runner.os == 'Linux'
+        env:
+          OPEN_SOLID_E2E_BROWSER: "1"
+          OPEN_SOLID_E2E_FOCUS: mechanical
+          OPEN_SOLID_E2E_TIMEOUT_MS: "20000"
+        run: go test -count=1 -timeout=300s -v -run '^TestBrowserInteractions$' .
+
       - name: 恢复本平台 OCCT 7.9.3 与许可文件
         uses: actions/cache@v4
         with:

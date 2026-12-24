@@ -65,6 +65,7 @@ type docTab struct {
 	savedPart     *cad.PartCheckpoint // imported part baseline, in place of savedJSON
 	partDoc       *cad.Document
 	partBuild     *cad.BuildResult
+	wallScan      *wallScanCache
 	editID        string
 	sketchSession *sketchSession
 	dragSession   *dragSession
@@ -1033,6 +1034,18 @@ func (s *Solid) NewDoc(kind string) (Snapshot, error) {
 	case DocKindAssembly:
 		t = s.ws.createAssemblyTab(nil, "", nil)
 		t.last = "已新建装配体"
+	case "drivetrain":
+		doc, err := cad.NewTransmissionAssembly()
+		if err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		t = s.ws.createAssemblyTab(doc, "", nil)
+		if err = doc.CheckModel(t.asmBuild); err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		t.last = "已新建联动示例，可从「传动与运动」启动运动研究"
 	case DocKindDrawing:
 		t = s.ws.createDrawingTab(nil, "")
 		t.last = "已新建工程图"

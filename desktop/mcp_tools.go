@@ -306,6 +306,10 @@ func (args mcpInspectArgs) hasSurfaceProbe() bool {
 }
 
 type mcpInspectArgs struct {
+	Minimum                        float64                   `json:"minimum,omitempty"`
+	Maximum                        float64                   `json:"maximum,omitempty"`
+	Samples                        int                       `json:"samples,omitempty"`
+	WholeBody                      bool                      `json:"wholeBody,omitempty"`
 	RequireExact                   bool                      `json:"requireExact,omitempty"`
 	Stock                          *cad.WeldmentStockOptions `json:"stock,omitempty"`
 	Boundary                       json.RawMessage           `json:"boundary,omitempty"`
@@ -789,7 +793,23 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			out["intent"] = intent
 		}
 		return mcp.JSONResult(out), nil
+	case "wall":
+		report, err := a.svc.InspectPlasticWall(cad.WallOptions{FaceTopoID: cad.TopoID(args.FaceTopoID), WholeBody: args.WholeBody, Minimum: args.Minimum, Maximum: args.Maximum, Samples: args.Samples})
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		// Keep sampled point clouds local. MCP carries only statistics
+		// and the two extrema, including their stable face references.
+		report.Markers = nil
+		return mcp.JSONResult(report), nil
 	case "flat":
+		start := 0
+		if args.Start != nil {
+			start = *args.Start
+		}
+		if start < 0 || args.Limit < 0 {
+			return nil, mcp.InvalidParamsError("flat start and limit must be nonnegative")
+		}
 		flat, err := a.svc.SheetPattern()
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
@@ -801,14 +821,18 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				overrides++
 			}
 		}
-		return mcp.JSONResult(map[string]any{
+		total := max(n, len(flat.Holes), len(flat.Cutouts), len(flat.Outline))
+		out := map[string]any{
 			"width": flat.Width, "length": flat.Length, "thickness": flat.Thickness,
 			"blankArea": flat.BlankArea, "netArea": flat.NetArea, "cutLength": flat.CutLength, "contourCount": flat.ContourCount,
-			"overrideCount": overrides, "bendCount": n, "bends": flat.Bends[:min(n, limit)],
-			"holeCount": len(flat.Holes), "holes": flat.Holes[:min(len(flat.Holes), limit)],
-			"cutoutCount": len(flat.Cutouts), "cutouts": flat.Cutouts[:min(len(flat.Cutouts), limit)],
-			"truncated": max(n, len(flat.Holes), len(flat.Cutouts)) > limit,
-		}), nil
+			"overrideCount": overrides, "bendCount": n, "bends": compactPage(flat.Bends, start, limit),
+			"holeCount": len(flat.Holes), "holes": compactPage(flat.Holes, start, limit),
+			"cutoutCount": len(flat.Cutouts), "cutouts": compactPage(flat.Cutouts, start, limit),
+			"outlineCount": len(flat.Outline), "outline": compactPage(flat.Outline, start, limit),
+			"truncated": total-start > limit,
+		}
+		compactPageInfo(out, start, limit, total)
+		return mcp.JSONResult(out), nil
 	case "profile":
 		return a.inspectSketchProfile(args.SketchID, limit)
 	case "compare":
@@ -1345,7 +1369,7 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		item["suppressed"] = true
 	}
 	switch f.Kind {
-	case cad.FeatStructuralMember, cad.FeatEndCap, cad.FeatWeldmentTrim, cad.FeatGusset:
+	case cad.FeatStructuralMember, cad.FeatEndCap, cad.FeatWeldmentTrim, cad.FeatGusset, cad.FeatWeldBead:
 		if w := f.Weldment; w != nil {
 			switch f.Kind {
 			case cad.FeatStructuralMember:
@@ -1370,6 +1394,8 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 				}
 			case cad.FeatGusset:
 				item["gussetProfile"], item["d1"], item["d2"], item["gussetThickness"] = w.GussetProfile, w.D1, w.D2, w.GussetThickness
+			case cad.FeatWeldBead:
+				item["weldLeg"], item["weldLength"], item["weldPitch"], item["weldOffset"], item["reverse"] = w.WeldLeg, w.WeldLength, w.WeldPitch, w.WeldOffset, f.Reverse
 			}
 		}
 	case cad.FeatThread:
@@ -1593,12 +1619,22 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 			}
 		}
 	}
+	if f.Kind == cad.FeatPlastic && f.Plastic != nil {
+		item["plastic"] = f.Plastic.Copy()
+		if frame := t.partBuild.PlasticFrame(f.ID); frame != nil {
+			item["plasticFrame"] = frame
+		}
+		if rules, err := f.Plastic.Rules(); err == nil {
+			item["plasticRules"] = rules
+		}
+	}
 	if f.Kind == cad.FeatSheet && f.Sheet != nil {
 		item["straightCount"] = len(f.Sheet.Lengths)
 		item["bendCount"] = len(f.Sheet.Angles)
 		item["fixedPanel"] = max(1, f.Sheet.FixedPanel)
 		item["holeCount"] = len(f.Sheet.Holes)
 		item["cutoutCount"] = len(f.Sheet.Cutouts)
+		item["endCutCount"] = len(f.Sheet.EndCuts)
 	}
 	if f.Kind == cad.FeatShell {
 		if n := len(f.FaceThickness); n > 0 {
@@ -3305,6 +3341,7 @@ func (a *mcpAdapter) handleExport(_ context.Context, raw json.RawMessage) (*mcp.
 // --- 10. assembly ---
 
 type mcpAssemblyArgs struct {
+	Transmission       json.RawMessage       `json:"transmission,omitempty"`
 	Start              int                   `json:"start,omitempty"`
 	Flexible           *bool                 `json:"flexible,omitempty"`
 	Fastener           json.RawMessage       `json:"fastener,omitempty"`
@@ -3423,6 +3460,9 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 		if len(report.UnknownFields) > 0 {
 			return nil, mcp.InvalidParamsError("unknown assembly insert field(s): %s. Use pos or position:[x,y,z] for the absolute insertion position; use action=move with delta for a translation", strings.Join(report.UnknownFields, ", "))
 		}
+	}
+	if action == "motion_study" {
+		return a.motionStudy(ctx, flat, args)
 	}
 	if action == "linear_travel" {
 		opts, err := args.travelOptions(flat)
@@ -4021,14 +4061,14 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 	}
 }
 
-// A shared offset pages the three ordered collections independently. Clamp
+// A shared offset pages ordered collections independently. Clamp
 // before adding the page length so a very large client offset cannot overflow.
-func assemblyPage[T any](items []T, start, limit int) []T {
+func compactPage[T any](items []T, start, limit int) []T {
 	start = min(start, len(items))
 	return items[start : start+min(limit, len(items)-start)]
 }
 
-func assemblyPageInfo(out map[string]any, start, limit, total int) {
+func compactPageInfo(out map[string]any, start, limit, total int) {
 	out["start"] = start
 	if total-start > limit {
 		out["nextStart"] = start + limit
@@ -4056,7 +4096,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 			}
 		}
 	}
-	components := assemblyPage(t.asmDoc.Components, start, limit)
+	components := compactPage(t.asmDoc.Components, start, limit)
 	comps := make([]map[string]any, 0, len(components))
 	for _, c := range components {
 		item := map[string]any{
@@ -4094,7 +4134,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 		}
 		comps = append(comps, item)
 	}
-	pageMates := assemblyPage(t.asmDoc.Mates, start, limit)
+	pageMates := compactPage(t.asmDoc.Mates, start, limit)
 	mates := make([]map[string]any, 0, len(pageMates))
 	for _, m := range pageMates {
 		item := map[string]any{
@@ -4124,6 +4164,9 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 		if m.Kind.Mechanical() {
 			item["flip"] = m.Flip
 			item["value"] = m.Value
+			if m.Transmission != nil {
+				item["transmission"] = m.Transmission
+			}
 			if readout := m.DriveReadout(t.asmDoc); readout != nil {
 				item["drive"] = readout
 			}
@@ -4141,7 +4184,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 		mates = append(mates, item)
 	}
 	// port-assembly-ext
-	pageFeatures := assemblyPage(t.asmDoc.Features, start, limit)
+	pageFeatures := compactPage(t.asmDoc.Features, start, limit)
 	features := make([]map[string]any, 0, len(pageFeatures))
 	for _, f := range pageFeatures {
 		if f == nil {
@@ -4157,10 +4200,13 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 		"mates":      mates,
 		"features":   features,
 	}
+	if t.asmDoc.Study != nil {
+		out["study"] = *t.asmDoc.Study
+	}
 	out["componentCount"] = len(t.asmDoc.Components)
 	out["mateCount"] = len(t.asmDoc.Mates)
 	out["featureCount"] = len(t.asmDoc.Features)
-	assemblyPageInfo(out, start, limit, max(len(t.asmDoc.Components), len(t.asmDoc.Mates), len(t.asmDoc.Features)))
+	compactPageInfo(out, start, limit, max(len(t.asmDoc.Components), len(t.asmDoc.Mates), len(t.asmDoc.Features)))
 	out["revision"] = t.rev
 	if len(instances) > 0 {
 		out["patternInstances"] = instances

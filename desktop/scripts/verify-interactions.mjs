@@ -32,7 +32,7 @@ const ready = async page => {
 };
 async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "") {
   const page = await browser.newPage({ viewport: { width: 1520, height: 988 }, deviceScaleFactor: dpr });
-  page.setDefaultTimeout(10000);
+  page.setDefaultTimeout(Number(process.env.OPEN_SOLID_E2E_TIMEOUT_MS || 10000));
   page.on("pageerror", error => errors.push(error.message));
   await page.addInitScript(({platform, graphicsFailure}) => {
     if (graphicsFailure) {
@@ -66,7 +66,9 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
     };
   }, {platform, graphicsFailure});
   await page.goto(url + entry);
-  if (graphicsFailure === "all") {
+  if (graphicsFailure === "all" && platform === "linux") {
+    await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=canvas2d]');
+  } else if (graphicsFailure === "all") {
     await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=unavailable]');
   } else {
     await ready(page);
@@ -74,8 +76,725 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
   return page;
 }
 
+async function linuxPreview() {
+  await reset();
+  const page = await open("linux", 1, "", "all");
+  await page.getByRole("button",{name:"钣金", exact:true}).click();
+  const base = page.getByRole("button",{name:"钣金基体", exact:true});
+  const width = page.getByLabel("板宽", {exact:true});
+  await base.click();
+  await width.fill("68");
+  await width.press("Escape");
+  await width.waitFor({state:"detached"});
+  assert.equal((await state()).features.length, 0);
+  await base.click();
+  await width.fill("");
+  await width.press("Enter");
+  assert.ok(await width.isVisible());
+  await width.fill("68");
+  await width.press("Enter");
+  const model = await waitForDocument(page, d=>d.features.length===1);
+  assert.equal((await rpc("GetFeature",model.features[0].id)).sheet.width,68);
+  const pixels = () => page.locator("#canvas").evaluate(c=>{
+    const p = c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+    let n = 0;
+    for (let i=3;i<p.length;i+=4) if (p[i]) n++;
+    return n;
+  });
+  await page.keyboard.press("f");
+  await page.waitForFunction(() => {
+    const c = document.getElementById("canvas");
+    const p = c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+    let n = 0;
+    for (let i=3;i<p.length;i+=4) if (p[i] && ++n>10000) return true;
+    return false;
+  });
+  const filled=await pixels();
+  assert.ok(filled>10000);
+  await page.locator("#tb-undo").click();
+  await waitForDocument(page, d=>!d.features.length);
+  await page.locator("#tb-redo").click();
+  await waitForDocument(page, d=>d.features.length===1);
+  assert.ok(await page.locator(".cpu-preview").isVisible());
+  assert.ok(!await page.locator(".viewport-failure").isVisible());
+  await page.close();
+  console.log("PASS Linux no-WebGL CPU draw, numeric Esc/Enter, validation, undo/redo", filled);
+}
+
+async function mechanicalMotion() {
+  await reset();
+  const base=await rpc("NewDoc","driveTrain");
+  const page=await open("linux",1,"","all");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const motor=key=>page.locator(`[data-motor="motor${key}"]`);
+  const ms=id=>page.locator("#ms-"+id);
+  const belt=page.locator('.node[data-kind="mate"]').filter({hasText:"皮带1"});
+  try{
+    await page.setViewportSize({width:1170,height:760});
+    await button("传动与运动").click();
+    await belt.click({button:"right"});
+    await button("驱动配合…").click();
+    await page.locator(".drive-dialog output").filter({hasText:/294\.4\d* mm/}).waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator(".drive-dialog").waitFor({state:"detached"});
+    await belt.click({button:"right"});
+    await button("运动研究…").click();
+    const graph=ms("frame");
+    const slider=()=>graph.inputValue().then(Number);
+    const ready=()=>ms("summary").filter({hasText:"61 帧"}).waitFor();
+    const scrub=async(index)=>{
+      await graph.evaluate((e,n)=>{e.valueAsNumber=n;e.dispatchEvent(new Event("input",{bubbles:true}))},index);
+      assert.equal(await slider(),index);
+    };
+    await ready();
+    assert.equal(await ms("series").inputValue(),"6");
+    assert.equal(await slider(),0);
+    const area=await ms("frame").boundingBox();
+    await page.mouse.click(area.x+area.width/2,area.y+area.height/2);
+    assert.equal(await slider(),30);
+    assert.equal(await ms("value").textContent(),"10 mm");
+    assert.equal((await state()).revision,base.revision);
+    await ms("metric").selectOption("acceleration");
+    assert.match(await ms("value").textContent(),/^-49\.34\d* mm\/s²/);
+    await ms("metric").selectOption("position");
+    const before=await page.locator("#canvas").evaluate(e=>({bottom:e.getBoundingClientRect().bottom,ink:e.toDataURL().length}));
+    const dock=await page.locator(".motion-dock").boundingBox();
+    assert.ok(Math.abs(before.bottom-dock.y)<1.1,JSON.stringify({before,dock}));
+    await button("末帧").click();
+    assert.equal(await slider(),60);
+    assert.equal(await ms("value").textContent(),"0 mm");
+    await page.keyboard.press("ArrowLeft");
+    assert.equal(await slider(),59);
+    await page.keyboard.press("End");
+    assert.equal(await slider(),60);
+    await ms("rate").selectOption("0.25");
+    await button("播放").click();
+    await page.waitForFunction(()=>document.querySelector("#ms-frame").valueAsNumber>1);
+    await button("暂停").click();
+    const paused=await slider();
+    assert.ok(paused>0 && paused<60);
+    await page.waitForTimeout(210);
+    assert.equal(await slider(),paused);
+    await button("下一帧").click();
+    assert.equal(await slider(),paused+1);
+    await button("上一帧").click();
+    assert.equal(await slider(),paused);
+    assert.equal((await state()).revision,base.revision);
+    const collect=page.waitForEvent("download");
+    await button("导出 CSV").click();
+    const download=await collect;
+    const path=await download.path();
+    assert.match(download.suggestedFilename(),/运动研究\.csv$/);
+    const csv=(await import("node:fs")).readFileSync(path,"utf8").trim().split(/\r?\n/);
+    assert.equal(csv.length,62);
+    assert.equal(Number(csv[31].split(",")[19]),10);
+    await motor("FPS").fill("121");
+    await page.locator("#pm-error").filter({hasText:"采样率"}).waitFor();
+    assert.ok(await button("导出 CSV").isDisabled());
+    await motor("FPS").fill("30");
+    await ready();
+    await motor("Profile").selectOption("smooth");
+    await motor("RPM").fill("60");
+    await ready();
+    await scrub(30);
+    assert.equal(await ms("value").textContent(),"10 mm");
+    await motor("RPM").press("Escape");
+    await graph.waitFor({state:"detached"});
+    assert.equal((await state()).revision,base.revision);
+    await button("运动研究").click();
+    await ready();
+    await motor("Reverse").check();
+    await ready();
+    await scrub(30);
+    await motor("Apply").check();
+    await page.locator("#cc-ok").click();
+    const moved=await waitForDocument(page,d=>d.revision>base.revision);
+    assert.ok(Math.abs(moved.assembly.mates[10].drive.travel-10)<1e-6);
+    assert.ok(Math.abs(moved.assembly.mates[8].drive.angleA+180)<1e-6);
+    assert.equal(moved.assembly.study.rpm,-30);
+    await graph.waitFor({state:"detached"});
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.assembly.study.rpm===30&&Math.abs(d.assembly.mates[10].drive.travel)<1e-6);
+    await page.locator('.node').filter({hasText:/运动研究 1 \(2 s\)/}).first().dblclick();
+    await ready();
+    await motor("Duration").fill("1.5");
+    await motor("Duration").press("Enter");
+    await waitForDocument(page,d=>d.assembly.study.duration===1.5);
+    await graph.waitFor({state:"detached"});
+    await button("运动研究").click();
+    await ms("summary").filter({hasText:"46 帧"}).waitFor();
+    await ms("delete").click();
+    await button("确认删除研究").click();
+    await waitForDocument(page,d=>!d.assembly.study);
+    console.log("PASS drive readout, motion scrub, curve, speed, pause, export, invalid, edit, apply, undo and delete");
+  }catch(e){
+    console.error("motion study",await page.locator("#panel-props").innerText(),await page.locator(".motion-dock").allTextContents(),errors);
+    throw e;
+  }finally{await page.close()}
+  const native=await open("linux",1,"/canvas.html","all");
+  try{
+    const input=(kind,id,value)=>native.evaluate(action=>window.trigger("workspace:input",JSON.stringify(action)),{kind,id,value});
+    await input("command","asm:motion");
+    await native.waitForFunction(()=>window.nativeState?.fields?.motorRPM===30&&window.nativeState.preview.includes("61 帧"));
+    await input("field","motorDuration",1);
+    await native.waitForFunction(()=>window.nativeState?.preview?.includes("31 帧"));
+    await input("action","commit");
+    await waitForDocument(native,d=>d.assembly.study?.duration===1);
+    await native.locator("#ms-frame").waitFor({state:"detached"});
+    console.log("PASS Linux native motor, timeline, solver and commit");
+  }finally{await native.close()}
+}
+
+
+async function quickMates() {
+  await reset();
+  await rpc("NewDoc","assembly");
+  await rpc("InsertComponent",{presetKind:"block",fixed:true,hasPos:true,pos:{x:-38,y:0,z:0}});
+  const before = await rpc("InsertComponent",{presetKind:"block",hasPos:true,pos:{x:38,y:0,z:16}});
+  const page = await open("linux",1,"","all");
+  let release;
+  try {
+    const canvas=page.locator("#canvas");
+    for (const command of ["vis:origin","view:front","view:fit"]) {
+      await page.evaluate(c=>window.triggerAsync("command",c),command);
+    }
+    // The CPU surface deliberately changes resolution while fitting. Wait for
+    // the full-size front view, even on machines missing several frame ticks.
+    const positions=await (await page.waitForFunction(()=>{
+      const c=document.querySelector("#canvas");
+      const box=c.getBoundingClientRect(), w=c.width,h=c.height;
+      if (!w || !h || Math.abs(w-box.width)>2 || Math.abs(h-box.height)>2) return null;
+      const row=c.getContext("2d").getImageData(0,Math.floor(h/2),w,1).data;
+      const centers=[];
+      let start=-1;
+      for(let i=0;i<=w;i++){
+        if (row[4*i+3]) { if (start<0) start=i; continue; }
+        if (start>=0 && i-start>w*.12) centers.push([box.x+(i+start)/2*box.width/w,box.y+box.height/2]);
+        start=-1;
+      }
+      if (centers.length===2 && Math.abs(centers[0][0]+centers[1][0]-2*box.x-box.width)<4) return centers;
+    })).jsonValue();
+    assert.equal(positions.length,2);
+    const pick=async()=>{
+      await page.mouse.click(...positions[0]);
+      await page.keyboard.down("Control");
+      try { await page.mouse.click(...positions[1]); }
+      finally { await page.keyboard.up("Control"); }
+      await page.locator("#qm-ok").waitFor();
+    };
+    const initial=await canvas.screenshot();
+    const held=new Promise(resolve=>{ release=resolve; });
+    await page.route("**/rpc/Solid.PreviewMate",async route=>{
+      const response=await route.fetch();
+      await held;
+      await route.fulfill({response});
+    },{times:1});
+    const preview=page.waitForResponse(r=>r.url().endsWith("/rpc/Solid.PreviewMate"));
+    await pick();
+    await page.keyboard.press("Escape");
+    await page.locator("#qm-ok").waitFor({state:"detached"});
+    release();
+    await preview;
+    await page.mouse.move(2,2);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.ok(initial.equals(await canvas.screenshot()),"late quick mate preview leaked after cancel");
+    assert.equal((await state()).revision,before.revision);
+    await pick();
+    await page.locator('[data-qm="distance"]').click();
+    const value=page.locator("#qm-val");
+    await value.fill("");
+    await value.press("Enter");
+    assert.ok(await value.isVisible());
+    await value.fill("12.75");
+    await value.press("Enter");
+    const fitted=await waitForDocument(page,d=>d.assembly.mates.length===1);
+    assert.equal(fitted.assembly.mates[0].value,12.75);
+    await page.keyboard.press("Control+z");
+    await waitForDocument(page,d=>d.assembly.mates.length===0);
+    console.log("PASS quick mates, Ctrl preselection, cancellation, stale replies, decimal distance and undo");
+  } finally {
+    release?.();
+    await page.close();
+  }
+}
+
+async function mechanicalTransmission() {
+  await reset();
+  await rpc("NewDoc","assembly");
+  const fixed=await rpc("InsertComponent",{presetKind:"collar",name:"主动轮",hasPos:true,pos:{x:0,y:0,z:0}});
+  await rpc("ToggleComponentFixed",fixed.assembly.components[0].id);
+  await rpc("InsertComponent",{presetKind:"collar",name:"中间轮",hasPos:true,pos:{x:74,y:0,z:0}});
+  await rpc("InsertComponent",{presetKind:"collar",name:"末轮",hasPos:true,pos:{x:147,y:0,z:0}});
+  const base=await rpc("InsertComponent",{presetKind:"block",name:"滑块",hasPos:true,pos:{x:147,y:52,z:0}});
+  const page=await open("linux",1,"","all");
+  const tr=id=>page.locator("#tr-"+id);
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const select=async(key,part,desc)=>{
+    const field=tr("shaft"+key);
+    const labels=await field.locator("option").allTextContents();
+    const label=labels.find(v=>v.includes(part)&&v.includes(desc));
+    assert.ok(label,labels.join("/"));
+    await field.selectOption({label});
+  };
+  const accept=async (input)=>{
+    const before=await state();
+    if(input)await tr(input).press("Enter");
+    else await page.locator("#cc-ok").click();
+    const after=await waitForDocument(page,d=>d.revision>before.revision).catch(async e=>{
+      console.error("Mate panel",await page.locator("#panel-props").innerText(),errors);
+      throw e;
+    });
+    await page.locator("#pm-ok").waitFor({state:"detached"});
+    return after;
+  };
+  try{
+    await page.setViewportSize({width:1170,height:760});
+    await button("传动与运动").click();
+    await button("皮带").click();
+    await select("A","主动轮","Ø36");
+    await select("B","中间轮","Ø36");
+    await tr("report").filter({hasText:"配合有效"}).waitFor();
+    assert.equal(await tr("diameterA").inputValue(),"36");
+    await tr("diameterA").fill("124");
+    await page.locator("#pm-error").filter({hasText:"中心距"}).waitFor();
+    assert.equal((await state()).revision,base.revision);
+    await tr("diameterA").fill("18");
+    await tr("report").filter({hasText:"带长"}).waitFor();
+    await page.keyboard.press("Escape");
+    await tr("shaftA").waitFor({state:"detached"});
+    assert.equal((await state()).revision,base.revision);
+    await button("皮带").click();
+    await select("A","主动轮","Ø36");
+    await select("B","中间轮","Ø36");
+    await page.locator("#mate-reverse").check();
+    await tr("diameterA").fill("18");
+    const belt=await accept("diameterA");
+    assert.ok(Math.abs(belt.assembly.mates[0].value-.5)<1e-10);
+    assert.ok(belt.assembly.mates[0].drive.path.wrapA>180);
+    await button("链条").click();
+    await select("A","中间轮","局部 Z 轴");
+    await select("B","末轮","局部 Z 轴");
+    await tr("teethA").fill("24");
+    await tr("teethB").fill("12");
+    await tr("report").filter({hasText:"建议"}).waitFor();
+    const chain=await accept();
+    assert.equal(chain.assembly.mates[1].value,2);
+    assert.ok(chain.assembly.mates[1].drive.path.links>0);
+    await button("凸轮").click();
+    await select("A","末轮","局部 Z 轴");
+    await select("B","滑块","局部 Y 轴");
+    await tr("lift").fill("8");
+    await tr("riseDeg").fill("90");
+    await tr("dwellDeg").fill("60");
+    await tr("returnDeg").fill("90");
+    await tr("report").filter({hasText:"近休止角 120°"}).waitFor();
+    const cam=await accept("returnDeg");
+    assert.equal(cam.assembly.mates[2].value,8);
+    await page.locator('.node[data-kind="mate"]').filter({hasText:"凸轮"}).first().dblclick();
+    assert.equal(await tr("lift").inputValue(),"8");
+    assert.equal(await tr("teethA").count(),0);
+    assert.equal(await tr("diameterA").count(),0);
+    await tr("dwellDeg").fill("90");
+    const changed=await accept();
+    assert.equal(changed.assembly.mates[2].transmission.dwellDeg,90);
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.assembly.mates[2].transmission.dwellDeg===60);
+    console.log("PASS belt pitch selection, crossing, chain links, cam, edit, undo and confirmation corner");
+  }finally{await page.close()}
+  const native=await open("linux",1,"/canvas.html","all");
+  try{
+    const input=(kind,id,value)=>native.evaluate(action=>window.trigger("workspace:input",JSON.stringify(action)),{kind,id,value});
+    await input("command","asm:transmission:belt");
+    await native.waitForFunction(()=>window.nativeState?.fields?.transmission?.diameterA===20);
+    const choices=await native.evaluate(()=>window.nativeState.choices.shaftA);
+    await input("field","shaftA",choices.find(o=>o.label.includes("Ø36")).id);
+    await native.waitForFunction(()=>window.nativeState?.fields?.transmission?.diameterA===36);
+    await input("action","cancel");
+    console.log("PASS native transmission references");
+  }finally{await native.close()}
+}
+
+async function mechanicalPlastics() {
+  await reset();
+  const {sketchId}=await rpc("BeginSketch","Front");
+  await rpc("AddRectangle",{x:-45,y:-34},{x:45,y:34});
+  await rpc("FinishSketch");
+  const base=await rpc("AddFeature",{kind:"extrude",sketchId,op:"boss",depth:3});
+  const page=await open("linux",1,"","all");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const pl=id=>page.locator("#pl-"+id);
+  const fill=async fields=>{for (const [key,value] of Object.entries(fields)) await pl(key).fill(String(value))};
+  const report=text=>pl("report").filter({hasText:text}).waitFor();
+  const error=text=>page.locator("#pm-error").filter({hasText:text}).waitFor();
+  const accept=async(field)=>{
+    const before=await state();
+    if (field) await pl(field).press("Enter");
+    else await page.locator("#pm-ok").click();
+    const after=await waitForDocument(page,d=>d.revision>before.revision);
+    await page.locator("#pm-ok").waitFor({state:"detached"});
+    assert.equal(after.bodies.length,1);
+    return after;
+  };
+  try {
+    await page.setViewportSize({width:1170,height:760});
+    await button("塑料件").click();
+    await page.keyboard.press("Control+1");
+    await page.waitForTimeout(400);
+    await button("螺丝柱").click();
+    assert.equal(await pl("support").inputValue(),base.bodies[0].faceGroups.find(f=>f.normal.z>.999).topoId);
+    await report("外径 5.5 mm");
+    await pl("pick").check();
+    const bb=await page.locator("#canvas").boundingBox();
+    await page.mouse.click(bb.x+bb.width*.4,bb.y+bb.height*.42);
+    await page.waitForFunction(()=>document.getElementById("pl-x").valueAsNumber<0);
+    assert.ok(Number(await pl("y").inputValue())>0);
+    await fill({x:55,y:10});
+    await error(/没有有效接触|未完全贴合/);
+    assert.equal((await state()).revision,base.revision);
+    await fill({x:-25});
+    const boss=await accept("x");
+    const p=await rpc("GetFeature",boss.features.at(-1).id);
+    assert.equal(p.merge,true);
+    assert.deepEqual([p.plastic.kind,p.plastic.x,p.plastic.y],["boss",-25,10]);
+
+    await button("卡扣").click();
+    const support=boss.bodies[0].faceGroups.find(f=>f.normal.z>.999&&f.area>4000);
+    assert.equal(await pl("support").inputValue(),support.topoId);
+    await fill({x:25,y:10});
+    await report("悬臂应变估算");
+    await accept();
+    await button("加强筋").click();
+    await fill({length:48,thickness:1.4,y:-12,draft:15});
+    await error("筋顶过薄");
+    await fill({draft:1});
+    await report("筋顶厚度");
+    const rib=await accept("draft");
+    const rim={length:84,width:62,cornerRadius:4,thickness:1.4};
+    await button("止口凸缘").click();
+    await fill(rim);
+    const housing=await accept();
+    assert.equal(housing.features.length,5);
+    assert.ok(housing.volume>rib.volume);
+    await button("壁厚检查").click();
+    assert.ok(await button("卡扣").isDisabled());
+    await pl("support").selectOption(housing.bodies[0].faceGroups.find(f=>f.normal.z<-.999&&f.area>6000).topoId);
+    await fill({samples:64,minimum:3.1});
+    await report(/最薄 \(蓝\) 3 mm/);
+    assert.match(await pl("report").innerText(),/偏薄 [1-9]/);
+    await pl("whole").check();
+    await fill({samples:512});
+    await report("整个实体");
+    await pl("support").selectOption("");
+    await report("整个实体");
+    assert.equal(await pl("minimum").inputValue(),"3.1");
+    assert.equal(await pl("samples").inputValue(),"512");
+    assert.match(await pl("report").innerText(),/已排除 [1-9]\d* 条跨薄区射线/);
+    const thinVisible=visible=>page.waitForFunction(want=>{
+      const c=document.querySelector("#canvas");
+      const data=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+      let red=0;
+      for(let i=0;i<data.length;i+=4) if (data[i]===204&&data[i+1]===36&&data[i+2]===43&&++red>16) return want;
+      return !want;
+    },visible);
+    await thinVisible(true);
+    await pl("preview").uncheck();
+    await report("整个实体");
+    await thinVisible(false);
+    await pl("preview").press("Escape");
+    await pl("support").waitFor({state:"detached"});
+    await button("螺丝柱").click();
+    assert.equal(await pl("support").inputValue(),housing.bodies[0].faceGroups.find(f=>f.normal.z>.999&&f.area>4000).topoId);
+    await pl("support").press("Escape");
+    await pl("support").waitFor({state:"detached"});
+    assert.equal((await state()).revision,housing.revision);
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.features.length===4);
+    await button("止口凹槽").click();
+    await fill({...rim,height:4});
+    await error("凹槽穿透");
+    await fill({height:1.4});
+    const cut=await accept("height");
+    assert.ok(cut.volume<rib.volume);
+    await page.locator('.node[data-kind="feature"]').filter({hasText:"止口凹槽"}).first().dblclick();
+    assert.equal(await pl("length").inputValue(),"84");
+    await fill({clearance:.1});
+    const edited=await accept("clearance");
+    assert.ok(edited.volume>cut.volume&&edited.features.length===cut.features.length);
+    // The click and confirmation can precede the local coordinate reply.
+    await button("螺丝柱").click();
+    await pl("pick").check();
+    let releasePoint;
+    const held=new Promise(resolve=>{releasePoint=resolve});
+    await page.route("**/rpc/Solid.PlasticPoint",async route=>{await held;await route.continue()},{times:1});
+    const gotPoint=page.waitForRequest("**/rpc/Solid.PlasticPoint");
+    const area=await page.locator("#canvas").boundingBox();
+    await page.mouse.click(area.x+area.width*.57,area.y+area.height*.46);
+    await gotPoint;
+    await page.locator("#pm-ok").click();
+    assert.equal((await state()).revision,edited.revision);
+    releasePoint();
+    const placed=await waitForDocument(page,d=>d.features.length===6);
+    const placedBoss=await rpc("GetFeature",placed.features.at(-1).id);
+    assert.ok(placedBoss.plastic.x>0&&placedBoss.plastic.y>0);
+    console.log("PASS plastic point placement, branched support, boss, snap, rib, lip, whole-body wall markers and groove edit");
+  } finally { await page.close(); }
+  const native=await open("linux",1,"/canvas.html","all");
+  try {
+    const input=(kind,id,value)=>native.evaluate(action=>window.trigger("workspace:input",JSON.stringify(action)),{kind,id,value});
+    await input("command","plastic:boss");
+    await native.waitForFunction(()=>window.nativeState?.fields?.plastic?.height===9);
+    await input("field","plastic.height",12.5);
+    await native.waitForFunction(()=>window.nativeState?.fields?.plastic?.height===12.5);
+    assert.ok(await native.evaluate(()=>window.nativeState.choices.plasticSupport.length>4));
+    await input("action","cancel");
+    await input("command","plastic:wall");
+    await native.waitForFunction(()=>window.nativeState?.fields?.wall?.samples===128);
+    await input("field","wholeBody",true);
+    await native.waitForFunction(()=>window.nativeState?.fields?.wholeBody && window.nativeState.preview?.includes("整个实体"));
+    await input("action","cancel");
+    assert.equal((await state()).features.length,6);
+    console.log("PASS native plastics and wall analysis panel");
+  } finally { await native.close(); }
+}
+
+async function mechanicalWeld() {
+  await reset();
+  await rpc("BeginSketch","Front");
+  for(const p of [{x:250,y:0},{x:0,y:250}]) await rpc("AddEntity",{kind:"line",pts:[{x:0,y:0},p]});
+  await rpc("FinishSketch");
+  const page=await open("linux",1,"","all");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const wm=id=>page.locator("#wm-"+id);
+  const accept=async(field)=>{
+    const before=await state();
+    if (field) await wm(field).press("Enter");
+    else await wm("ok").click();
+    const after=await waitForDocument(page,d=>d.revision>before.revision);
+    await wm("ok").waitFor({state:"detached"});
+    return after;
+  };
+  let planes;
+  try {
+    await page.setViewportSize({width:1160,height:750});
+    await button("焊件").click();
+    assert.ok(await button("角焊缝").isDisabled());
+    await button("结构构件").click();
+    await wm("size").selectOption("50×50×4");
+    const base=await accept();
+    assert.equal(base.bodies.length,2);
+    planes=["y","x"].map((k,i)=>base.bodies[i].faceGroups.find(f=>f.planar && f.normal[k]>.999 && f.origin[k]>24.99).topoId);
+    await button("角焊缝").click();
+    await wm("support-0").selectOption(planes[0]);
+    await wm("support-1").selectOption(planes[1]);
+    await wm("leg").fill("4");
+    await wm("length").fill("10");
+    await wm("pitch").fill("8");
+    await page.locator("#pm-error").filter({hasText:"节距必须大于"}).waitFor();
+    assert.equal((await state()).revision,base.revision);
+    await wm("pitch").fill("18");
+    await wm("offset").fill("");
+    await wm("ok").click();
+    assert.equal((await state()).revision,base.revision);
+    await wm("offset").fill("3");
+    const welded=await accept("offset");
+    assert.equal(welded.bodies.length,5);
+    assert.equal(welded.weldment.cutList.weldLengthMm,30);
+    await button("切割清单").click();
+    await page.getByText(/焊长 30\.0 mm/).waitFor();
+    await wm("cancel").click();
+    await page.locator('.node[data-kind="feature"]').filter({hasText:"角焊缝"}).first().dblclick();
+    assert.equal(await wm("leg").inputValue(),"4");
+    assert.equal(await wm("support-1").inputValue(),planes[1]);
+    await wm("pitch").fill("0");
+    await wm("length").fill("0");
+    await wm("reverse").check();
+    const edited=await accept();
+    assert.equal(edited.bodies.length,3);
+    assert.equal(edited.weldment.cutList.weldLengthMm,47);
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.bodies.length===5);
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.bodies.length===2);
+
+    await button("角撑板").click();
+    for (const i of [0,1]) await wm("support-"+i).selectOption(planes[i]);
+    await wm("gus-d1").fill("35");
+    const braced=await accept();
+    assert.equal(braced.bodies.length,3);
+    await button("顶端盖").click();
+    await wm("cap-thick").fill("4.5");
+    const capped=await accept();
+    assert.equal(capped.bodies.length,4);
+    await button("剪裁/延伸").click();
+    await wm("trim-type").selectOption("end_miter");
+    await wm("gap").fill("0.5");
+    await wm("gap").press("Escape");
+    assert.equal((await state()).revision,capped.revision);
+    await button("剪裁/延伸").click();
+    await wm("trim-type").selectOption("end_miter");
+    await wm("gap").fill("1.5");
+    const trimmed=await accept();
+    assert.equal(trimmed.features.at(-1).kind,"weldmentTrim");
+    console.log("PASS structural member, intermittent/continuous bead, validation, undo, gusset, end cap and trim");
+  } finally { await page.close(); }
+
+  const native=await open("linux",1,"/canvas.html","all");
+  try {
+    const input=(kind,id,value)=>native.evaluate(action=>window.trigger("workspace:input",JSON.stringify(action)),{kind,id,value});
+    await input("command","weld:weldBead");
+    await native.waitForFunction(()=>window.nativeState?.fields?.weldLeg===3);
+    const choices=await native.evaluate(()=>window.nativeState.choices.support1);
+    assert.ok(choices.length>4);
+    await input("field","support1",choices[1].id);
+    await native.waitForFunction(()=>window.nativeState?.fields?.support2==="");
+    assert.ok(!await native.evaluate(()=>Object.hasOwn(window.nativeState.fields,"capThickness")));
+    await input("action","cancel");
+    await native.waitForFunction(()=>!window.nativeState.panel);
+    console.log("PASS native weldment support menus and cancel");
+  } finally { await native.close(); }
+}
+
+async function mechanicalSheet() {
+  await reset();
+  const page=await open("linux",1,"","all");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const field=name=>page.getByLabel(name,{exact:true});
+  const accept=async()=>{
+    const rev=(await state()).revision;
+    await page.locator("#pm-ok").click();
+    const after=await waitForDocument(page,d=>d.revision>rev);
+    await page.locator("#pm-ok").waitFor({state:"detached"});
+    return after;
+  };
+  try {
+    await page.setViewportSize({width:1120,height:730});
+    await button("钣金").click();
+    assert.ok(await button("斜接法兰").isDisabled());
+    await button("钣金基体").click();
+    await button("平板").click();
+    await field("板宽").fill("60");
+    const {features:[base]}=await accept();
+    const spec=async()=> (await rpc("GetFeature",base.id)).sheet;
+    assert.equal((await spec()).lengths.length,1);
+    for (const command of ["vis:origin","view:front","view:fit"]) await page.evaluate(c=>window.triggerAsync("command",c),command);
+    await button("斜接法兰").click();
+    await field("斜接角").fill("85");
+    await page.locator("#pm-error").filter({hasText:"超出板宽"}).waitFor();
+    await field("斜接角").fill("35");
+    await field("切线长度").fill("14.1234");
+    await page.locator("#sheet-flat-summary polygon").waitFor();
+    // Find the rendered blue arrow above the right-hand bend by colour.
+    // Click first: a sub-pixel gesture must not quantize the typed length.
+    const arrow=await (await page.waitForFunction(()=>{
+      const c=document.querySelector("#canvas"),box=c.getBoundingClientRect();
+      const w=c.width,h=c.height;
+      if (Math.abs(w-box.width)>2 || Math.abs(h-box.height)>2) return null;
+      const p=c.getContext("2d").getImageData(0,0,w,h).data;
+      for(let y=1;y<h*.47;y++)for(let x=Math.floor(w*.65);x<w;x++){
+        const i=(y*w+x)*4;
+        if(p[i]<55 && p[i+2]>120 && p[i+2]>p[i+1]*1.55 && p[i+3]){
+          return [box.x+(x+.5)*box.width/w,box.y+(y+3)*box.height/h];
+        }
+      }
+    })).jsonValue();
+    await page.mouse.click(...arrow);
+    assert.equal(await field("切线长度").inputValue(),"14.1234");
+    await page.mouse.down();
+    await page.mouse.move(arrow[0],arrow[1]-24,{steps:4});
+    await page.mouse.up();
+    const dragged=Number(await field("切线长度").inputValue());
+    assert.ok(dragged>14.5 && dragged<26,"flange arrow did not change tangent length: "+dragged);
+    await field("斜接角").fill("33");
+    await field("斜接角").fill("35");
+    assert.equal(Number(await field("切线长度").inputValue()),dragged);
+    await accept();
+    assert.equal((await spec()).endCuts[0].angle,35);
+    assert.equal((await spec()).lengths[1],dragged);
+    await button("撕裂").click();
+    await field("撕裂深度").fill("10");
+    await accept();
+    await button("卷边").click();
+    assert.equal(await field("自由边").inputValue(),"start");
+    await field("间隙").fill("3");
+    await page.locator("#sheet-flat-summary polygon").waitFor();
+    const folded=await accept();
+    const before=await spec();
+    assert.equal(before.bendDetails[0].kind,"hem");
+    assert.equal(before.bendDetails[0].radius,1.5);
+    assert.equal(before.endCuts[1].depth,10);
+    await page.locator("#canvas").waitFor();
+    await page.waitForFunction(()=>document.querySelector(".cpu-preview")?.textContent==="CPU 预览");
+    await button("展开/折叠").click();
+    const bar=page.getByRole("toolbar",{name:"展开状态"});
+    await bar.getByRole("button",{name:"展开图"}).click();
+    const plan=page.getByRole("dialog",{name:"钣金展开图"});
+    await plan.locator("polygon").waitFor();
+    assert.match(await plan.innerText(),/净面积.*切割总长/);
+    await page.keyboard.press("Escape");
+    await plan.waitFor({state:"detached"});
+    await page.keyboard.press("Escape");
+    await bar.waitFor({state:"detached"});
+    assert.equal((await state()).revision,folded.revision);
+    assert.deepEqual(await spec(),before);
+    await button("编辑折弯").click();
+    assert.equal(await field("卷边 1 间隙").inputValue(),"3");
+    assert.equal(await field("折弯 1 补偿方式").locator('option[value="deduction"]').count(),0);
+    await field("卷边 1 间隙").press("Escape");
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.revision!==folded.revision);
+    assert.equal((await spec()).lengths.length,2);
+    await button("圆卷边").click();
+    assert.equal(await field("自由边").inputValue(),"start");
+    await field("卷曲角").fill("180");
+    await page.locator("#pm-error").filter({hasText:"小于 360°"}).waitFor();
+    await field("卷曲角").fill("270");
+    await page.locator("[data-reverse-bend]").click();
+    await field("内半径").fill("5");
+    await field("末端直长").fill("1.5");
+    await page.locator("#sheet-flat-summary polygon").waitFor();
+    await accept();
+    const roll=await spec();
+    assert.equal(roll.angles[0],-270);
+    assert.equal(roll.bendDetails[0].kind,"curl");
+    assert.equal(roll.bendDetails[0].atStart,true);
+    await button("编辑折弯").click();
+    assert.equal(await field("圆卷边 1 半径").inputValue(),"5");
+    assert.equal(await field("折弯 1 补偿方式").locator('option[value="deduction"]').count(),0);
+    await field("折弯 1").press("Escape");
+    console.log("PASS miter, rip, hem, rolled curl, flat preview, refold and single undo");
+  } finally { await page.close(); }
+
+  await reset();
+  const native=await open("linux",1,"/canvas.html","all");
+  try {
+    const input=(kind,id,value)=>native.evaluate(action=>window.trigger("workspace:input",JSON.stringify(action)),{kind,id,value});
+    await input("command","feature:sheet");
+    await native.waitForFunction(()=>window.nativeState?.fields?.sheet?.width===45);
+    await input("action","stock:box");
+    await native.waitForFunction(()=>window.nativeState?.fields?.sheet?.lengths?.length===4);
+    await input("action","ok");
+    const base=await waitForDocument(native,d=>d.features.length===1);
+    await input("command","sheet:form:closedCorner");
+    await native.waitForFunction(()=>window.nativeState?.panel==="闭合角");
+    await input("field","sheetForm.gap",.8);
+    await native.waitForFunction(()=>window.nativeState?.fields?.sheetForm?.gap===.8);
+    await input("action","ok");
+    const done=await waitForDocument(native,d=>d.revision!==base.revision);
+    const sheet=(await rpc("GetFeature",done.features[0].id)).sheet;
+    assert.equal(sheet.lengths.length,4);
+    assert.ok(sheet.lengths[0]!==30 && sheet.lengths[3]!==30);
+    await input("command","sheet:unfold");
+    await native.locator("[data-fold]").click();
+    assert.equal((await state()).revision,done.revision);
+    console.log("PASS native property commands, closed corner and refold");
+  } finally {await native.close();}
+}
+
 async function windowsGraphicsStartup() {
   await reset();
+  const linux = await open("linux", 1, "/canvas.html", "antialias");
+  assert.equal(await linux.locator("#canvas").getAttribute("data-webgl-profile"), "compatibility");
+  await linux.close();
   const compatible = await open("win32", 1, "/canvas.html", "antialias");
   assert.equal(await compatible.locator("#canvas").getAttribute("data-webgl-profile"), "compatibility");
   await compatible.close();
@@ -749,6 +1468,7 @@ async function completedFrames(page,accelerated,x,y) {
     const gl=c.getContext("webgl2"), ext=gl.getExtension("WEBGL_debug_renderer_info");
     const renderer=ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);
     const times=[];
+    let backend="webgl2",surface=c;
     for(let i=1;i<=27;i++) {
       const painted=new Promise((resolve,reject)=>{
         const timer=setTimeout(()=>reject(Error("no navigation frame")),4000);
@@ -758,6 +1478,15 @@ async function completedFrames(page,accelerated,x,y) {
       c.dispatchEvent(new PointerEvent("pointermove",{isPrimary:true,pointerType:"mouse",pointerId:1,buttons:4,
         clientX:x+i*3,clientY:y+Math.sin(i/8)*36,bubbles:true}));
       await painted;
+      if (c.dataset.motionBackend==="canvas2d") {
+        backend="canvas2d";
+        surface=document.querySelector(".cpu-navigation:not([hidden])");
+        if(!surface) throw Error("missing CPU navigation frame");
+        // Force pixel availability instead of fencing an idle GL context.
+        surface.getContext("2d").getImageData(0,0,1,1);
+        if(i>3) times.push(performance.now()-start);
+        continue;
+      }
       const sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
       if(!sync) throw Error("missing WebGL fence");
       gl.flush();
@@ -773,7 +1502,7 @@ async function completedFrames(page,accelerated,x,y) {
     }
     times.sort((a,b)=>a-b);
     const pct=p=>+times[Math.ceil(times.length*p)-1].toFixed(2);
-    return {renderer,dpr:devicePixelRatio,width:c.width,height:c.height,count:times.length,medianMs:pct(.5),p95Ms:pct(.95),error:gl.getError()};
+    return {renderer,backend,dpr:devicePixelRatio,width:surface.width,height:surface.height,count:times.length,medianMs:pct(.5),p95Ms:pct(.95),error:gl.getError()};
   },{x,y});
   await page.mouse.up({button:"middle"});
   await canvas.evaluate(c=>c.dispatchEvent(new CustomEvent("opensolid-test-buffer",{detail:"reset"})));
@@ -783,10 +1512,111 @@ async function completedFrames(page,accelerated,x,y) {
     if (process.platform === "darwin") assert.match(sample.renderer,/Metal Renderer/i);
   }
   assert.equal(sample.width*sample.height<2400*1500,accelerated);
-  console.log("WebGL fence",JSON.stringify({accelerated,...sample}));
+  console.log(sample.backend==="canvas2d"?"CPU frame":"WebGL fence",JSON.stringify({accelerated,...sample}));
 }
 
-async function navigate() {
+// Test the final composited image, including the restored high-resolution
+// pass. A red block is behind the centre gear and a green one in front of
+// its neighbour. Bores, depth, tint, and selectable geometry must survive.
+async function linuxProjection() {
+  await reset();
+  await rpc("NewDoc","assembly");
+  const seed=await rpc("InsertComponent",{presetKind:"gear40",fixed:true});
+  const source=seed.assembly.components[0];
+  await rpc("AddComponentPattern",{kind:"linear",sourceIds:[source.id],
+    dir1:{x:1,y:0,z:0},spacing1:90,count1:9,dir2:{x:0,y:1,z:0},spacing2:90,count2:9});
+  for (const [x,z,color] of [[360,-36,"#eb1a1a"],[450,14,"#10e11a"]]) {
+    const name="block-"+color;
+    const doc=await rpc("InsertComponent",{presetKind:"block",name,fixed:true,hasPos:true,pos:{x,y:360,z}});
+    const block=doc.assembly.components.find(c=>c.name.startsWith(name));
+    assert.ok(block);
+    await rpc("SetComponentAppearance",block.id,color,false,false,"");
+  }
+  const page=await open("linux");
+  page.on("console",msg => { if (msg.type()==="error") errors.push(msg.text()); });
+  try {
+    const canvas=page.locator("#canvas");
+    for (const command of ["vis:origin","view:front","view:fit"]) {
+      await page.evaluate(c=>window.trigger("command",c),command);
+      if (command!=="vis:origin") await page.waitForTimeout(500);
+    }
+    assert.equal(await canvas.getAttribute("data-projected-copies"),"81");
+    const sample=async ()=>page.evaluate(async data=>{
+      const img=new Image();
+      img.src="data:image/png;base64,"+data;
+      await img.decode();
+      const ctx=new OffscreenCanvas(img.width,img.height).getContext("2d");
+      ctx.drawImage(img,0,0);
+      const w=img.width,h=img.height;
+      const read=x=>Array.from(ctx.getImageData(Math.floor(w/2+x),Math.floor(h/2),1,1).data).slice(0,3);
+      // Measure the displayed pitch from the front block instead of
+      // duplicating the camera's fit algorithm in the test.
+      const front=[];
+      for (let x=0; x<w*.4; x++) {
+        const [r,g,b]=read(x);
+        if (g>r+65 && g>b+65) front.push(x);
+      }
+      const pitch=(front[0]+front.at(-1))/2 || 0;
+      return {pitch,back:read(0),ring:read(pitch*.17),front:read(pitch*.83),bore:read(-pitch),
+        neighbour:read(-pitch*.70),bg:read(-w*.45),side:read(-pitch*1.7)};
+    }, (await canvas.screenshot()).toString("base64"));
+    const pixels=await sample();
+    console.log("Linux projected pixels", JSON.stringify(pixels), errors.slice(0,1));
+    const {pitch,back,ring,front,bore,bg,neighbour,side}=pixels;
+    assert.ok(pitch>20 && pitch<110);
+    assert.ok(back[0]>back[1]+70 && ring[0]<ring[1]+50 && front[1]>front[0]+65);
+    assert.ok(bore.every((n,i)=>Math.abs(n-bg[i])<=3),"projected bore did not preserve the background");
+    assert.ok(neighbour.some((n,i)=>Math.abs(n-side[i])>10),"instances lost their colours");
+    const box=await canvas.boundingBox();
+    await page.mouse.click(box.x+box.width/2-pitch*.70,box.y+box.height/2);
+    await page.mouse.move(2,2);
+    await page.waitForFunction(()=>document.querySelector("#canvas").dataset.projectedCopies==="80");
+    const selected=await sample();
+    assert.ok(selected.neighbour.some((n,i)=>Math.abs(n-neighbour[i])>12),"missing selection highlight");
+    assert.ok(selected.ring.every((n,i)=>Math.abs(n-ring[i])<=3),"selection affected another copy");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(()=>document.querySelector("#canvas").dataset.projectedCopies==="81");
+    // Zoom into the centre bore. A tile would now exceed the memory
+    // budget, but the 80 offscreen copies must not submit their strokes.
+    await canvas.evaluate(c=>{
+      const box=c.getBoundingClientRect();
+      for(let i=0;i<4;i++) c.dispatchEvent(new WheelEvent("wheel",{
+        clientX:box.x+box.width/2,clientY:box.y+box.height/2,ctrlKey:true,deltaY:-110,cancelable:true
+      }));
+    });
+    await page.waitForFunction(()=>document.querySelector("#canvas").dataset.culledCopies==="80");
+    const detail=await sample();
+    assert.ok(detail.back[0]>detail.back[1]+70,"zoom occluded the block in the centre bore");
+    await page.keyboard.press("f");
+    await page.waitForFunction(()=>document.querySelector("#canvas").dataset.projectedCopies==="81");
+    assert.equal(await canvas.getAttribute("data-culled-copies"),null);
+    await page.evaluate(async()=>{
+      await window.triggerAsync("command","scene:dark");
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    });
+    const dark=await sample();
+    assert.ok(dark.bg.every(n=>n<60),"dark studio did not apply");
+    const x=box.x+box.width/2,y=box.y+box.height/2;
+    await page.mouse.move(x,y);
+    await page.mouse.down({button:"middle"});
+    await page.mouse.move(x+50,y-10,{steps:3});
+    const moving=await page.locator(".cpu-navigation:not([hidden])").evaluate(surface=>
+      Array.from(surface.getContext("2d").getImageData(surface.width*.05,surface.height*.5,1,1).data));
+    await page.mouse.up({button:"middle"});
+    await page.locator(".cpu-navigation").waitFor({state:"hidden"});
+    const restored=await sample();
+    assert.ok(moving[3]===255 && dark.bg.every((n,i)=>Math.abs(n-moving[i])<=3 && Math.abs(n-restored.bg[i])<=3),
+      JSON.stringify({idle:dark.bg,moving,restored:restored.bg}));
+    assert.equal(await canvas.evaluate(c=>c.getContext("webgl2").getError()),0);
+    console.log("PASS Linux assembly projections, zoom culling, colours, occlusion, bores, picking and dark studio");
+  } finally { await page.close(); }
+}
+
+async function navigate(platform = "darwin") {
+  const started = performance.now();
+  const phase = label => {
+    if (process.env.OPEN_SOLID_NAV_PHASES === "1") console.log("Navigation phase", label, Math.round(performance.now()-started), "ms");
+  };
   await reset();
   let doc;
   if (process.env.OPEN_SOLID_NAV_MODEL === "gears") {
@@ -807,7 +1637,8 @@ async function navigate() {
     await rpc("FinishSketch");
     doc = await rpc("AddFeature", { kind: "extrude", sketchId, op: "boss", depth: 40 });
   }
-  const page = await open("darwin", 2);
+  const page = await open(platform, 2);
+  phase("loaded");
   page.on("console", msg => {
     if (/Shader Error|INVALID_FRAMEBUFFER|GL_INVALID|Framebuffer is incomplete/.test(msg.text())) errors.push(msg.text());
   });
@@ -824,6 +1655,7 @@ async function navigate() {
   assert.ok(await motionBlur.isChecked());
   await confirmSettings(page);
   const canvas = page.locator("#canvas");
+  phase("configured");
   if (doc.assembly) assert.equal(Number(await canvas.getAttribute("data-instanced-copies")),doc.assembly.components.length);
   const bb = await canvas.boundingBox();
   const x = bb.x + bb.width / 2, y = bb.y + bb.height / 2;
@@ -839,6 +1671,7 @@ async function navigate() {
       return [c.width, c.height];
     });
     await page.mouse.down({ button: "middle" });
+    phase("pointerdown");
     await page.evaluate(async ({ x, y }) => {
       const c = document.getElementById("canvas");
       for (let i = 1; i <= 36; i++) {
@@ -849,16 +1682,57 @@ async function navigate() {
         await new Promise(requestAnimationFrame);
       }
     }, { x, y });
+    phase("rotated");
+    if (process.env.OPEN_SOLID_NAV_CHECK_RASTER === "1" && accelerated) {
+      const pixels = await page.locator(".cpu-navigation:not([hidden])").evaluate(surface => {
+        const {width:w,height:h}=surface;
+        const rgba=surface.getContext("2d").getImageData(0,0,w,h).data;
+        const quadrants=[0,0,0,0];
+        for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
+          const i=(y*w+x)*4, bg=y*w*4;
+          if (rgba[i+3] && (rgba[i+3]!==rgba[bg+3] || Math.abs(rgba[i]-rgba[bg])>5 ||
+              Math.abs(rgba[i+1]-rgba[bg+1])>5 || Math.abs(rgba[i+2]-rgba[bg+2])>5)) {
+            quadrants[Number(x>=w/2)+2*Number(y>=h/2)]++;
+          }
+        }
+        return quadrants.map(n=>+(4*n/(w*h)).toFixed(4));
+      });
+      console.log("Navigation coverage", JSON.stringify(pixels));
+      assert.ok(pixels.every(p=>p>.02 && p<.97),"expected visible shaded geometry across the viewport");
+    }
+    const released = performance.now();
     await page.mouse.up({ button: "middle" });
     await page.waitForFunction(([w, h]) => {
       const c = document.getElementById("canvas");
       return c.dataset.navigation && c.width === w && c.height === h;
     }, [width, height]);
+    if (process.env.OPEN_SOLID_NAV_PHASES === "1") {
+      const submittedMs=Math.round(performance.now()-released);
+      await canvas.evaluate(async c => {
+        const gl=c.getContext("webgl2");
+        const sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+        if(!sync) throw Error("missing WebGL fence for idle frame");
+        gl.flush();
+        try {
+          for (;;) {
+            const status=gl.clientWaitSync(sync,0,0);
+            if(status===gl.ALREADY_SIGNALED || status===gl.CONDITION_SATISFIED) break;
+            if(status===gl.WAIT_FAILED) throw Error("idle frame fence failed");
+            await new Promise(resolve=>setTimeout(resolve,1));
+          }
+        } finally { gl.deleteSync(sync); }
+      });
+      console.log("Navigation recovery",JSON.stringify({submittedMs,completedMs:Math.round(performance.now()-released),
+        projectedCopies: Number(await canvas.getAttribute("data-projected-copies"))}));
+    }
     const stats = await canvas.evaluate(c => JSON.parse(c.dataset.navigation));
+    assert.equal(await canvas.getAttribute("data-motion-backend"),null);
+    assert.equal(await page.locator(".cpu-navigation:not([hidden])").count(),0);
+    if (!accelerated) assert.ok(!stats.backend || stats.backend==="webgl2");
     assert.equal(stats.width * stats.height < width * height, accelerated);
     assert.equal(stats.gesture,"orbit");
     assert.equal(stats.adaptive,accelerated);
-    assert.equal(stats.blurredFrames > 0, accelerated);
+    assert.equal(stats.blurredFrames > 0, platform === "darwin" && accelerated);
     assert.equal(stats.displayLink, false);
     assert.equal(await canvas.evaluate(c => c.getContext("webgl2").getError()), 0);
     assert.deepEqual([stats.idleWidth,stats.idleHeight],[width,height]);
@@ -867,7 +1741,7 @@ async function navigate() {
     assert.ok(stats.intervals >= 32, "one captured gesture should not split on slow frames");
     assert.deepEqual(await canvas.boundingBox(), bb);
     assert.equal((await state()).revision, doc.revision);
-    console.log("Navigation", JSON.stringify(stats));
+    console.log("Navigation", platform, JSON.stringify(stats));
     if (process.env.OPEN_SOLID_NAV_FENCES==="1") await completedFrames(page,accelerated,x,y);
     await page.waitForTimeout(400);
   };
@@ -875,7 +1749,7 @@ async function navigate() {
   assert.ok(Number.isInteger(trials) && trials >= 1 && trials <= 5);
   for (let i=0; i<trials; i++) {
     // Alternate which mode runs first to reduce warm-up bias.
-    for (const accelerated of i%2 ? [false,true] : [true,false]) {
+    for (const accelerated of process.env.OPEN_SOLID_NAV_ADAPTIVE_ONLY==="1" ? [true] : i%2 ? [false,true] : [true,false]) {
       await openSettings(page, "性能");
       await page.locator("#set-adaptiveNavigation").setChecked(accelerated);
       await motionBlur.setChecked(accelerated);
@@ -884,7 +1758,7 @@ async function navigate() {
     }
   }
   await page.close();
-  console.log("PASS adaptive navigation at 2x, restore, CSS bounds and opt-out");
+  console.log("PASS adaptive navigation at 2x, restore and CSS bounds");
 }
 
 async function displayPages() {
@@ -1929,6 +2803,31 @@ async function coreInteractions() {
 try {
   if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {
     await windowsGraphicsStartup();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "mechanical" || process.env.OPEN_SOLID_E2E_FOCUS === "sheet") {
+    await linuxPreview();
+    await mechanicalSheet();
+    if (process.env.OPEN_SOLID_E2E_FOCUS === "mechanical") {
+      await mechanicalWeld();
+      await mechanicalPlastics();
+      await quickMates();
+      await mechanicalTransmission();
+      await mechanicalMotion();
+      if (process.env.OPEN_SOLID_E2E_GPU!=="1") await linuxProjection();
+    }
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "motion") {
+    await mechanicalMotion();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "quick-mates") {
+    await quickMates();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "transmission") {
+    await mechanicalTransmission();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "plastic") {
+    await mechanicalPlastics();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "weld") {
+    await mechanicalWeld();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-preview") {
+    await linuxPreview();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-projection") {
+    await linuxProjection();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "paging") {
     await displayPages();
     await profileRecovery();
@@ -1940,7 +2839,7 @@ try {
     await componentDrag();
     await assemblyDraw();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "navigation") {
-    await navigate();
+    await navigate(process.env.OPEN_SOLID_NAV_PLATFORM);
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "materials") {
     await materialDisplay();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "travel") {

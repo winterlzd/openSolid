@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
@@ -415,7 +416,7 @@ func (a *AssemblyDoc) MotionMate(path string) (*AssemblyDoc, *Mate) {
 
 // Use the same bounded-step path guards on the expanded system so an
 // internal drive cannot cross an external stop or bypass a coupled mate.
-func (a *AssemblyDoc) driveFlexible(id, driver string, value float64, position bool) error {
+func (a *AssemblyDoc) driveFlexible(ctx context.Context, id, driver string, value float64, position bool) error {
 	s, err := flattenMotion(a)
 	if err != nil {
 		return err
@@ -423,7 +424,7 @@ func (a *AssemblyDoc) driveFlexible(id, driver string, value float64, position b
 	if position {
 		err = s.flat.PositionLimit(id, value)
 	} else {
-		err = s.flat.DriveMate(id, driver, value)
+		err = s.flat.driveMateContext(ctx, id, driver, value)
 	}
 	if err != nil {
 		return err

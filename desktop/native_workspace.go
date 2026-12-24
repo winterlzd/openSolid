@@ -132,6 +132,7 @@ type treeItem struct {
 	Selected              bool
 }
 type workspaceState struct {
+	Choices                                                                                                          map[string][]treeItem
 	Revision                                                                                                         int
 	EditorID                                                                                                         string
 	DocID, DocType, Title, Tab, Manager, Units, View, Panel, Status, Tool, Selection, Preview, Style, Side, Platform string
@@ -478,10 +479,10 @@ func (s *nativeWorkspace) documents() {
 	line()
 }
 func (s *nativeWorkspace) ribbon(docType string, catalog *commandCatalog) {
-	tabs := []string{"features", "sketch", "sheetMetal", "weldments", "evaluate", "dimxpert", "surfaces", "view"}
+	tabs := []string{"features", "sketch", "sheetMetal", "weldments", "plastics", "evaluate", "dimxpert", "surfaces", "view"}
 	switch docType {
 	case "assembly":
-		tabs = []string{"assembly", "evaluate", "view"}
+		tabs = []string{"assembly", "transmission", "evaluate", "view"}
 	case "drawing":
 		tabs = []string{"drawingLayout", "annotation", "sheetFormat"}
 	}

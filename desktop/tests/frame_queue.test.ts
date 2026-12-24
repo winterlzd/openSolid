@@ -110,7 +110,7 @@ test("an input burst produces its preview in the same RAF, unchanged hovers skip
   expect(timers.size).toBe(0);
 });
 
-import { NavigationMotion, viewportPixelRatio } from "../src/navigation";
+import { NavigationMotion, softwareRasterizer, viewportPixelRatio } from "../src/navigation";
 
 test("navigation preserves the CSS viewport, avoids small screens and caps Retina fill", () => {
   expect(viewportPixelRatio(1200, 700, 2, false)).toBe(2);
@@ -124,6 +124,19 @@ test("navigation preserves the CSS viewport, avoids small screens and caps Retin
   expect(viewportPixelRatio(1600, 1000, 2, false) ** 2 * 1600000).toBeCloseTo(4200000);
   expect(viewportPixelRatio(1600, 1000, 2, true) ** 2 * 1600000).toBeCloseTo(1650000);
   expect(viewportPixelRatio(3000, 2400, 3, true)).toBe(1);
+});
+
+test("Linux software navigation bounds fill rate and restores the original DPR", () => {
+  for (const renderer of ["Mesa Intel(R) Xe Graphics", "llvmpipe (LLVM)", "ANGLE (SwiftShader Device)", "WebKit WebGL"]) {
+    const gl = { getExtension: () => null, getParameter: () => renderer } as unknown as WebGL2RenderingContext;
+    expect(softwareRasterizer(gl)).toBe(renderer.startsWith("llvmpipe") || renderer.includes("SwiftShader"));
+  }
+  expect(viewportPixelRatio(400, 400, 1, true, true, true)).toBe(1);
+  expect(viewportPixelRatio(1200, 750, 2, true, true, true)**2 * 900000).toBeCloseTo(640000);
+  expect(viewportPixelRatio(1200, 750, 2, false, true, true)).toBe(2);
+  expect(viewportPixelRatio(1920, 1080, 1, true, true, true)).toBe(.625);
+  expect(viewportPixelRatio(1920, 1080, 1, false, true, true)).toBe(1);
+  expect(viewportPixelRatio(1920, 1080, 1, true, true, false)).toBe(1);
 });
 
 test("one wheel notch stays sharp, bursts settle once on release or inactivity", () => {

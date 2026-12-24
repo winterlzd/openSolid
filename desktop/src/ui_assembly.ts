@@ -27,6 +27,7 @@ import {
   escapeHTML,
   fromUserUnit,
   hideAllPopups,
+  mountPopup,
   icon,
   planeName,
   showContextMenu,
@@ -37,6 +38,7 @@ import {
 } from "./ui";
 
 import { driveRatio, isMechanical } from "./ui_drive";
+import { transmissionPatch, powerKind } from "./ui_transmission";
 import { bindLimitFields, canFlipLimit, isLimit, limitDefaults, limitFields, mountMoveLimits, travelLabel } from "./ui_limit";
 import { COMP_COLOR_SWATCHES } from "./ui_component";
 
@@ -55,6 +57,9 @@ export const MATE_LABELS: Record<string, { label: string; glyph: string; hint?: 
   angle: { label: "角度", glyph: "∠", hint: "指定平面/轴夹角" },
   symmetric: { label: "对称", glyph: "⇋", hint: "两实体关于对称面对称" },
   gear: { label: "齿轮", glyph: "⚙", hint: "两个平行旋转轴，齿数比 A/B" },
+  belt:{label:"皮带",glyph:"◉",hint:"两个平行轴，按节径比驱动"},
+  chain:{label:"链条",glyph:"∞",hint:"两个平行轴，按齿数比驱动"},
+  cam:{label:"凸轮",glyph:"◔",hint:"转轴与直动从动件"},
   rack: { label: "齿轮齿条", glyph: "⇆", hint: "A 为旋转轴，B 为直线或平面法向" },
   screw: { label: "螺旋", glyph: "↻", hint: "两根共轴的旋转参考，每圈行程为导程" },
   width: { label: "宽度", glyph: "⫿", hint: "将凸耳居中于凹槽两面" },
@@ -73,6 +78,10 @@ export const PRESET_PARTS: { kind: string; name: string; desc: string }[] = [
   { kind: "block", name: "方块 Block", desc: "40×40×30 mm 基准块" },
   { kind: "gear20", name: "20 齿直齿轮", desc: "模数 2 · Ø12 轴孔 · 演示齿形" },
   { kind: "gear40", name: "40 齿直齿轮", desc: "模数 2 · Ø20 轴孔 · 演示齿形" },
+  {kind:"pulley28",name:"主动带轮",desc:"节径 28 mm · Ø8 轴孔"},
+  {kind:"compound56",name:"双联轮",desc:"节径 56 mm · 背面 24 齿示意链轮"},
+  {kind:"cam10",name:"偏心凸轮",desc:"升程 10 mm · 背面 12 齿示意链轮"},
+  {kind:"follower10",name:"平底推杆",desc:"适配偏心凸轮的直动从动件"},
 ];
 
 export function assemblyStatusText(status: string, totalDof: number): { text: string; cls: string } {
@@ -142,6 +151,7 @@ export interface AssemblyTreeHandlers {
   renameItem(kind: string, id: string): void;
   editMate(mate: MateView): void;
   driveMate(mate: MateView): void;
+  motionStudy(mate?: MateView): void;
   repairMate(mateId: string): void;
   flipMate(mateId: string): void;
   toggleMateSuppress(mateId: string): void;
@@ -554,10 +564,11 @@ export function renderAssemblyTree(
         onContext(x, y) {
           showContextMenu(
             [
-              ...(m.drive ? [{ id: "drive", label: "驱动配合…", icon: "rotateComponent" }] : []),
+              ...(m.drive ? [{ id: "drive", label: "驱动配合…", icon: "rotateComponent" },
+                {id:"motion",label:"运动研究…",icon:"study"}] : []),
               { id: "edit", label: "编辑配合", icon: "mate" },
               ...(m.status === "dangling" ? [{ id: "repair", label: "自动修复引用", icon: "rebuild" }] : []),
-              ...(!isLimit(m.kind) || canFlipLimit(m.kind, [m.refA, m.refB]) ?
+              ...(m.kind!=="chain" && (!isLimit(m.kind) || canFlipLimit(m.kind, [m.refA, m.refB])) ?
                 [{ id: "flip", label: isMechanical(m.kind) ? "反转传动方向并重新计数" : isLimit(m.kind) ? "反转限位方向" : "反转配合对齐", icon: "normalTo" }] : []),
               { id: "suppress", label: m.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
               { separator: true },
@@ -567,6 +578,7 @@ export function renderAssemblyTree(
             y,
             (act) => {
               if (act === "drive") handlers.driveMate(m);
+              else if (act === "motion") handlers.motionStudy(m);
               else if (act === "edit") handlers.editMate(m);
               else if (act === "repair") handlers.repairMate(m.id);
               else if (act === "flip") handlers.flipMate(m.id);
@@ -680,6 +692,17 @@ export function renderAssemblyTree(
         });
       }
     }
+  }
+
+  if (asm.study) {
+    const s=asm.study;
+    addRow({
+      depth:1,key:"motion",id:"motion",kind:"componentAction",iconName:"study",
+      label:`运动研究 1 (${s.duration} s)`,
+      tooltip:`旋转马达 ${s.rpm} r/min · 双击编辑运动研究`,
+      onDblClick(){handlers.motionStudy()},
+      onContext(x,y){showContextMenu([{id:"motion",label:"编辑运动研究…",icon:"study"}],x,y,()=>handlers.motionStudy())},
+    });
   }
 
   // 6. Exploded Views Folder
@@ -886,6 +909,11 @@ export function renderInsertComponentPM(
 // ---- Mate PropertyManager -------------------------------------------------
 
 export interface MateDraft {
+  transmission?: import("./mygo").TransmissionSpec;
+  drive?: import("./mygo").DriveReadout;
+  transmissionPanel?:boolean;
+  customPitch?:boolean;
+  invalidInput?:boolean;
   min?: number;
   max?: number;
   limit?: LimitReading;
@@ -930,7 +958,7 @@ export function renderMatePM(
   const u = unitLabel(units);
   const stdKinds = ["coincident", "parallel", "perpendicular", "tangent", "concentric", "lock", "distance", "angle"];
   const advKinds = ["limitDistance", "limitAngle", "symmetric", "width", "profile_center"];
-  const mechKinds = ["gear", "rack", "screw", "slot", "hinge", "linear_coupler"];
+  const mechKinds = ["gear", "rack", "screw", "belt", "chain", "cam", "slot", "hinge", "linear_coupler"];
   const limited = isLimit(draft.kind);
   const mechanical = isMechanical(draft.kind);
   const availSet = new Set(draft.availableKinds.length ? draft.availableKinds : stdKinds);
@@ -1123,6 +1151,8 @@ export function renderMatePM(
       if (isLimit(nextKind)) {
         handlers.update({ kind: nextKind, ...limitDefaults(nextKind), limit: undefined,
           flip: false, lockRotation: false, refs: draft.refs.slice(0, 2) });
+      } else if (powerKind(nextKind)) {
+        handlers.update({...transmissionPatch(nextKind,draft.refs),transmissionPanel:true});
       } else if (isMechanical(nextKind)) {
         handlers.update({ kind: nextKind, value: nextKind === "gear" ? 1 : nextKind === "screw" ? 2 : 20,
           flip:false, lockRotation:false, refs:draft.refs.slice(0,2) });
@@ -1195,6 +1225,7 @@ export function showQuickMatesBar(opts: {
   onCommit(input: MateInput): void;
   onOpenFullPM(kind: string, alignment: "aligned" | "antiAligned", value: number, flip: boolean, lockRotation: boolean): void;
   onCancel(): void;
+  onDismiss(): void;
 }) {
   hideQuickMatesBar();
   hideAllPopups();
@@ -1238,7 +1269,7 @@ export function showQuickMatesBar(opts: {
         }).join("")}
         <span class="qm-sep"></span>
         ${needsVal ? `
-          <input type="number" class="qm-input" id="qm-val" step="${selectedKind === "angle" ? "5" : "1"}" value="${displayVal}"/>
+          <input type="number" class="qm-input" id="qm-val" step="any" aria-label="${selectedKind === "angle" ? "配合角度" : "配合距离"}" required value="${displayVal}"/>
           <span class="qm-unit">${u}</span>
           <button type="button" class="qm-btn ${flip ? "active" : ""}" id="qm-flip" title="反转尺寸">⇄</button>
         ` : ""}
@@ -1269,7 +1300,7 @@ export function showQuickMatesBar(opts: {
     const valInput = bar.querySelector<HTMLInputElement>("#qm-val");
     if (valInput) {
       valInput.addEventListener("input", () => {
-        const raw = Number(valInput.value);
+        const raw = valInput.valueAsNumber;
         if (Number.isFinite(raw)) {
           value = selectedKind === "angle" ? raw : fromUserUnit(raw, opts.units);
           opts.onPreview(buildInput());
@@ -1277,7 +1308,9 @@ export function showQuickMatesBar(opts: {
       });
       valInput.addEventListener("keydown", (e) => {
         e.stopPropagation();
-        if (e.key === "Enter") {
+        if (e.isComposing || e.repeat) return;
+        if (e.key === "Enter" && valInput.reportValidity()) {
+          e.preventDefault();
           hideQuickMatesBar();
           opts.onCommit(buildInput());
         } else if (e.key === "Escape") {
@@ -1305,6 +1338,7 @@ export function showQuickMatesBar(opts: {
     });
     bar.querySelector("#qm-ok")?.addEventListener("click", (e) => {
       e.stopPropagation();
+      if (valInput && !valInput.reportValidity()) return;
       hideQuickMatesBar();
       opts.onCommit(buildInput());
     });
@@ -1321,12 +1355,11 @@ export function showQuickMatesBar(opts: {
   };
 
   renderBar();
-  document.body.appendChild(bar);
-  const r = bar.getBoundingClientRect();
-  const left = Math.max(8, Math.min(window.innerWidth - r.width - 8, opts.x + 12));
-  const top = Math.max(8, Math.min(window.innerHeight - r.height - 8, opts.y - 46));
-  bar.style.left = `${left}px`;
-  bar.style.top = `${top}px`;
+  mountPopup(bar,opts.x+12,opts.y-46,8,()=>{
+    if (activeQuickMateEl !== bar) return;
+    hideQuickMatesBar();
+    opts.onDismiss();
+  });
   opts.onPreview(buildInput());
 }
 

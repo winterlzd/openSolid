@@ -1,0 +1,213 @@
+{
+  "version": 48,
+  "title": "stitch-weld",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "草图1",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 250,
+              "y": 0
+            }
+          ]
+        },
+        {
+          "id": "e4",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": 250
+            }
+          ]
+        }
+      ],
+      "constraints": null
+    }
+  ],
+  "features": [
+    {
+      "id": "f5",
+      "name": "结构构件1",
+      "kind": "structuralMember",
+      "sketchId": "sk2",
+      "op": "detail",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weldment": {
+        "standard": "ISO",
+        "profileType": "square_tube",
+        "profileSize": "50×50×4",
+        "cornerTreatment": "end_miter",
+        "locateOffset": {
+          "x": 0,
+          "y": 0
+        }
+      },
+      "suppressed": false,
+      "memberNames": {
+        "e3": "wm1",
+        "e4": "wm2"
+      }
+    },
+    {
+      "id": "f6",
+      "name": "角焊缝1",
+      "kind": "weldBead",
+      "sketchId": "",
+      "op": "detail",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "faces": [
+        {
+          "topoId": "f5:wm1:side:0:1",
+          "point": {
+            "x": 25,
+            "y": 25,
+            "z": -25
+          },
+          "normal": {
+            "x": 0,
+            "y": 1,
+            "z": 0
+          }
+        },
+        {
+          "topoId": "f5:wm2:side:0:3",
+          "point": {
+            "x": 25,
+            "y": 25,
+            "z": 25
+          },
+          "normal": {
+            "x": 1,
+            "y": 0,
+            "z": 0
+          }
+        }
+      ],
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "weldment": {
+        "locateOffset": {
+          "x": 0,
+          "y": 0
+        },
+        "weldLeg": 4,
+        "weldLength": 10,
+        "weldPitch": 18,
+        "weldOffset": 3
+      },
+      "suppressed": false,
+      "memberNames": {
+        "bead:1": "wm3",
+        "bead:2": "wm4",
+        "bead:3": "wm5"
+      }
+    }
+  ],
+  "nextId": 6,
+  "created": "2026-12-24T17:48:21.99152645Z"
+}

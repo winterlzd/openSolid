@@ -221,12 +221,27 @@ func trialSketchSupport(t *docTab, id string, in SketchSupportInput) (*cad.Docum
 
 // Numeric bounds are a pair. In particular, two explicit zeros mean a
 // locked joint and must remain distinguishable from a missing input.
+func copyTransmission(p *cad.TransmissionSpec) *cad.TransmissionSpec {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 func (in MateInput) applyMateBounds(t *docTab, m *cad.Mate) error {
 	if t.asmDrag != nil {
 		return fmt.Errorf("请先结束正在进行的拖动")
 	}
 	if in.DocID != "" && (t.id != in.DocID || t.rev != in.Revision) {
 		return fmt.Errorf("装配体已更改，请重新选择配合参考")
+	}
+	m.Transmission = copyTransmission(in.Transmission)
+	if m.Kind.PowerTransmission() && in.Value != 0 {
+		return fmt.Errorf("传动比和升程由传动参数计算，请勿另外输入配合值")
+	}
+	if !m.Kind.PowerTransmission() && in.Transmission != nil {
+		return fmt.Errorf("该配合不接受传动尺寸")
 	}
 	m.Min, m.Max = 0, 0
 	if !m.Kind.IsLimit() {

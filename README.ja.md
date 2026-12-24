@@ -26,6 +26,12 @@ openSolid は、**SolidWorks のスケッチ・フィーチャーツリー・ビ
 --- | --- | ---
 ![ホウケイ酸ガラス](docs/images/window-glass.jpg) | ![グラファイトブラック ABS](docs/images/window-abs.jpg) | ![黄銅](docs/images/window-brass.jpg)
 
+## 機械設計
+
+[板金ブラケット](desktop/testdata/mechanical/miter-bracket.osd)のマイターフランジや[溶接フレーム](desktop/testdata/mechanical/stitch-weld.osd)の断続すみ肉溶接を編集し、[樹脂ケース](desktop/testdata/mechanical/housing.osd)の肉厚を確認できます。
+
+[駆動機構のサンプル](desktop/testdata/mechanical/drive-train.osa)を開き、**传动与运动 → 运动研究** を選択します。再生位置を 1 秒に合わせると、ベルト、チェーン、偏心カムが連動して従動節が 10 mm 上昇します。位置、速度、加速度を CSV に出力できます。解析対象は合致条件に基づく運動学で、接触力や荷重は計算しません。
+
 ## アセンブリの直線移動範囲
 
 移動部品と参照部品を選び、方向と探索範囲を指定すると、移動可能な区間と両端での重心を確認できます。スライダーや自動再生で動きを確認し、閉じると元の位置に戻ります。選択した 2 部品だけを離散的に調べるため、狭い干渉を見落とす場合があります。

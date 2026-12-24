@@ -21,10 +21,11 @@ const (
 )
 
 type bodyEdit struct {
-	additional []ExactStep // independent bodies created by the same feature
-	kind       int32
-	values     []float64
-	problem    string
+	plasticFrame *Plane      // support before the join or cut, for the live height handle
+	additional   []ExactStep // independent bodies created by the same feature
+	kind         int32
+	values       []float64
+	problem      string
 }
 
 func (e *bodyEdit) step() (ExactStep, error) {
@@ -35,11 +36,9 @@ func (e *bodyEdit) step() (ExactStep, error) {
 		return ExactStep{}, fmt.Errorf("%s", e.problem)
 	}
 	// The plan is caller-owned. Never return a mutable alias of the cache.
-	kind := e.kind
-	if kind == 0 {
-		kind = exactScopedBodies
-	}
-	return ExactStep{Kind: kind, Values: slices.Clone(e.values)}, nil
+	// Kind zero is a regular additive extrusion. Scoped edits set
+	// their private operation number explicitly at capture time.
+	return ExactStep{Kind: e.kind, Values: slices.Clone(e.values)}, nil
 }
 
 func (b *BuildResult) rememberEdit(id string, e *bodyEdit) {
@@ -83,7 +82,7 @@ func bodySupports(m *Mesh) ([]FaceSurface, error) {
 }
 
 func (b *BuildResult) captureEdit(id string, input []*Mesh, op int, roles []int, arguments []float64) {
-	e := &bodyEdit{}
+	e := &bodyEdit{kind: exactScopedBodies}
 	b.rememberEdit(id, e)
 	if len(input) == 0 || len(input) > 256 || len(input) != len(roles) {
 		e.problem = "局部操作需要 1 至 256 个可识别的输入实体"

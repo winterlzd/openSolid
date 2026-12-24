@@ -135,7 +135,7 @@ func assemblyForDisk(prepared *AssemblyDoc) (*assemblyFile, error) {
 		return nil, err
 	}
 	if len(archives) != 0 {
-		prepared.Version = sharedArchiveVersion
+		prepared.Version = max(prepared.Version, sharedArchiveVersion)
 	}
 	return &assemblyFile{prepared, archives}, nil
 }
@@ -154,7 +154,7 @@ func (load *AssemblyLoad) Unmarshal(data []byte) (*AssemblyDoc, error) {
 		return nil, err
 	}
 	if f.Archives != nil {
-		if a.Version != sharedArchiveVersion || len(f.Archives) == 0 || len(f.Archives) > maxAssemblyComponents {
+		if a.Version < sharedArchiveVersion || a.Version > AssemblyVersion || len(f.Archives) == 0 || len(f.Archives) > maxAssemblyComponents {
 			return nil, fmt.Errorf("共享几何归档数量或装配体版本无效")
 		}
 		if err := a.attachArchives(f.Archives, true); err != nil {

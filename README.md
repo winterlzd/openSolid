@@ -26,6 +26,12 @@ openSolid 是一款跨平台参数化 CAD 原型，保留了 **SolidWorks 的草
 --- | --- | ---
 ![硼硅玻璃](docs/images/window-glass.jpg) | ![石墨黑 ABS](docs/images/window-abs.jpg) | ![黄铜](docs/images/window-brass.jpg)
 
+## 专业机械设计
+
+从[钣金支架](desktop/testdata/mechanical/miter-bracket.osd)、[焊接框架](desktop/testdata/mechanical/stitch-weld.osd)和[塑料外壳](desktop/testdata/mechanical/housing.osd)开始，修改斜接法兰、断续角焊缝或螺丝柱，检查展开轮廓、焊缝总长和面壁厚。
+
+打开[传动装配](desktop/testdata/mechanical/drive-train.osa)，选择「传动与运动 → 运动研究」。将时间轴拖到 1 秒，观察皮带、链条与偏心凸轮联动，查看从动件的 10 mm 升程。可以导出位置、速度和加速度 CSV。计算范围为配合运动学，详见[示例和限制](desktop/GUIDE.md#专业机械设计)。
+
 ## 装配直线行程检查
 
 选择移动件和参照件，设置方向和扫描范围，即可查看可移动区间及两端的重心。拖动滑块或播放动画可预览运动，关闭后恢复原位。检查只覆盖所选两件，有限采样可能漏掉狭窄的干涉区域。

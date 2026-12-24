@@ -3,6 +3,8 @@ import * as THREE from "three";
 import { OtherFaces } from "../src/other_faces";
 import { defaultStandardPlanesVisible } from "../src/doc";
 import { AssemblyViewportLayer, type AssemblyPickResult } from "../src/viewport_assembly";
+import { AssemblyBatches } from "../src/assembly_batches";
+import { AssemblyProjection, projectedSize } from "../src/assembly_projection";
 import { pickFrame, type PickFrame } from "../src/screen_pick";
 import { expandDragFrame } from "../src/cad_transport";
 import type { AssemblyView, BodyView, ComponentView, Snapshot } from "../src/mygo";
@@ -21,12 +23,12 @@ function part(id: string, x: number, bodies: BodyView[], geometryOf?: string) {
   return { id, name: id, pose, bodies, geometryOf, color: geometryOf ? "#00ff00" : "#0000ff" } as ComponentView;
 }
 
-function model(components: ComponentView[]) {
+function model(components: ComponentView[], batches?: AssemblyBatches) {
   const w = 1000, h = 500;
   const camera = new THREE.OrthographicCamera(-20, 20, 10, -10, 0.01, 200);
   camera.position.z = 100;
   camera.updateMatrixWorld();
-  const layer = new AssemblyViewportLayer(new THREE.Vector2(w,h));
+  const layer = new AssemblyViewportLayer(new THREE.Vector2(w,h),undefined,batches);
   const toNDC = (x: number, y: number) => new THREE.Vector2(x/w*2-1, 1-y/h*2);
   const ray = new THREE.Raycaster(), scratch = new THREE.Vector3();
   let frame: PickFrame | undefined;
@@ -49,6 +51,58 @@ test("standard planes do not tint populated assemblies or reappear on pose-only 
   expect(planes([part("c2", 0, [box()])])).toBeFalse();
   expect(planes([part("c2", 5, [])], [], true)).toBeFalse();
   expect(planes([], [part("c2/c3", 0, [])], true)).toBeFalse();
+});
+
+test("orthographic projections only group equal poses up to translation, excluding selected or clipped parts", () => {
+  const original = box(20);
+  const copies = Array.from({length:64}, (_,i)=>part("p"+i,i*4,i?[]:[original],i?"p0":undefined));
+  const {layer,update} = model(copies,new AssemblyBatches(128,100_000,true));
+  const groups=()=>Array.from(layer.projectionSources()?.values() ?? []);
+  expect(groups().map(g=>g.count)).toEqual([64]);
+  const group=groups()[0]!;
+  expect(group.draws.length).toBeGreaterThan(1);
+  expect(projectedSize(group,.02)).toBeGreaterThan(0);
+  expect(projectedSize(group,.001)).toBe(0);
+  layer.highlightComponents(["p5"]);
+  expect(groups()[0]!.count).toBe(63);
+  layer.highlightComponents([]);
+  update(copies.map((c,i)=>i===0?{...c,pose:{...c.pose,rot:{x:0,y:0,z:1,w:0}}}:c));
+  expect(groups()[0]!.count).toBe(48);
+  layer.setStyle("shadedEdges","#fff",[new THREE.Plane(new THREE.Vector3(1,0,0),2)]);
+  expect(groups()).toBeEmpty();
+  layer.dispose();
+  const normal=model(copies);
+  expect(normal.layer.projectionSources()!.size).toBe(0);
+  normal.layer.dispose();
+});
+
+test("detail views only submit visible copies and restore batch ownership even on an interrupted paint",()=>{
+  const original=box(20);
+  const copies=Array.from({length:64},(_,i)=>part("p"+i,i*4,i?[]:[original],i?"p0":undefined));
+  const {layer,camera,mesh}=model(copies,new AssemblyBatches(128,100_000,true));
+  const scene=new THREE.Scene();
+  scene.add(layer.root);
+  camera.position.x=12;
+  camera.zoom=100;
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+  const source=Array.from(layer.projectionSources()!.values())[0]!;
+  const renderer={domElement:{width:1000,height:500}} as THREE.WebGLRenderer;
+  const projection=new AssemblyProjection();
+  const draw=(paint:()=>void)=>projection.draw(renderer,scene,camera,layer.projectionSources()!,paint);
+  const originalGroups=()=>source.groups.filter(g=>g.visible);
+  expect(originalGroups()).toHaveLength(0);
+  expect(draw(()=>{
+    expect(originalGroups()).toHaveLength(1);
+    expect(mesh("p3").parent!.visible).toBeTrue();
+    expect(source.draws.every(d=>!d.solid.visible)).toBeTrue();
+  })).toBe(0);
+  expect(projection.culled).toBe(63);
+  expect(()=>draw(()=>{throw Error("interrupted");})).toThrow("interrupted");
+  expect(originalGroups()).toHaveLength(0);
+  expect(source.draws.every(d=>d.solid.visible)).toBeTrue();
+  projection.dispose();
+  layer.dispose();
 });
 
 test("rigid drag frames preserve page ownership, move picks and reject stale or unknown placements", () => {

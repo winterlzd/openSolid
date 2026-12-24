@@ -1,0 +1,114 @@
+{
+  "version": 48,
+  "title": "miter-bracket",
+  "units": "mm",
+  "sketches": null,
+  "features": [
+    {
+      "sheet": {
+        "endCuts": [
+          {
+            "kind": "miter",
+            "edge": "start",
+            "angle": 35
+          },
+          {
+            "kind": "rip",
+            "edge": "start",
+            "depth": 6,
+            "at": 22,
+            "gap": 1.5
+          }
+        ],
+        "bendDetails": [
+          {
+            "kind": "flange",
+            "key": 1
+          },
+          {
+            "kind": "hem",
+            "radius": 1,
+            "key": 2
+          }
+        ],
+        "fixedPanel": 2,
+        "panelKeys": [
+          2,
+          1,
+          3
+        ],
+        "holes": [
+          {
+            "segment": 2,
+            "offset": 37.5,
+            "across": 12,
+            "diameter": 6
+          },
+          {
+            "segment": 2,
+            "offset": 37.5,
+            "across": 53,
+            "diameter": 6
+          }
+        ],
+        "width": 65,
+        "thickness": 1.5,
+        "insideRadius": 2,
+        "kFactor": 0.4,
+        "lengths": [
+          15,
+          75,
+          14
+        ],
+        "angles": [
+          90,
+          -180
+        ]
+      },
+      "id": "f2",
+      "name": "钣金基体1",
+      "kind": "sheet",
+      "sketchId": "",
+      "op": "boss",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 2,
+  "created": "2026-12-24T17:48:21.760142354Z"
+}

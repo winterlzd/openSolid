@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"fmt"
 	"math"
 )
@@ -10,7 +11,7 @@ import (
 // joint's ability to move back into it must survive the command.
 func (a *AssemblyDoc) PositionLimit(id string, target float64) error {
 	if a.HasFlexible() {
-		return a.driveFlexible(id, "", target, true)
+		return a.driveFlexible(context.Background(), id, "", target, true)
 	}
 	if a == nil {
 		return fmt.Errorf("装配体为空")

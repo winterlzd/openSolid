@@ -197,6 +197,7 @@ type mcpFeatureArgs struct {
 	RequireExact bool                `json:"requireExact,omitempty"`
 	mcpRevisionGuard
 	Sheet            *cad.SheetSpec        `json:"sheet,omitempty"`
+	Plastic          *cad.PlasticSpec      `json:"plastic,omitempty"`
 	SheetOps         []cad.SheetForm       `json:"sheetOps,omitempty"`
 	Kind             string                `json:"kind"`
 	Op               string                `json:"op,omitempty"`
@@ -323,6 +324,10 @@ type mcpFeatureArgs struct {
 	TangentAlign      bool           `json:"tangentAlign,omitempty"`
 	// port-weldments: Weldments (焊件) args
 	Weldment           *cad.WeldmentFeature `json:"weldment,omitempty"`
+	WeldLeg            float64              `json:"weldLeg,omitempty"`
+	WeldLength         float64              `json:"weldLength,omitempty"`
+	WeldPitch          float64              `json:"weldPitch,omitempty"`
+	WeldOffset         float64              `json:"weldOffset,omitempty"`
 	MemberID           string               `json:"memberId,omitempty"`
 	ProfileType        string               `json:"profileType,omitempty"`
 	ProfileSize        string               `json:"profileSize,omitempty"`
@@ -660,7 +665,7 @@ func effectiveFeatureOp(args mcpFeatureArgs) string {
 		cad.FeatSplitLine, cad.FeatSplitBody, cad.FeatMoveCopyBody, cad.FeatDeleteKeepBody,
 		cad.FeatPattern, cad.FeatCircular, cad.FeatCurvePattern, cad.FeatSketchPattern,
 		cad.FeatMirror, cad.FeatThread, cad.FeatDome, cad.FeatWrap,
-		cad.FeatWeldmentTrim, cad.FeatEndCap, cad.FeatGusset, cad.FeatStructuralMember, cad.FeatSheet:
+		cad.FeatWeldmentTrim, cad.FeatEndCap, cad.FeatGusset, cad.FeatWeldBead, cad.FeatStructuralMember, cad.FeatSheet, cad.FeatPlastic:
 		return ""
 	default:
 		return "boss"
@@ -2490,6 +2495,12 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		if update["cutouts"] != nil {
 			cur.Sheet.Cutouts = nil
 		}
+		if update["endCuts"] != nil {
+			cur.Sheet.EndCuts = nil
+		}
+		if update["bendDetails"] != nil {
+			cur.Sheet.BendDetails = nil
+		}
 	}
 	if data, present := fields["sheetOps"]; present {
 		if len(fields) != 1 || cur.Sheet == nil {
@@ -2566,6 +2577,9 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, error) {
 	doc := t.partDoc
 	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
+	if args.Plastic != nil && kind != cad.FeatPlastic {
+		return "", fmt.Errorf("plastic 参数只适用于塑料件特征")
+	}
 	if args.SheetOps != nil && kind != cad.FeatSheet {
 		return "", fmt.Errorf("sheetOps 仅用于钣金基体")
 	}
@@ -2908,6 +2922,31 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 		in.TrimPlane = datumAlias(doc, normalizePlaneArg(args.Plane))
 		in.TrimOffset = args.Offset
+	case cad.FeatPlastic:
+		if args.Plastic == nil || args.Profile != nil || args.SketchID != "" || len(args.Origin) > 0 || len(args.Normal) > 0 || args.Offset != 0 || len(args.Holes) > 0 || args.FaceIndex != nil || !args.Attach.IsEmpty() || args.Plane != "" && normalizePlaneArg(args.Plane) != "Front" {
+			return "", fmt.Errorf("塑料件直接使用 plastic 参数，可指定一个支撑面 faceTopoId")
+		}
+		in.Plastic = args.Plastic.Copy()
+		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" || args.FaceTopoID != "" {
+			ids := append([]string{}, args.FaceTopoIDs...)
+			if args.FaceTopoID != "" {
+				ids = append(ids, args.FaceTopoID)
+			}
+			faces, err := resolveFacesLocked(t.partBuild, ids, args.FaceFilter, bodyIdx)
+			if err != nil {
+				return "", err
+			}
+			if len(faces) != 1 {
+				return "", fmt.Errorf("塑料件需要唯一平面")
+			}
+			in.Faces = faces
+		}
+		if in.Plastic.Kind == "groove" && args.Op == "" {
+			in.Op = "cut"
+		}
+		if args.Merge == nil {
+			in.Merge = len(in.Faces) > 0 && in.Op == "boss"
+		}
 	case cad.FeatSheet:
 		if args.Profile != nil || args.SketchID != "" || args.FaceTopoID != "" || args.Plane != "" && normalizePlaneArg(args.Plane) != "Front" || len(args.Origin) > 0 || len(args.Normal) > 0 || args.Offset != 0 || len(args.Holes) > 0 {
 			return "", fmt.Errorf("钣金基体直接使用前视面，不需要草图、偏移或额外轮廓")
@@ -3356,7 +3395,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 		}
 		buildWeldmentFeatureFromMCP(kind, &args, &in)
-	case cad.FeatWeldmentTrim, cad.FeatEndCap, cad.FeatGusset:
+	case cad.FeatWeldmentTrim, cad.FeatEndCap, cad.FeatGusset, cad.FeatWeldBead:
 		if len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" || args.FaceTopoID != "" {
 			ids := append([]string{}, args.FaceTopoIDs...)
 			if args.FaceTopoID != "" {
@@ -5427,7 +5466,7 @@ func compactAssemblyTarget(t *docTab, id string, start, limit int) (map[string]a
 			leaves = append(leaves, item)
 		}
 		out["rigid"], out["leafCount"], out["leaves"] = !rc.Comp.Flexible, count, leaves
-		assemblyPageInfo(out, start, limit, count)
+		compactPageInfo(out, start, limit, count)
 		if rc.Comp.Flexible {
 			out["flexible"] = true
 			if !rc.IsPattern {
@@ -5688,6 +5727,16 @@ func (args mcpAssemblyArgs) mateInput() (MateInput, error) {
 	}
 	// port-assembly-ext
 	kind := cad.MateKind(strings.TrimSpace(in.Kind))
+	if kind.PowerTransmission() || len(args.Transmission) > 0 {
+		if !kind.PowerTransmission() || args.Value != nil || in.LockRotation || in.RefC != nil || in.RefD != nil {
+			return MateInput{}, mcp.InvalidParamsError("belt, chain and cam use two refs and params.transmission instead of value")
+		}
+		decoder := json.NewDecoder(bytes.NewReader(args.Transmission))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&in.Transmission); err != nil || in.Transmission == nil {
+			return MateInput{}, mcp.InvalidParamsError("use params.transmission for belt {diameterA,diameterB}, chain {teethA,teethB,pitch}, cam {lift,phaseDeg,lobes,riseDeg,dwellDeg,returnDeg}")
+		}
+	}
 	if cad.IsExtendedMateKind(kind) {
 		in.MinValue = args.MinValue
 		in.MaxValue = args.MaxValue
@@ -5761,7 +5810,7 @@ func (args mcpAssemblyArgs) mateInput() (MateInput, error) {
 			switch k {
 			case "min", "max":
 				hasBoundKey = true
-			case "docId", "revision", "mateId", "mateKind", "refA", "refB", "refC", "refD", "alignment", "value", "flip", "lockRotation":
+			case "docId", "revision", "mateId", "mateKind", "refA", "refB", "refC", "refD", "alignment", "value", "flip", "lockRotation", "transmission":
 			default:
 				return MateInput{}, mcp.InvalidParamsError("mate params require numeric min and max")
 			}
@@ -6042,4 +6091,121 @@ func compactFaceHistory(t *docTab, id, feature string, start, limit int) *mcp.To
 		result["resolution"] = outcome
 	}
 	return mcp.JSONResult(result)
+}
+
+// Kinematic samples are intentionally paged by channel and time. Never
+// serialize the display tracks or return a mesh for a motion query.
+func (a *mcpAdapter) motionStudy(ctx context.Context, flat json.RawMessage, args mcpAssemblyArgs) (*mcp.ToolResult, error) {
+	var in struct {
+		Action     string           `json:"action"`
+		Params     json.RawMessage  `json:"params"`
+		DocID      string           `json:"docId"`
+		Revision   int              `json:"revision"`
+		IfRevision *int             `json:"ifRevision"`
+		Mode       string           `json:"mode"`
+		Study      *cad.MotionStudy `json:"study"`
+		Frame      *int             `json:"frame"`
+		Channel    int              `json:"channel"`
+		Start      int              `json:"start"`
+		Limit      int              `json:"limit"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(flat))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return nil, mcp.InvalidParamsError("motion_study: %s", err.Error())
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(flat, &fields) != nil || fields["revision"] != nil && in.Revision <= 0 || fields["docId"] != nil && in.DocID == "" || fields["study"] != nil && in.Study == nil || fields["limit"] != nil && in.Limit == 0 {
+		return nil, mcp.InvalidParamsError("invalid motion study, revision guard or limit")
+	}
+	if in.Mode == "" {
+		in.Mode = "preview"
+	}
+	if (in.Mode == "apply") != (in.Frame != nil) || in.Frame != nil && *in.Frame < 0 {
+		return nil, mcp.InvalidParamsError("only mode=apply requires a nonnegative frame")
+	}
+	if in.Mode != "preview" && (fields["channel"] != nil || fields["start"] != nil || fields["limit"] != nil) {
+		return nil, mcp.InvalidParamsError("channel, start and limit require mode=preview")
+	}
+	switch in.Mode {
+	case "remove", "save", "apply":
+		var snap Snapshot
+		var err error
+		if in.Mode == "remove" {
+			if in.Study != nil {
+				return nil, mcp.InvalidParamsError("remove does not accept study")
+			}
+			snap, err = a.svc.RemoveMotionStudy(args.DocID, args.Revision)
+		} else {
+			if in.Study == nil {
+				a.svc.mu.Lock()
+				t, e := a.svc.requireAssemblyTab()
+				if e == nil && t.asmDoc.Study != nil && (args.DocID == "" || t.id == args.DocID) && (args.Revision == 0 || t.rev == args.Revision) {
+					study := *t.asmDoc.Study
+					in.Study = &study
+					args.DocID, args.Revision = t.id, t.rev
+				}
+				a.svc.mu.Unlock()
+				if in.Study == nil {
+					return mcp.ErrorResult("No matching saved motion study. Supply params.study."), nil
+				}
+			}
+			selected := -1
+			if in.Frame != nil {
+				selected = *in.Frame
+			}
+			snap, err = a.svc.SaveMotionStudy(ctx, *in.Study, selected, args.DocID, args.Revision)
+		}
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		out := map[string]any{"docId": snap.DocID, "revision": snap.Revision, "mode": in.Mode, "study": snap.Assembly.Study}
+		if in.Frame != nil {
+			out["frame"] = *in.Frame
+		}
+		return mcp.JSONResult(out), nil
+	case "preview":
+	default:
+		return nil, mcp.InvalidParamsError("mode must be preview, save, apply or remove")
+	}
+	if in.Channel < 0 || in.Start < 0 || in.Limit < 0 || in.Limit > 32 {
+		return nil, mcp.InvalidParamsError("channel/start must be nonnegative and limit at most 32")
+	}
+	if in.Limit == 0 {
+		in.Limit = 8
+	}
+	run, err := a.svc.runMotion(ctx, in.Study, args.DocID, args.Revision, false, -1)
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	r := run.preview.Result
+	if in.Channel >= len(r.Series) || in.Start >= len(r.Times) {
+		return nil, mcp.InvalidParamsError("channel or start outside the motion study")
+	}
+	channel := r.Series[in.Channel]
+	first := in.Channel / 16 * 16
+	var catalog []map[string]any
+	for i := first; i < min(first+16, len(r.Series)); i++ {
+		c := r.Series[i]
+		catalog = append(catalog, map[string]any{"index": i, "mateId": c.MateID, "quantity": c.Quantity, "min": slices.Min(c.Position), "max": slices.Max(c.Position)})
+	}
+	end := min(in.Start+in.Limit, len(r.Times))
+	rows := make([][4]float64, 0, end-in.Start)
+	for i := in.Start; i < end; i++ {
+		rows = append(rows, [4]float64{r.Times[i], channel.Position[i], channel.Speed[i], channel.Acceleration[i]})
+	}
+	unit := "deg"
+	if channel.Quantity == "travel" {
+		unit = "mm"
+	}
+	out := map[string]any{"docId": run.preview.DocID, "revision": run.preview.Revision, "study": r.Study,
+		"columns": []string{"time_s", unit, unit + "/s", unit + "/s2"}, "channelCount": len(r.Series), "channels": catalog, "channel": in.Channel,
+		"frameCount": len(r.Times), "start": in.Start, "samples": rows}
+	if end < len(r.Times) {
+		out["nextStart"] = end
+	}
+	if r.Warning != "" {
+		out["warning"] = r.Warning
+	}
+	return mcp.JSONResult(out), nil
 }

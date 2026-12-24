@@ -97,6 +97,7 @@ type FeatureInput struct {
 	TrimPlane        string                `json:"trimPlane,omitempty"`
 	TrimOffset       float64               `json:"trimOffset,omitempty"`
 	Sheet            *cad.SheetSpec        `json:"sheet,omitempty"`
+	Plastic          *cad.PlasticSpec      `json:"plastic,omitempty"`
 	EditID           string                `json:"editId,omitempty"`
 	Kind             string                `json:"kind"`
 	SketchID         string                `json:"sketchId"`
@@ -377,6 +378,8 @@ type FeatureDetail struct {
 
 // FeaturePreview is the non-mutating live preview mesh for PropertyManager.
 type FeaturePreview struct {
+	PlasticFrame    *cad.Plane            `json:"plasticFrame,omitempty"`
+	PlasticRules    *cad.PlasticRules     `json:"plasticRules,omitempty"`
 	NormalWall      *cad.NormalWallReport `json:"normalWall,omitempty"`
 	BlendBoundaries [][]cad.Vec3          `json:"blendBoundaries,omitempty"`
 	BlendSources    []BodyView            `json:"blendSources,omitempty"`
@@ -1099,7 +1102,7 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	if err := validatePartExtension(ext, path); err != nil {
 		return err
 	}
-	if target.frameID != "" && (ext == "flat-dxf" || ext == "bend-csv" || ext == "design-csv" || ext == "pmi-csv" || ext == "cut-csv") {
+	if target.frameID != "" && (ext == "flat-dxf" || ext == "bend-csv" || ext == "design-csv" || ext == "pmi-csv" || ext == "cut-csv" || ext == "motion-csv") {
 		return fmt.Errorf("该格式不使用三维输出坐标系")
 	}
 	if isExactFormat(ext) {
@@ -1109,6 +1112,9 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	if ext == "flat-dxf" || ext == "bend-csv" {
 		defer s.startProgress("导出钣金", "正在生成展开数据…").finish()
 		return s.exportSheet(ext, path, target)
+	}
+	if ext == "motion-csv" {
+		return s.exportMotion(context.Background(), path, nil, target)
 	}
 	if ext == "cut-csv" {
 		defer s.startProgress("导出切割清单", "正在生成清单…").finish()
@@ -3042,7 +3048,13 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 			wall = src.NormalWall
 		}
 	}
+	var plasticRules *cad.PlasticRules
+	if f.Kind == cad.FeatPlastic {
+		plasticRules, _ = f.Plastic.Rules()
+	}
 	return FeaturePreview{
+		PlasticRules:    plasticRules,
+		PlasticFrame:    res.PlasticFrame(f.ID),
 		NormalWall:      wall,
 		BlendBoundaries: boundaries,
 		BlendSources:    sources,
@@ -3189,6 +3201,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 			}
 		}
 	}
+	if in.Plastic != nil && f.Kind != cad.FeatPlastic {
+		return nil, fmt.Errorf("塑料件参数只用于 plastic 特征")
+	}
 	if f.Kind == cad.FeatThread && existingID == "" && f.ThreadStarts == 0 {
 		f.ThreadStarts = 1
 	}
@@ -3207,6 +3222,17 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	switch f.Kind {
 	case cad.FeatSurfaceExtrude, cad.FeatSurfaceLoft, cad.FeatSurfaceTrim, cad.FeatSurfaceExtend, cad.FeatSurfaceOffset, cad.FeatSurfaceUntrim, cad.FeatSurfaceNurbs, cad.FeatSurfaceBoundary, cad.FeatSurfaceBlend, cad.FeatSurfaceFill, cad.FeatSurfaceKnit, cad.FeatThicken:
 		if err := surfaceInput(t, f, in); err != nil {
+			return nil, err
+		}
+	case cad.FeatPlastic:
+		if t.editID != "" {
+			return nil, fmt.Errorf("请先退出草图，再创建塑料件特征")
+		}
+		f.Plastic = in.Plastic.Copy()
+		if in.Op == "" && f.Plastic != nil && f.Plastic.Kind == "groove" {
+			f.Op = "cut"
+		}
+		if err := f.ValidatePlastic(); err != nil {
 			return nil, err
 		}
 	case cad.FeatSheet:
@@ -4126,6 +4152,8 @@ func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
 		base = "缩放"
 	case cad.FeatShell:
 		base = "抽壳"
+	case cad.FeatPlastic:
+		base = f.Plastic.Label()
 	case cad.FeatSheet:
 		base = "钣金基体"
 	case cad.FeatSurfaceExtrude:
@@ -4480,6 +4508,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 	}
 	out := FeatureInput{
 		Sheet:      f.Sheet.Copy(),
+		Plastic:    f.Plastic.Copy(),
 		ExtendSide: f.ExtendSide, TrimPlane: f.TrimPlane, TrimOffset: f.TrimOffset,
 		Kind:             string(f.Kind),
 		SketchID:         f.SketchID,

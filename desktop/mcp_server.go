@@ -150,7 +150,7 @@ func flattenMCPParams(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
-var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "moveFace", "deleteFace", "replaceFace", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceNurbs", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset"}
+var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "moveFace", "deleteFace", "replaceFace", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "plastic", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceNurbs", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset", "weldBead"}
 
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
@@ -170,7 +170,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files, links, tabs, intent and formulas.",
+		Description: "Files, tabs, links and formulas.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -178,7 +178,7 @@ func (a *mcpAdapter) registerTools() {
 			"properties": map[string]any{
 				"action":     map[string]any{"enum": []string{"status", "settings", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure", "design_intent"}},
 				"title":      strT,
-				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing"}},
+				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing", "driveTrain"}},
 				"docId":      strT,
 				"ifRevision": intT,
 				"path":       strT,
@@ -192,13 +192,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Read geometry or schema by kind.",
+		Description: "Geometry and kind schemas.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":      map[string]any{"enum": []string{"summary", "rebuild", "views", "section_view", "pick", "ray", "holes", "compare", "select", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles", "validate_part", "manufacturability"}},
+				"what":      map[string]any{"enum": []string{"summary", "rebuild", "views", "section_view", "pick", "ray", "holes", "compare", "select", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "wall", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles", "validate_part", "manufacturability"}},
 				"kind":      strT,
 				"view":      strT,
 				"id":        strT,
@@ -249,7 +249,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Add a feature. Kinds in schema index.",
+		Description: "Feature. See inspect schema",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -283,7 +283,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Preview or apply ordered ops.",
+		Description: "Preview/apply a batch.",
 		Annotations: dest, // A batch may delete an existing feature or datum.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -324,7 +324,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Datums, curves and materials.",
+		Description: "Datums/curves/materials",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -345,7 +345,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "Draw and constrain geometry.",
+		Description: "Sketch/constrain",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -368,14 +368,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Write the active document.",
+		Description: "Export active tab.",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
 				"params":   objT,
-				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "motion-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,
 				"sketchId": strT,
@@ -391,7 +391,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "linear_travel", "clearance", "hole_alignment", "mass", "inspect", "generate_bom"}},
+				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "motion_study", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "linear_travel", "clearance", "hole_alignment", "mass", "inspect", "generate_bom"}},
 				"componentId": strT,
 				"featureId":   strT,
 				"mateId":      strT,
@@ -408,7 +408,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Views, dimensions, BOM and QA.",
+		Description: "Views, dimensions, BOM, QA",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -726,6 +726,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"solidWorksHelp":          map[string]string{"what": "schema", "kind": "sldprt"},
 		"solidWorksDrawingHelp":   map[string]string{"what": "schema", "kind": "slddrw"},
 		"solidWorksAssemblyHelp":  map[string]string{"what": "schema", "kind": "sldasm"},
+		"motionStudyHelp":         map[string]string{"what": "schema", "kind": "motion_study"},
 		"linearTravelHelp":        map[string]string{"what": "schema", "kind": "linear_travel"},
 		"docType":                 string(t.kind),
 		"title":                   t.displayTitle(),

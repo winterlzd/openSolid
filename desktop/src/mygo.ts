@@ -87,6 +87,7 @@ export interface AssemblyComponent {
 
 /** AssemblyDoc is the root persistent document for an openSolid assembly (.osa). */
 export interface AssemblyDoc {
+  study?: MotionStudy;
   version: number;
   /** always "assembly" */
   docKind: string;
@@ -234,6 +235,7 @@ export interface AssemblySectionViewResult {
 
 /** AssemblyView is the complete viewport & tree payload for an assembly tab. */
 export interface AssemblyView {
+  study?: MotionStudy;
   joints?: JointView[];
   leaves?: ComponentView[];
   components: ComponentView[];
@@ -328,6 +330,8 @@ export type BOMVolumes = Record<string, number>;
  */
 export interface BendDetail {
   kind?: string;
+  /** curl free end, independent of the fixed panel */
+  atStart?: boolean;
   radius?: number;
   jogHeight?: number;
   key?: number;
@@ -1532,6 +1536,7 @@ export interface DrawingWeld {
 }
 
 export interface DriveReadout {
+  path?: TransmissionPath;
   /** degrees */
   angleA: number;
   angleB: number;
@@ -1916,6 +1921,7 @@ export interface Feature {
   trimPlane?: string;
   trimOffset?: number;
   sheet?: SheetSpec;
+  plastic?: PlasticSpec;
   id: string;
   name: string;
   kind: FeatureKind;
@@ -2046,6 +2052,7 @@ export interface FeatureInput {
   trimPlane?: string;
   trimOffset?: number;
   sheet?: SheetSpec;
+  plastic?: PlasticSpec;
   editId?: string;
   kind: string;
   sketchId: string;
@@ -2154,10 +2161,12 @@ export interface FeatureInput {
 }
 
 /** FeatureKind names a history entry. */
-export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "draft" | "combine" | "replaceFace" | "moveFace" | "deleteFace" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "structuralMember" | "weldmentTrim" | "endCap" | "gusset" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "surfaceOffset" | "surfaceExtend" | "surfaceUntrim" | "surfaceBoundary" | "surfaceFill" | "surfaceKnit" | "surfaceBlend" | "surfaceNurbs" | "thicken";
+export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer" | "fillet" | "circularPattern" | "pipe" | "sweep" | "loft" | "mirror" | "scale" | "shell" | "rib" | "sheet" | "plastic" | "draft" | "combine" | "replaceFace" | "moveFace" | "deleteFace" | "boundary" | "splitLine" | "thread" | "dome" | "wrap" | "splitBody" | "moveCopyBody" | "deleteKeepBody" | "curvePattern" | "sketchPattern" | "structuralMember" | "weldmentTrim" | "endCap" | "gusset" | "weldBead" | "surfaceExtrude" | "surfaceLoft" | "surfaceTrim" | "surfaceOffset" | "surfaceExtend" | "surfaceUntrim" | "surfaceBoundary" | "surfaceFill" | "surfaceKnit" | "surfaceBlend" | "surfaceNurbs" | "thicken";
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
+  plasticFrame?: Plane;
+  plasticRules?: PlasticRules;
   normalWall?: NormalWallReport;
   blendBoundaries?: Vec3[][];
   blendSources?: BodyView[];
@@ -2206,6 +2215,7 @@ export interface FlatHole {
 }
 
 export interface FlatPattern {
+  outline?: Vec2[];
   blankArea: number;
   netArea: number;
   cutLength: number;
@@ -2576,6 +2586,7 @@ export interface MateInferenceView {
 
 /** MateInput defines parameters for adding, editing, or previewing a mate. */
 export interface MateInput {
+  transmission?: TransmissionSpec;
   docId?: string;
   revision?: number;
   min?: number;
@@ -2603,7 +2614,7 @@ export interface MateInput {
 }
 
 /** MateKind names an assembly mate constraint type. */
-export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular" | "tangent" | "distance" | "angle" | "lock" | "width" | "symmetric" | "gear" | "rack" | "screw" | "limitDistance" | "limitAngle" | "profile_center" | "slot" | "hinge" | "linear_coupler";
+export type MateKind = "coincident" | "concentric" | "parallel" | "perpendicular" | "tangent" | "distance" | "angle" | "lock" | "width" | "symmetric" | "gear" | "rack" | "screw" | "belt" | "chain" | "cam" | "limitDistance" | "limitAngle" | "profile_center" | "slot" | "hinge" | "linear_coupler";
 
 /** MateRef identifies a geometric entity on a component (or assembly reference plane/origin when ComponentID == ""). */
 export interface MateRef {
@@ -2624,6 +2635,7 @@ export interface MateRef {
 
 /** MateView describes one assembly mate constraint and its solved state. */
 export interface MateView {
+  transmission?: TransmissionSpec;
   min: number;
   max: number;
   limit?: LimitReading;
@@ -2802,6 +2814,70 @@ export interface ModelSelection {
 }
 
 /**
+ * In a headless browser the bridge has no OS window for a file picker.
+ * Deliver the same CSV bytes to a browser download without exposing a path.
+ */
+export interface MotionExport {
+  name: string;
+  path?: string;
+  csv?: string;
+}
+
+export interface MotionPreview {
+  docId: string;
+  revision: number;
+  bodyRev: number;
+  result: MotionResult | null;
+  tracks: MotionTrack[];
+}
+
+export interface MotionResult {
+  study: MotionStudy;
+  times: number[];
+  series: MotionSeries[];
+  warning?: string;
+}
+
+/**
+ * MotionSeries is columnar to avoid repeating labels and IDs every frame.
+ * Positions are unwrapped degrees or mm. Derivatives use seconds, including
+ * for angular quantities. Motor derivatives are analytic, joint derivatives
+ * are computed from the actual solved positions.
+ */
+export interface MotionSeries {
+  mateId: string;
+  name: string;
+  /** motor, angleA, angleB, travel */
+  quantity: string;
+  position: number[];
+  speed: number[];
+  acceleration: number[];
+}
+
+/**
+ * MotionStudy is the persisted rotary motor definition. No meshes, sampled
+ * poses or solver state are stored in the assembly. RPM is signed peak speed.
+ * Every run starts from the current (unexploded) assembly pose.
+ */
+export interface MotionStudy {
+  mateId: string;
+  driver: string;
+  profile: string;
+  rpm: number;
+  duration: number;
+  fps: number;
+}
+
+/**
+ * Poses are absolute. Dropping an intermediate playback frame is harmless,
+ * and dragging the playhead needs neither RPCs nor geometry allocation.
+ */
+export interface MotionTrack {
+  id: string;
+  poses: Pose[];
+}
+
+/**
  * NormalWallReport describes the tool, before a possible Boolean merge.
  * MinSampleScale is a diagnostic at the quadrature sites, not a bound.
  */
@@ -2855,6 +2931,47 @@ export interface Plane {
   origin: Vec3;
   xdir: Vec3;
   ydir: Vec3;
+}
+
+/**
+ * PlasticRules describes the authored section. These are design guidelines,
+ * independent of material, not a mould-flow, stress or fatigue analysis.
+ */
+export interface PlasticRules {
+  ratio?: number;
+  tipThickness?: number;
+  outerDiameter?: number;
+  strainPercent?: number;
+  hints: string[];
+}
+
+/**
+ * PlasticSpec is in mm and degrees. X,Y are local to the centre of the
+ * support's bounds (or the front-plane origin for an independent feature).
+ * No tessellation or sampled wall result belongs in the document.
+ */
+export interface PlasticSpec {
+  /** boss, snapHook, rib, lip, groove */
+  kind: string;
+  x?: number;
+  y?: number;
+  rotation?: number;
+  nominalWall: number;
+  thickness: number;
+  height: number;
+  length?: number;
+  width?: number;
+  /** diameter of the pilot hole in the boss */
+  bore?: number;
+  draft?: number;
+  hookDepth?: number;
+  /** flat portion at the tip */
+  hookHeight?: number;
+  /** measured from the horizontal */
+  leadAngle?: number;
+  cornerRadius?: number;
+  /** per side, groove only */
+  clearance?: number;
 }
 
 /** PointRef names a point of an entity: 0 start (or centre), 1 end, 2 arc end. */
@@ -3304,6 +3421,21 @@ export interface SheetCutout {
 }
 
 /**
+ * SheetEndCut lives on a free end of a parallel-bend strip. The miter
+ * starts at the bend tangent and follows the flange when its length changes.
+ * A rip is an open slit, measured from the free edge into the straight panel.
+ */
+export interface SheetEndCut {
+  kind: string;
+  edge: string;
+  side?: string;
+  angle?: number;
+  depth?: number;
+  at?: number;
+  gap?: number;
+}
+
+/**
  * SheetForm is applied to the current straight panels. The stored result
  * remains ordinary editable panels, bends, holes and process rules.
  */
@@ -3317,6 +3449,8 @@ export interface SheetForm {
   height?: number;
   segment?: number;
   at?: number;
+  miterAngle?: number;
+  side?: string;
 }
 
 export interface SheetFrameGroup {
@@ -3349,9 +3483,10 @@ export interface SheetHole {
 /**
  * SheetSpec describes a constant-thickness bent sheet with parallel bend axes.
  * Lengths are straight tangent-to-tangent lengths in mm; Angles are signed bend
- * turn angles in degrees (0 < |angle| < 180), with len(Angles) == len(Lengths)-1.
+ * turn angles in degrees (|angle| < 180, except hem and curl), one per joint.
  */
 export interface SheetSpec {
+  endCuts?: SheetEndCut[];
   cutouts?: SheetCutout[];
   bendDetails?: BendDetail[];
   fixedPanel?: number;
@@ -3923,6 +4058,45 @@ export interface ToolboxSpec {
  */
 export type TopoID = string;
 
+/**
+ * TransmissionPath is the ideal two-pulley pitch line in A's transverse
+ * plane. The second centre is projected onto that plane. Length is exact for
+ * a taut belt and a circular approximation for a roller chain. ChainLinks is
+ * the nearest even link count to the usual two-sprocket design estimate.
+ */
+export interface TransmissionPath {
+  centerA: Vec3;
+  centerB: Vec3;
+  axis: Vec3;
+  radiusA: number;
+  radiusB: number;
+  centers: number;
+  wrapA: number;
+  wrapB: number;
+  length: number;
+  links?: number;
+  linkLength?: number;
+}
+
+/**
+ * TransmissionSpec contains design dimensions, not mesh radii. Belt pitch
+ * diameters are not necessarily the outside diameters of the selected faces.
+ * Angles in a cam law are in degrees of a single 360° lobe cycle.
+ */
+export interface TransmissionSpec {
+  diameterA?: number;
+  diameterB?: number;
+  teethA?: number;
+  teethB?: number;
+  pitch?: number;
+  lift?: number;
+  phaseDeg?: number;
+  lobes?: number;
+  riseDeg?: number;
+  dwellDeg?: number;
+  returnDeg?: number;
+}
+
 export interface TravelEndpoint {
   offset: number;
   position: Vec3;
@@ -3980,6 +4154,51 @@ export interface ViewportRequest {
   bodyId: string;
 }
 
+/**
+ * Grouping the points by verdict keeps the viewport to three draw calls.
+ * These are sample positions, not the vertices of the input surface.
+ */
+export interface WallMarkers {
+  thin?: Vec3[];
+  thick?: Vec3[];
+  normal?: Vec3[];
+}
+
+/**
+ * WallOptions requests a directional sample on one face or its parent solid.
+ * Minimum and maximum are user limits, not a material database.
+ */
+export interface WallOptions {
+  faceTopoId?: TopoID;
+  wholeBody?: boolean;
+  minimum: number;
+  maximum: number;
+  samples?: number;
+}
+
+export interface WallReading {
+  faceTopoId: TopoID;
+  from: Vec3;
+  to: Vec3;
+  thickness: number;
+}
+
+export interface WallReport {
+  faceTopoId?: TopoID;
+  wholeBody?: boolean;
+  measuredFaces: number;
+  obstructed?: number;
+  markers?: WallMarkers;
+  area: number;
+  thinnest: WallReading;
+  thickest: WallReading;
+  mean: number;
+  accepted: number;
+  rejected: number;
+  thin: number;
+  thick: number;
+}
+
 export interface WeldmentBar {
   number: number;
   profile: string;
@@ -4005,6 +4224,7 @@ export interface WeldmentCutList {
   items: CutListItem[];
   totalBodies: number;
   totalLengthMm: number;
+  weldLengthMm?: number;
   totalMassKg: number;
 }
 
@@ -4034,6 +4254,13 @@ export interface WeldmentFeature {
   locateOffset?: Vec2;
   /** optional material ID override */
   material?: string;
+  /** Equal-leg fillet weld. The two support references are Feature.Faces. */
+  weldLeg?: number;
+  /** zero = remaining span */
+  weldLength?: number;
+  /** zero = one bead */
+  weldPitch?: number;
+  weldOffset?: number;
   /** Trim / Extend parameters */
   trimType?: string;
   /** member IDs or body IDs ("wm1", "body1") */
@@ -4555,6 +4782,8 @@ export const Solid = {
   exportFileInFrame: bind<[string, string], string>("Solid.ExportFileInFrame", (format: string, frameID: string) => [format, frameID]),
   /** ExportForSlicer writes a high-precision 3MF (default) or STL file to a deterministic staging path. */
   exportForSlicer: bind<[string], SlicerExportResult>("Solid.ExportForSlicer", (format: string) => [format]),
+  /** ExportMotionCSV can export a draft before committing any settings. */
+  exportMotionCSV: bind<[MotionStudy, string, number], MotionExport>("Solid.ExportMotionCSV", (study: MotionStudy, docID: string, revision: number) => [study, docID, revision]),
   /** ExportPath exports the active part, assembly or drawing to a separate file. */
   exportPath: bind<[string, string], void>("Solid.ExportPath", (format: string, path: string) => [format, path]),
   /** ExportSTL asks for a path and writes the bodies as binary STL. */
@@ -4631,6 +4860,11 @@ export const Solid = {
    * Assemblies always use the solved poses and their individual materials.
    */
   inspectExactInFrame: bind<[number, string], Report>("Solid.InspectExactInFrame", (density: number, frameID: string) => [density, frameID]),
+  /**
+   * InspectPlasticWall samples a private mesh copy. The BVH and ray queries
+   * run without the document lock, never recording a modelling operation.
+   */
+  inspectPlasticWall: bind<[WallOptions], WallReport | null>("Solid.InspectPlasticWall", (o: WallOptions) => [o]),
   /** IsDirty reports whether the active document has unsaved edits. */
   isDirty: bind<[], boolean>("Solid.IsDirty", () => []),
   /** LinearSketchPattern duplicates sketch entities in 1D or 2D grid directions. */
@@ -4709,6 +4943,8 @@ export const Solid = {
   planFasteners: bind<[FastenerRequest], FastenerResult>("Solid.PlanFasteners", (req: FastenerRequest) => [req]),
   /** PlanWeldmentStock returns a purchase and saw plan in mm for the current part. */
   planWeldmentStock: bind<[WeldmentStockOptions], WeldmentStockPlan | null>("Solid.PlanWeldmentStock", (options: WeldmentStockOptions) => [options]),
+  /** PlasticPoint locates a click in the frame used by plastic features. */
+  plasticPoint: bind<[FaceRef], Vec2>("Solid.PlasticPoint", (ref: FaceRef) => [ref]),
   /** PowerTrim trims crossed sketch entities along the pointer trail. */
   powerTrim: bind<[Vec2[]], Snapshot>("Solid.PowerTrim", (trail: Vec2[]) => [trail]),
   previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
@@ -4718,6 +4954,11 @@ export const Solid = {
   /** PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature. */
   previewFeature: bind<[FeatureInput], FeaturePreview>("Solid.PreviewFeature", (in_: FeatureInput) => [in_]),
   /**
+   * PreviewFlatSheet is a temporary viewport replacement. Never move the
+   * rollback bar, dirty the part or change references held by other features.
+   */
+  previewFlatSheet: bind<[], FeaturePreview>("Solid.PreviewFlatSheet", () => []),
+  /**
    * PreviewMate runs a non-mutating trial solve with the proposed mate and returns
    * a lightweight Snapshot (BodiesOmitted: true) with preview component poses.
    */
@@ -4725,6 +4966,8 @@ export const Solid = {
   previewMateDrive: bind<[string, string, number, string, number], Snapshot>("Solid.PreviewMateDrive", (id: string, driver: string, amount: number, docID: string, revision: number) => [id, driver, amount, docID, revision]),
   previewModelDimensions: bind<[ModelDimensionEdit, string, number], ModelMeasurement[]>("Solid.PreviewModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
   previewModelItems: bind<[string, string, string, number], ModelItemView[]>("Solid.PreviewModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
+  /** PreviewMotionStudy returns solved curves and only changed display poses. */
+  previewMotionStudy: bind<[MotionStudy, string, number], MotionPreview>("Solid.PreviewMotionStudy", (study: MotionStudy, docID: string, revision: number) => [study, docID, revision]),
   previewSketchCorner: bind<[SketchCornerInput], SketchCornerPreview>("Solid.PreviewSketchCorner", (in_: SketchCornerInput) => [in_]),
   /**
    * PreviewSketchMove solves only the active sketch. It does not serialize the
@@ -4776,6 +5019,8 @@ export const Solid = {
   removeBrokenOutSection: bind<[string, string], Snapshot>("Solid.RemoveBrokenOutSection", (viewID: string, id: string) => [viewID, id]),
   /** RemoveComponent deletes a component and cleans up mates/patterns/explode steps referencing it. */
   removeComponent: bind<[string], Snapshot>("Solid.RemoveComponent", (compID: string) => [compID]),
+  /** RemoveMotionStudy leaves the mechanism and its pose intact. */
+  removeMotionStudy: bind<[string, number], Snapshot>("Solid.RemoveMotionStudy", (docID: string, revision: number) => [docID, revision]),
   /** RenameItem renames a part, assembly, drawing, component, sheet, sketch, feature, or reference geometry. */
   renameItem: bind<[string, string, string], Snapshot>("Solid.RenameItem", (kind: string, id: string, name: string) => [kind, id, name]),
   /** ReorderFeature validates the proposed sequence and rebuilds before committing. */
@@ -4806,6 +5051,11 @@ export const Solid = {
   save: bind<[], string>("Solid.Save", () => []),
   /** SaveAs asks for a path and writes the active document there (.osd, .osa, or .osdrw). */
   saveAs: bind<[], string>("Solid.SaveAs", () => []),
+  /**
+   * SaveMotionStudy stores a single motor definition per assembly. frame=-1
+   * preserves the current pose. Applying a frame and saving is one undo step.
+   */
+  saveMotionStudy: bind<[MotionStudy, number, string, number], Snapshot>("Solid.SaveMotionStudy", (study: MotionStudy, frame: number, docID: string, revision: number) => [study, frame, docID, revision]),
   /** SavePath writes the active document (.osd, .osa, or .osdrw) to path. */
   savePath: bind<[string], void>("Solid.SavePath", (path: string) => [path]),
   /**

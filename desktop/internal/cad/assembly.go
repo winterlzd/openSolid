@@ -9,14 +9,15 @@ import (
 
 // AssemblyVersion is the JSON document format version for .osa assembly files.
 const (
-	nestedAssemblyVersion     = 4
-	limitAssemblyVersion      = 5
-	drillAssemblyVersion      = 6
-	sourceAssemblyVersion     = 7
-	drillMountAssemblyVersion = 8
-	flexibleAssemblyVersion   = 9
-	sharedArchiveVersion      = 10
-	AssemblyVersion           = sharedArchiveVersion
+	nestedAssemblyVersion       = 4
+	limitAssemblyVersion        = 5
+	drillAssemblyVersion        = 6
+	sourceAssemblyVersion       = 7
+	drillMountAssemblyVersion   = 8
+	flexibleAssemblyVersion     = 9
+	sharedArchiveVersion        = 10
+	transmissionAssemblyVersion = 11
+	AssemblyVersion             = transmissionAssemblyVersion
 )
 
 // Quat is a unit quaternion (x, y, z, w) representing an SO(3) rotation.
@@ -266,6 +267,9 @@ const (
 	MateGear          MateKind = "gear"
 	MateRack          MateKind = "rack"
 	MateScrew         MateKind = "screw"
+	MateBelt          MateKind = "belt"
+	MateChain         MateKind = "chain"
+	MateCam           MateKind = "cam"
 	MateLimitDistance MateKind = "limitDistance"
 	MateLimitAngle    MateKind = "limitAngle"
 )
@@ -287,6 +291,7 @@ type MateRef struct {
 type Mate struct {
 	DrillMount   *DrillMount            `json:"drillMount,omitempty"`
 	Motion       *TransmissionReference `json:"motion,omitempty"`
+	Transmission *TransmissionSpec      `json:"transmission,omitempty"`
 	BrokenRefs   []string               `json:"-"`
 	ID           string                 `json:"id"`
 	Name         string                 `json:"name"`
@@ -358,6 +363,7 @@ type ExplodedView struct {
 
 // AssemblyDoc is the root persistent document for an openSolid assembly (.osa).
 type AssemblyDoc struct {
+	Study      *MotionStudy         `json:"study,omitempty"`
 	Version    int                  `json:"version"`
 	DocKind    string               `json:"docKind"` // always "assembly"
 	Title      string               `json:"title"`
@@ -862,6 +868,8 @@ func makePatternInstance(pat *ComponentPattern, src *ResolvedComponent, id strin
 // into an assembly or drawing. Supported kinds: "plate", "block", "shaft", "collar", "bracket".
 func NewPresetPart(kind string) *Document {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "pulley28", "compound56", "cam10", "follower10":
+		return transmissionPreset(kind)
 	case "gear20":
 		return gearPreset(20)
 	case "gear40":

@@ -579,6 +579,9 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 	case "flat-dxf", "flat-step", "flat-iges":
 		spec.ext = strings.TrimPrefix(ext, "flat-")
 		spec.titleSuffix = "-展开"
+	case "motion-csv":
+		spec.ext = "csv"
+		spec.titleSuffix = "-运动研究"
 	case "cut-csv":
 		spec.ext = "csv"
 		spec.titleSuffix = "-下料清单"
@@ -624,7 +627,7 @@ func SupportedExportFormats(kind DocKind) []string {
 	case DocKindPart:
 		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "fcstd", "sldprt", "f3d", "dxf", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "cut-csv", "pmi-csv", "design-csv"}
 	case DocKindAssembly:
-		return []string{"stl", "obj", "3mf", "glb", "urdf", "step", "step-exact"}
+		return []string{"stl", "obj", "3mf", "glb", "urdf", "step", "step-exact", "motion-csv"}
 	case DocKindDrawing:
 		return []string{"pdf", "pdf-all", "svg", "dxf"}
 	default:

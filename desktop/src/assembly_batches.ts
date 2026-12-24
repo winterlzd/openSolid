@@ -17,6 +17,30 @@ export interface DrawCopy {
   localEdges?: ArrayLike<number>;
 }
 
+export interface ProjectionSource {
+  sample: DrawCopy;
+  draws: { solid: THREE.InstancedMesh; lines?: LineSegments2 }[];
+  groups: THREE.Group[];
+  count: number;
+}
+
+// A translation-only family can share a projected colour and depth field
+// with orthographic viewing and directional studio lights. Reject the
+// entire draw if even one instance would need a different projection.
+function projectionKey(copies: DrawCopy[]) {
+  const { group, mesh, edges } = copies[0]!;
+  const e = group.matrix.elements;
+  if (mesh.material.clippingPlanes?.length || mesh.material instanceof THREE.MeshPhysicalMaterial) return;
+  for (const other of copies) {
+    if (other.edges?.visible !== edges?.visible) return;
+    if (mesh.material.envMap && !other.mesh.material.color.equals(mesh.material.color)) return;
+    const m = other.group.matrix.elements;
+    for (let i=0; i<12; i++) if (m[i] !== e[i]) return;
+  }
+  const finish = mesh.material.envMap ? mesh.material.color.getHex() : "palette";
+  return [mesh.geometry.id, mesh.material.name, finish, edges?.visible, ...e.slice(0,12)].join(":");
+}
+
 function writeEdges(out: Float32Array, offset: number, src: ArrayLike<number>, m: THREE.Matrix4) {
   const e = m.elements;
   for (let i = 0; i < src.length; i += 3) {
@@ -120,11 +144,14 @@ class Batch {
 
 export class AssemblyBatches {
   private batches = new Map<string, Batch>();
+  readonly projections = new Map<string, ProjectionSource>();
+  private edgeCount = 0;
   copies = 0;
   readonly root = new THREE.Group();
   private readonly transforms: number;
 
-  constructor(vertexUniforms = 256, private readonly triangleLimit = MAX_TRIANGLES_PER_BATCH) {
+  constructor(vertexUniforms = 256, private readonly triangleLimit = MAX_TRIANGLES_PER_BATCH,
+              private readonly software = false) {
     // Leave at least 64 vec4 uniforms for the camera, clipping and line style.
     this.transforms = Math.min(64, Math.floor((vertexUniforms - 64) / 4));
   }
@@ -134,6 +161,8 @@ export class AssemblyBatches {
   update(groups: Map<string, DrawCopy[]>) {
     let remaining = MAX_SEGMENTS;
     this.copies = 0;
+    this.edgeCount = 0;
+    this.projections.clear();
     const next = new Map<string, Batch>();
     const add = (key:string, copies:DrawCopy[], segments:number, dense:boolean) => {
       if (segments > remaining || copies.length < MIN_COPIES) return;
@@ -151,6 +180,17 @@ export class AssemblyBatches {
       remaining -= batch.segments;
       this.copies += copies.length;
       batch.update(copies);
+      this.edgeCount += batch.lines?.geometry.instanceCount ?? 0;
+      if (this.software) {
+        const id = projectionKey(copies);
+        if (id) {
+          let source = this.projections.get(id);
+          if (!source) this.projections.set(id, source = { sample: copies[0]!, draws: [], groups: [], count: 0 });
+          source.draws.push(batch);
+          for (const c of copies) source.groups.push(c.group);
+          source.count += copies.length;
+        }
+      }
       next.set(key,batch);
     };
     for (const [key,copies] of groups) {
@@ -177,9 +217,21 @@ export class AssemblyBatches {
     this.batches = next;
   }
 
+  // One instanced stroke still draws a quad plus caps for every copy.
+  // Only these opaque, unselected solids can safely drop the overlaid
+  // strokes. Wireframes, highlights and section views use separate draws.
+  setMovingLOD(constrained: boolean) {
+    const visible = !constrained || this.edgeCount < 50_000;
+    for (const batch of this.batches.values()) {
+      if (batch.lines) batch.lines.visible = visible;
+    }
+  }
+
   dispose() {
     for (const batch of this.batches.values()) batch.dispose();
     this.batches.clear();
+    this.projections.clear();
+    this.edgeCount = 0;
     this.copies = 0;
   }
 }

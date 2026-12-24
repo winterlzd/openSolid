@@ -26,6 +26,12 @@ Borosilicate glass | Graphite ABS | Brass
 --- | --- | ---
 ![Borosilicate glass](docs/images/window-glass.jpg) | ![Graphite ABS](docs/images/window-abs.jpg) | ![Brass](docs/images/window-brass.jpg)
 
+## Mechanical design
+
+Edit a miter flange on the [sheet metal bracket](desktop/testdata/mechanical/miter-bracket.osd), change the stitch spacing on the [welded frame](desktop/testdata/mechanical/stitch-weld.osd), or check wall thickness on the [plastic housing](desktop/testdata/mechanical/housing.osd).
+
+Open the [drive assembly](desktop/testdata/mechanical/drive-train.osa) and choose **传动与运动 → 运动研究**. Drag the playhead to 1 s to see the belt, chain and eccentric cam move together. The follower rises 10 mm. Export position, velocity and acceleration to CSV. The study solves mate kinematics and excludes contact forces and loads.
+
 ## Linear travel in assemblies
 
 Select a moving component and a reference component, then specify a direction and range. Review the available travel and the center of mass at each end. Drag the slider or play the preview. Closing it restores the original pose. Sampling checks only the selected pair and can miss narrow collisions.

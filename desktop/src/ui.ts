@@ -8,8 +8,10 @@ import { coplanar, regionPatch, selectedCells } from "./extrude_regions";
 import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
+import { renderSheetForm, sheetFormLabel } from "./ui_sheet_forms";
+import { mechanicalConflict } from "./mechanical_input";
 import type {
-  SurfaceNet, SurfaceNetwork, SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
+  SurfaceNet, SurfaceNetwork, SheetForm, SheetSpec, Snapshot, SketchView, Constraint, Entity, FeatureSummary, EdgeRef, FaceRef, Vec2,
   RefPlaneView, RefAxisView, FeatureDetail, HoleStandardSpec, ProfileReport, ProfileIssue,
   ExactFeatureCapability, ExactReadinessSummary,
 } from "./mygo";
@@ -24,6 +26,9 @@ import {
   renderPartAdvFeatureFields,
   type PartAdvDraftFields,
 } from "./ui_part_adv";
+import { PLASTIC_COMMANDS, PLASTIC_ICONS, renderPlastic } from "./ui_plastic";
+import { TRANSMISSION_COMMANDS, TRANSMISSION_ICONS } from "./ui_transmission";
+import { motorChoices } from "./motion_chart";
 import { WELDMENT_COMMAND_GROUPS, WELDMENT_ICONS, weldmentFeatureIcon } from "./ui_weldment"; // port-weldments
 
 export type { RefPlaneView, RefAxisView };
@@ -34,10 +39,12 @@ export type Tab =
   | "evaluate"
   | "dimxpert"
   | "sheetMetal"
+  | "plastics"
   | "weldments" // port-weldments
   | "surfaces"
   | "view"
   | "assembly"
+  | "transmission"
   | "drawingLayout"
   | "annotation"
   | "sheetFormat";
@@ -214,6 +221,14 @@ export const ICON_SVG: Record<string, string> = {
   surfaceBlend: `<path d="M2 16H6C13 16 10 6 18 6H22V12H18C11 12 14 22 6 22H2Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.4"/><path d="M6 16V22M18 6V12" fill="none" stroke="#ae6217" stroke-width="2"/><path d="M2 10H10M14 2H22" stroke="#315560" stroke-dasharray="2 1" fill="none"/>`,
   surfaceKnit: `<path d="M2 7L12 4L22 8V20L12 16L2 19Z" fill="#a4dbe1" stroke="#315560" stroke-width="1.3"/><path d="M12 4V16" stroke="#315560"/><path d="M9 7H15M9 10H15M9 13H15" stroke="#ae6217" stroke-width="1.7" fill="none"/>`,
   surfaceTrim: `<path d="M2 9L15 4L22 14L9 19Z" fill="#a4dbe1" stroke="#315560"/><path d="M3 9L12 6L9 18Z" fill="#efe4cd"/><path d="M14 2L7 22" stroke="#ae6217" stroke-width="2"/><path d="M3 6l5 6m-5 0 5-6" stroke="#a64027" stroke-width="1.4"/>`,
+  edgeFlange: `<path d="M2 15l10 5 10-5-10-5z" fill="#c4daee" stroke="#385e80"/><path d="M2 15V6l10-4v8z" fill="#e6a047" stroke="#754012"/><path d="M2 15l10-5" stroke="#1c5d9c" stroke-width="2"/>`,
+  miterFlange: `<path d="M2 15l10 5 10-5-10-5z" fill="#c4daee" stroke="#385e80"/><path d="M2 15l3-9 5-2 2 6z" fill="#e6a047" stroke="#754012"/><path d="M12 10l2-6 5 2 3 9z" fill="#d7e3ee" stroke="#385e80"/>`,
+  hem: `<path d="M21 17H7a5 5 0 0 1 0-10h10" fill="none" stroke="#3a6491" stroke-width="3"/><path d="M4 8q1-1 3-1h10" fill="none" stroke="#ec9e3e" stroke-width="3"/>`,
+  curl: `<path d="M22 19H9a7 7 0 1 1 7-7" fill="none" stroke="#3a6491" stroke-width="3"/><path d="M9 5a7 7 0 0 1 7 7v3" fill="none" stroke="#ec9e3e" stroke-width="3"/>`,
+  jog: `<path d="M2 17h6q2 0 3-3l2-5q1-2 3-2h6" fill="none" stroke="#3a6491" stroke-width="3"/><path d="M10 16l4-8" stroke="#f5ae43" stroke-width="3"/>`,
+  closedCorner: `<path d="M3 20V5h17" fill="none" stroke="#3973a5" stroke-width="3"/><path d="M18.5 8v12" stroke="#eea33d" stroke-width="3"/><path d="M8 12l3-3 3 3M11 9v9" stroke="#47607a" fill="none"/>`,
+  rip: `<path d="M3 18V6h18v12h-8V9h-2v9z" fill="#c2d9ed" stroke="#47607a"/><path d="M11 18V9h2v9" stroke="#c46125" stroke-width="1.8" fill="none"/>`,
+  unfold: `<path d="M2 6h20v12H2z" fill="#bedcf2" stroke="#395e7e"/><path d="M8 6v12m8-12v12" stroke="#ca6521" stroke-width="2" stroke-dasharray="3 1"/><path d="M6 4L2 6l4 3m12-5 4 2-4 3" fill="none" stroke="#3f6384"/>`,
   sheetBase: `<path d="M2 7l7-4 6 3-7 4zM8 10l7-4v7l-7 4zM8 17l7-4 7 3-7 4z" fill="#c0d4e7" stroke="#425c75" stroke-linejoin="round"/><path d="M2 7l6 3v7l7 3" fill="none" stroke="#b06518" stroke-width="2.1" stroke-linejoin="round"/>`,
   flat: `<path d="M2 6h20v12H2z" stroke="#405970" stroke-width="1.2" fill="#d3dfe9"/><path d="M8 4v16" stroke="#1b6eb2" stroke-width="1.7" stroke-dasharray="3 1.5"/><path d="M16 4v16" stroke="#bf6730" stroke-width="1.7" stroke-dasharray="3 1.5"/>`,
   rib: `<path d="M5 19V5h4v10h10v4Z" fill="#b7c6d6" stroke="#4f6174" stroke-width="1.2"/><polygon points="9,7 17,15 9,15" fill="#f2c64d" stroke="#8c6210" stroke-width="1.2"/>`,
@@ -319,6 +334,8 @@ export const ICON_SVG: Record<string, string> = {
   revisionTable: `<rect x="3" y="4" width="18" height="16" rx="1" fill="#fff" stroke="#47607a" stroke-width="1.3"/><rect x="3" y="4" width="18" height="4.5" fill="#fae28c" stroke="#855b0c" stroke-width="1"/><line x1="9" y1="4" x2="9" y2="20" stroke="#47607a" stroke-width="1"/><line x1="3" y1="12.5" x2="21" y2="12.5" stroke="#47607a" stroke-width="0.9"/><line x1="3" y1="16.2" x2="21" y2="16.2" stroke="#47607a" stroke-width="0.9"/>`,
   sheetFormat: `<rect x="2.5" y="4" width="19" height="16" rx="1" fill="#f7f9fc" stroke="#47607a" stroke-width="1.3"/><rect x="4.5" y="6" width="15" height="12" fill="none" stroke="#2c7ad6" stroke-width="1"/><rect x="12" y="13.5" width="7.5" height="4.5" fill="#dceafa" stroke="#2c7ad6" stroke-width="1"/>`,
   ...PART_ADV_ICONS, // port-part-adv
+  ...PLASTIC_ICONS,
+  ...TRANSMISSION_ICONS,
   ...WELDMENT_ICONS, // port-weldments
 };
 
@@ -335,10 +352,12 @@ export const TAB_LABELS: Record<Tab, string> = {
   evaluate: "评估",
   dimxpert: "MBD 尺寸",
   sheetMetal: "钣金",
+  plastics: "塑料件",
   weldments: "焊件", // port-weldments
   surfaces: "曲面",
   view: "视图",
   assembly: "装配体",
+  transmission:"传动与运动",
   drawingLayout: "视图布局",
   annotation: "注解",
   sheetFormat: "图纸格式",
@@ -731,13 +750,31 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       { id: "feature:sheet", label: "钣金基体", icon: "sheetBase", keywords: "sheet metal base flange 折弯 边线法兰" },
       { id: "sheet:edit", label: "编辑折弯", icon: "properties", keywords: "bend k factor" },
     ] },
+    {id:"sheet-form",label:"成形",items:[
+      {id:"sheet:form:flange",label:"边线法兰",icon:"edgeFlange",keywords:"edge flange"},
+      {id:"sheet:form:miter",label:"斜接法兰",icon:"miterFlange",keywords:"miter flange"},
+      {stack:[
+        {id:"sheet:form:hem",label:"卷边",icon:"hem",keywords:"hem 开口褶边"},
+        {id:"sheet:form:curl",label:"圆卷边",icon:"curl",keywords:"curl rolled hem 圆形褶边"},
+      ]},
+      {stack:[
+        {id:"sheet:form:bend",label:"板内折弯",icon:"sheetBase",keywords:"sketched bend"},
+        {id:"sheet:form:jog",label:"转折",icon:"jog",keywords:"jog 偏移"},
+      ]},
+      {stack:[
+        {id:"sheet:form:closedCorner",label:"闭合角",icon:"closedCorner",keywords:"closed corner"},
+        {id:"sheet:form:rip",label:"撕裂",icon:"rip",keywords:"rip"},
+      ]},
+    ]},
     { id: "sheet-output", label: "展开与交付", items: [
+      { id: "sheet:unfold", label: "展开/折叠", icon: "unfold", keywords: "flatten unfold fold 切换 展平" },
       { id: "sheet:flat", label: "展开图", icon: "flat", keywords: "flat pattern 折弯余量" },
       { id: "export:flat-dxf", label: "导出展开 DXF", icon: "save", keywords: "dxf blank 展开轮廓" },
       { id: "export:bend-csv", label: "折弯表 CSV", icon: "bomTable", keywords: "导出 bend allowance deduction 折弯扣除" },
       { id: "evaluate:exact", label: "精确几何", icon: "measure", keywords: "occt" },
     ] },
   ],
+  plastics: PLASTIC_COMMANDS,
   weldments: WELDMENT_COMMAND_GROUPS, // port-weldments
   surfaces: [
     {
@@ -827,6 +864,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
       ],
     },
   ],
+  transmission:TRANSMISSION_COMMANDS,
   assembly: [
     {
       id: "ag-comp",
@@ -1032,10 +1070,12 @@ export const COMMANDS: Record<Tab, CommandSpec[]> = {
   evaluate: flattenTab("evaluate"),
   dimxpert: flattenTab("dimxpert"),
   sheetMetal: flattenTab("sheetMetal"),
+  plastics: flattenTab("plastics"),
   weldments: flattenTab("weldments"), // port-weldments
   surfaces: flattenTab("surfaces"),
   view: flattenTab("view"),
   assembly: flattenTab("assembly"),
+  transmission: flattenTab("transmission"),
   drawingLayout: flattenTab("drawingLayout"),
   annotation: flattenTab("annotation"),
   sheetFormat: flattenTab("sheetFormat"),
@@ -1136,7 +1176,7 @@ function ensureGlobalDismiss() {
   );
 }
 
-function mountPopup(el: HTMLElement, x: number, y: number, margin = 8, onDismiss?: () => void): HTMLElement {
+export function mountPopup(el: HTMLElement, x: number, y: number, margin = 8, onDismiss?: () => void): HTMLElement {
   ensureGlobalDismiss();
   el.classList.add("sw-popover");
   document.body.appendChild(el);
@@ -1582,10 +1622,10 @@ export function renderCommandBar(
   const sketchOpen = docType === "part" && (!!opts.snapshot.sketch || !!opts.snapshot.sketch3d);
   const visibleTabs: Tab[] =
     docType === "assembly"
-      ? ["assembly", "evaluate", "view"]
+      ? ["assembly", "transmission", "evaluate", "view"]
       : docType === "drawing"
         ? ["drawingLayout", "annotation", "sheetFormat"]
-        : ["features", "sketch", "sheetMetal", "weldments", "evaluate", "dimxpert", "surfaces", "view"]; // port-weldments
+        : ["features", "sketch", "sheetMetal", "weldments", "plastics", "evaluate", "dimxpert", "surfaces", "view"]; // port-weldments
 
   const preferredTab: Tab = opts.allowTabSwitchInSketch ? opts.tab : sketchOpen ? "sketch" : opts.tab;
   const activeTab: Tab = visibleTabs.includes(preferredTab) ? preferredTab : visibleTabs[0]!;
@@ -1663,9 +1703,44 @@ export function renderCommandBar(
 }
 
 export function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
+  if (spec.id==="asm:motion") {
+    const a=opts.snapshot.assembly;
+    const reason=!a || !motorChoices(a).length?"请先建立有效的机械配合并解除输入端固定":
+      a.explodeFactor?"请先收拢爆炸视图":
+      opts.propertyPanel && opts.propertyPanel!=="motion"?"请先完成当前操作":"";
+    return {disabled:!!reason,reason};
+  }
+  if (opts.propertyPanel==="motion" && /^(asm:|evaluate:|edit:)/.test(spec.id)) {
+    return {disabled:true,reason:"请先确定或取消运动研究"};
+  }
+  if(spec.id.startsWith("asm:transmission:")){
+    const a=opts.snapshot.assembly;
+    const reason=!a||a.components.filter(c=>!c.suppressed&&!c.patternId).length<2?"请先插入两个可用零部件":
+      opts.propertyPanel?"请先完成当前操作":"";
+    return {disabled:!!reason,reason};
+  }
+  if (opts.snapshot.docType==="part" && mechanicalConflict(opts.propertyPanel,spec.id)) {
+    return {disabled:true,reason:"请先确定或取消当前操作"};
+  }
   if (spec.id === "drw:datumTag" || spec.id === "drw:geometric" || spec.id === "drw:surfaceFinish") {
     const ready = opts.snapshot.drawing?.views.some(v => !["section", "detail"].includes(v.view.kind));
     return { disabled: !ready, reason: ready ? "" : "请先添加普通投影视图" };
+  }
+  if (spec.id.startsWith("plastic:")) {
+    const s=opts.snapshot;
+    const reason=s.docType!=="part"||s.sketch||s.sketch3d ? "请先退出草图并选择零件" :
+      !s.bodies.length && (spec.id==="plastic:groove"||spec.id==="plastic:wall") ? "请先建立实体" : "";
+    return {disabled:!!reason,reason};
+  }
+  if (spec.id.startsWith("weld:")) {
+    const s=opts.snapshot;
+    const member=s.weldment?.members?.some(m=>m.kind==="structural_member");
+    const reason=s.docType!=="part" || s.sketch || s.sketch3d ? "请先退出草图并选择零件" :
+      spec.id==="weld:structuralMember" ? (s.sketches.length || s.sketches3d?.length ? "" : "请先绘制二维或三维路径草图") :
+      spec.id==="weld:weldmentTrim" && !member ? "请先创建结构构件" :
+      spec.id==="weld:cutList" && !s.weldment?.cutList?.items?.length ? "当前零件没有焊件" :
+      !s.bodies.length ? "请先建立实体" : "";
+    return {disabled:!!reason,reason};
   }
   if (spec.id.startsWith("dimxpert:")) {
     const s=opts.snapshot;
@@ -1689,7 +1764,7 @@ export function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { di
     const reason = surfaceUnavailable(opts.snapshot, spec.id);
     return { disabled: !!reason, reason };
   }
-  if (["feature:sheet","sheet:edit","sheet:flat","export:flat-dxf","export:bend-csv"].includes(spec.id)) {
+  if (spec.id.startsWith("sheet:form:") || ["feature:sheet","sheet:edit","sheet:flat","sheet:unfold","export:flat-dxf","export:bend-csv"].includes(spec.id)) {
     const s = opts.snapshot;
     const first = s.features?.[0];
     let reason = "";
@@ -2183,7 +2258,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
         const angBadge = it.angle1Deg || it.angle2Deg ? ` ${it.angle1Deg}°/${it.angle2Deg}°` : "";
         addTreeNode(root, {
           depth: 2,
-          iconName: it.kind === "end_cap" ? "endCap" : it.kind === "gusset" ? "gusset" : "structuralMember",
+          iconName: it.kind === "end_cap" ? "endCap" : it.kind === "gusset" ? "gusset" : it.kind === "weld_bead" ? "weldBead" : "structuralMember",
           label: `${it.folderName} (${it.quantity})`,
           badge: `${it.description} · ${it.lengthMm.toFixed(1)}mm${angBadge}`,
           tooltip: `${it.description} · 数量 ${it.quantity} · 长度 ${it.lengthMm.toFixed(1)}mm · 材质 ${it.material} · 总重 ${it.totalMassKg.toFixed(2)}kg`,
@@ -2649,6 +2724,7 @@ function featureIconName(kind: string, op?: string): string {
   if (adv) return adv;
   const wmIco = weldmentFeatureIcon(kind); // port-weldments
   if (wmIco) return wmIco;
+  if (kind==="plastic") return op==="cut"?"plasticGroove":"plasticBoss";
   if (kind === "extrude") return op === "cut" ? "extrudeCut" : "extrude";
   if (kind === "revolve") return op === "cut" ? "revolveCut" : "revolve";
   if (kind === "hole") return "hole";
@@ -3721,7 +3797,11 @@ function relationChoicesForSelection(
 // ---- Feature PropertyManager ----------------------------------------------
 
 export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
+  plastic?: import("./mygo").PlasticSpec;
+  wall?: import("./mygo").WallOptions;
+  pointPlacement?: boolean;
   sheet?: SheetSpec;
+  sheetForm?: SheetForm;
   sheetInvalid?: boolean;
   surfaceInvalid?: boolean;
   net?: SurfaceNet;
@@ -3875,6 +3955,7 @@ export function defaultDraft(kind: string, them: FeatureDraft | null, snap: Snap
     return {...base, pathSketchId:unused.at(-1)?.id ?? snap.sketches.at(-1)?.id ?? "", depth:0, depth2:0,
       endCondition:undefined, activeSlot:"", radius:4, thickness:0, merge:true, ...them};
   }
+  if (normalizedKind === "plastic" || normalizedKind === "wallCheck") return {...base,depth:0,merge:false,activeSlot:"",...them};
   if (normalizedKind === "sheet") {
     base.sheet = {width: 45, thickness: 2, insideRadius: 3, kFactor: 0.4, lengths: [30,20,40], angles: [90,-90]};
     base.depth = 0;
@@ -3967,6 +4048,7 @@ function normalizeHoleLookupType(holeType?: string): string {
 export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: FeatureDraft, handlers: FeaturePanelHandlers) {
   host.replaceChildren();
   const units = handlers.units ?? normalizeUnitSystem((snap as SnapshotEx).units);
+  if (draft.plastic || draft.wall) return renderPlastic(host,snap,draft,handlers,units);
   const u = unitLabel(units);
   const wrap = document.createElement("div");
   wrap.className = "property";
@@ -3984,7 +4066,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     chamfer: "倒角",
     fillet: "圆角",
     shell: "抽壳",
-    sheet: "钣金基体",
+    sheet: draft.sheetForm ? sheetFormLabel(draft.sheetForm.kind) : "钣金基体",
     surfaceExtrude: "拉伸曲面",
     surfaceLoft: "放样曲面",
     surfaceTrim: "剪裁曲面",
@@ -4013,7 +4095,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   wrap.innerHTML = `
     <div class="pm-head">
       <div class="pm-title-row">
-        <strong>${icon(featureIconName(draft.kind, draft.op))} ${draft.editingFeatureId ? `编辑 ${kindLabel}` : kindLabel}</strong>
+        <strong>${icon(featureIconName(draft.kind, draft.op))} ${draft.editingFeatureId && !draft.sheetForm ? `编辑 ${kindLabel}` : kindLabel}</strong>
         <div class="pm-actions">
           <button type="button" class="iconbtn ${previewOn ? "on" : ""}" id="pm-preview" title="显示/隐藏实时预览">${icon("eye")}</button>
           <button type="button" class="iconbtn ok" id="pm-ok" title="确定 (Enter)">✓</button>
@@ -4061,7 +4143,8 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     n.addEventListener("click", () => handlers.update({ sourceFeature: n.dataset.pickFeat! }));
   });
 
-  if (draft.kind === "sheet" && draft.sheet) renderSheetFields(body, draft.sheet, units, handlers);
+  if (draft.kind === "sheet" && draft.sheet && draft.sheetForm) renderSheetForm(body,draft.sheet,draft.sheetForm,units,handlers);
+  else if (draft.kind === "sheet" && draft.sheet) renderSheetFields(body, draft.sheet, units, handlers, !!draft.editingFeatureId);
   if (draft.kind === "extrude" || draft.kind === "revolve" || draft.kind === "loft" || draft.kind === "pipe") {
     const opSeg = document.createElement("div");
     opSeg.className = "pm-row";

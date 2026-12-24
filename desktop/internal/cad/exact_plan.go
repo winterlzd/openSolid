@@ -70,7 +70,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		case FeatSurfaceExtrude, FeatSurfaceLoft, FeatSurfaceTrim, FeatSurfaceExtend, FeatSurfaceOffset, FeatSurfaceUntrim, FeatSurfaceFill, FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
 			// Package surviving open shells after the solid tree.
 			continue
-		case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset:
+		case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset, FeatWeldBead:
 			edit := build.bodyEdits[f.ID]
 			step, err = edit.step()
 			if err == nil {
@@ -132,7 +132,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 					}
 				}
 			}
-		case FeatReplaceFace, FeatMoveFace, FeatDeleteFace, FeatDraft, FeatDome, FeatRib, FeatWrap, FeatSplitLine, FeatThread:
+		case FeatPlastic, FeatReplaceFace, FeatMoveFace, FeatDeleteFace, FeatDraft, FeatDome, FeatRib, FeatWrap, FeatSplitLine, FeatThread:
 			step, err = build.bodyEdits[f.ID].step()
 		case FeatShell:
 			step, err = exactHollow(f, build)

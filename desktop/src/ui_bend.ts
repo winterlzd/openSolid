@@ -22,7 +22,7 @@ export function bendRows(spec: Omit<SheetSpec, "bendRules"> & { bendRules: BendR
         const length = mode === "allowance" || mode === "deduction";
         return `<span class="${angle>0?"sheet-up":"sheet-down"}" title="${angle}°">${i+1}${angle>0?"↑":"↓"}</span>
           <select data-bend-mode="${i}" aria-label="折弯 ${i+1} 补偿方式">
-            ${modes.map(([m,title])=>`<option value="${m}" ${m===mode?"selected":""}>${title}</option>`).join("")}
+            ${modes.filter(([m])=>m!=="deduction"||Math.abs(angle)<180).map(([m,title])=>`<option value="${m}" ${m===mode?"selected":""}>${title}</option>`).join("")}
           </select>
           <input type="number" step="any" data-bend-value="${i}" aria-label="折弯 ${i+1} 补偿值"
             ${mode?"required":"disabled"} value="${length?valueInUnits(value):mode?value:spec.kFactor}">

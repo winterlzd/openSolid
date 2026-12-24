@@ -182,6 +182,13 @@ func (f *FlatPattern) stockFigures() {
 	f.BlankArea = f.Length * f.Width
 	f.NetArea = f.BlankArea
 	f.CutLength = 2 * (f.Length + f.Width)
+	if len(f.Outline) != 0 {
+		f.CutLength = 0
+		f.NetArea = SignedArea(f.Outline)
+		for i, a := range f.Outline {
+			f.CutLength += a.Dist(f.Outline[(i+1)%len(f.Outline)])
+		}
+	}
 	f.ContourCount = 1 + len(f.Holes) + len(f.Cutouts)
 	for _, h := range f.Holes {
 		f.NetArea -= math.Pi * h.Diameter * h.Diameter / 4
@@ -200,8 +207,17 @@ func (p SheetSpec) ExactBlank() (*ExactPlan, float64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	outline := FlatCutout{Kind: "rect", X: f.Length / 2, Y: f.Width / 2, Length: f.Length, Width: f.Width}
-	sketch := &Sketch{ID: "flat", Plane: PlaneXY(), Entities: outline.edges()}
+	sketch := f.blankSketch()
+	step, err := exactSweep(&Feature{Kind: FeatExtrude, Depth: f.Thickness, Op: "boss"}, sketch)
+	if err != nil {
+		return nil, 0, err
+	}
+	step.ID, step.Owner = stepID("flat"), "flat"
+	return &ExactPlan{Steps: []ExactStep{step}}, f.NetArea * f.Thickness, nil
+}
+
+func (f *FlatPattern) blankSketch() *Sketch {
+	sketch := &Sketch{ID: "flat", Plane: PlaneXY(), Entities: sheetPolygon(f.outerLoop())}
 	for i, h := range f.Holes {
 		sketch.Entities = append(sketch.Entities, &Entity{ID: fmt.Sprintf("hole%d", i), Kind: EntityCircle,
 			Pts: []Vec2{V2(h.X, h.Y)}, Radius: h.Diameter * .5})
@@ -212,10 +228,5 @@ func (p SheetSpec) ExactBlank() (*ExactPlan, float64, error) {
 			sketch.Entities = append(sketch.Entities, e)
 		}
 	}
-	step, err := exactSweep(&Feature{Kind: FeatExtrude, Depth: f.Thickness, Op: "boss"}, sketch)
-	if err != nil {
-		return nil, 0, err
-	}
-	step.ID, step.Owner = stepID("flat"), "flat"
-	return &ExactPlan{Steps: []ExactStep{step}}, f.NetArea * f.Thickness, nil
+	return sketch
 }

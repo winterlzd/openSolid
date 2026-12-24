@@ -76,6 +76,8 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportExact,
 			"支持 OCCT 直纹、自然三次和双截面独立端部控制放样",
 			"OCCT supports ruled, natural cubic and end-controlled lofts"
+	case FeatPlastic:
+		return ExactSupportExact, "支持 OCCT 精确塑料件截面和布尔运算", "Supports analytic plastic sections and booleans"
 	case FeatSheet:
 		return ExactSupportExact,
 			"支持 OCCT 精确钣金基体与直段孔",
@@ -154,7 +156,7 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 		return ExactSupportExact, "支持解析路径和切向对齐的曲线阵列", "Supports analytic paths with optional tangent alignment"
 	case FeatSketchPattern:
 		return ExactSupportExact, "支持可解析源中心的点位草图阵列", "Supports point patterns anchored to an analytic seed center"
-	case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset:
+	case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset, FeatWeldBead:
 		return ExactSupportMeshOnly,
 			"精确焊件需要解析截面、可识别的构件和截断面",
 			"Exact weldments require analytic profiles, identifiable members and planar cuts"
@@ -286,7 +288,7 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 				tier, zh, en = st, szh, sen
 			}
 		}
-	case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset:
+	case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset, FeatWeldBead:
 		if build != nil {
 			if _, err := build.bodyEdits[f.ID].step(); err != nil {
 				zh = err.Error()

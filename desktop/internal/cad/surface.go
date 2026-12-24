@@ -144,6 +144,11 @@ func (b *BuildResult) SurfaceDisplay(id string) *Tessellation {
 }
 
 func (f *Feature) validateFeatureOptions() error {
+	if f.Kind == FeatPlastic || f.Plastic != nil {
+		if err := f.ValidatePlastic(); err != nil {
+			return err
+		}
+	}
 	if f.ExtendSide != "" && f.Kind != FeatSurfaceExtend {
 		return fmt.Errorf("延伸边界只能用于延伸曲面")
 	}

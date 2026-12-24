@@ -29,7 +29,7 @@ func IsKnownMateKind(k MateKind) bool {
 	switch k {
 	case MateCoincident, MateConcentric, MateParallel, MatePerpendicular,
 		MateTangent, MateDistance, MateAngle, MateLimitDistance, MateLimitAngle,
-		MateLock, MateWidth, MateSymmetric, MateGear, MateRack, MateScrew:
+		MateLock, MateWidth, MateSymmetric, MateGear, MateRack, MateScrew, MateBelt, MateChain, MateCam:
 		return true
 	}
 	return IsExtendedMateKind(k)
@@ -64,6 +64,12 @@ func MateKindLabel(k MateKind) string {
 		return "对称"
 	case MateGear:
 		return "齿轮"
+	case MateBelt:
+		return "皮带"
+	case MateChain:
+		return "链条"
+	case MateCam:
+		return "凸轮"
 	case MateRack:
 		return "齿轮齿条"
 	case MateScrew:

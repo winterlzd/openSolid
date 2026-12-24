@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"path/filepath"
 	"testing"
 
@@ -198,5 +199,97 @@ func TestServiceWeldmentsFullWorkflowAndCutListTable(t *testing.T) {
 	}
 	if len(s.Undo().Drawing.CutListTables) != 1 {
 		t.Fatalf("Undo DeleteDrawingCutListTable failed")
+	}
+}
+
+func weldmentCorner(t *testing.T, s *Solid) FeatureInput {
+	t.Helper()
+	sk, err := s.BeginSketch("Front")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []cad.Vec2{cad.V2(250, 0), cad.V2(0, 250)} {
+		if _, err := s.AddEntity(EntityInput{Kind: "line", Pts: []cad.Vec2{cad.V2(0, 0), v}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.AddStructuralMember(StructuralMemberInput{SketchID: sk.Sketch.ID, Standard: "ISO", ProfileType: "square_tube", ProfileSize: "50×50×4", CornerTreatment: "end_miter"})
+	if err != nil || len(res.Bodies) != 2 {
+		t.Fatalf("frame %v", err)
+	}
+	in := FeatureInput{Kind: "weldBead", Op: "detail", Weldment: &cad.WeldmentFeature{WeldLeg: 4, WeldLength: 10, WeldPitch: 18, WeldOffset: 3}}
+	for i, n := range []cad.Vec3{cad.V3(0, 1, 0), cad.V3(1, 0, 0)} {
+		for _, g := range res.Bodies[i].FaceGroups {
+			if g.Planar && g.Normal.Dot(n) > .999 && g.Origin.Dot(n) > 24.99 {
+				in.Faces = append(in.Faces, cad.FaceRef{TopoID: cad.TopoID(g.TopoID)})
+				break
+			}
+		}
+	}
+	if len(in.Faces) != 2 {
+		t.Fatal("corner planes not found")
+	}
+	return in
+}
+
+func TestWeldBeadService(t *testing.T) {
+	s := newSolid()
+	in := weldmentCorner(t, s)
+	rev := s.State().Revision
+	prev, err := s.PreviewFeature(in)
+	if err != nil || prev.Error != "" || len(prev.Bodies) != 5 || s.State().Revision != rev {
+		t.Fatalf("preview %s %v bodies=%d", prev.Error, err, len(prev.Bodies))
+	}
+	added, err := s.AddFeature(in)
+	if err != nil || added.Weldment == nil || added.Weldment.CutList.WeldLengthMM != 30 || len(added.Bodies) != 5 {
+		t.Fatalf("bead %v", err)
+	}
+	id := added.Created
+	path := filepath.Join(t.TempDir(), "corner.osd")
+	if err = s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	s = newSolid()
+	if _, err = s.OpenPath(path); err != nil {
+		t.Fatal(err)
+	}
+	edited, err := s.GetFeature(id)
+	if err != nil || edited.Weldment.WeldLeg != 4 || len(edited.Faces) != 2 {
+		t.Fatal(err)
+	}
+	edited.Weldment.WeldPitch = 9
+	if _, err = s.UpdateFeature(id, edited); err == nil || len(s.State().Bodies) != 5 {
+		t.Fatal("accepted overlapping stitches")
+	}
+	edited.Weldment.WeldPitch = 0
+	edited.Weldment.WeldLength = 0
+	edited.Reverse = true
+	next, err := s.UpdateFeature(id, edited)
+	if err != nil || len(next.Bodies) != 3 || next.Weldment.CutList.WeldLengthMM != 47 {
+		t.Fatal(err)
+	}
+	if len(s.Undo().Bodies) != 5 || len(s.Redo().Bodies) != 3 {
+		t.Fatal("bead undo")
+	}
+}
+
+func TestWeldBeadOCCT(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	in := weldmentCorner(t, s)
+	if _, err := s.AddFeature(in); err != nil {
+		t.Fatal(err)
+	}
+	report, err := s.exportExact("step-exact", filepath.Join(t.TempDir(), "frame.step"))
+	if err != nil || report.Readback == nil {
+		t.Fatal(err)
+	}
+	for _, m := range []cad.ExactMetrics{report.Model, *report.Readback} {
+		if m.Solids != 5 || math.Abs(m.Volume-(2*250*(50*50-42*42)+240)) > 1e-4 {
+			t.Fatal(m)
+		}
 	}
 }

@@ -130,6 +130,9 @@ func retainFlexiblePoses(old, fresh *cad.AssemblyDoc) {
 		same := func(a, b cad.MateRef) bool {
 			return a.ComponentID == b.ComponentID && a.SubPath == b.SubPath && a.TopoID == b.TopoID && a.RefKind == b.RefKind
 		}
+		if m.Kind.PowerTransmission() && (prev.Transmission == nil || m.Transmission == nil || *prev.Transmission != *m.Transmission) {
+			continue
+		}
 		if same(prev.RefA, m.RefA) && same(prev.RefB, m.RefB) && prev.Motion.ZeroA == m.Motion.ZeroA && prev.Motion.ZeroB == m.Motion.ZeroB {
 			m.Motion.AngleA, m.Motion.AngleB = prev.Motion.AngleA, prev.Motion.AngleB
 		}

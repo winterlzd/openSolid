@@ -9325,3 +9325,181 @@ func TestMCPAssemblyMachining(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestMCPSheetMiterRipAndRefold(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	spec := cad.SheetSpec{Lengths: []float64{80}, Angles: []float64{}, Width: 60, Thickness: 2, InsideRadius: 3, KFactor: .4}
+	f := map[string]any{"kind": "sheet", "sheet": spec, "sheetOps": []cad.SheetForm{{Kind: "miter", Length: 15, Angle: 90, MiterAngle: 30}}}
+	c.mustTool("build_part", map[string]any{"ops": []any{map[string]any{"type": "feature", "params": f}}})
+	id := s.State().Features[0].ID
+	update := func(data any) map[string]any {
+		return map[string]any{"action": "update", "featureId": id, "params": data}
+	}
+	before := c.mustTool("inspect", map[string]any{"what": "flat"})
+	c.mustTool("manage_feature", update(map[string]any{"sheetOps": []cad.SheetForm{{Kind: "rip", At: 27, Gap: 2, Length: 8}}}))
+	after := c.mustTool("inspect", map[string]any{"what": "flat"})
+	if num(after, "outlineCount") != 10 || len(after["outline"].([]any)) != 10 || math.Abs(num(before, "netArea")-num(after, "netArea")-16) > 1e-6 {
+		t.Fatal(after)
+	}
+	rev := s.State().Revision
+	overlap := update(map[string]any{"sheetOps": []cad.SheetForm{{Kind: "rip", At: 28, Gap: 2, Length: 9}}})
+	if r := c.rpc("tools/call", map[string]any{"name": "manage_feature", "arguments": overlap}); r.Error == nil || r.Error.Code != -32602 || s.State().Revision != rev {
+		t.Fatal("overlap was applied")
+	}
+	c.mustTool("manage_feature", update(map[string]any{"sheet": map[string]any{"endCuts": []cad.SheetEndCut{{Kind: "rip", Edge: "end", Gap: 1, Depth: 7, At: 25}}}}))
+	if got := c.mustTool("inspect", map[string]any{"what": "flat", "limit": 3}); num(got, "outlineCount") != 8 || len(got["outline"].([]any)) != 3 || got["truncated"] != true {
+		t.Fatal(got)
+	}
+	last := c.mustTool("inspect", map[string]any{"what": "flat", "limit": 3, "params": map[string]any{"start": 6}})
+	if len(last["outline"].([]any)) != 2 || last["truncated"] != false || num(last, "start") != 6 || last["nextStart"] != nil {
+		t.Fatal(last)
+	}
+	if got := c.rpc("tools/call", map[string]any{"name": "inspect", "arguments": map[string]any{"what": "flat", "params": map[string]any{"start": -1}}}); got.Error == nil {
+		t.Fatal("accepted negative sheet offset")
+	}
+	c.mustTool("manage_feature", update(map[string]any{"sheetOps": []cad.SheetForm{{Kind: "curl", Edge: "start", Angle: -270, Length: 1.5, Radius: 4}}}))
+	rolled := c.mustTool("inspect", map[string]any{"what": "flat"})
+	b := rolled["bends"].([]any)[0].(map[string]any)
+	if b["kind"] != "curl" || b["noDeduction"] != true || math.Abs(num(b, "allowance")-4.8*1.5*math.Pi) > 1e-6 {
+		t.Fatal(rolled)
+	}
+}
+
+func TestMCPWeldBead(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	in := weldmentCorner(t, s)
+	c := referenceClient(t, s)
+	bead := c.mustTool("create_feature", obj{"kind": "weldBead", "faceTopoIds": []cad.TopoID{in.Faces[0].TopoID, in.Faces[1].TopoID}, "params": obj{"weldLeg": 4, "weldLength": 10, "weldPitch": 18, "weldOffset": 3}})
+	id := str(bead, "createdId")
+	inspect := func(want float64) {
+		t.Helper()
+		list, failed, raw := c.callTool("inspect", obj{"what": "cut_list"})
+		if failed || num(list, "weldLengthMm") != want || strings.Contains(raw, "positions") {
+			t.Fatal(raw)
+		}
+	}
+	inspect(30)
+	c.mustTool("manage_feature", obj{"featureId": id, "action": "update", "params": obj{"weldment": obj{"weldLength": 0, "weldPitch": 0, "weldLeg": 3, "weldOffset": 2}}})
+	inspect(48)
+}
+
+func TestMCPPlasticAndWall(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	ref := moldedBase(t, s)
+	c := referenceClient(t, s)
+	report := c.mustTool("inspect", obj{"what": "wall", "params": obj{"faceTopoId": ref.TopoID, "minimum": 2, "maximum": 4, "samples": 64}})
+	if num(report, "accepted") != 64 || num(report, "mean") != 3 || report["markers"] != nil {
+		t.Fatal(report)
+	}
+	body := c.mustTool("inspect", obj{"what": "wall", "params": obj{"wholeBody": true, "minimum": 2, "maximum": 4}})
+	if body["wholeBody"] != true || num(body, "measuredFaces") != 2 || num(body, "thick") != 0 || num(body, "obstructed") == 0 ||
+		num(body, "accepted")+num(body, "rejected") != 512 || body["markers"] != nil {
+		t.Fatal(body)
+	}
+	f := obj{"kind": "plastic", "faceTopoId": ref.TopoID, "plastic": moldedParts()[0]}
+	c.mustTool("build_part", obj{"ops": []any{obj{"type": "feature", "params": f}}})
+	id := s.State().Features[1].ID
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": id, "params": obj{"plastic": obj{"thickness": 1.5}}})
+	info := c.mustTool("inspect", obj{"what": "features", "featureId": id})["features"].([]any)[0].(obj)
+	if num(info["plasticRules"].(obj), "outerDiameter") != 6 || num(info["plastic"].(obj), "x") != -25 {
+		t.Fatal(info)
+	}
+	ref = housingSupport(t, s.State())
+	c.mustTool("create_feature", obj{"kind": "plastic", "faceTopoId": ref.TopoID, "params": obj{"plastic": moldedParts()[2]}})
+	if len(s.State().Bodies) != 1 || len(s.State().Features) != 3 {
+		t.Fatal("merge failed")
+	}
+	c.mustTool("inspect", obj{"what": "schema", "kind": "plastic"})
+	c.mustTool("inspect", obj{"what": "schema", "kind": "wall"})
+}
+
+func TestMCPPowerTransmission(t *testing.T) {
+	s, _, in := driveFixture(t)
+	c := referenceClient(t, s)
+	input := map[string]any{"action": "mate", "mateKind": "belt", "refA": in.RefA, "refB": in.RefB, "params": map[string]any{"transmission": map[string]any{"diameterA": 16, "diameterB": 32}}}
+	out := c.mustTool("assembly", input)
+	id := str(out, "createdId")
+	if id == "" {
+		t.Fatal(out)
+	}
+	driven := c.mustTool("assembly", map[string]any{"action": "drive_mate", "mateId": id, "value": 450})
+	d := driven["drive"].(map[string]any)
+	if math.Abs(num(d, "angleB")-225) > 1e-6 {
+		t.Fatal(d)
+	}
+	row := c.mustTool("assembly", map[string]any{"action": "inspect"})["mates"].([]any)[0].(map[string]any)
+	if num(row["transmission"].(map[string]any), "diameterA") != 16 || num(row["drive"].(map[string]any)["path"].(map[string]any), "centers") != 30 {
+		t.Fatal(row)
+	}
+	input["action"], input["mateId"], input["mateKind"] = "update_mate", id, "chain"
+	input["params"] = map[string]any{"transmission": map[string]any{"teethA": 12, "teethB": 24, "pitch": 3}}
+	c.mustTool("assembly", input)
+	rev := s.State().Revision
+	for _, bad := range []any{map[string]any{"pitch": 3, "teethA": 10.5, "teethB": 12}, map[string]any{"pitch": 3, "teethA": 12, "teethB": 10, "mismatch": 2}, nil} {
+		input["params"] = map[string]any{"transmission": bad}
+		reply := c.rpc("tools/call", map[string]any{"name": "assembly", "arguments": input})
+		var problem struct {
+			IsError bool `json:"isError"`
+		}
+		if (reply.Error == nil && (json.Unmarshal(reply.Result, &problem) != nil || !problem.IsError)) || s.State().Revision != rev {
+			t.Fatal("accepted", bad)
+		}
+	}
+	cam, initial, a, b := pairAssembly(t, "shaft", "block", cad.V3(0, 35, 0))
+	cc := referenceClient(t, cam)
+	axis := cad.MateRef{ComponentID: b, RefKind: "axis", LocalAxis: cad.V3(0, 1, 0)}
+	added := cc.mustTool("assembly", map[string]any{"action": "mate", "mateKind": "cam", "refA": cylinderFace(t, initial, a, 10), "refB": axis,
+		"params": map[string]any{"transmission": map[string]any{"lift": 8, "riseDeg": 90, "dwellDeg": 60, "returnDeg": 90}}})
+	cc.mustTool("assembly", map[string]any{"action": "drive_mate", "mateId": str(added, "createdId"), "driver": "A", "value": 120})
+	assertServiceDrive(t, cam.State(), 120, 0, 8)
+}
+
+func TestMCPMotionStudy(t *testing.T) {
+	s := newSolid()
+	initial, err := s.NewDoc("driveTrain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	inspect := c.mustTool("assembly", objMap{"action": "inspect"})
+	if num(inspect["study"].(objMap), "rpm") != 30 {
+		t.Fatal(inspect)
+	}
+	c.mustTool("inspect", objMap{"what": "schema", "kind": "motion_study"})
+	rows, bad, text := c.callTool("assembly", objMap{"action": "motion_study", "params": objMap{"channel": 6, "start": 30, "limit": 3}})
+	if bad || len(text) > 2048 || strings.Contains(text, "poses") || num(rows, "frameCount") != 61 || num(rows, "nextStart") != 33 {
+		t.Fatal(text)
+	}
+	frame := rows["samples"].([]any)[0].([]any)
+	if frame[0].(float64) != 1 || math.Abs(frame[1].(float64)-10) > 1e-6 || s.State().Revision != initial.Revision {
+		t.Fatal(frame)
+	}
+	for _, p := range []objMap{{"study": nil}, {"study": objMap{"unknown": 1}}, {"channel": -1}, {"frame": 0}, {"mode": "apply"}, {"limit": 33}, {"mode": "remove", "study": *initial.Assembly.Study}, {"mode": "save", "test": true}} {
+		reply := c.rpc("tools/call", objMap{"name": "assembly", "arguments": objMap{"action": "motion_study", "params": p}})
+		if reply.Error == nil || s.State().Revision != initial.Revision {
+			t.Fatal("accepted", p)
+		}
+	}
+	study := *initial.Assembly.Study
+	study.RPM = -30
+	c.mustTool("assembly", objMap{"action": "motion_study", "params": objMap{"mode": "save", "study": study}})
+	if v := s.State(); v.Assembly.Study.RPM != -30 || v.Assembly.Mates[10].Drive.Travel != 0 {
+		t.Fatal("save mutated pose")
+	}
+	path := filepath.Join(t.TempDir(), "curve.csv")
+	c.mustTool("export", objMap{"format": "motion-csv", "path": path})
+	if b, e := os.ReadFile(path); e != nil || bytes.Count(b, []byte("\n")) != 62 {
+		t.Fatal(e, len(b))
+	}
+	c.mustTool("assembly", objMap{"action": "motion_study", "params": objMap{"mode": "apply", "frame": 30}})
+	if math.Abs(s.State().Assembly.Mates[10].Drive.Travel-10) > 1e-5 {
+		t.Fatal("not applied")
+	}
+	c.mustTool("assembly", objMap{"action": "motion_study", "params": objMap{"mode": "remove"}})
+	if s.State().Assembly.Study != nil {
+		t.Fatal("not removed")
+	}
+}

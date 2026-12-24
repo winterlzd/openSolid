@@ -16,6 +16,7 @@ import (
 
 // AssemblyView is the complete viewport & tree payload for an assembly tab.
 type AssemblyView struct {
+	Study      *cad.MotionStudy       `json:"study,omitempty"`
 	Joints     []JointView            `json:"joints,omitempty"`
 	Leaves     []ComponentView        `json:"leaves,omitempty"`
 	Components []ComponentView        `json:"components"`
@@ -83,22 +84,23 @@ type ComponentView struct {
 
 // MateView describes one assembly mate constraint and its solved state.
 type MateView struct {
-	Min          float64           `json:"min"`
-	Max          float64           `json:"max"`
-	Limit        *cad.LimitReading `json:"limit,omitempty"`
-	Drive        *cad.DriveReadout `json:"drive,omitempty"`
-	BrokenRefs   []string          `json:"brokenRefs,omitempty"`
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Kind         string            `json:"kind"`
-	RefA         cad.MateRef       `json:"refA"`
-	RefB         cad.MateRef       `json:"refB"`
-	RefC         *cad.MateRef      `json:"refC,omitempty"`
-	RefD         *cad.MateRef      `json:"refD,omitempty"`
-	Alignment    string            `json:"alignment"`
-	Value        float64           `json:"value"`
-	Flip         bool              `json:"flip"`
-	LockRotation bool              `json:"lockRotation,omitempty"`
+	Transmission *cad.TransmissionSpec `json:"transmission,omitempty"`
+	Min          float64               `json:"min"`
+	Max          float64               `json:"max"`
+	Limit        *cad.LimitReading     `json:"limit,omitempty"`
+	Drive        *cad.DriveReadout     `json:"drive,omitempty"`
+	BrokenRefs   []string              `json:"brokenRefs,omitempty"`
+	ID           string                `json:"id"`
+	Name         string                `json:"name"`
+	Kind         string                `json:"kind"`
+	RefA         cad.MateRef           `json:"refA"`
+	RefB         cad.MateRef           `json:"refB"`
+	RefC         *cad.MateRef          `json:"refC,omitempty"`
+	RefD         *cad.MateRef          `json:"refD,omitempty"`
+	Alignment    string                `json:"alignment"`
+	Value        float64               `json:"value"`
+	Flip         bool                  `json:"flip"`
+	LockRotation bool                  `json:"lockRotation,omitempty"`
 	// port-assembly-ext
 	MinValue       float64 `json:"minValue,omitempty"`
 	MaxValue       float64 `json:"maxValue,omitempty"`
@@ -155,20 +157,21 @@ type InsertComponentInput struct {
 
 // MateInput defines parameters for adding, editing, or previewing a mate.
 type MateInput struct {
-	DocID        string       `json:"docId,omitempty"`
-	Revision     int          `json:"revision,omitempty"`
-	Min          *float64     `json:"min,omitempty"`
-	Max          *float64     `json:"max,omitempty"`
-	EditID       string       `json:"editId,omitempty"`
-	Kind         string       `json:"kind"`
-	RefA         cad.MateRef  `json:"refA"`
-	RefB         cad.MateRef  `json:"refB"`
-	RefC         *cad.MateRef `json:"refC,omitempty"`
-	RefD         *cad.MateRef `json:"refD,omitempty"`
-	Alignment    string       `json:"alignment,omitempty"`
-	Value        float64      `json:"value,omitempty"`
-	Flip         bool         `json:"flip,omitempty"`
-	LockRotation bool         `json:"lockRotation,omitempty"`
+	Transmission *cad.TransmissionSpec `json:"transmission,omitempty"`
+	DocID        string                `json:"docId,omitempty"`
+	Revision     int                   `json:"revision,omitempty"`
+	Min          *float64              `json:"min,omitempty"`
+	Max          *float64              `json:"max,omitempty"`
+	EditID       string                `json:"editId,omitempty"`
+	Kind         string                `json:"kind"`
+	RefA         cad.MateRef           `json:"refA"`
+	RefB         cad.MateRef           `json:"refB"`
+	RefC         *cad.MateRef          `json:"refC,omitempty"`
+	RefD         *cad.MateRef          `json:"refD,omitempty"`
+	Alignment    string                `json:"alignment,omitempty"`
+	Value        float64               `json:"value,omitempty"`
+	Flip         bool                  `json:"flip,omitempty"`
+	LockRotation bool                  `json:"lockRotation,omitempty"`
 	// port-assembly-ext
 	MinValue       float64 `json:"minValue,omitempty"`
 	MaxValue       float64 `json:"maxValue,omitempty"`
@@ -663,6 +666,9 @@ func (s *Solid) RemoveComponent(compID string) (Snapshot, error) {
 		keptMates = append(keptMates, m)
 	}
 	t.asmDoc.Mates = keptMates
+	if study := t.asmDoc.Study; study != nil && (strings.HasPrefix(study.MateID, compID+"/") || t.asmDoc.Mate(study.MateID) == nil && !strings.Contains(study.MateID, "/")) {
+		t.asmDoc.Study = nil
+	}
 
 	// Remove compID from component patterns and explode steps.
 	for _, pat := range t.asmDoc.Patterns {
@@ -1123,6 +1129,9 @@ func (s *Solid) DeleteMate(mateID string) (Snapshot, error) {
 	}
 	t.pushUndo("删除配合 " + name)
 	t.asmDoc.Mates = append(t.asmDoc.Mates[:idx], t.asmDoc.Mates[idx+1:]...)
+	if study := t.asmDoc.Study; study != nil && study.MateID == mateID {
+		t.asmDoc.Study = nil
+	}
 	t.lastInterference = nil
 	t.syncDirty()
 	s.rebuildTabLocked(t)
@@ -2123,7 +2132,8 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			}
 		}
 		mv := MateView{
-			Min: m.Min, Max: m.Max, Limit: reading,
+			Transmission: copyTransmission(m.Transmission),
+			Min:          m.Min, Max: m.Max, Limit: reading,
 			Drive:        m.DriveReadout(doc),
 			BrokenRefs:   append([]string{}, m.BrokenRefs...),
 			ID:           m.ID,
@@ -2205,6 +2215,11 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		solverStatus = "fully_defined"
 	}
 
+	var study *cad.MotionStudy
+	if doc.Study != nil {
+		st := *doc.Study
+		study = &st
+	}
 	return Snapshot{
 		DocID:          t.id,
 		DocType:        string(DocKindAssembly),
@@ -2236,6 +2251,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		RedoLabel:      redoLabel,
 		Platform:       platformName(),
 		Assembly: &AssemblyView{
+			Study:      study,
 			Components: compViews,
 			Leaves:     leaves,
 			Mates:      mateViews,

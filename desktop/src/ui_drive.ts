@@ -1,11 +1,14 @@
 import type { ComponentView, DriveReadout, MateView, Snapshot } from "./mygo";
 import { escapeHTML, formatUnitValue, type UnitSystem } from "./ui";
+import { linearFollower, powerKind } from "./ui_transmission";
 
 export function isMechanical(kind: string) {
-  return kind === "gear" || kind === "rack" || kind === "screw";
+  return powerKind(kind) || kind === "gear" || kind === "rack" || kind === "screw";
 }
 
 export function driveRatio(m: Pick<MateView, "kind" | "value" | "flip">) {
+  if(m.kind==="cam")return (m.flip?"反向 ":"")+"升程 "+m.value+" mm";
+  if(m.kind==="chain"||m.kind==="belt")return (m.flip?"交叉 ":"同向 ")+"×"+Number(m.value.toPrecision(7));
   if (m.kind === "gear") return `${m.flip ? "同向" : "反向"} ×${Number(m.value.toPrecision(7))}`;
   return `${m.flip ? "反向 " : ""}${m.value} mm/转`;
 }
@@ -31,7 +34,7 @@ export function showDriveEditor(m: MateView, components: ComponentView[], units:
       <div class="design-subtitle"><strong>${escapeHTML(m.name)}</strong><span>${driveRatio(m)}</span></div>
       <label>输入端<select name="driver">
         <option value="A" ${a.fixed ? "disabled" : ""}>A　${escapeHTML(a.name)}${a.fixed ? "（固定）":""}</option>
-        ${m.kind === "rack" ? "" : `<option value="B" ${b.fixed ? "disabled" : ""}>B　${escapeHTML(b.name)}${b.fixed ? "（固定）":""}</option>`}
+        ${linearFollower(m.kind) ? "" : `<option value="B" ${b.fixed ? "disabled" : ""}>B　${escapeHTML(b.name)}${b.fixed ? "（固定）":""}</option>`}
       </select></label>
       <label>增量 (°)<input type="number" name="degrees" step="any" required value="90"></label>
       <div class="drive-steps">
@@ -48,7 +51,7 @@ export function showDriveEditor(m: MateView, components: ComponentView[], units:
   </form>`;
   const form = dialog.querySelector("form")!;
   const driver = form.querySelector("select")!;
-  if (a.fixed && !b.fixed && m.kind !== "rack") driver.value = "B";
+  if (a.fixed && !b.fixed && !linearFollower(m.kind)) driver.value = "B";
   const degrees = form.querySelector<HTMLInputElement>("[name=degrees]")!;
   const play = form.querySelector<HTMLButtonElement>("[data-play]")!;
   const progress = form.querySelector<HTMLInputElement>("[type=range]")!;
@@ -59,8 +62,12 @@ export function showDriveEditor(m: MateView, components: ComponentView[], units:
   const angle = (n: number) => String(Number(n.toFixed(5))) + "°";
   const readout = (d: DriveReadout) => {
     const rows = [["A 转角", angle(d.angleA)]];
-    if (m.kind !== "rack") rows.push(["B 转角", angle(d.angleB)]);
-    if (m.kind !== "gear") rows.push([m.kind === "rack" ? "B 行程" : "轴向 B − A", formatUnitValue(d.travel, units)]);
+    if (!linearFollower(m.kind)) rows.push(["B 转角", angle(d.angleB)]);
+    if (linearFollower(m.kind) || m.kind==="screw") rows.push([linearFollower(m.kind) ? "B 行程" : "轴向 B − A", formatUnitValue(d.travel, units)]);
+    if (d.path) {
+      const { links, length, linkLength } = d.path;
+      rows.push(links ? [`链长 (${links} 节)`, formatUnitValue(linkLength!, units)] : ["带长", formatUnitValue(length, units)]);
+    }
     output.innerHTML = rows.map(([k, v]) => `<span>${k}</span><strong>${v}</strong>`).join("");
   };
   const message = (e: unknown) => e instanceof Error ? e.message : String(e);

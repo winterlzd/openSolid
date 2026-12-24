@@ -24,7 +24,7 @@
             else if (/win/i.test(ua)) plat = "win32";
           }
         }
-        if (plat === "darwin" || plat === "win32") {
+        if (plat === "darwin" || plat === "win32" || plat === "linux") {
           doc.dataset.platform = plat;
         }
         if (plat === "darwin") {
