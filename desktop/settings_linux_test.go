@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/ebitengine/purego"
 )
@@ -22,6 +23,21 @@ func TestGTKSettings(t *testing.T) {
 	owner := gtkFunc[func() uintptr]("window_new")()
 	defer gtkFunc[func(uintptr)]("window_destroy")(owner)
 	gtkFunc[func(uintptr)]("window_present")(owner)
+	// Reuse the GTK thread and virtual display for the native activity bar.
+	progress, ok := systemProgress(owner).(*gtkProgress)
+	if !ok {
+		t.Fatal("GTK progress window unavailable")
+	}
+	progress.update("生成工程图", "正在投影视图 2 / 4")
+	if progress.timer == 0 || gtkFunc[func(uintptr) string]("label_get_text")(progress.stage) != "正在投影视图 2 / 4" {
+		t.Fatal("missing GTK pulse or status")
+	}
+	var iterate func(uintptr, bool) bool
+	purego.RegisterLibFunc(&iterate, settingsGTK(), "g_main_context_iteration")
+	for end := time.Now().Add(180 * time.Millisecond); time.Now().Before(end); {
+		iterate(0, true)
+	}
+	progress.close()
 	pages := []settingsPage{{Title: "显示", Rows: []settingRow{
 		{Key: "grid", Label: "网格", Kind: "check", Value: "true", Reset: "false"},
 		{Key: "font", Label: "字体", Kind: "select", IDs: []string{"mono", "custom"}, Labels: []string{"等宽", "自定义"}, Value: "mono", Reset: "custom"},

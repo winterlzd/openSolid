@@ -13,10 +13,10 @@ func TestNativeDocumentOpening(t *testing.T) {
 	s := newWorkspace()
 	tt := ui.NewTester(s.canvas, 860, 540)
 	defer checkBindings(t, tt)
-	s.fileOpens.Set(1)
+	s.progress.fallback.Set(&progressInfo{Operation: "打开文档", Stage: "正在读取文件…"})
 	tt.Frame()
-	label, ok := tt.Find("正在打开文档…")
-	if !ok || label.Y < 220 || label.Y > 310 || label.X < 320 || label.X > 440 {
+	label, ok := tt.Find("正在读取文件…")
+	if !ok || label.Y < 220 || label.Y > 330 || label.X < 260 || label.X > 440 {
 		t.Fatalf("missing or misplaced loading indicator: %+v", label)
 	}
 	before := tt.Image()
@@ -24,16 +24,15 @@ func TestNativeDocumentOpening(t *testing.T) {
 	if bytes.Equal(before.Pix, tt.Image().Pix) {
 		t.Fatal("loading indicator did not animate")
 	}
-	s.busy.Set(true)
-	s.fileOpens.Set(0)
+	s.progress.fallback.Set(&progressInfo{Operation: "打开文档", Stage: "正在显示文档…"})
 	tt.Frame()
-	if _, ok := tt.Find("正在打开文档…"); !ok {
+	if _, ok := tt.Find("正在显示文档…"); !ok {
 		t.Fatal("indicator disappeared before viewport preparation finished")
 	}
 	s.notice.Set("读取失败")
-	s.busy.Set(false)
+	s.progress.fallback.Set(nil)
 	tt.Frame()
-	if _, ok := tt.Find("正在打开文档…"); ok {
+	if _, ok := tt.Find("正在显示文档…"); ok {
 		t.Fatal("loading indicator remained visible")
 	}
 	if _, ok := tt.Find("读取失败"); !ok {

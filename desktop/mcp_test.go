@@ -1354,6 +1354,10 @@ func TestMCPNavigationSummary(t *testing.T) {
 
 func TestMCPWorkspaceDiagnostics(t *testing.T) {
 	c := referenceClient(t, newSolid())
+	idle := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "progress"})
+	if len(idle) != 1 || idle["visible"] != false {
+		t.Fatal(idle)
+	}
 	got := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "workspace"})
 	if len(got) != 3 || got["canvasOnly"] != nil || got["workspaceUI"] != nil || got["viewport"] != "headless" {
 		t.Fatal(got)
@@ -1628,6 +1632,35 @@ func TestMCPRuntimeOnlyActivePresentation(t *testing.T) {
 			if !reflect.DeepEqual(compact[k], raw[k]) {
 				t.Fatal(k, compact)
 			}
+		}
+	}
+}
+
+func TestMCPDrawingShadingPreview(t *testing.T) {
+	s, _, _, snap, _ := plateDrawing(t)
+	c := referenceClient(t, s)
+	var view *cad.ProjectedViewResult
+	for _, vs := range snap.Drawing.Views {
+		if vs.View.Orientation == "iso" {
+			view = s.ws.activeTab().drwBuild.Views[vs.View.ID]
+			break
+		}
+	}
+	if view == nil || len(view.ShadedTris) == 0 {
+		t.Fatal("missing shaded projection")
+	}
+	view.ShadedPNG, view.ShadedPaths = "private-png", nil
+	if summary := (&mcpAdapter{svc: s}).mutationSummary(""); summary.RasterViews != 1 {
+		t.Fatal(summary)
+	}
+	raw, err := json.Marshal(c.mustTool("drawing", map[string]any{"action": "inspect"}))
+	if err != nil || !bytes.Contains(raw, []byte(`"shadingPreview":"raster"`)) || !bytes.Contains(raw, []byte(`"shading":"clipped"`)) || bytes.Contains(raw, []byte("private-png")) || bytes.Contains(raw, []byte("shadedTris")) {
+		t.Fatal(string(raw), err)
+	}
+	for _, kind := range []string{"part", "assembly", "drawing"} {
+		info := compactRuntimeInfo(map[string]any{"docType": kind, "rasterViews": 1, "shadedPng": "private-png"})
+		if (info["rasterViews"] == 1) != (kind == "drawing") || info["shadedPng"] != nil {
+			t.Fatal(info)
 		}
 	}
 }
@@ -6412,6 +6445,51 @@ func TestMCPForeignPartExchange(t *testing.T) {
 		if _, bad, _ := c.callTool("export", map[string]any{"format": format, "path": dst}); !bad {
 			t.Fatal("format mismatch accepted", format)
 		}
+	}
+}
+
+func TestMCPArchivePreviewStatus(t *testing.T) {
+	type obj = map[string]any
+	t.Setenv("OPEN_SOLID_OCCT_WORKER", filepath.Join(t.TempDir(), "absent"))
+	s := newSolid()
+	// Exercise the reporting boundary with a deliberate difference between
+	// mesh and archive volumes. Archive decoding is covered in exchange.
+	tab := s.ws.activeTab()
+	tab.partDoc = cad.NewPresetPart("block")
+	tab.partBuild = tab.partDoc.Rebuild()
+	tab.partDoc.Features = nil
+	tab.partDoc.Imported = &cad.ImportedBody{Name: "sample.step", Format: "step"}
+	tab.partBuild.Ops = nil
+	tab.partBuild.ImportedMetrics = &cad.ExactMetrics{Volume: 48001, Solids: 1}
+	tab.partBuild.Kernel = cad.KernelStatus{Source: "archive"}
+	state := s.State()
+	if state.reportedVolume() != 48001 || state.Volume == 48001 {
+		t.Fatal("lost volume basis")
+	}
+	state.Bodies[0].IndexedTriangles = []byte("private mesh")
+	opened := (&mcpAdapter{svc: s}).exchangeOpenSummary(state)
+	if opened.Kernel != "archive" || opened.VolumeBasis != "archive" || opened.Volume != 48001 {
+		t.Fatal(opened)
+	}
+	c := referenceClient(t, s)
+	info := c.mustTool("inspect", obj{"what": "summary"})
+	if info["volumeBasis"] != "archive" || num(info, "volume") != 48001 || info["kernel"].(obj)["source"] != "archive" {
+		t.Fatal(info)
+	}
+	r := c.mustTool("inspect", obj{"what": "rebuild"})
+	next := r["nextInspect"].(obj)
+	if next["what"] != "exact" || next["docId"] != info["docId"] || next["ifRevision"] != info["revision"] {
+		t.Fatal(next)
+	}
+	if _, bad, _ := c.callTool("inspect", next); !bad {
+		t.Fatal("unverified archive reported as exact")
+	}
+	if mass := c.mustTool("inspect", obj{"what": "mass"}); mass["basis"] != "mesh" || num(mass, "volume") != state.Volume {
+		t.Fatal(mass)
+	}
+	data, err := json.Marshal([]any{info, opened, r})
+	if err != nil || bytes.Contains(data, []byte("indexedTriangles")) || bytes.Contains(data, []byte("positions")) {
+		t.Fatal("mesh leaked into MCP", err)
 	}
 }
 

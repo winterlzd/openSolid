@@ -189,7 +189,9 @@ func (s *Solid) AddDrawingSheet(name, paperSize, orientation string, scale float
 }
 
 // SwitchDrawingSheet activates sheetID inside the active drawing document.
-func (s *Solid) SwitchDrawingSheet(sheetID string) (Snapshot, error) {
+func (s *Solid) SwitchDrawingSheet(sheetID string) (out Snapshot, resultErr error) {
+	progress := s.startProgress("切换图纸", "正在准备图纸…")
+	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	t, _, err := s.requireDrawingTab()
 	if err != nil {
@@ -205,7 +207,7 @@ func (s *Solid) SwitchDrawingSheet(sheetID string) (Snapshot, error) {
 	}
 	t.activeSheetID = sh.ID
 	t.drwDoc.ActiveSheetID = sh.ID
-	s.rebuildTabLocked(t)
+	s.rebuildDrawingLocked(t, progress)
 	t.rev++
 	t.bodyRev++
 	t.last = "已切换到 " + sh.Name
@@ -342,7 +344,9 @@ func (s *Solid) DeleteDrawingSheet(sheetID string) (Snapshot, error) {
 }
 
 // AddDrawingView adds a standard, model, projected, section, detail, or isometric view to the active sheet.
-func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
+func (s *Solid) AddDrawingView(in DrawingViewInput) (out Snapshot, resultErr error) {
+	progress := s.startProgress("添加工程图视图", "正在准备源模型…")
+	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
@@ -527,7 +531,7 @@ func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
 	}
 	sh.Views = append(sh.Views, v)
 	t.created = v.ID
-	s.rebuildTabLocked(t)
+	s.rebuildDrawingLocked(t, progress)
 	t.syncDirty()
 	t.rev++
 	t.bodyRev++
@@ -537,7 +541,9 @@ func (s *Solid) AddDrawingView(in DrawingViewInput) (Snapshot, error) {
 
 // CreateStandard3Views adds Front + Top + Side (respecting firstAngle/thirdAngle) + optional Iso views
 // onto the active drawing sheet from sourceDocID (or the first open Assembly/Part if empty).
-func (s *Solid) CreateStandard3Views(sourceDocID string, includeIso bool) (Snapshot, error) {
+func (s *Solid) CreateStandard3Views(sourceDocID string, includeIso bool) (out Snapshot, resultErr error) {
+	progress := s.startProgress("生成标准三视图", "正在准备源模型…")
+	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
@@ -593,7 +599,7 @@ func (s *Solid) CreateStandard3Views(sourceDocID string, includeIso bool) (Snaps
 	if len(views) > 0 {
 		t.created = views[0].ID
 	}
-	s.rebuildTabLocked(t)
+	s.rebuildDrawingLocked(t, progress)
 	t.syncDirty()
 	t.rev++
 	t.bodyRev++
@@ -602,7 +608,9 @@ func (s *Solid) CreateStandard3Views(sourceDocID string, includeIso bool) (Snaps
 }
 
 // UpdateDrawingView updates an existing drawing view's orientation, scale, display style, explode state, etc.
-func (s *Solid) UpdateDrawingView(viewID string, in DrawingViewInput) (Snapshot, error) {
+func (s *Solid) UpdateDrawingView(viewID string, in DrawingViewInput) (out Snapshot, resultErr error) {
+	progress := s.startProgress("更新工程图视图", "正在准备视图…")
+	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
@@ -658,7 +666,7 @@ func (s *Solid) UpdateDrawingView(viewID string, in DrawingViewInput) (Snapshot,
 		cp := *in.Auxiliary
 		ensureDrawingViewExt(v).Auxiliary = &cp
 	}
-	s.rebuildTabLocked(t)
+	s.rebuildDrawingLocked(t, progress)
 	t.syncDirty()
 	t.rev++
 	t.bodyRev++
@@ -1410,6 +1418,8 @@ func (s *Solid) ExportDrawingFile(format string) (string, error) {
 
 // ExportDrawingPath exports the active drawing sheet to path in "pdf", "svg" or "dxf" format. Use "pdf-all" for every sheet.
 func (s *Solid) ExportDrawingPath(format, path string) error {
+	progress := s.startProgress("导出工程图", "正在检查图纸…")
+	defer progress.finish()
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
@@ -1418,18 +1428,23 @@ func (s *Solid) ExportDrawingPath(format, path string) error {
 		return err
 	}
 	if t.drwBuild == nil {
-		s.rebuildTabLocked(t)
+		s.rebuildDrawingLocked(t, progress)
 	}
 	if err = sh.CheckExport(t.drwBuild); err != nil {
 		s.mu.Unlock()
 		return err
+	}
+	if ext == "pdf-all" {
+		progress.stage("正在准备所有图纸…")
+	} else {
+		progress.stage("正在写入工程图文件…")
 	}
 	err = replaceFile(path, func(f *os.File) error {
 		switch ext {
 		case "", "svg":
 			return cad.WriteDrawingSVG(f, t.drwDoc, sh.ID, t.drwBuild)
 		case "pdf-all":
-			return cad.WriteDrawingBookPDF(f, t.drwDoc, s.ws)
+			return cad.WriteDrawingBookPDFWithProgress(f, t.drwDoc, s.ws, func(current, total int) { progress.item("正在生成 PDF 页", current, total) })
 		case "pdf":
 			return cad.WriteDrawingPDF(f, t.drwDoc, sh.ID, t.drwBuild)
 		case "dxf":

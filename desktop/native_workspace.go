@@ -29,26 +29,26 @@ type gestureState struct {
 // Model snapshots are immutable after publication. The atomic flag is only for
 // MCP callers off the UI thread. All signal writes run on the window thread.
 type nativeWorkspace struct {
-	web                                     *mygo.WebView
-	canvasView                              *ui.Signal[*mygo.WebView]
-	ready                                   atomic.Bool
-	emit                                    func(string)
-	state                                   *ui.Signal[*workspaceState]
-	catalog                                 *ui.Signal[*commandCatalog]
-	icons                                   map[string]*ui.SVG
-	gesture                                 *ui.Signal[*gestureState]
-	toolbar                                 *ui.Signal[[]commandSpec]
-	width                                   *ui.Signal[float32]
-	searchOpen, newOpen, busy, blurDisabled *ui.Signal[bool]
-	fileOpens                               *ui.Signal[int]
-	query, filter, task, coords, notice     *ui.Signal[string]
-	noticeSeq                               int
-	settings                                []settingsPage
-	fallback                                settingsFallback
-	showSettings                            func([]settingsPage) map[string]string
-	window                                  *mygo.Window
-	settingsOpen                            bool
-	dialog                                  *ui.Signal[*prompt]
+	web                                 *mygo.WebView
+	canvasView                          *ui.Signal[*mygo.WebView]
+	ready                               atomic.Bool
+	emit                                func(string)
+	state                               *ui.Signal[*workspaceState]
+	catalog                             *ui.Signal[*commandCatalog]
+	icons                               map[string]*ui.SVG
+	gesture                             *ui.Signal[*gestureState]
+	toolbar                             *ui.Signal[[]commandSpec]
+	width                               *ui.Signal[float32]
+	searchOpen, newOpen, blurDisabled   *ui.Signal[bool]
+	progress                            windowProgress
+	query, filter, task, coords, notice *ui.Signal[string]
+	noticeSeq                           int
+	settings                            []settingsPage
+	fallback                            settingsFallback
+	showSettings                        func([]settingsPage) map[string]string
+	window                              *mygo.Window
+	settingsOpen                        bool
+	dialog                              *ui.Signal[*prompt]
 }
 
 func newWorkspace() *nativeWorkspace {
@@ -57,14 +57,15 @@ func newWorkspace() *nativeWorkspace {
 		icons: map[string]*ui.SVG{}, canvasView: ui.NewSignal[*mygo.WebView](nil),
 		width: ui.NewSignal(float32(268)), gesture: ui.NewSignal(&gestureState{}),
 		toolbar: ui.NewSignalFunc[[]commandSpec](nil, nil), dialog: ui.NewSignal[*prompt](nil),
-		searchOpen: ui.NewSignal(false), newOpen: ui.NewSignal(false), busy: ui.NewSignal(false), blurDisabled: ui.NewSignal(false),
-		fileOpens: ui.NewSignal(0),
-		query:     ui.NewSignal(""), filter: ui.NewSignal(""), task: ui.NewSignal(""), coords: ui.NewSignal(""), notice: ui.NewSignal(""),
+		searchOpen: ui.NewSignal(false), newOpen: ui.NewSignal(false), blurDisabled: ui.NewSignal(false),
+		progress: windowProgress{fallback: ui.NewSignal[*progressInfo](nil)},
+		query:    ui.NewSignal(""), filter: ui.NewSignal(""), task: ui.NewSignal(""), coords: ui.NewSignal(""), notice: ui.NewSignal(""),
 	}
 }
 
 func (s *nativeWorkspace) publish(next workspaceState) {
 	s.state.Set(&next)
+	s.progress.presented(next.DocID, next.Revision)
 	s.ready.Store(true)
 }
 
@@ -74,6 +75,7 @@ func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 	opts.Content = ui.View(s.view)
 	w := mygo.NewWindow(opts)
 	s.window = w
+	s.attachProgress(w)
 	s.showSettings = s.settingsPresenter(w)
 	web, err := w.NewWebView(mygo.WebViewOptions{URL: "/canvas.html", Page: opts.Page, Transparent: opts.Transparent, BackgroundColor: opts.BackgroundColor})
 	if err != nil {
@@ -94,21 +96,13 @@ func canvasPage(w *mygo.Window) *mygo.Page {
 	return w.Page()
 }
 
-// A Finder open can arrive before the canvas has installed event listeners.
-// Keep the native indicator alive independently until the import completes.
+// Guard canvas input on system file opens. Presentation is owned by Go,
+// including startup opens before this page has installed event listeners.
 func beginFileOpen(w *mygo.Window) func() {
-	update := func(delta int) {
-		if v, ok := workspaces.Load(w); ok {
-			count := v.(*nativeWorkspace).fileOpens
-			w.Update(func() { count.Set(count.Peek() + delta) })
-		}
-	}
-	update(1)
 	page := canvasPage(w)
 	_ = Opening.EmitPage(page, true)
 	return func() {
 		_ = Opening.EmitPage(page, false)
-		update(-1)
 	}
 }
 
@@ -129,6 +123,7 @@ type treeItem struct {
 	Selected              bool
 }
 type workspaceState struct {
+	Revision                                                                                                         int
 	EditorID                                                                                                         string
 	DocID, DocType, Title, Tab, Manager, Units, View, Panel, Status, Tool, Selection, Preview, Style, Side, Platform string
 	Configs, Dimensions, Filters, Materials                                                                          []treeItem
@@ -191,8 +186,6 @@ func (svc *Solid) WorkspaceSync(ctx context.Context, channel, data string) error
 		update = func() { s.searchOpen.Set(true) }
 	case "new":
 		update = func() { s.newOpen.Set(true) }
-	case "busy":
-		update = func() { s.busy.Set(data == "true") }
 	case "coords":
 		update = func() { s.coords.Set(data) }
 	case "notice":

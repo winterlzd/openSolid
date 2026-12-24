@@ -198,7 +198,9 @@ func (s *Solid) ListRecovery() ([]RecoveryEntry, error) {
 }
 
 // RecoverDocument always opens a separate, unsaved document.
-func (s *Solid) RecoverDocument(id string) (Snapshot, error) {
+func (s *Solid) RecoverDocument(id string) (out Snapshot, resultErr error) {
+	progress := s.startProgress("恢复文档", "正在读取恢复副本…")
+	defer progress.finishFrame(&out, &resultErr)
 	entry, data, err := s.readRecovery(id, true)
 	if err != nil {
 		return Snapshot{}, err
@@ -206,5 +208,6 @@ func (s *Solid) RecoverDocument(id string) (Snapshot, error) {
 	if detectDocKind("", data) != entry.Kind {
 		return Snapshot{}, fmt.Errorf("恢复副本类型不一致")
 	}
-	return s.openDocumentData("", data)
+	progress.stage("正在还原文档…")
+	return s.loadDocumentData("", data, progress)
 }

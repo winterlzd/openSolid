@@ -226,5 +226,5 @@ func (d *Document) RebuildFrom(previous *BuildResult) *BuildResult {
 	if previous != nil {
 		old = previous.cache
 	}
-	return d.rebuild(old, true)
+	return d.rebuild(old, true, nil)
 }

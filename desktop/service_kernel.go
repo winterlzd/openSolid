@@ -44,7 +44,9 @@ func (s *Solid) SetRequireExact(required bool, docID string, revision int) (Snap
 	return s.checkedRebuild(false, &required, docID, revision)
 }
 
-func (s *Solid) checkedRebuild(force bool, required *bool, docID string, revision int) (Snapshot, error) {
+func (s *Solid) checkedRebuild(force bool, required *bool, docID string, revision int) (out Snapshot, resultErr error) {
+	progress := s.startProgress("重建文档", "正在更新模型…")
+	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	fail := func(err error) (Snapshot, error) {
@@ -60,7 +62,14 @@ func (s *Solid) checkedRebuild(force bool, required *bool, docID string, revisio
 		if required != nil {
 			return fail(fmt.Errorf("精确重建模式仅适用于零件"))
 		}
-		s.rebuildTabLocked(t)
+		if force && t.kind == DocKindDrawing {
+			t.drwBuild = nil
+		}
+		if t.kind == DocKindDrawing {
+			s.rebuildDrawingLocked(t, progress)
+		} else {
+			s.rebuildTabLocked(t)
+		}
 		t.rev++
 		t.bodyRev++
 		t.sketchRev++
@@ -195,8 +204,11 @@ func (s *Solid) checkedRollback(id string) (Snapshot, error) {
 }
 
 // Snapshot.Volume remains the tessellation baseline used by preview and
-// assembly clients. Match the status bar for verified measurements.
+// assembly clients. Match the status bar's archive or verified measurement.
 func (s Snapshot) reportedVolume() float64 {
+	if s.Kernel != nil && s.Kernel.Source == "archive" && s.Imported != nil {
+		return s.Imported.Metrics.Volume
+	}
 	if s.Kernel != nil && s.Kernel.Metrics != nil {
 		return s.Kernel.Metrics.Volume
 	}

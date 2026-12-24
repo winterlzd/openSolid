@@ -53,7 +53,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	)
 
 	const textGuide = `openSolid CAD, mm, Y up. Start with inspect {"what":"summary"} and reuse nextInspect. ` +
-		`Native UI: inspect {"what":"runtime","kind":"workspace"}. For arguments call inspect {"what":"schema","kind":"box"} (or sketch, move, views, pick, section_view, build_part, fastener). ` +
+		`Native UI: inspect {"what":"runtime","kind":"workspace"}, or kind="progress" for the visible operation and stage. For arguments call inspect {"what":"schema","kind":"box"} (or sketch, move, views, pick, section_view, build_part, fastener). ` +
 		`Top (u,v,depth)=(X,-Z,Y), front=(X,Y,Z). "side" follows settings. ` +
 		`Try build_part {"dryRun":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":20,"depth":8}}],"inspect":{"what":"views","mapWidth":0}}. ` +
 		`To commit, repeat ops with commitGuard.docId and ifRevision at top level. Omit dryRun and inspect. ` +
@@ -519,6 +519,7 @@ type mcpMutationSummary struct {
 
 	ColoredFaces int                `json:"coloredFaces,omitempty"`
 	Kernel       string             `json:"kernel,omitempty"`
+	VolumeBasis  string             `json:"volumeBasis,omitempty"`
 	RequireExact bool               `json:"requireExact,omitempty"`
 	Issues       []cad.RebuildIssue `json:"issues,omitempty"`
 	SurfaceArea  float64            `json:"surfaceArea,omitempty"`
@@ -531,6 +532,7 @@ type mcpMutationSummary struct {
 	Revision     int                `json:"revision"`
 	CreatedID    string             `json:"createdId,omitempty"`
 	FeatureCount int                `json:"featureCount,omitempty"`
+	RasterViews  int                `json:"rasterViews,omitempty"`
 	BodyCount    int                `json:"bodyCount"`
 	Volume       float64            `json:"volume"`
 	DeltaVolume  *float64           `json:"deltaVolume,omitempty"`
@@ -662,6 +664,9 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 			out.SurfaceArea = round4(out.SurfaceArea)
 			out.Volume = round4(t.partBuild.ReportedVolume())
 			out.Kernel = t.partBuild.Kernel.Source
+			if out.Kernel == "archive" {
+				out.VolumeBasis = "archive"
+			}
 			out.RequireExact = t.partDoc.RequireExact
 			out.Issues = limitedIssues(t.partBuild.Issues)
 			out.Bounds = computeBodiesBounds(t.partBuild.Bodies)
@@ -686,6 +691,11 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 	case DocKindDrawing:
 		if t.drwBuild != nil {
 			out.Warnings = append([]string{}, t.drwBuild.Warnings...)
+			for _, view := range t.drwBuild.Views {
+				if view != nil && view.ShadedPNG != "" {
+					out.RasterViews++
+				}
+			}
 		}
 		if t.drwDoc != nil {
 			if sh := t.drwDoc.Sheet(t.activeSheetID); sh != nil {
@@ -860,6 +870,9 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			}
 			out["bodyCount"] = len(bodies)
 			out["volume"] = round4(t.partBuild.ReportedVolume())
+			if t.partBuild.Kernel.Source == "archive" {
+				out["volumeBasis"] = "archive"
+			}
 			out["kernel"] = t.partBuild.Kernel
 			if h := t.partBuild.MeshEdgeHealth(); h.NonManifoldEdges > 0 {
 				out["nonManifoldEdges"] = h.NonManifoldEdges

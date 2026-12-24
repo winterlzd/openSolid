@@ -1,5 +1,5 @@
 import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction } from "./native_workspace";
-import { blendEnd } from "./cad_transport";
+import { blendEnd, expandViewportTriangles } from "./cad_transport";
 import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive } from "./ui";
 import { applySettingsEdits, settingsPages } from "./settings";
 import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model_selection";
@@ -239,15 +239,8 @@ let lastBodyRev = 0;
 let openingDocument: Promise<void> | null = null;
 let externalOpens = 0;
 
-async function showOpening() {
-  const busy = !!openingDocument || externalOpens > 0;
-  if (nativeCanvas) {
-    $("#viewport").inert = busy;
-    await syncNative("busy", busy);
-    return;
-  }
-  $("#document-opening").hidden = !busy;
-  $("#app").inert = busy;
+function guardOpenInput() {
+  $(nativeCanvas ? "#viewport" : "#app").inert = !!openingDocument || externalOpens > 0;
 }
 
 // apply() schedules zoom-to-fit, which in turn requests the first model frame.
@@ -1995,6 +1988,7 @@ async function boot() {
 
   document.documentElement.dataset.boot = "state";
   snap = (await Solid.state()) as SnapshotEx;
+  expandViewportTriangles(snap.bodies ?? []);
   document.documentElement.dataset.boot = "scene";
   lastDocId = snap.docId || "";
   lastDocType = (snap.docType as DocKind) || "part";
@@ -2050,7 +2044,7 @@ async function boot() {
       await afterOpeningFrame();
     }
     externalOpens = Math.max(0, externalOpens + (started ? 1 : -1));
-    await showOpening();
+    guardOpenInput();
   });
   events.documentChanged.on(async revision => {
     // OpenPath already returns the full mesh. Wait for its result before
@@ -2188,6 +2182,7 @@ function resetTransientWorkspaceState() {
 }
 
 function apply(nextRaw: Snapshot) {
+  expandViewportTriangles(nextRaw.bodies ?? []);
   if (document.querySelector(".other-menu")) hideAllPopups();
   const next = nextRaw as SnapshotEx;
   if (evalPanel === "profile" && snap?.sketchRev !== next.sketchRev) {
@@ -5125,7 +5120,7 @@ async function runCommand(id: string) {
         if (!path || openingDocument || externalOpens) return;
         // Install the guard before the bridge can publish a change event.
         openingDocument = Promise.resolve().then(async () => {
-          await showOpening();
+          guardOpenInput();
           const next = await (assembly ? Solid.openStepAssemblyPath(path) :
             reconstruct ? Solid.openSolidWorksHistory(path) : Solid.openPath(path));
           const sameTab = next.docId === snap?.docId;
@@ -5138,7 +5133,7 @@ async function runCommand(id: string) {
           await openingDocument;
         } finally {
           openingDocument = null;
-          await showOpening();
+          guardOpenInput();
         }
         break;
       }
@@ -5786,6 +5781,7 @@ async function runCommand(id: string) {
   } catch (err) {
     showToast(err, true);
     snap = (await Solid.stateFor(lastBodyRev)) as SnapshotEx;
+    expandViewportTriangles(snap.bodies ?? []);
     if (snap.bodiesOmitted) {
       snap.bodies = cachedBodies;
       snap.surfaces = cachedSurfaces;
@@ -7670,6 +7666,13 @@ const drawingDimensionActions = {
 
 function ensureDrawingCanvas(): DrawingCanvas {
   if (drawingCanvas) return drawingCanvas;
+  const commitMove = (move: Promise<Snapshot>, viewId?: string) => {
+    const sheet = snap?.drawing;
+    void move.then(apply).catch((err) => {
+      drawingCanvas?.restoreMove(sheet, viewId);
+      showToast(err, true);
+    });
+  };
   drawingCanvas = new DrawingCanvas($("#drawing-stage"), {
     onControlPick(viewId, pos) { void controlEditor?.pick(viewId,pos); },
     onControlHover(pos) { controlEditor?.hover(pos); },
@@ -7705,13 +7708,13 @@ function ensureDrawingCanvas(): DrawingCanvas {
       }
     },
     onMoveView(viewId, pos) {
-      void Solid.moveDrawingView(viewId, pos).then(apply).catch((err) => showToast(err, true));
+      commitMove(Solid.moveDrawingView(viewId, pos), viewId);
     },
     onMoveBOM(bomId, pos) {
-      void Solid.moveBOMTable(bomId, pos).then(apply).catch((err) => showToast(err, true));
+      commitMove(Solid.moveBOMTable(bomId, pos));
     },
     onMoveBalloon(balloonId, anchor, elbow, textPos) {
-      void Solid.moveBalloon(balloonId, anchor, elbow, textPos).then(apply).catch((err) => showToast(err, true));
+      commitMove(Solid.moveBalloon(balloonId, anchor, elbow, textPos));
     },
     onCreateProjectedView(parentViewId, dir, pos) {
       void Solid.addDrawingView({
@@ -7858,7 +7861,7 @@ function ensureDrawingCanvas(): DrawingCanvas {
     },
     // port-drawing-ext: interactive callbacks for welds, hole callouts, centerlines, hole/revision tables & W2-E tools
     onMoveAnnotation(kind, id, pos) {
-      void Solid.moveDrawingAnnotation(kind, id, pos).then(apply).catch((err) => showToast(err, true));
+      commitMove(Solid.moveDrawingAnnotation(kind, id, pos));
     },
     onCreateWeld(viewId, anchor, pos) {
       const elbow = { x: pos.x >= anchor.x ? pos.x - 18 : pos.x + 18, y: pos.y };
@@ -9016,7 +9019,7 @@ async function sendNativeState(){
     tabs:snap.tabs?.map(t=>({id:t.id,label:(t.dirty&&!t.title.startsWith("*")?"*":"")+t.title,icon:t.kind==="part"?"logo":t.kind+"Doc",selected:t.active})),tree,disabled,active,
     sheets:snap.drawing?.sheets?.map(t=>({id:t.id,label:t.name,selected:t.active})),
     selection:tree.filter(t=>t.selected).map(t=>t.label).join(" › "),canUndo:snap.canUndo,canRedo:snap.canRedo,dirty:snap.dirty,
-    status:snap.exactReadiness?.summary||snap.message,tool:sk?.name||"",
+    revision:snap.revision,status:snap.exactReadiness?.summary||snap.message,tool:sk?.name||"",
     editorID:editFeatureId || wmDraft?.editId || "", ...panelState()};
   sending=true;
   try{await syncNative("state",state)}finally{sending=false;if(queued)requestAnimationFrame(sendNativeState)}

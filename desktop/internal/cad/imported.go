@@ -131,6 +131,23 @@ type displayPart struct {
 	metrics ExactMetrics
 }
 
+// The first rebuild can take ownership of the display meshes just validated
+// during open. Never store mutable meshes on the document or the archive.
+type decodedImport struct {
+	metrics ExactMetrics
+	parts   []displayPart
+	sheet   *Mesh
+	areas   map[TopoID]float64
+}
+
+func (b *ImportedBody) decodeDisplay() (*decodedImport, error) {
+	m, parts, sheet, _, areas, err := b.decodeParts(true)
+	if err != nil {
+		return nil, err
+	}
+	return &decodedImport{m, parts, sheet, areas}, nil
+}
+
 func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte, error) {
 	m, parts, sheet, raw, _, err := b.decodeParts(display)
 	var combined *Mesh
@@ -335,6 +352,12 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 	}
 	if len(sheet.Faces) != int(m.SurfaceFaces) {
 		return invalid()
+	}
+	if len(parts) == 1 && m.SurfaceFaces == 0 {
+		mesh := parts[0].mesh
+		mesh.Verts = make([]Vec3, 0, n*3)
+		mesh.Tris = make([]Tri, 0, n)
+		mesh.FaceIDs = make([]TopoID, 0, n)
 	}
 	for i := 0; i < n; i++ {
 		id := u32()

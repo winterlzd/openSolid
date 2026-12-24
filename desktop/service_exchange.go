@@ -96,7 +96,9 @@ func (s *Solid) OpenSolidWorksHistory(path string) (Snapshot, error) {
 	return s.importModel(path, "sldprt", "rebuild", "")
 }
 
-func (s *Solid) importModel(path, format, sketchMode, configurationID string) (Snapshot, error) {
+func (s *Solid) importModel(path, format, sketchMode, configurationID string) (out Snapshot, resultErr error) {
+	progress := s.startProgress("导入模型", "正在解析模型文件…")
+	defer progress.finishFrame(&out, &resultErr)
 	var doc *cad.Document
 	var cacheHit bool
 	var err error
@@ -124,6 +126,7 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (S
 	if format == "step" || format == "iges" || (format == "sldprt" && body != nil) {
 		activate = exchange.ActivateFreshImport
 	}
+	progress.stage("正在构建并校验几何…")
 	t := buildPartTab(doc, "", activate)
 	if err := doc.CheckGeometryHistory(t.partBuild); err != nil {
 		return Snapshot{}, err
@@ -358,6 +361,8 @@ func (s *Solid) exportExact(format, path string) (exchange.Report, error) {
 }
 
 func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchange.Report, error) {
+	progress := s.startProgress("导出精确模型", "正在准备精确几何…")
+	defer progress.finish()
 	var report exchange.Report
 	if err := target.checkFormat(format); err != nil {
 		return report, err
@@ -378,6 +383,7 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 	}
 	err = stageFile(path, func(out *os.File) error {
 		var e error
+		progress.stage("正在转换并回读校验几何…")
 		report, e = j.evaluate(format, out)
 		if e == nil && target.flat && math.Abs(report.Model.Volume-j.blankVolume) > math.Max(1e-6, j.blankVolume*1e-8) {
 			return fmt.Errorf("展开几何与毛坯净面积乘板厚不符")
@@ -385,6 +391,7 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 		report.FrameID, report.BodyIndices = target.frameID, slices.Clone(target.bodyIndices)
 		return e
 	}, func(tmp, dst string) error {
+		progress.stage("正在保存文件…")
 		return s.publishExact(j, tmp, dst, report)
 	})
 	return report, err
@@ -450,7 +457,9 @@ func (s *Solid) PickStepAssemblyPath() (string, error) {
 // OpenStepAssemblyPath imports the product tree as a new unsaved assembly.
 // External references, placements and part data are checked before the tab
 // is visible. No link to the neutral source is retained.
-func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
+func (s *Solid) OpenStepAssemblyPath(path string) (out Snapshot, resultErr error) {
+	progress := s.startProgress("导入 STEP 装配体", "正在解析装配结构…")
+	defer progress.finishFrame(&out, &resultErr)
 	if exchangeFormat(path) != "step" {
 		return Snapshot{}, fmt.Errorf("按装配体打开仅支持 STEP 或 STP 文件")
 	}
@@ -458,10 +467,12 @@ func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	progress.stage("正在装入零件…")
 	return s.attachImportedAssembly(path, doc, nil)
 }
 
-func (s *Solid) openSolidWorksDrawing(path string, reportOnly bool) (Snapshot, *exchange.SolidWorksDrawingReport, error) {
+func (s *Solid) openSolidWorksDrawing(path string, reportOnly bool) (out Snapshot, result *exchange.SolidWorksDrawingReport, resultErr error) {
+	defer s.startProgress("读取工程图", "正在解析图纸…").finishFrame(&out, &resultErr)
 	doc, report, err := exchange.ImportSolidWorksDrawing(path, reportOnly)
 	if err != nil || reportOnly {
 		return Snapshot{}, report, err
@@ -475,7 +486,8 @@ func (s *Solid) openSolidWorksDrawing(path string, reportOnly bool) (Snapshot, *
 	return s.unlockAndNotify(false), report, nil
 }
 
-func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options exchange.SolidWorksAssemblyOptions) (Snapshot, *exchange.SolidWorksAssemblyReport, error) {
+func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options exchange.SolidWorksAssemblyOptions) (out Snapshot, result *exchange.SolidWorksAssemblyReport, resultErr error) {
+	defer s.startProgress("读取装配体", "正在解析装配结构和零件…").finishFrame(&out, &resultErr)
 	doc, report, err := exchange.ImportSolidWorksAssembly(ctx, path, options)
 	if err != nil || options.ReportOnly {
 		return Snapshot{}, report, err

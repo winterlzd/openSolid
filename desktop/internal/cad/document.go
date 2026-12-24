@@ -424,9 +424,9 @@ type BuildResult struct {
 // Rebuild evaluates the history in order up to RollbackAfter: every feature sees
 // the bodies left by the ones before it, and a failure marks the feature
 // without discarding the geometry built so far.
-func (d *Document) Rebuild() *BuildResult { return d.rebuild(nil, false) }
+func (d *Document) Rebuild() *BuildResult { return d.rebuild(nil, false, nil) }
 
-func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult {
+func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *decodedImport) *BuildResult {
 	res := &BuildResult{
 		bodyInputs:    map[string]int{},
 		pipes:         map[string]PipeInfo{},
@@ -450,12 +450,16 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool) *BuildResult 
 		}
 	}
 	if d.Imported != nil {
-		metrics, parts, sheet, _, areas, err := d.Imported.decodeParts(true)
-		if err != nil {
-			res.Error = err.Error()
-			res.Warnings = append(res.Warnings, res.Error)
-			return res
+		if initial == nil {
+			var err error
+			initial, err = d.Imported.decodeDisplay()
+			if err != nil {
+				res.Error = err.Error()
+				res.Warnings = append(res.Warnings, res.Error)
+				return res
+			}
 		}
+		metrics, parts, sheet, areas := initial.metrics, initial.parts, initial.sheet, initial.areas
 		res.ImportedMetrics = &metrics
 		res.importedAreas = areas
 		for _, part := range parts {
@@ -1380,11 +1384,26 @@ func (d *Document) forStorage() *Document {
 
 // UnmarshalDocument reads all supported part versions. Ordinary parts remain writable as v3.
 func UnmarshalDocument(data []byte) (*Document, error) {
+	return unmarshalDocument(data, nil)
+}
+
+// OpenDocument validates the file and builds the initial, independent model
+// in one pass. Subsequent rebuilds always read the current document again.
+func OpenDocument(data []byte) (*Document, *BuildResult, error) {
+	var initial decodedImport
+	d, err := unmarshalDocument(data, &initial)
+	if err != nil {
+		return nil, nil, err
+	}
+	return d, d.rebuild(nil, true, &initial), nil
+}
+
+func unmarshalDocument(data []byte, initial *decodedImport) (*Document, error) {
 	var d Document
 	if err := json.Unmarshal(data, &d); err != nil {
 		return nil, fmt.Errorf("文档格式无法识别: %w", err)
 	}
-	if err := d.validateLoaded(); err != nil {
+	if err := d.validateWithArchives(nil, initial); err != nil {
 		return nil, err
 	}
 	return &d, nil
@@ -1395,6 +1414,12 @@ func (f *Feature) requiresV19() bool {
 }
 
 func (d *Document) validateLoaded() error {
+	return d.validateWithArchives(nil, nil)
+}
+
+// Only an internal drawing checkpoint supplies shared, immutable archives.
+// Validate each distinct buffer once per restore, and every view's metadata.
+func (d *Document) validateWithArchives(checked map[string][]byte, initial *decodedImport) error {
 	if d.SourceDensity != 0 && (d.Version < 45 || !ValidSourceDensity(d.SourceDensity)) {
 		return fmt.Errorf("源文件密度无效或文档版本低于 45")
 	}
@@ -1441,8 +1466,19 @@ func (d *Document) validateLoaded() error {
 		if d.Version < 31 && d.Imported.hasBodyMap() {
 			return fmt.Errorf("多实体导入分组需要文档版本 31 或更高")
 		}
-		if _, _, _, _, _, err := d.Imported.decodeParts(true); err != nil {
-			return err
+		key, data := d.Imported.SHA256, d.Imported.Archive
+		prior := checked[key]
+		if len(data) == 0 || len(prior) != len(data) || &prior[0] != &data[0] {
+			display, err := d.Imported.decodeDisplay()
+			if err != nil {
+				return err
+			}
+			if initial != nil {
+				*initial = *display
+			}
+			if checked != nil {
+				checked[key] = data
+			}
 		}
 	}
 	// Feature version gates consult other features by ID. Reject null

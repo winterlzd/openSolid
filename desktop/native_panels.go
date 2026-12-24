@@ -88,12 +88,13 @@ func (s *nativeWorkspace) canvas() {
 				}
 			})
 			ui.Dynamic(func() {
-				if s.busy.Get() || s.fileOpens.Get() > 0 {
+				if info := s.progress.fallback.Get(); info != nil {
 					ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(0), style.Bottom(0),
 						style.Align(style.Center), style.Justify(style.Center), style.Background(style.RGBA(12, 20, 32, .14))).Children(func() {
-						floating().Style(style.Position(style.Relative), style.Padding(12, 18), style.Gap(10)).Children(func() {
-							ui.Spinner().Label("正在打开文档").Style(style.Width(20), style.Height(20), style.TextColor(style.Palette.Accent))
-							ui.Text("正在打开文档…")
+						ui.Column().Style(style.Width(320), style.MaxWidth(style.Percent(90)), style.Radius(10), style.Background(style.Palette.Background), style.Padding(18, 20), style.Gap(10)).Children(func() {
+							ui.Text(info.Operation)
+							ui.ProgressBar(-1.0).Label(info.Operation).Style(style.Width(style.Fill))
+							ui.Text(info.detail()).Style(style.TextColor(style.Palette.TextMuted), style.FontSize(12))
 						})
 					})
 					return

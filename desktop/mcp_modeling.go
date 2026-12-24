@@ -3978,6 +3978,17 @@ func compactDriveResult(snap Snapshot, id string) map[string]any {
 	return out
 }
 
+// Progress must remain readable while a worker holds the model lock or the
+// canvas is decoding a large snapshot. Only expose the native UI summary.
+func (a *mcpAdapter) progressStatus() map[string]any {
+	if h := a.svc.activeProgress(); h != nil {
+		if info := h.visible.Load(); info != nil {
+			return map[string]any{"visible": true, "progress": info}
+		}
+	}
+	return map[string]any{"visible": false}
+}
+
 // Runtime diagnostics only cover the active surface. Do not report counters
 // from a hidden tree or a drawing that is still cached behind a part.
 func compactRuntimeInfo(info map[string]any) map[string]any {
@@ -3985,7 +3996,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	keys := []string{"platform", "arch", "occt", "workspaceUI", "canvasOnly", "viewport", "boot", "visible", "width", "height", "dpr", "revision", "docId", "docType"}
 	switch info["docType"] {
 	case "drawing":
-		keys = append(keys, "views", "dimensions", "controls", "finishes")
+		keys = append(keys, "views", "rasterViews", "dimensions", "controls", "finishes")
 	case "assembly":
 		keys = append(keys, "components", "assemblyLeaves", "instancedCopies", "mates", "projection", "selectionFilters")
 	case "part":
@@ -5394,6 +5405,9 @@ func (a *mcpAdapter) exchangeOpenSummary(s Snapshot) mcpMutationSummary {
 			Volume: round4(s.Imported.Metrics.Volume), SurfaceArea: round4(s.Imported.Metrics.SurfaceArea), Message: s.Message}
 	}
 	out.ImportCacheHit = s.ImportCacheHit
+	if s.Kernel != nil && s.Kernel.Source == "archive" {
+		out.Kernel, out.VolumeBasis = "archive", "archive"
+	}
 	if s.Imported.Format == "step" {
 		out.ColoredFaces = importedColoredFaces(s)
 	}

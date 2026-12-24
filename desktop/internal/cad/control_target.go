@@ -25,6 +25,7 @@ type ControlTarget struct {
 }
 
 type controlDepthGrid struct {
+	offset           Vec2 // displacement of the view since depth evaluation
 	cells            [][]int
 	tris             []hlrTri
 	min              Vec2
@@ -35,6 +36,7 @@ func (g *controlDepthGrid) hidden(p Vec2, z float64) bool {
 	if g == nil {
 		return false
 	}
+	p = p.Sub(g.offset)
 	cell := func(x float64) int { return min(hlrGridSize-1, max(0, int(x))) }
 	offset := cell((p.Y-g.min.Y)*g.invY)*hlrGridSize + cell((p.X-g.min.X)*g.invX)
 	for _, i := range g.cells[offset] {

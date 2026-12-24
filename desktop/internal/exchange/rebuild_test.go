@@ -2,6 +2,7 @@ package exchange
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"math"
 	"os"
@@ -9,6 +10,76 @@ import (
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
+
+func TestOpenArchivedSolid(t *testing.T) {
+	t.Setenv("OPEN_SOLID_OCCT_WORKER", t.TempDir()+"/absent")
+	raw := bytes.Repeat([]byte{42}, 8<<20)
+	d := cad.NewDocument()
+	var err error
+	d.Imported, err = cad.NewImportedBody("box.step", "step", makeTestOSM1Box(t, 3, 4, 5, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.MaterialID = "brass"
+	data, err := d.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, b, err := cad.OpenDocument(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ActivateOpenedPart(doc, b, nil); err != nil || b.Kernel.Source != "archive" || b.Kernel.Metrics != nil || b.Kernel.NativeDisplay {
+		t.Fatalf("archive: %+v %v", b.Kernel, err)
+	}
+	if b.ReportedVolume() != 60 || len(b.BodyTess) != 1 || b.BodyTess[0].Triangles != 12 || doc.MaterialID != "brass" {
+		t.Fatal("archive geometry or material changed")
+	}
+	if status, _ := doc.ExactReadiness(b); !status.Ready || status.Summary != "存档预览 · 精确几何按需验证" {
+		t.Fatal("unexpected native status", status)
+	}
+	p, err := doc.ExactHistory(b)
+	if err != nil || b.ExportPlan(p) != p || !bytes.Equal(p.BRep, raw) {
+		t.Fatal("lost original exact input", err)
+	}
+	rebuilt := doc.RebuildFrom(b)
+	if err = ActivatePart(doc, rebuilt, b); err != nil || rebuilt.Kernel.Source != "mesh" || rebuilt.Kernel.Reason == "" {
+		t.Fatal("explicit rebuild bypassed worker", rebuilt.Kernel, err)
+	}
+	strict := doc.Rebuild()
+	doc.RequireExact = true
+	if err = ActivateOpenedPart(doc, strict, nil); err == nil || strict.Kernel.Source != "mesh" || !strict.Kernel.Required {
+		t.Fatal("strict validation skipped", strict.Kernel)
+	}
+	doc.RequireExact = false
+	doc.Features = []*cad.Feature{{ID: "disabled", Kind: cad.FeatExtrude, Suppressed: true}}
+	withHistory := doc.Rebuild()
+	if err = ActivateOpenedPart(doc, withHistory, nil); err != nil || withHistory.Kernel.Source != "mesh" || withHistory.Kernel.Reason == "" {
+		t.Fatal("history bypassed worker", withHistory.Kernel, err)
+	}
+	d.Imported.Archive[100] ^= 1
+	bad, err := d.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = cad.OpenDocument(bad); err == nil {
+		t.Fatal("damaged archive accepted")
+	}
+	// A matching digest alone must not allow invalid display coordinates.
+	box := makeTestOSM1Box(t, 3, 4, 5, nil)
+	binary.LittleEndian.PutUint64(box[52+6*60+4:], math.Float64bits(math.NaN()))
+	d.Imported, err = cad.NewImportedBody("box.step", "step", box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, err = d.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = cad.OpenDocument(bad); err == nil {
+		t.Fatal("invalid display mesh accepted")
+	}
+}
 
 func TestExactCheckpointRebuildAndAppend(t *testing.T) {
 	requireOCCT(t)

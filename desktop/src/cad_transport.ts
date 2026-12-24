@@ -1,3 +1,40 @@
+import type { BodyView } from './mygo';
+
+// The Go bridge encodes []byte as base64. Expand in original triangle order
+// before publishing the snapshot so face spans and picking stay unchanged.
+export function expandViewportTriangles(bodies: BodyView[]) {
+  for (const body of bodies) {
+    if (!body.indexedTriangles) continue;
+    const codec = Uint8Array as typeof Uint8Array & { fromBase64?: (s: string) => Uint8Array };
+    let bytes: Uint8Array;
+    if (codec.fromBase64) bytes = codec.fromBase64(body.indexedTriangles);
+    else {
+      const raw = atob(body.indexedTriangles);
+      bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    }
+    const count = body.triangles * 3;
+    const vertexBytes = bytes.length - count * 4;
+    if (!Number.isSafeInteger(count) || count <= 0 || count > 12 * 1024 * 1024 || vertexBytes <= 0 || vertexBytes % 48) {
+      throw new Error('视口网格长度无效');
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const positions = new Array<number>(count * 3), normals = new Array<number>(count * 3);
+    const stride = vertexBytes / 2;
+    for (let i = 0; i < count; i++) {
+      const src = view.getUint32(vertexBytes + i * 4, true) * 24;
+      if (src >= stride) throw new Error('视口网格索引越界');
+      for (let k = 0; k < 3; k++) {
+        positions[i * 3 + k] = view.getFloat64(src + k * 8, true);
+        normals[i * 3 + k] = view.getFloat64(stride + src + k * 8, true);
+      }
+    }
+    body.positions = positions;
+    body.normals = normals;
+    delete body.indexedTriangles;
+  }
+}
+
 // MyGo 1.0 emits unknown for types with custom JSON decoders. These are the
 // canonical objects sent by Go, independent of legacy document input formats.
 function object(value: unknown): value is Record<string, unknown> {

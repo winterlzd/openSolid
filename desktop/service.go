@@ -245,22 +245,23 @@ type EdgeGroupView struct {
 
 // BodyView is one solid, tessellated with logical face/edge groups for the viewport.
 type BodyView struct {
-	Finish     *cad.MaterialSpec `json:"finish,omitempty"`
-	Surface    *SurfaceInfo      `json:"surface,omitempty"`
-	ID         string            `json:"id"`
-	Name       string            `json:"name,omitempty"`
-	FeatureID  string            `json:"featureId,omitempty"`
-	Positions  []float64         `json:"positions"`
-	Normals    []float64         `json:"normals"`
-	Edges      []float64         `json:"edges"`
-	FaceGroups []FaceGroupView   `json:"faceGroups,omitempty"`
-	EdgeGroups []EdgeGroupView   `json:"edgeGroups,omitempty"`
-	Volume     float64           `json:"volume"`
-	Area       float64           `json:"area"`
-	Triangles  int               `json:"triangles"`
-	Hidden     bool              `json:"hidden,omitempty"`
-	Color      string            `json:"color,omitempty"`
-	Opacity    float64           `json:"opacity,omitempty"`
+	IndexedTriangles []byte            `json:"indexedTriangles,omitempty"`
+	Finish           *cad.MaterialSpec `json:"finish,omitempty"`
+	Surface          *SurfaceInfo      `json:"surface,omitempty"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name,omitempty"`
+	FeatureID        string            `json:"featureId,omitempty"`
+	Positions        []float64         `json:"positions"`
+	Normals          []float64         `json:"normals"`
+	Edges            []float64         `json:"edges"`
+	FaceGroups       []FaceGroupView   `json:"faceGroups,omitempty"`
+	EdgeGroups       []EdgeGroupView   `json:"edgeGroups,omitempty"`
+	Volume           float64           `json:"volume"`
+	Area             float64           `json:"area"`
+	Triangles        int               `json:"triangles"`
+	Hidden           bool              `json:"hidden,omitempty"`
+	Color            string            `json:"color,omitempty"`
+	Opacity          float64           `json:"opacity,omitempty"`
 }
 
 // SketchView is a sketch as the page draws and edits it.
@@ -518,6 +519,7 @@ type Snapshot struct {
 }
 
 type undoFrame struct {
+	drawing         *cad.DrawingCheckpoint
 	sketchSession   *sketchSession
 	sketch3DSession *sketchSession // port-sketch3d
 	docJSON         string
@@ -831,6 +833,8 @@ func (s *Solid) SaveAs() (string, error) {
 
 // SavePath writes the active document (.osd, .osa, or .osdrw) to path.
 func (s *Solid) SavePath(path string) error {
+	progress := s.startProgress("保存文档", "正在整理文档数据…")
+	defer progress.finish()
 	if err := unsupportedCADPath(path); err != nil {
 		return err
 	}
@@ -857,6 +861,7 @@ func (s *Solid) SavePath(path string) error {
 	data, err := t.marshalDoc()
 	var backupErr error
 	if err == nil {
+		progress.stage("正在备份并写入文件…")
 		backupErr = s.backupPrevious(t, path)
 		err = replaceFile(path, func(f *os.File) error { _, err := f.Write(data); return err })
 	}
@@ -867,6 +872,7 @@ func (s *Solid) SavePath(path string) error {
 	}
 	t.path = path
 	t.savedJSON = string(data)
+	t.markDrawingBaseline()
 	t.dirty = false
 	t.rev++
 	t.last = "已保存到 " + filepath.Base(path)
@@ -1060,25 +1066,29 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	if target.frameID != "" && (ext == "flat-dxf" || ext == "bend-csv" || ext == "design-csv" || ext == "pmi-csv" || ext == "cut-csv") {
 		return fmt.Errorf("该格式不使用三维输出坐标系")
 	}
+	if isExactFormat(ext) {
+		_, err := s.exportExactTo(ext, path, target)
+		return err
+	}
 	if ext == "flat-dxf" || ext == "bend-csv" {
+		defer s.startProgress("导出钣金", "正在生成展开数据…").finish()
 		return s.exportSheet(ext, path, target)
 	}
 	if ext == "cut-csv" {
+		defer s.startProgress("导出切割清单", "正在生成清单…").finish()
 		return s.exportWeldment(path, target)
 	}
 	if ext == "pmi-csv" {
+		defer s.startProgress("导出检验表", "正在整理标注…").finish()
 		return s.exportInspection(path, target)
 	}
 	if ext == "design-csv" {
+		defer s.startProgress("导出设计表", "正在生成设计表…").finish()
 		data, err := s.DesignTableCSV()
 		if err != nil {
 			return err
 		}
 		return replaceFile(path, func(f *os.File) error { _, err := f.WriteString(data); return err })
-	}
-	if isExactFormat(ext) {
-		_, err := s.exportExactTo(ext, path, target)
-		return err
 	}
 	if ext == "urdf" || ext == "urdf-glb" {
 		s.mu.Lock()
@@ -1095,6 +1105,8 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 			s.mu.Unlock()
 			return fmt.Errorf("URDF 导出仅适用于装配体文档")
 		}
+		progress := s.startProgress("导出装配体", "正在准备输出数据…")
+		defer progress.finish()
 		if t.asmBuild == nil {
 			t.asmBuild = t.asmDoc.Rebuild(s.ws)
 		}
@@ -1106,6 +1118,7 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 		if ext == "urdf-glb" {
 			opts = append(opts, exchange.URDFExportOptions{MeshFormat: exchange.URDFMeshGLB})
 		}
+		progress.stage("正在写入 URDF 和网格…")
 		urdfPath, _, err := writeURDFBundleToPath(path, t.asmDoc, t.asmBuild, opts...)
 		if err != nil {
 			s.mu.Unlock()
@@ -1129,6 +1142,7 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	}
 	// Keep document, solved poses and meshes from the same revision until
 	// the writer has consumed them. No partial replacement on write errors.
+	defer s.startProgress("导出模型", "正在写入模型文件…").finish()
 	err := replaceFile(path, func(f *os.File) error {
 		if kind == DocKindAssembly {
 			if t.asmBuild == nil {
@@ -1462,6 +1476,7 @@ func (s *Solid) ExportSketchDXF(sketchID string) (string, error) {
 
 // ExportSketchDXFPath writes a sketch to path as 2D ASCII DXF.
 func (s *Solid) ExportSketchDXFPath(sketchID, path string) error {
+	defer s.startProgress("导出草图", "正在写入 DXF 文件…").finish()
 	s.mu.Lock()
 	t, err := s.requirePartTab()
 	if err != nil {
@@ -3833,6 +3848,8 @@ func (s *Solid) massPropertiesLocked(densityKgM3 float64, frameID string) MassRe
 	if math.IsNaN(densityKgM3) || math.IsInf(densityKgM3, 0) || densityKgM3 < 0 {
 		return MassResult{Error: "密度必须是有限正数，0 使用文档材料"}
 	}
+	// A saved display mesh has no verified inertia tensor. Keep ordinary mass
+	// queries interactive and leave B-Rep integration to explicit exact checks.
 	if len(bodies) > 0 && t.partBuild.Kernel.Source == "occt" && t.editID == "" && t.edit3DID == "" {
 		target := exportTarget{frameID: frameID, id: t.id, rev: t.rev}
 		lo, hi := cad.BodyBounds(bodies)
@@ -4230,6 +4247,9 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		Platform:        platformName(),
 	}
 	kernel := t.partBuild.Kernel
+	if kernel.Source != "archive" {
+		t.archiveTriangles = nil
+	}
 	if kernel.Metrics != nil {
 		metrics := *kernel.Metrics
 		kernel.Metrics = &metrics
@@ -4293,6 +4313,22 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		}
 		for i := range p.Bodies {
 			p.Bodies[i].Hidden = t.hiddenIDs["body:"+p.Bodies[i].ID]
+			if s.gui && kernel.Source == "archive" && len(p.Bodies) == len(t.partBuild.BodyTess) && p.Bodies[i].Triangles >= 32768 {
+				body := &p.Bodies[i]
+				mesh := t.partBuild.BodyTess[i]
+				if t.archiveTriangles == nil {
+					t.archiveTriangles = make(map[*cad.Tessellation][]byte)
+				}
+				packed, ok := t.archiveTriangles[mesh]
+				if !ok {
+					packed = exchange.ViewportTriangles(mesh)
+					t.archiveTriangles[mesh] = packed
+				}
+				if packed != nil {
+					body.IndexedTriangles = packed
+					body.Positions, body.Normals = []float64{}, []float64{}
+				}
+			}
 		}
 		applyWeldmentBodyNames(p.Bodies, t.partBuild) // port-weldments
 		for _, info := range t.partBuild.Surfaces {

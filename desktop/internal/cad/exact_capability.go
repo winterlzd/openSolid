@@ -568,6 +568,12 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 		MeshOnlyFeatures:    meshOnly,
 	}
 	populateReadinessMessages(&summary, false, hasModel, hasBuildErr || hasFeatureError)
+	if ready && build != nil && build.Kernel.Source == "archive" {
+		// The original B-Rep is available for an exact request. No worker has
+		// validated it in this session, so do not advertise an OCCT checkpoint.
+		summary.Summary = "存档预览 · 精确几何按需验证"
+		summary.SummaryEN = "Saved preview · B-Rep verification on demand"
+	}
 	return summary, caps
 }
 

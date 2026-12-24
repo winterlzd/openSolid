@@ -12,22 +12,22 @@ import (
 )
 
 const (
-	osbmMagic          = "OSBM"
-	osbmVersion uint16 = 1
-	osbmHeaderBytes    = 24 // magic[4] + version(u16) + flags(u16) + docRevision(u64) + stringCount(u32) + bodyCount(u32)
+	osbmMagic              = "OSBM"
+	osbmVersion     uint16 = 1
+	osbmHeaderBytes        = 24 // magic[4] + version(u16) + flags(u16) + docRevision(u64) + stringCount(u32) + bodyCount(u32)
 
 	// OSBMFlagFloat32Coords encodes vertex positions, normals, and edge points as
 	// IEEE-754 float32 for direct GPU buffer upload. When unset, float64 is used.
 	OSBMFlagFloat32Coords uint16 = 1 << 0
 
-	osbmNoIndex        uint32 = ^uint32(0)
-	osbmMaxStrings            = 1 << 20
-	osbmMaxBodies             = 4096
-	osbmMaxVertices           = 4 << 20
-	osbmMaxIndices            = 12 << 20
-	osbmMaxEdgePoints         = 4 << 20
-	osbmMaxFaceGroups         = 1 << 18
-	osbmMaxEdgeGroups         = 1 << 18
+	osbmNoIndex       uint32 = ^uint32(0)
+	osbmMaxStrings           = 1 << 20
+	osbmMaxBodies            = 4096
+	osbmMaxVertices          = 4 << 20
+	osbmMaxIndices           = 12 << 20
+	osbmMaxEdgePoints        = 4 << 20
+	osbmMaxFaceGroups        = 1 << 18
+	osbmMaxEdgeGroups        = 1 << 18
 )
 
 // OSBMFaceMeta carries OSBM-specific per-face provenance that supplements cad.FaceGroup.
@@ -81,6 +81,53 @@ func wrapTessellations(bodies []*cad.Tessellation) []*OSBMBody {
 		}
 	}
 	return out
+}
+
+// Preserve triangle order and sharp edges. Only bit-identical position/normal
+// pairs can share an index, including across logical face boundaries.
+func indexVertices(t *cad.Tessellation) (positions, normals []float64, indices []uint32) {
+	count := len(t.Positions) / 3
+	vertices := make(map[[6]uint64]uint32, count/6)
+	positions = make([]float64, 0, count/2)
+	normals = make([]float64, 0, count/2)
+	indices = make([]uint32, count)
+	for vi := range indices {
+		off := vi * 3
+		p, n := t.Positions[off:off+3], t.Normals[off:off+3]
+		key := [6]uint64{
+			math.Float64bits(p[0]), math.Float64bits(p[1]), math.Float64bits(p[2]),
+			math.Float64bits(n[0]), math.Float64bits(n[1]), math.Float64bits(n[2]),
+		}
+		idx, ok := vertices[key]
+		if !ok {
+			idx = uint32(len(positions) / 3)
+			vertices[key] = idx
+			positions = append(positions, p...)
+			normals = append(normals, n...)
+		}
+		indices[vi] = idx
+	}
+	return
+}
+
+// ViewportTriangles packs the two large numeric arrays for the desktop bridge.
+// The snapshot already carries face spans, edges and the triangle count.
+// Layout: XYZ float64, normal XYZ float64, then 3 uint32 indices per triangle.
+func ViewportTriangles(t *cad.Tessellation) []byte {
+	if t == nil || t.Triangles <= 0 || t.Triangles > osbmMaxIndices/3 || len(t.Positions) != t.Triangles*9 || len(t.Normals) != len(t.Positions) {
+		return nil
+	}
+	p, n, indices := indexVertices(t)
+	data := make([]byte, 0, 16*len(p)+4*len(indices))
+	for _, values := range [][]float64{p, n} {
+		for _, value := range values {
+			data = binary.LittleEndian.AppendUint64(data, math.Float64bits(value))
+		}
+	}
+	for _, index := range indices {
+		data = binary.LittleEndian.AppendUint32(data, index)
+	}
+	return data
 }
 
 // EncodeOSBMBodies encodes OSBMBody slices (carrying optional SplitCount/HalfAngle
@@ -141,27 +188,7 @@ func EncodeOSBMBodies(docRevision uint64, float32Coords bool, bodies ...*OSBMBod
 			st.intern(eg.FeatureID)
 		}
 
-		// Deduplicate bit-exact (pos, normal) vertices into indexed buffers.
-		type vertKey [6]uint64
-		vertMap := make(map[vertKey]uint32, triCount)
-		pb.indices = make([]uint32, triCount*3)
-		for vi := 0; vi < triCount*3; vi++ {
-			off := vi * 3
-			px, py, pz := t.Positions[off], t.Positions[off+1], t.Positions[off+2]
-			nx, ny, nz := t.Normals[off], t.Normals[off+1], t.Normals[off+2]
-			key := vertKey{
-				math.Float64bits(px), math.Float64bits(py), math.Float64bits(pz),
-				math.Float64bits(nx), math.Float64bits(ny), math.Float64bits(nz),
-			}
-			idx, ok := vertMap[key]
-			if !ok {
-				idx = uint32(len(pb.positions) / 3)
-				vertMap[key] = idx
-				pb.positions = append(pb.positions, px, py, pz)
-				pb.normals = append(pb.normals, nx, ny, nz)
-			}
-			pb.indices[vi] = idx
-		}
+		pb.positions, pb.normals, pb.indices = indexVertices(t)
 
 		// Build per-triangle FaceGroup index table.
 		pb.triFaceGroupIdx = make([]uint32, triCount)

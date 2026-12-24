@@ -450,8 +450,17 @@ func TestDrawingBookPDFRebuildsAllSheetsInOrderAndValidatesBeforeWriting(t *test
 	second.ID = "portrait"
 	doc.Sheets = append(doc.Sheets, second)
 	var out bytes.Buffer
-	if err := WriteDrawingBookPDF(&out, doc, nil); err != nil {
+	pages := 0
+	if err := WriteDrawingBookPDFWithProgress(&out, doc, nil, func(current, total int) {
+		pages++
+		if current != pages || total != 2 {
+			t.Fatalf("page %d/%d", current, total)
+		}
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if pages != 2 {
+		t.Fatal("missing PDF page progress")
 	}
 	data := out.String()
 	if !strings.Contains(data, "/Kids [3 0 R 11 0 R] /Count 2") || strings.Count(data, "/Type /Page ") != 2 ||

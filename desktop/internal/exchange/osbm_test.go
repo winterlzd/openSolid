@@ -10,6 +10,26 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
+func TestViewportTriangleOrderAndNormals(t *testing.T) {
+	m := buildTestFilletCylinderTessellation(t)
+	data := ViewportTriangles(m)
+	indexAt := len(data) - 12*m.Triangles
+	if indexAt <= 0 || indexAt%48 != 0 || indexAt >= 16*len(m.Positions) {
+		t.Fatal("expected shared vertices")
+	}
+	for i := range m.Positions {
+		vertex := int(binary.LittleEndian.Uint32(data[indexAt+4*(i/3):]))
+		off := 24*vertex + 8*(i%3)
+		if off >= indexAt/2 || binary.LittleEndian.Uint64(data[off:]) != math.Float64bits(m.Positions[i]) || binary.LittleEndian.Uint64(data[indexAt/2+off:]) != math.Float64bits(m.Normals[i]) {
+			t.Fatalf("vertex mismatch at %d", i)
+		}
+	}
+	m.Normals = nil
+	if ViewportTriangles(m) != nil {
+		t.Fatal("packed incomplete normals")
+	}
+}
+
 func buildTestFilletCylinderTessellation(t *testing.T) *cad.Tessellation {
 	t.Helper()
 	d := cad.NewDocument()

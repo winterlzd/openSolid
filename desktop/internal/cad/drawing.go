@@ -336,6 +336,10 @@ func (d *DrawingDoc) Marshal() ([]byte, error) {
 
 // MarshalDrawing serializes a DrawingDoc to indented JSON with non-nil slice guarantees.
 func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
+	return marshalDrawing(d, nil)
+}
+
+func marshalDrawing(d *DrawingDoc, archives map[string][]byte) ([]byte, error) {
 	if d == nil {
 		return nil, fmt.Errorf("工程图为空")
 	}
@@ -402,6 +406,14 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 			}
 			if view.EmbeddedPart != nil {
 				vCopy.EmbeddedPart = view.EmbeddedPart.forStorage()
+				// Determine the storage version from the full archive first. Some
+				// version markers (exact face metrics, body maps) live in its header.
+				if imp := vCopy.EmbeddedPart.Imported; archives != nil && imp != nil && len(imp.Archive) > 0 && imp.SHA256 != "" {
+					archives[imp.SHA256] = imp.Archive
+					metadata := *imp
+					metadata.Archive = nil
+					vCopy.EmbeddedPart.Imported = &metadata
+				}
 			}
 			viewsCopy[j] = &vCopy
 		}
@@ -429,6 +441,14 @@ func MarshalDrawing(d *DrawingDoc) ([]byte, error) {
 
 // UnmarshalDrawing parses a saved .osdrw JSON document into a DrawingDoc.
 func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
+	return unmarshalDrawing(data, nil)
+}
+
+func unmarshalDrawing(data []byte, archives map[string][]byte) (*DrawingDoc, error) {
+	var checked map[string][]byte
+	if archives != nil {
+		checked = make(map[string][]byte)
+	}
 	var d DrawingDoc
 	if err := json.Unmarshal(data, &d); err != nil {
 		return nil, fmt.Errorf("工程图格式无法识别: %w", err)
@@ -488,7 +508,10 @@ func UnmarshalDrawing(data []byte) (*DrawingDoc, error) {
 				}
 			}
 			if v.EmbeddedPart != nil {
-				if err := v.EmbeddedPart.validateLoaded(); err != nil {
+				if imp := v.EmbeddedPart.Imported; imp != nil && archives != nil && imp.Archive == nil {
+					imp.Archive = archives[imp.SHA256]
+				}
+				if err := v.EmbeddedPart.validateWithArchives(checked, nil); err != nil {
 					return nil, fmt.Errorf("视图 %s：%w", v.Name, err)
 				}
 			}

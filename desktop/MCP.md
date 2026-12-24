@@ -166,6 +166,8 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 
 只查窗口和画布类型可调用 `inspect {"what":"runtime","kind":"workspace"}`。桌面窗口收到文档和命令状态后，`workspaceUI` 为 `"mygo"`。画布页带有 `data-native-canvas` 标记且未检测到旧工作区根节点时，`canvasOnly` 为 `true`。无窗口时这两个字段为 `null`，`viewport` 为 `"headless"`。诊断不包含控件树、输入值或网格。快照继续来自嵌入的画布页。
 
+`inspect {"what":"runtime","kind":"progress"}` 只读取当前窗口的进度条状态，无需等待模型锁或画布响应。显示时返回 `visible:true` 和 `progress`，其中 `operation` 为操作名，`stage` 为当前阶段，`system` 表示是否使用系统控件。处理视图或整册 PDF 时，`current` 与 `total` 给出当前项序号（从 1 开始）与总数。无窗口、空闲或仍处于 150 毫秒显示延迟内时返回 `{"visible":false}`。操作结果以原请求的返回值为准。
+
 桌面模式中，`inspect` 的 `{"what":"runtime"}` 可读 `projection`、物理缓冲区 `width/height`、像素比 `dpr` 和生效中的 `selectionFilters`。装配体的 `instancedCopies` 表示参与合并绘制的实例数。连续中键或滚轮操作结束后，静止帧提交时才发布 `navigation`。它给出手势 `gesture`、运动中和静止时的宽高、`adaptive`、最后一帧场景绘制调用数 `calls`、帧间隔数量、均值、中位数及 P95（毫秒）。`fps` 来自平均提交间隔，`submitP95Ms` 是视口向 WebGL 提交绘制所花时间的 P95，包含可能的驱动等待。二者均不能直接测得 GPU 完成时间。至多保留 180 个间隔，少于 3 个时跳过。切换文档、修订号或视口投影后会清除上一次结果。
 
 只查导航可用 `inspect {"what":"runtime","kind":"navigation"}`，仅返回 `viewport` 与 `navigation`，无样本时后者为 `null`。`over24Ms` 统计最近至多 180 个提交间隔中超过 24 ms 的次数，包含输入停顿，不能直接换算成丢帧数。`fallback` 表示本次手势有帧进入 macOS 持续慢帧处理模式，允许延后稠密曲面轮廓重算。该标志与导航开始时的缓冲区降采样独立。`displayLink` 表示最后一个移动帧是否由 macOS 原生显示时钟触发，`blurredFrames` 是该手势实际提交动态模糊绘制的帧数。停手后的清晰重绘不计入移动帧。macOS 可请求 120 Hz，`fps` 只统计视口提交节奏，无法证明显示器实际呈现了每一帧。诊断不返回原始采样序列或网格。
@@ -624,7 +626,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 手工添加使用 `params.action="set"`，传 `refs` 数组（同一实体的一到两个面或边的 `topoId`，从 `inspect` 的 `faces` 或 `edges` 获取）。类型自动推断为 `length`、`width`、`radius`、`diameter`、`location` 或 `center`，可显式选择圆的半径或直径。改已有项传 `id`，省略引用保留原拓扑，省略 `limits` 清除公差。公差与图纸相同。例见[检验安装板](testdata/r6/inspection-plate.osd)的 `{"action":"pmi","params":{"action":"set","id":"md23","limits":{"kind":"deviation","upper":0.021,"precision":3}}}`。
 - 同一 `params` 下的 `hide`、`show`、`delete` 需 `id`。`move` 另传 `offset:{"x":12,"y":-5}`（面向视口的标注平面，mm 向右、向上为正），省略偏移还原自动排布。`export` 的 `format:"pmi-csv"` 写出含隐藏项的[检验表](testdata/r6/inspection-plate.csv)，无效尺寸会中止写入。STEP 交换不含这些标注。
 - 切到由该零件生成的工程图，用 `drawing` 的 `{"action":"import_pmi"}` 导入保持实际尺寸的项目。可选 `viewId` 与 `dimensionId`，后者在导入时为模型标注 ID。不指定 ID 时忽略隐藏项。同一张纸上同源同 ID 不重复，每次最多 64 项。装配、剖面、局部视图和不完整圆弧不参与自动导入。`drawing.inspect` 的 `dimensions[].modelId` 指回零件，导入后在零件上改公差。图纸移动和删除用图纸尺寸 ID。[图纸样本](testdata/r6/inspection-plate.osdrw)含六个关联尺寸。
-- 着色视图在 `drawing.inspect` 中仅返回 `views[].shading` 状态。`clipped` 表示按投影深度裁剪，`average-depth` 表示超出计算或片段预算后的近似。响应不含着色路径或网格。
+- `drawing.inspect` 中的 `views[].shading` 表示着色计算方式。`clipped` 表示按投影深度裁剪，`average-depth` 表示超出计算或片段预算后的近似。复杂视图使用位图显示填色时，额外返回 `shadingPreview: "raster"`。工程图修改摘要的 `rasterViews` 表示这类视图的数量，数量为零时省略。`inspect` 的 `runtime` 返回画布上实际存在的 `rasterViews` 数量。响应不含预览图、着色路径或网格。PDF 和 SVG 继续导出矢量着色。
 
 #### 工程图公差与标注位置
 
@@ -1332,7 +1334,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 按需调用 `inspect` 的 `{"what":"schema","kind":"repair"}` 取得引用替换示例。将 `kind` 换成 `set_kernel`、`diagnose` 或 `sldprt` 可读取对应参数和示例。
 
 - 用 `inspect` 的 `{"what":"rebuild"}` 查询当前零件最近一次提交的重建情况。支持纯文本客户端和 `docId`、`ifRevision` 校验。查询不发起重建，编辑草图或拖动时先结束会话。`rebuild` 按活动特征计数，`kernel` 按展开阵列等操作后的 OCCT 步骤计数。`firstEvaluated` 是本次开始计算的特征 ID，全部命中时省略。`retried:true` 表示增量失败后已从头复算。`cachedHistory` 为保留的旧检查点数量。零值可以省略。另返回回退位置、问题总数和前 8 个问题。
-- 从上述结果或完整客户端的 `inspect` 请求 `{"what":"summary"}` 读取 `kernel.source`、`required`、`steps`、`reusedSteps`、`nativeDisplay` 和可选的 `metrics`、`featureId`、`reason`。来源有 `empty`（无几何）、`occt`（精确检查点）、`mesh`（网格）、`inspected`（旧组件只提供几何量）及 `retained`（上次有效显示，禁止交付）。`workspace` 支持 `{"action":"set_kernel","requireExact":true}`，传 `false` 恢复自动模式。可附 `docId` 和 `ifRevision` 防止覆盖新编辑。
+- 从上述结果或完整客户端的 `inspect` 请求 `{"what":"summary"}` 读取 `kernel.source`、`required`、`steps`、`reusedSteps`、`nativeDisplay` 和可选的 `metrics`、`featureId`、`reason`。来源有 `empty`（无几何）、`occt`（精确检查点）、`archive`（存档预览）、`mesh`（网格）、`inspected`（旧组件只提供几何量）及 `retained`（上次有效显示，禁止交付）。`workspace` 支持 `{"action":"set_kernel","requireExact":true}`，传 `false` 恢复自动模式。可附 `docId` 和 `ifRevision` 防止覆盖新编辑。
+- 自动模式下，`workspace` 打开无后续特征、仅含导入实体且归档至少 8 MiB 的 `.osd` 时，校验通过后返回 `kernel:"archive"` 和 `volumeBasis:"archive"`。总体积来自存档。`inspect` 的 `summary` 提供同一体积来源及各实体的 `measurementBasis`，普通 `mass` 按网格估算。此状态没有本次 OCCT 检查点。`inspect` 的 `rebuild` 返回带修订号的 `nextInspect`，按需调用 `exact` 可复核原始 B-Rep。严格模式、显式重建和精确导出仍使用 OCCT，复杂曲面可能超时。响应不含显示网格或 B-Rep 数据。
 - `create_primitive`、`create_feature`、`build_part` 可传 `requireExact:true`。成功后保留严格模式，无法精确重建时取消操作。批处理在提交前对最终历史执行校验，支持 `dryRun:true`。使用 `workspace.rebuild` 或 `force_rebuild` 时检查失败结果中的 `issues` 与 `blockedBy`。
 - 用 `inspect` 的 `{"what":"references","kind":"repair"}` 列出绑定，加 `id` 筛选引用方，再加 `source`（绑定的 `from` 值）查询可用目标。支持 `start` 与 `limit`，检查 `truncated`。候选按引用处的历史位置及对象类型筛选。
 - 单次修复使用 `manage_feature`，例如 `{"action":"repair","featureId":"sk2","params":{"docId":"part1","revision":5,"replacements":{"oldFace":"newFace"},"preview":true}}`。将示意 ID 和修订号替换为检查结果，确认后用原修订号传 `preview:false`。同一引用方的多个替换同时生效。批处理的操作为 `{"type":"manage_feature","params":{"action":"repair","featureId":"sk2","params":{"replacements":{"oldFace":"newFace"}}}}`，将 `docId`、`ifRevision`、`dryRun` 放在 `build_part` 外层。

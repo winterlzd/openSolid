@@ -53,6 +53,11 @@ func WriteDrawingPDF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 // change the active page or dimension states in the user's drawing. Validate
 // all sheets before writing any output and preserve each sheet's paper size.
 func WriteDrawingBookPDF(w io.Writer, doc *DrawingDoc, resolver PartResolver) error {
+	return WriteDrawingBookPDFWithProgress(w, doc, resolver, nil)
+}
+
+// WriteDrawingBookPDFWithProgress reports the sheet currently being rendered.
+func WriteDrawingBookPDFWithProgress(w io.Writer, doc *DrawingDoc, resolver PartResolver, progress func(current, total int)) error {
 	if w == nil || doc == nil || len(doc.Sheets) == 0 {
 		return fmt.Errorf("没有可导出的图纸")
 	}
@@ -65,7 +70,10 @@ func WriteDrawingBookPDF(w io.Writer, doc *DrawingDoc, resolver PartResolver) er
 		return err
 	}
 	pages := make([]pdfPage, 0, len(copyDoc.Sheets))
-	for _, sh := range copyDoc.Sheets {
+	for i, sh := range copyDoc.Sheets {
+		if progress != nil {
+			progress(i+1, len(copyDoc.Sheets))
+		}
 		build := copyDoc.Rebuild(sh.ID, resolver)
 		if err := sh.CheckExport(build); err != nil {
 			return fmt.Errorf("%s：%w", sh.Name, err)

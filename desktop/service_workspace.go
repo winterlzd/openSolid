@@ -59,12 +59,13 @@ type docTab struct {
 	created   string
 
 	// Part state (kind == DocKindPart)
-	partDoc       *cad.Document
-	partBuild     *cad.BuildResult
-	editID        string
-	sketchSession *sketchSession
-	dragSession   *dragSession
-	solve         cad.SolveResult
+	partDoc          *cad.Document
+	partBuild        *cad.BuildResult
+	archiveTriangles map[*cad.Tessellation][]byte
+	editID           string
+	sketchSession    *sketchSession
+	dragSession      *dragSession
+	solve            cad.SolveResult
 	// port-sketch3d: 3D Sketch active editing state
 	edit3DID        string
 	sketch3DSession *sketchSession
@@ -78,9 +79,10 @@ type docTab struct {
 	lastInterference *cad.InterferenceResult
 
 	// Drawing state (kind == DocKindDrawing)
-	drwDoc        *cad.DrawingDoc
-	drwBuild      *cad.DrawingBuildResult
-	activeSheetID string
+	savedDrawingState string
+	drwDoc            *cad.DrawingDoc
+	drwBuild          *cad.DrawingBuildResult
+	activeSheetID     string
 }
 
 type cachedDiskPart struct {
@@ -162,10 +164,13 @@ func preparePartTab(doc *cad.Document, path string) *docTab {
 }
 
 func buildPartTab(doc *cad.Document, path string, activate func(*cad.Document, *cad.BuildResult, *cad.BuildResult) error) *docTab {
+	return prepareBuiltPartTab(doc, doc.RebuildFrom(nil), path, activate)
+}
+
+func prepareBuiltPartTab(doc *cad.Document, build *cad.BuildResult, path string, activate func(*cad.Document, *cad.BuildResult, *cad.BuildResult) error) *docTab {
 	if strings.TrimSpace(doc.Title) == "" {
 		doc.Title = cad.DefaultPartTitle
 	}
-	build := doc.RebuildFrom(nil)
 	if err := activate(doc, build, nil); err != nil {
 		build.Warnings = append(build.Warnings, err.Error())
 	}
@@ -268,6 +273,7 @@ func (wm *WorkspaceManager) createDrawingTab(doc *cad.DrawingDoc, path string) *
 		drwDoc:        doc,
 		activeSheetID: doc.ActiveSheetID,
 	}
+	t.markDrawingBaseline()
 	t.drwBuild = doc.Rebuild(t.activeSheetID, wm)
 	return t
 }
@@ -449,7 +455,22 @@ func (t *docTab) loadDocJSON(jsonText string) {
 	}
 }
 
+func (t *docTab) markDrawingBaseline() {
+	t.savedDrawingState = ""
+	if t.kind == DocKindDrawing && t.drwDoc != nil {
+		if cp, err := t.drwDoc.Checkpoint(); err == nil && cp != nil {
+			t.savedDrawingState = cp.JSON
+		}
+	}
+}
+
 func (t *docTab) syncDirty() {
+	if t.kind == DocKindDrawing && t.drwDoc != nil {
+		if cp, err := t.drwDoc.Checkpoint(); err != nil || cp != nil {
+			t.dirty = err != nil || t.savedJSON == "" || cp.JSON != t.savedDrawingState
+			return
+		}
+	}
 	if t.kind == DocKindPart && t.partDoc != nil {
 		t.partDoc.SyncDesign()
 	}
@@ -462,6 +483,13 @@ func (t *docTab) syncDirty() {
 }
 
 func (t *docTab) captureFrame(label string) undoFrame {
+	if t.kind == DocKindDrawing && t.drwDoc != nil {
+		if cp, err := t.drwDoc.Checkpoint(); err == nil && cp != nil {
+			frame := t.frameWithDocument("", label)
+			frame.drawing = cp
+			return frame
+		}
+	}
 	cur, _ := t.marshalDoc()
 	return t.frameWithDocument(string(cur), label)
 }
@@ -484,8 +512,8 @@ func (t *docTab) frameWithDocument(docJSON, label string) undoFrame {
 }
 
 func (t *docTab) pushUndo(label string) {
-	if cur, err := t.marshalDoc(); err == nil {
-		t.pushUndoRaw(string(cur), label)
+	if frame := t.captureFrame(label); frame.drawing != nil || frame.docJSON != "" {
+		t.pushFrame(frame)
 	}
 }
 
@@ -802,15 +830,19 @@ func (s *Solid) rebuildTabLocked(t *docTab) {
 		t.asmBuild = t.asmDoc.Rebuild(s.ws)
 		s.propagateAssemblyUpdateLocked(t.id, t.path)
 	case DocKindDrawing:
-		if t.drwDoc == nil {
-			return
-		}
-		if t.activeSheetID == "" && len(t.drwDoc.Sheets) > 0 {
-			t.activeSheetID = t.drwDoc.Sheets[0].ID
-		}
-		t.drwDoc.ActiveSheetID = t.activeSheetID
-		t.drwBuild = t.drwDoc.Rebuild(t.activeSheetID, s.ws)
+		s.rebuildDrawingLocked(t, nil)
 	}
+}
+
+func (s *Solid) rebuildDrawingLocked(t *docTab, progress *progressJob) {
+	if t.drwDoc == nil {
+		return
+	}
+	if t.activeSheetID == "" && len(t.drwDoc.Sheets) > 0 {
+		t.activeSheetID = t.drwDoc.Sheets[0].ID
+	}
+	t.drwDoc.ActiveSheetID = t.activeSheetID
+	t.drwBuild = t.drwDoc.RebuildWithProgress(t.activeSheetID, s.ws, t.drwBuild, progress.view)
 }
 
 func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) error {
@@ -855,6 +887,12 @@ func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) error {
 		t.editID, t.solve, t.sketchSession = tmp.editID, tmp.solve, tmp.sketchSession
 		t.edit3DID, t.solve3D, t.sketch3DSession = tmp.edit3DID, tmp.solve3D, tmp.sketch3DSession
 		t.dragSession = nil
+	} else if f.drawing != nil {
+		d, err := f.drawing.Restore()
+		if err != nil {
+			return err
+		}
+		t.drwDoc = d
 	} else {
 		t.loadDocJSON(f.docJSON)
 	}
@@ -1058,7 +1096,8 @@ func (s *Solid) ListOpenDocs() []DocTabSummary {
 
 // CreateAssemblyFromOpenParts creates a new Assembly tab and inserts the specified open Part tab(s)
 // (or the current active Part tab if partDocIDs is empty).
-func (s *Solid) CreateAssemblyFromOpenParts(partDocIDs []string) (Snapshot, error) {
+func (s *Solid) CreateAssemblyFromOpenParts(partDocIDs []string) (out Snapshot, resultErr error) {
+	defer s.startProgress("创建装配体", "正在装入零件…").finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	var targets []*docTab
 	if len(partDocIDs) == 0 {
@@ -1130,7 +1169,9 @@ func (s *Solid) CreateAssemblyFromOpenParts(partDocIDs []string) (Snapshot, erro
 
 // CreateDrawingFromDoc creates a new Drawing tab linked to sourceDocID (or the active Part/Assembly if empty),
 // optionally auto-populating Standard 3 Views + Iso on the initial sheet.
-func (s *Solid) CreateDrawingFromDoc(sourceDocID string, paperSize string, standardViews bool) (Snapshot, error) {
+func (s *Solid) CreateDrawingFromDoc(sourceDocID string, paperSize string, standardViews bool) (out Snapshot, resultErr error) {
+	progress := s.startProgress("生成工程图", "正在准备源模型…")
+	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	var src *docTab
 	if sourceDocID != "" {
@@ -1183,7 +1224,8 @@ func (s *Solid) CreateDrawingFromDoc(sourceDocID string, paperSize string, stand
 			true,
 		)
 	}
-	drwTab.drwBuild = drwDoc.Rebuild(drwTab.activeSheetID, s.ws)
+	s.rebuildDrawingLocked(drwTab, progress)
+	progress.stage("正在整理图纸…")
 	drwTab.syncDirty()
 	drwTab.rev++
 	drwTab.bodyRev++
@@ -1192,15 +1234,22 @@ func (s *Solid) CreateDrawingFromDoc(sourceDocID string, paperSize string, stand
 }
 
 // openDocumentAtPath loads a .osd, .osa, or .osdrw file into a tab and activates it.
-func (s *Solid) openDocumentAtPath(path string) (Snapshot, error) {
+func (s *Solid) openDocumentAtPath(path string) (out Snapshot, resultErr error) {
+	progress := s.startProgress("打开文档", "正在读取文件…")
+	defer progress.finishFrame(&out, &resultErr)
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return s.openDocumentData(path, data)
+	progress.stage("正在解析并校验文档…")
+	return s.loadDocumentData(path, data, progress)
 }
 
 func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
+	return s.loadDocumentData(path, data, nil)
+}
+
+func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob) (Snapshot, error) {
 	kind := detectDocKind(path, data)
 
 	var newTab *docTab
@@ -1214,6 +1263,7 @@ func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
 			asm.Title = titleFromPath(path)
 		}
 		s.mu.Lock()
+		progress.stage("正在装入装配体…")
 		newTab = s.ws.createAssemblyTab(asm, path)
 	case DocKindDrawing:
 		drw, err := cad.UnmarshalDrawing(data)
@@ -1224,16 +1274,18 @@ func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
 			drw.Title = titleFromPath(path)
 		}
 		s.mu.Lock()
+		progress.stage("正在生成工程图视图…")
 		newTab = s.ws.createDrawingTab(drw, path)
 	default:
-		doc, err := cad.UnmarshalDocument(data)
+		doc, build, err := cad.OpenDocument(data)
 		if err != nil {
 			return Snapshot{}, err
 		}
 		if strings.TrimSpace(doc.Title) == "" {
 			doc.Title = titleFromPath(path)
 		}
-		newTab = preparePartTab(doc, path)
+		progress.stage("正在准备模型几何…")
+		newTab = prepareBuiltPartTab(doc, build, path, exchange.ActivateOpenedPart)
 		if path != "" {
 			newTab.markPartBaseline()
 		}
@@ -1248,6 +1300,9 @@ func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
 		newTab.last = "已恢复为独立副本，请另存为"
 	} else {
 		newTab.last = "已打开 " + filepath.Base(path)
+		if newTab.partBuild != nil && newTab.partBuild.Kernel.Source == "archive" {
+			newTab.last += " · 已加载保存的显示网格，精确几何按需验证"
+		}
 	}
 
 	// If the exact path is already open in a tab, replace it in place.

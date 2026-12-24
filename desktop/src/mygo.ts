@@ -351,6 +351,7 @@ export interface BodyReference {
 
 /** BodyView is one solid, tessellated with logical face/edge groups for the viewport. */
 export interface BodyView {
+  indexedTriangles?: string;
   finish?: MaterialSpec;
   surface?: SurfaceInfo;
   id: string;
@@ -2844,6 +2845,8 @@ export interface ProjectedViewResult {
   hiddenLines: Line2D[];
   hatchLines?: Line2D[];
   shadedPaths?: ShadedPath[];
+  /** screen only, fitted to BoundsMin/Max */
+  shadedPng?: string;
   shadingApprox?: boolean;
   circles?: ProjectedCircle[];
   snapPoints?: Vec2[];

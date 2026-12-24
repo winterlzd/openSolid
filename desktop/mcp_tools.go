@@ -419,10 +419,14 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if b == nil || t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
 			return mcp.ErrorResult("Finish the current edit before inspecting the committed rebuild."), nil
 		}
-		return mcp.JSONResult(map[string]any{
+		result := map[string]any{
 			"docId": t.id, "revision": t.rev, "rollbackAfter": t.partDoc.RollbackAfter,
 			"rebuild": b.Stats, "kernel": b.Kernel, "issueCount": len(b.Issues), "issues": limitedIssues(b.Issues),
-		}), nil
+		}
+		if b.Kernel.Source == "archive" {
+			result["nextInspect"] = map[string]any{"what": "exact", "docId": t.id, "ifRevision": t.rev}
+		}
+		return mcp.JSONResult(result), nil
 	case "views", "three_views", "projection", "projections", "pick":
 		return a.handleProjection(ctx, args, false)
 	case "section_view", "section_projection":
@@ -516,6 +520,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		return mcp.JSONResult(out), nil
 	case "runtime":
+		if strings.EqualFold(strings.TrimSpace(args.Kind), "progress") {
+			return mcp.JSONResult(a.progressStatus()), nil
+		}
 		if args.Kind == "navigation_probe" && os.Getenv("OPEN_SOLID_TEST_PACKAGED") == "1" {
 			return mcp.JSONResult(map[string]any{"started": a.startNavigationProbe(ctx, args.Source)}), nil
 		}
@@ -4331,12 +4338,15 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 			}
 			views = append(views, entry)
 			if t.drwBuild != nil {
-				if pr := t.drwBuild.Views[v.ID]; pr != nil && len(pr.ShadedPaths) > 0 {
+				if pr := t.drwBuild.Views[v.ID]; pr != nil && len(pr.ShadedTris) > 0 {
 					mode := "clipped"
 					if pr.ShadingApprox {
 						mode = "average-depth"
 					}
 					views[len(views)-1]["shading"] = mode
+					if pr.ShadedPNG != "" {
+						entry["shadingPreview"] = "raster"
+					}
 				}
 			}
 		}

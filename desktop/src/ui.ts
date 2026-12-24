@@ -2842,7 +2842,8 @@ export function renderStatus(root: HTMLElement[], snap: Snapshot) {
   msg.className = "stat grow";
   const sheetArea = snap.surfaces?.length ? `曲面 ≈ ${snap.surfaces.reduce((sum,b) => sum + b.area,0).toFixed(2)} mm²` : "";
   const metrics = snap.kernel?.metrics;
-  const solidInfo = snap.bodies.length ? metrics ? `体积 ${metrics.volume.toFixed(2)} mm³` :
+  const solidInfo = snap.kernel?.source === "archive" && snap.imported ? `存档体积 ${snap.imported.metrics.volume.toFixed(2)} mm³` :
+    snap.bodies.length ? metrics ? `体积 ${metrics.volume.toFixed(2)} mm³` :
     `${snap.kernel?.source === "retained" ? "上次有效体积" : "体积"} ≈ ${snap.volume.toFixed(2)} mm³` : "";
   vol.textContent = [solidInfo, sheetArea || (solidInfo && `${snap.bodies.reduce((a,b)=>a+b.triangles,0)} 面片`)].filter(Boolean).join(" · ");
   plat.textContent = snap.platform;
@@ -2884,6 +2885,10 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
           (k.firstEvaluated ? `从特征 ${k.firstEvaluated} 开始计算。` : "") +
           (k.retried ? "增量计算失败后已从头复核。" : "") +
           (k.nativeDisplay ? "视口使用 OCCT 离散结果。" : "视口保留带拓扑标识的预览网格。");
+      } else if (docType === "part" && k?.source === "archive") {
+        exactBtn.textContent = "存档预览";
+        exactBtn.className = "stat stat-btn stat-exact neutral";
+        exactBtn.title = k.reason ?? "精确几何按需验证";
       } else if (docType === "part" && k?.source === "inspected") {
         exactBtn.textContent = "OCCT 已测量";
         exactBtn.title = "当前组件已验证精确体积，需更新组件以缓存 B-Rep";

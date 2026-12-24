@@ -77,6 +77,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
                 instancedCopies: Number(state?.instancedCopies || 0),
 				mates: Number(canvas?.dataset.mates || 0),
 				views: count('#drawing-stage .drw-view'),
+				rasterViews: count('#drawing-stage .drw-view image.drw-shaded'),
 				dimensions: count('#drawing-stage .drw-dimension'),
 				controls: count('#drawing-stage .drw-control'),
 				finishes: count('#drawing-stage .drw-control[data-finish]')
@@ -99,7 +100,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		}
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "canvasOnly", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "instancedCopies", "mates", "views", "dimensions", "controls", "finishes"} {
+		for _, key := range []string{"width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "canvasOnly", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "instancedCopies", "mates", "views", "rasterViews", "dimensions", "controls", "finishes"} {
 			info[key] = frame[key]
 		}
 	}

@@ -90,9 +90,13 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 			continue
 		}
 		fmt.Fprintf(bw, "    <g id=\"view-%s\">\n", xmlEscapeAttr(v.ID))
-		if len(pv.ShadedPaths) > 0 {
+		paths := pv.ShadedPaths
+		if len(paths) == 0 && len(pv.ShadedTris) > 0 {
+			paths = pv.shadePaths(shH)
+		}
+		if len(paths) > 0 {
 			fmt.Fprintln(bw, `      <g class="shaded" stroke-linejoin="round" stroke-width="0.05">`)
-			for _, shade := range pv.ShadedPaths {
+			for _, shade := range paths {
 				fmt.Fprintf(bw, "        <path d=\"%s\" fill=\"%s\" stroke=\"%s\"/>\n", xmlEscapeAttr(shade.Path), xmlEscapeAttr(shade.Fill), xmlEscapeAttr(shade.Fill))
 			}
 			fmt.Fprintln(bw, "      </g>")
@@ -300,6 +304,11 @@ func writeSVGArrow(bw *bufio.Writer, from, tip Vec2, fy func(float64) float64, l
 }
 
 func shadeHexColor(hex string, shade float64) string {
+	r, g, b := shadeRGB(hex, shade)
+	return fmt.Sprintf("#%02x%02x%02x", r, g, b)
+}
+
+func shadeRGB(hex string, shade float64) (byte, byte, byte) {
 	s := strings.TrimPrefix(strings.TrimSpace(hex), "#")
 	r, g, b := 183, 195, 207
 	if len(s) == 6 {
@@ -319,7 +328,7 @@ func shadeHexColor(hex string, shade float64) string {
 		}
 		return i
 	}
-	return fmt.Sprintf("#%02x%02x%02x", clamp(float64(r)*shade), clamp(float64(g)*shade), clamp(float64(b)*shade))
+	return byte(clamp(float64(r) * shade)), byte(clamp(float64(g) * shade)), byte(clamp(float64(b) * shade))
 }
 
 func xmlEscapeText(s string) string {

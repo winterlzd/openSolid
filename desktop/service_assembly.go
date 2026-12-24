@@ -303,7 +303,8 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 
 // OpenComponentPart opens or switches to the source Part tab of compID.
 // If the component only has an EmbeddedPart, it opens a new linked Part tab so edits propagate live back.
-func (s *Solid) OpenComponentPart(compID string) (Snapshot, error) {
+func (s *Solid) OpenComponentPart(compID string) (out Snapshot, resultErr error) {
+	defer s.startProgress("打开零部件", "正在装入模型…").finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	t, err := s.requireAssemblyTab()
 	if err != nil {

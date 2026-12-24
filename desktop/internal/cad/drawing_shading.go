@@ -1,10 +1,87 @@
 package cad
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
+	"math"
 	"sort"
 	"strings"
 )
+
+// Retain the triangles for PDF/SVG. Dense, depth-sorted scenes can have
+// hundreds of thousands of consecutive colour changes (one DOM node each).
+func (p *ProjectedViewResult) prepareShading(height float64) {
+	if len(p.ShadedTris) == 0 {
+		return
+	}
+	if len(p.ShadedTris) > 8192 {
+		p.ShadedPNG = p.shadePreview()
+		if p.ShadedPNG != "" {
+			return
+		}
+	}
+	p.ShadedPaths = p.shadePaths(height)
+}
+
+// Scan convert in the same painter order as vector export. Pixel centres
+// and half-open spans give neighbouring triangles a common edge without gaps.
+func (p *ProjectedViewResult) shadePreview() string {
+	span := p.BoundsMax.Sub(p.BoundsMin)
+	if !isFiniteVec2(span) || span.X <= 0 || span.Y <= 0 {
+		return ""
+	}
+	scale := min(32.0, 2048/max(span.X, span.Y))
+	w, h := max(1, int(math.Ceil(span.X*scale))), max(1, int(math.Ceil(span.Y*scale)))
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	project := func(pt Vec2) Vec2 {
+		return V2((pt.X-p.BoundsMin.X)/span.X*float64(w), (p.BoundsMax.Y-pt.Y)/span.Y*float64(h))
+	}
+	for _, tri := range p.ShadedTris {
+		a, b, c := project(tri.A), project(tri.B), project(tri.C)
+		if a.Y > b.Y {
+			a, b = b, a
+		}
+		if b.Y > c.Y {
+			b, c = c, b
+		}
+		if a.Y > b.Y {
+			a, b = b, a
+		}
+		y0, y1 := max(0, int(math.Ceil(a.Y-.5))), min(h, int(math.Ceil(c.Y-.5)))
+		if y0 >= y1 {
+			continue
+		}
+		r, g, blue := shadeRGB(tri.Color, tri.Shade)
+		for y := y0; y < y1; y++ {
+			yc := float64(y) + .5
+			xAt := func(u, v Vec2) float64 { return u.X + (yc-u.Y)*(v.X-u.X)/(v.Y-u.Y) }
+			left := xAt(a, c)
+			var right float64
+			if yc < b.Y {
+				right = xAt(a, b)
+			} else {
+				right = xAt(b, c)
+			}
+			if left > right {
+				left, right = right, left
+			}
+			x0, x1 := max(0, int(math.Ceil(left-.5))), min(w, int(math.Ceil(right-.5)))
+			for x := x0; x < x1; x++ {
+				i := y*img.Stride + x*4
+				img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = r, g, blue, 255
+			}
+		}
+	}
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, img); err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
 
 // A single non-zero winding path for all coplanar same-colour triangles
 // suppresses hairline cracks caused by independent antialiasing at each edge.

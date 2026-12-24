@@ -34,6 +34,7 @@ type ProjectedTri struct {
 
 // ProjectedViewResult is the evaluated 2D vector + shaded geometry for one DrawingView.
 type ProjectedViewResult struct {
+	key           projectionKey
 	modelDims     []projectedSize
 	CaptionPos    *Vec2  `json:"captionPos,omitempty"`
 	Caption       string `json:"caption,omitempty"`
@@ -47,6 +48,7 @@ type ProjectedViewResult struct {
 	HatchLines    []Line2D          `json:"hatchLines,omitempty"`
 	ShadedTris    []ProjectedTri    `json:"-"`
 	ShadedPaths   []ShadedPath      `json:"shadedPaths,omitempty"`
+	ShadedPNG     string            `json:"shadedPng,omitempty"` // screen only, fitted to BoundsMin/Max
 	ShadingApprox bool              `json:"shadingApprox,omitempty"`
 	Circles       []ProjectedCircle `json:"circles,omitempty"`
 	SnapPoints    []Vec2            `json:"snapPoints,omitempty"`
@@ -117,6 +119,7 @@ func viewFrame(orientation string, customDir, customUp Vec3) (right, up, viewDir
 }
 
 type projectedBody struct {
+	partBuild   *BuildResult
 	sizes       []ModelMeasurement
 	modelSource string
 	compID      string
@@ -243,8 +246,9 @@ func resolveViewBodies(v *DrawingView, parent *DrawingView, resolver PartResolve
 		}
 	}
 	return []projectedBody{{
-		compID: "part",
-		sizes:  partDoc.Measurements(partBuild), modelSource: dimensionSourceKey(partDoc, src),
+		partBuild: partBuild,
+		compID:    "part",
+		sizes:     partDoc.Measurements(partBuild), modelSource: dimensionSourceKey(partDoc, src),
 		color:  "#b7c3cf",
 		meshes: partBuild.Bodies,
 		tess:   tess,
@@ -253,6 +257,17 @@ func resolveViewBodies(v *DrawingView, parent *DrawingView, resolver PartResolve
 
 // Rebuild evaluates all views and refreshes all BOM tables on sheetID (or the active sheet if empty).
 func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBuildResult {
+	return doc.RebuildFrom(sheetID, resolver, nil)
+}
+
+// RebuildFrom may reuse an evaluated part projection from the last sheet
+// snapshot. The resolver is still consulted before considering any reuse.
+func (doc *DrawingDoc) RebuildFrom(sheetID string, resolver PartResolver, previous *DrawingBuildResult) *DrawingBuildResult {
+	return doc.RebuildWithProgress(sheetID, resolver, previous, nil)
+}
+
+// RebuildWithProgress reports the one-based view being evaluated in dependency order.
+func (doc *DrawingDoc) RebuildWithProgress(sheetID string, resolver PartResolver, previous *DrawingBuildResult, progress func(current, total int)) *DrawingBuildResult {
 	res := &DrawingBuildResult{
 		Views:    make(map[string]*ProjectedViewResult),
 		Warnings: []string{},
@@ -294,12 +309,16 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 	}
 
 	ctxByView := make(map[string]*viewEvalContext)
+	meshes := make(projectionMeshes)
 	asmCache := make(map[string]struct {
 		doc   *AssemblyDoc
 		build *AssemblyBuildResult
 	})
 
-	for _, v := range evalOrder {
+	for i, v := range evalOrder {
+		if progress != nil {
+			progress(i+1, len(evalOrder))
+		}
 		scale := v.Scale
 		if scale <= 0 {
 			scale = sh.Scale
@@ -405,22 +424,30 @@ func (doc *DrawingDoc) Rebuild(sheetID string, resolver PartResolver) *DrawingBu
 		if style == "" {
 			style = "hlr"
 		}
-		pRes := projectBodiesHLR(v.ID, bodies, right, up, vd, center, diag, v.Pos, scale, style)
+		key := projectionKeyFor(v, bodies, right, up, vd, scale, style)
+		pRes := previous.reuseProjection(v.ID, key, v.Pos, res.SheetHeight)
+		reused := pRes != nil
+		if !reused {
+			pRes = meshes.project(v.ID, bodies, right, up, vd, center, diag, v.Pos, scale, style)
+			pRes.key = key
+		}
 		if len(bodies) == 1 {
 			pRes.projectSizes(bodies[0], right, up, vd, center, v.Pos)
 		}
 		if pRes.ShadingApprox {
 			res.Warnings = append(res.Warnings, v.Name+"：着色超出可见片段计算上限，使用平均深度近似")
 		}
-		if len(pRes.ShadedTris) > 0 {
-			pRes.ShadedPaths = pRes.shadePaths(res.SheetHeight)
-		}
 		vCtx := &viewEvalContext{
 			right: right, up: up, viewDir: vd,
 			modelCenter: center, scale: scale, pos: v.Pos,
 			bodies: bodies,
 		}
-		applyViewModifiers(v, parent, pRes, vCtx, resolver) // port-drawing-ext
+		if reused {
+			pRes.Ext = &ViewExtResult{ctx: vCtx}
+		} else {
+			applyViewModifiers(v, parent, pRes, vCtx, resolver)
+			pRes.prepareShading(res.SheetHeight)
+		}
 		res.Views[v.ID] = pRes
 		ctxByView[v.ID] = vCtx
 	}
@@ -817,7 +844,6 @@ type hlrTri struct {
 type candEdge struct {
 	meshIdx int
 	va, vb  int
-	adjTris []int
 	a2, b2  Vec2
 	za, zb  float64
 	compID  string
@@ -834,6 +860,55 @@ func projectBodiesHLR(
 	scale float64,
 	displayStyle string,
 ) *ProjectedViewResult {
+	return projectionMeshes(nil).project(viewID, bodies, right, up, viewDir, modelCenter, modelDiag, viewPos, scale, displayStyle)
+}
+
+type projectionEdge struct{ a, b, first, second int }
+type projectionMesh struct {
+	mesh    *Mesh
+	normals []Vec3
+	edges   []projectionEdge
+}
+type projectionMeshKey struct {
+	mesh      *Mesh
+	component string
+}
+type projectionMeshes map[projectionMeshKey]*projectionMesh
+
+// Welding, normals and edge adjacency do not depend on view orientation.
+// The cache lives only for the current sheet evaluation.
+func (cache projectionMeshes) prepare(raw *Mesh, component string) *projectionMesh {
+	key := projectionMeshKey{raw, component}
+	if ready := cache[key]; ready != nil {
+		return ready
+	}
+	m := raw.Weld(1e-5)
+	m.EnsureTopology(component)
+	edges := make([]projectionEdge, 0, len(m.Tris)*3/2)
+	adj := make(map[[2]int]int, cap(edges))
+	for ti, t := range m.Tris {
+		for k := 0; k < 3; k++ {
+			a, b := t[k], t[(k+1)%3]
+			if a > b {
+				a, b = b, a
+			}
+			pair := [2]int{a, b}
+			if i, ok := adj[pair]; !ok {
+				adj[pair] = len(edges)
+				edges = append(edges, projectionEdge{a, b, ti, -1})
+			} else if edges[i].second < 0 {
+				edges[i].second = ti
+			}
+		}
+	}
+	prepared := &projectionMesh{m, m.faceNormals(), edges}
+	if cache != nil {
+		cache[key] = prepared
+	}
+	return prepared
+}
+
+func (cache projectionMeshes) project(viewID string, bodies []projectedBody, right, up, viewDir, modelCenter Vec3, modelDiag float64, viewPos Vec2, scale float64, displayStyle string) *ProjectedViewResult {
 	out := &ProjectedViewResult{
 		ViewID:       viewID,
 		Scale:        scale,
@@ -860,7 +935,15 @@ func projectBodiesHLR(
 	cosCoplanar := math.Cos(1.0 * math.Pi / 180.0)
 	const silEps = 1e-6
 
-	var occTris []hlrTri
+	var triangleCount int
+	for _, body := range bodies {
+		for _, m := range body.meshes {
+			if m != nil {
+				triangleCount += len(m.Tris)
+			}
+		}
+	}
+	occTris := make([]hlrTri, 0, triangleCount/2)
 	var edges []candEdge
 	hasBounds := false
 	var bMin, bMax Vec2
@@ -927,8 +1010,8 @@ func projectBodiesHLR(
 			if rawMesh == nil || len(rawMesh.Tris) == 0 {
 				continue
 			}
-			m := rawMesh.Weld(1e-5)
-			m.EnsureTopology(body.compID)
+			prepared := cache.prepare(rawMesh, body.compID)
+			m := prepared.mesh
 			mIdx := meshCounter
 			meshCounter++
 
@@ -939,26 +1022,11 @@ func projectBodiesHLR(
 				expandBounds(p2s[vi])
 			}
 
-			fNorms := m.faceNormals()
-			type eKey struct{ a, b int }
-			edgeAdj := make(map[eKey][]int, len(m.Tris)*2)
-			var edgeKeys []eKey
+			fNorms := prepared.normals
 
 			for ti, t := range m.Tris {
 				fn := fNorms[ti]
 				nd := fn.Dot(viewDir)
-				// Record adjacency for edge extraction.
-				for k := 0; k < 3; k++ {
-					a, b := t[k], t[(k+1)%3]
-					if a > b {
-						a, b = b, a
-					}
-					ek := eKey{a, b}
-					if _, ok := edgeAdj[ek]; !ok {
-						edgeKeys = append(edgeKeys, ek)
-					}
-					edgeAdj[ek] = append(edgeAdj[ek], ti)
-				}
 
 				// Add front-facing non-degenerate triangles to occluder list.
 				if nd > 1e-6 {
@@ -989,17 +1057,16 @@ func projectBodiesHLR(
 
 			// Extract sharp structural edges and curved surface silhouette edges.
 			hasFaceIDs := len(m.FaceIDs) == len(m.Tris)
-			for _, ek := range edgeKeys {
-				adj := edgeAdj[ek]
+			for _, ek := range prepared.edges {
 				a2, b2 := p2s[ek.a], p2s[ek.b]
 				if a2.Dist(b2) < 1e-4 {
 					continue
 				}
 				kind := ""
-				if len(adj) == 1 {
+				if ek.second < 0 {
 					kind = "sharp"
-				} else if len(adj) >= 2 {
-					t0, t1 := adj[0], adj[1]
+				} else {
+					t0, t1 := ek.first, ek.second
 					n0, n1 := fNorms[t0], fNorms[t1]
 					dotN := n0.Dot(n1)
 					d0, d1 := n0.Dot(viewDir), n1.Dot(viewDir)
@@ -1033,7 +1100,6 @@ func projectBodiesHLR(
 						meshIdx: mIdx,
 						va:      ek.a,
 						vb:      ek.b,
-						adjTris: adj,
 						a2:      a2,
 						b2:      b2,
 						za:      zs[ek.a],
@@ -1108,13 +1174,14 @@ func projectBodiesHLR(
 	// Hidden lines are intentionally pickable only if they are drawn. Keep
 	// the HLR index on the backend for exact leader-point depth queries.
 	if styleLower != "hlv" && len(out.controlEdges) > 0 && len(occTris) > 0 {
-		out.controlDepth = &controlDepthGrid{grid, occTris, bMin, invCellX, invCellY, epsZ}
+		out.controlDepth = &controlDepthGrid{cells: grid, tris: occTris, min: bMin, invX: invCellX, invY: invCellY, epsZ: epsZ}
 	}
 	stamp := make([]int, len(occTris))
 	curStamp := 0
 
 	var rawVis, rawHid []Line2D
 
+	var cands []int
 	for _, e := range edges {
 		curStamp++
 		eMinX := math.Min(e.a2.X, e.b2.X)
@@ -1128,7 +1195,7 @@ func projectBodiesHLR(
 		cy0 := clampCell(int((eMinY - bMin.Y) * invCellY))
 		cy1 := clampCell(int((eMaxY - bMin.Y) * invCellY))
 
-		var cands []int
+		cands = cands[:0]
 		for cy := cy0; cy <= cy1; cy++ {
 			rowOff := cy * gridN
 			for cx := cx0; cx <= cx1; cx++ {
@@ -1137,7 +1204,7 @@ func projectBodiesHLR(
 						continue
 					}
 					stamp[ti] = curStamp
-					t := occTris[ti]
+					t := &occTris[ti]
 					// Fast depth & 2D AABB cull.
 					if t.maxZ <= eMinZ+epsZ {
 						continue
@@ -1146,7 +1213,7 @@ func projectBodiesHLR(
 						continue
 					}
 					// Self-occlusion immunity for triangles adjacent to this edge.
-					if t.meshIdx == e.meshIdx && triIsAdjacentToEdge(t, e) {
+					if t.meshIdx == e.meshIdx && triIsAdjacentToEdge(*t, e) {
 						continue
 					}
 					cands = append(cands, ti)
@@ -1233,7 +1300,7 @@ func projectBodiesHLR(
 			ln := Line2D{A: p0, B: p1, CompID: e.compID, EdgeKind: e.kind}
 			if ss.visible {
 				rawVis = append(rawVis, ln)
-			} else {
+			} else if styleLower == "hlv" {
 				rawHid = append(rawHid, ln)
 			}
 		}
@@ -1259,12 +1326,7 @@ func projectBodiesHLR(
 }
 
 func triIsAdjacentToEdge(t hlrTri, e candEdge) bool {
-	for _, adj := range e.adjTris {
-		if adj == t.triIdx {
-			return true
-		}
-	}
-	// Also skip if triangle shares BOTH vertex indices of the edge.
+	// An incident triangle contains both endpoints, regardless of winding.
 	hasA, hasB := false, false
 	for _, v := range t.vIdx {
 		if v == e.va {

@@ -238,6 +238,8 @@ export class DrawingCanvas {
   private readonly svg: SVGSVGElement;
   private readonly cameraG: SVGGElement;
   private readonly sheetLayer: SVGGElement;
+  private readonly annotationLayer = svgEl('g', {class:'drw-annotations'});
+  private readonly viewGroups = new Map<string, SVGGElement>();
   private readonly interactiveLayer: SVGGElement;
   private readonly resizeObserver: ResizeObserver;
 
@@ -256,7 +258,7 @@ export class DrawingCanvas {
 
   previewModelItems(items:ModelItemView[]) {
     this.modelItems=items;
-    if(this.sheet)this.renderSheet();
+    if(this.sheet)this.renderAnnotations(this.sheet);
   }
   private tool: DrawingTool = "select";
   private selectedKind: string | null = null;
@@ -318,6 +320,9 @@ export class DrawingCanvas {
         user-select: none;
       }
       .drw-view-frame { transition: stroke 0.08s ease; }
+      .drw-view.hovered > .drw-view-frame { fill: rgba(245,158,11,.03); stroke: ${COLOR_HOVER}; stroke-width: .35; }
+      .drw-view.selected > .drw-view-frame { fill: rgba(43,124,255,.035); stroke: ${COLOR_SELECT}; stroke-width: .45; stroke-dasharray: 3 1.5; }
+      .drw-view.selected > .drw-caption { fill: ${COLOR_SELECT}; font-weight: 600; }
     `);
     this.svg.append(defs, styleEl);
 
@@ -370,12 +375,18 @@ export class DrawingCanvas {
   // ---- Public Pinned Contract ----
 
   setSheet(sheet: DrawingSheetView | null): void {
+    // Panels and selection changes render against the same immutable snapshot.
+    if (this.sheet === sheet) return;
+    this.viewGroups.clear();
+    this.hoverTarget = null;
     this.sheet = sheet;
     this.toolDraft = null;
     this.activeSnap = null;
     this.drag = null;
+    this.updateCursor();
 
     if (!sheet) {
+      this.annotationLayer.replaceChildren();
       this.sheetLayer.innerHTML = "";
       this.interactiveLayer.innerHTML = "";
       return;
@@ -396,6 +407,9 @@ export class DrawingCanvas {
   }
 
   setTool(tool: DrawingTool): void {
+    if (this.tool === tool) return;
+    if (this.drag) this.cancelDrag();
+    this.setHover(null);
     this.tool = tool;
     this.toolDraft = null;
     this.activeSnap = null;
@@ -404,12 +418,33 @@ export class DrawingCanvas {
   }
 
   setSelected(kind: string | null, id: string | null): void {
+    if (kind === this.selectedKind && id === this.selectedId) return;
+    const previous = this.selectedKind;
+    if (previous === 'view' && this.selectedId) this.viewGroups.get(this.selectedId)?.classList.remove('selected');
     this.selectedKind = kind;
     this.selectedId = id;
-    if (this.sheet) {
-      this.renderSheet();
-      this.renderInteractiveOverlay();
+    if (kind === 'view' && id) this.viewGroups.get(id)?.classList.add('selected');
+    const annotation = (k: string | null) => k && k !== 'view' && k !== 'sheet';
+    if (this.sheet && (annotation(previous) || annotation(kind))) this.renderAnnotations(this.sheet);
+  }
+
+  private setHover(next: DrawingCanvas['hoverTarget']) {
+    const previous = this.hoverTarget;
+    if (next?.kind === previous?.kind && next?.id === previous?.id) return;
+    this.hoverTarget = next;
+    if (previous?.kind === 'view') this.viewGroups.get(previous.id)?.classList.remove('hovered');
+    if (next?.kind === 'view') this.viewGroups.get(next.id)?.classList.add('hovered');
+    if (this.sheet && ((previous && previous.kind !== 'view') || (next && next.kind !== 'view'))) {
+      this.renderAnnotations(this.sheet);
     }
+  }
+
+  // A successful move replaces the preview with a new sheet. On failure
+  // restore only the original snapshot, never a subsequent document or drag.
+  restoreMove(sheet: DrawingSheetView | undefined, viewId?: string) {
+    if (!sheet || this.sheet !== sheet || this.drag) return;
+    if (viewId) this.viewGroups.get(viewId)?.removeAttribute('transform');
+    else this.renderAnnotations(sheet);
   }
 
   zoomToFit(): void {
@@ -550,7 +585,9 @@ export class DrawingCanvas {
     // 4) Drawing Views (shaded, hatch, hidden, visible, bounding frame, caption)
     const viewsG = svgEl("g", { class: "drw-views" });
     for (const vs of sh.views ?? []) {
-      viewsG.appendChild(this.buildViewGroup(vs));
+      const group = this.buildViewGroup(vs);
+      this.viewGroups.set(vs.view.id, group);
+      viewsG.appendChild(group);
     }
     this.sheetLayer.appendChild(viewsG);
 
@@ -567,26 +604,38 @@ export class DrawingCanvas {
     }
     this.sheetLayer.appendChild(cutsG);
 
+    this.renderAnnotations(sh);
+    this.sheetLayer.appendChild(this.annotationLayer);
+    if (sh.extPrims?.length) {
+      const extG = svgEl('g', { class: 'drw-views-ext', 'pointer-events': 'none' });
+      this.appendDrawPrims(extG, sh.extPrims);
+      this.sheetLayer.appendChild(extG);
+    }
+  }
+
+  private renderAnnotations(sh: DrawingSheetView) {
+    this.annotationLayer.replaceChildren();
+
     // 6) Centermarks
     const cmG = svgEl("g", { class: "drw-centermarks" });
     for (const cm of sh.centermarks ?? []) {
       cmG.appendChild(this.buildCentermarkGroup(cm));
     }
-    this.sheetLayer.appendChild(cmG);
+    this.annotationLayer.appendChild(cmG);
 
     // 7) BOM Tables
     const bomG = svgEl("g", { class: "drw-boms" });
     for (const bom of sh.bomTables ?? []) {
       bomG.appendChild(this.buildBOMGroup(bom));
     }
-    this.sheetLayer.appendChild(bomG);
+    this.annotationLayer.appendChild(bomG);
 
     // 8) Balloons
     const balG = svgEl("g", { class: "drw-balloons" });
     for (const b of sh.balloons ?? []) {
       balG.appendChild(this.buildBalloonGroup(b));
     }
-    this.sheetLayer.appendChild(balG);
+    this.annotationLayer.appendChild(balG);
 
     // 9) 2D Engineering Dimensions
     const dimG = svgEl("g", { class: "drw-dimensions" });
@@ -598,8 +647,8 @@ export class DrawingCanvas {
       this.drawDimension(g,item.layout,item.label,"#0873cd",false);
       dimG.appendChild(g);
     }
-    this.sheetLayer.appendChild(dimG);
-    this.sheetLayer.appendChild(this.controlLayer);
+    this.annotationLayer.appendChild(dimG);
+    this.annotationLayer.appendChild(this.controlLayer);
     this.renderControls();
 
     // 10) Notes
@@ -607,18 +656,11 @@ export class DrawingCanvas {
     for (const n of sh.notes ?? []) {
       noteG.appendChild(this.buildNoteGroup(n));
     }
-    this.sheetLayer.appendChild(noteG);
+    this.annotationLayer.appendChild(noteG);
 
     // 11) port-drawing-ext: Centerlines, Welds, Hole Callouts, Hole & Revision Tables
     this.renderExtAnnotations(sh);
 
-    // 12) port-drawing-ext: Extended view markers (auxiliary arrows, offset/half/aligned section lines),
-    // area hatches/fills, ordinate dims & chamfer dims.
-    if (sh.extPrims && sh.extPrims.length > 0) {
-      const extG = svgEl("g", { class: "drw-views-ext", "pointer-events": "none" });
-      this.appendDrawPrims(extG, sh.extPrims);
-      this.sheetLayer.appendChild(extG);
-    }
   }
 
   // port-drawing-ext: unified renderer for DrawPrim (parity with SVG, DXF & PDF exporters)
@@ -706,7 +748,7 @@ export class DrawingCanvas {
           "data-kind": "centerline", "data-id": cl.id,
         }));
       }
-      this.sheetLayer.appendChild(g);
+      this.annotationLayer.appendChild(g);
     }
 
     if (sh.welds?.length) {
@@ -714,7 +756,7 @@ export class DrawingCanvas {
       for (const w of sh.welds) {
         wg.appendChild(this.buildWeldGroup(w, this.selectedKind === "weld" && this.selectedId === w.id, dragOffset("weld", w.id)));
       }
-      this.sheetLayer.appendChild(wg);
+      this.annotationLayer.appendChild(wg);
     }
 
     if (sh.holeCallouts?.length) {
@@ -722,7 +764,7 @@ export class DrawingCanvas {
       for (const hc of sh.holeCallouts) {
         hcg.appendChild(this.buildHoleCalloutGroup(hc, this.selectedKind === "holeCallout" && this.selectedId === hc.id, dragOffset("holeCallout", hc.id)));
       }
-      this.sheetLayer.appendChild(hcg);
+      this.annotationLayer.appendChild(hcg);
     }
 
     if (sh.holeTables?.length) {
@@ -730,7 +772,7 @@ export class DrawingCanvas {
       for (const ht of sh.holeTables) {
         htg.appendChild(this.buildHoleTableGroup(ht, this.selectedKind === "holeTable" && this.selectedId === ht.id, dragOffset("holeTable", ht.id)));
       }
-      this.sheetLayer.appendChild(htg);
+      this.annotationLayer.appendChild(htg);
     }
 
     if (sh.revisionTables?.length) {
@@ -738,7 +780,7 @@ export class DrawingCanvas {
       for (const rt of sh.revisionTables) {
         rtg.appendChild(this.buildRevisionTableGroup(rt, this.selectedKind === "revisionTable" && this.selectedId === rt.id, dragOffset("revisionTable", rt.id)));
       }
-      this.sheetLayer.appendChild(rtg);
+      this.annotationLayer.appendChild(rtg);
     }
 
     if (sh.cutListTables?.length) { // port-weldments
@@ -746,7 +788,7 @@ export class DrawingCanvas {
       for (const ct of sh.cutListTables) {
         cltg.appendChild(buildCutListTableSVGGroup(ct, fy, this.selectedKind === "cutListTable" && this.selectedId === ct.id, dragOffset("cutListTable", ct.id)));
       }
-      this.sheetLayer.appendChild(cltg);
+      this.annotationLayer.appendChild(cltg);
     }
   }
 
@@ -1049,21 +1091,11 @@ export class DrawingCanvas {
     const v = vs.view;
     const pv = vs.projected;
     const isSel = this.selectedKind === "view" && this.selectedId === v.id;
-    const isHover = this.hoverTarget?.kind === "view" && this.hoverTarget.id === v.id;
-
-    // Live drag visual offset if this view is being dragged
-    let dx = 0;
-    let dy = 0;
-    if (this.drag?.mode === "view" && this.drag.viewId === v.id) {
-      dx = this.drag.curDelta.x;
-      dy = -this.drag.curDelta.y; // SVG Y-down
-    }
 
     const g = svgEl("g", {
-      class: "drw-view",
+      class: isSel ? "drw-view selected" : "drw-view",
       "data-kind": "view",
       "data-id": v.id,
-      transform: dx !== 0 || dy !== 0 ? `translate(${dx.toFixed(2)}, ${dy.toFixed(2)})` : undefined,
     });
 
     const b = this.getViewBounds(vs);
@@ -1080,19 +1112,21 @@ export class DrawingCanvas {
       y: round2(ry),
       width: round2(rw),
       height: round2(rh),
-      fill: isSel ? "rgba(43,124,255,0.035)" : isHover ? "rgba(245,158,11,0.03)" : "rgba(0,0,0,0)",
-      stroke: isSel ? COLOR_SELECT : isHover ? COLOR_HOVER : "#cbd5e1",
-      "stroke-width": isSel ? 0.45 : isHover ? 0.35 : 0.2,
-      "stroke-dasharray": isSel ? "3 1.5" : "2 2",
+      fill: "transparent", stroke: "#cbd5e1", "stroke-width": 0.2, "stroke-dasharray": "2 2",
       "data-kind": "view",
       "data-id": v.id,
     }));
 
     // 1) Shaded triangle fills (when shaded/shadedEdges or triangles emitted)
-    const showShaded =
-      (pv.shadedPaths?.length ?? 0) > 0 &&
-      (v.displayStyle === "shaded" || v.displayStyle === "shadedEdges" || v.displayStyle === "");
-    if (showShaded && pv.shadedPaths) {
+    const showShaded = v.displayStyle === "shaded" || v.displayStyle === "shadedEdges" || v.displayStyle === "";
+    if (showShaded && pv.shadedPng) {
+      g.appendChild(svgEl('image', {
+        class: 'drw-shaded', 'pointer-events': 'none', preserveAspectRatio: 'none',
+        x: pv.boundsMin.x, y: this.fy(pv.boundsMax.y),
+        width: pv.boundsMax.x - pv.boundsMin.x, height: pv.boundsMax.y - pv.boundsMin.y,
+        href: `data:image/png;base64,${pv.shadedPng}`,
+      }));
+    } else if (showShaded && pv.shadedPaths?.length) {
       const sg = svgEl("g", { class: "drw-shaded", "pointer-events":"none", "stroke-linejoin":"round" });
       for(const {fill,path} of pv.shadedPaths) {
         sg.appendChild(svgEl("path", {d:path,fill,stroke:fill,"stroke-width":0.55,"vector-effect":"non-scaling-stroke"}));
@@ -1168,8 +1202,8 @@ export class DrawingCanvas {
       const lblY = this.fy(pv.captionPos?.y ?? b.minY - 6);
       g.appendChild(svgEl("text", {
         x: round2(lblX), y: round2(lblY),
-        fill: isSel ? COLOR_SELECT : COLOR_INK,
-        "font-size": 3.4, "font-weight": isSel ? "600" : "normal", "text-anchor": "middle",
+        class: 'drw-caption', fill: COLOR_INK,
+        "font-size": 3.4, "text-anchor": "middle",
         "pointer-events": "none",
       }, pv.caption || v.name));
     }
@@ -1492,8 +1526,7 @@ export class DrawingCanvas {
         d.preview = await this.callbacks.onPreviewDimension?.(d.id, this.dragAnchor(d));
       }
       if (this.drag !== d || this.disposed) return;
-      if (d.mode === "control") this.renderControls();
-      else this.renderSheet();
+      this.refreshPreview(d);
     } catch {
       // Keep the last valid preview. The final commit reports any invalid position.
     } finally {
@@ -1792,7 +1825,9 @@ export class DrawingCanvas {
       }
       if (!circlesOnly) {
         for (const sp of vs.projected.snapPoints ?? []) {
-          const d = Math.hypot(sheetPos.x - sp.x, sheetPos.y - sp.y);
+          const dx = sheetPos.x - sp.x, dy = sheetPos.y - sp.y;
+          if (Math.abs(dx) > tolMm || Math.abs(dy) > tolMm) continue;
+          const d = Math.hypot(dx, dy);
           if (d <= tolMm && (!best || d < best.dist)) {
             best = { kind: "point", viewId: vid, pos: { ...sp }, dist: d };
           }
@@ -1804,16 +1839,45 @@ export class DrawingCanvas {
 
   // ---- Pointer & Keyboard Event Handlers ----
 
+  private refreshPreview(d: Extract<DragState,{mode:'dimension'|'control'|'balloon'}>) {
+    if (!this.sheet) return;
+    if (d.mode === 'control') { this.renderControls(); return; }
+    const id = d.mode === 'balloon' ? d.balloon.id : d.id;
+    const node = this.annotationLayer.querySelector(`g[data-kind="${d.mode}"][data-id="${CSS.escape(id)}"]`);
+    if (!node) return;
+    if (d.mode === 'balloon') node.replaceWith(this.buildBalloonGroup(d.balloon));
+    else {
+      const dim = this.sheet.dimensions.find(item => item.id === id);
+      if (dim) node.replaceWith(this.buildDimensionGroup(dim));
+    }
+  }
+
+  private translateDrag(d: Extract<DragState,{mode:'view'|'annotation'|'bom'}>, reset = false) {
+    let node: Element | null | undefined;
+    if (d.mode === 'view') node = this.viewGroups.get(d.viewId);
+    else {
+      const kind = d.mode === 'bom' ? 'bom' : d.kind;
+      const id = d.mode === 'bom' ? d.bomId : d.id;
+      node = this.annotationLayer.querySelector(`g[data-kind="${kind}"][data-id="${CSS.escape(id)}"]`);
+    }
+    if (reset) node?.removeAttribute('transform');
+    else node?.setAttribute('transform', `translate(${d.curDelta.x.toFixed(2)}, ${(-d.curDelta.y).toFixed(2)})`);
+  }
+
   private cancelDrag = () => {
+    const drag = this.drag;
     this.drag = null;
     this.lastDimClick = null;
     this.updateCursor();
-    if (this.sheet) this.renderSheet();
+    if (drag && drag.mode !== 'pan' && drag.moved) {
+      if (drag.mode === 'dimension' || drag.mode === 'control' || drag.mode === 'balloon') this.refreshPreview(drag);
+      else this.translateDrag(drag, true);
+    }
   };
 
   private handleKeyDown(e: KeyboardEvent) {
     if (document.querySelector("dialog[open]")) return;
-    if (e.key === "Escape" && (this.drag?.mode === "dimension" || this.drag?.mode === "control")) {
+    if (e.key === "Escape" && this.drag) {
       this.cancelDrag();
       return;
     }
@@ -1931,15 +1995,12 @@ export class DrawingCanvas {
   private handleSelectDown(sheetPos: Vec2, hit: { kind: SelectableKind; id: string } | null) {
     if (!this.sheet) return;
     if (!hit) {
-      this.selectedKind = null;
-      this.selectedId = null;
+      this.setSelected(null,null);
       this.callbacks.onSelect?.(null);
-      this.renderSheet();
       return;
     }
 
-    this.selectedKind = hit.kind;
-    this.selectedId = hit.id;
+    this.setSelected(hit.kind,hit.id);
     this.callbacks.onSelect?.(hit);
 
     if (hit.kind === "view") {
@@ -2009,7 +2070,6 @@ export class DrawingCanvas {
       }
     }
 
-    this.renderSheet();
   }
 
   private handleProjectedViewDown(sheetPos: Vec2, hit: { kind: SelectableKind; id: string } | null) {
@@ -2278,7 +2338,8 @@ export class DrawingCanvas {
         if (this.drag.mode === "dimension" || this.drag.mode === "control") {
           this.lastDimClick = null;
           void this.previewDrag(this.drag);
-        } else this.renderSheet();
+        } else if (this.drag.mode === 'balloon') this.refreshPreview(this.drag);
+        else this.translateDrag(this.drag);
       }
       return;
     }
@@ -2316,10 +2377,8 @@ export class DrawingCanvas {
     if (this.tool === "select") {
       const hit = this.findTargetFromEvent(e);
       const next = hit && hit.kind !== "sheet" ? hit : null;
-      if (next?.kind !== this.hoverTarget?.kind || next?.id !== this.hoverTarget?.id) {
-        this.hoverTarget = next;
-        this.renderSheet();
-      }
+      this.setHover(next);
+      return;
     }
 
     this.renderInteractiveOverlay();
@@ -2338,10 +2397,10 @@ export class DrawingCanvas {
       this.updateCursor();
 
       if (d.mode === "control" && d.moved) {
-        this.renderSheet();
+        this.refreshPreview(d);
         this.callbacks.onMoveControl?.(d.id, this.dragAnchor(d));
       } else if (d.mode === "dimension" && d.moved) {
-        this.renderSheet();
+        this.refreshPreview(d);
         this.callbacks.onMoveDimension?.(d.id, this.dragAnchor(d));
       } else if (d.mode === "view" && d.moved) {
         this.callbacks.onMoveView?.(d.viewId, {
@@ -2405,10 +2464,7 @@ export class DrawingCanvas {
 
   private handlePointerLeave() {
     this.callbacks.onCursorSheet?.(null);
-    if (this.hoverTarget !== null) {
-      this.hoverTarget = null;
-      if (this.sheet) this.renderSheet();
-    }
+    this.setHover(null);
     if (this.activeSnap !== null) {
       this.activeSnap = null;
       this.renderInteractiveOverlay();

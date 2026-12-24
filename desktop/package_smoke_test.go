@@ -255,6 +255,10 @@ func TestPackageSmokeHelpers(t *testing.T) {
 // Opt in after packaging. Run from outside the tree without a worker override:
 // this catches a missing/misplaced resource even if the CI build cache works.
 func TestPackagedDesktopSmoke(t *testing.T) {
+	testPackagedDesktop(t, "")
+}
+
+func testPackagedDesktop(t *testing.T, progressSource string) {
 	if os.Getenv("OPEN_SOLID_TEST_PACKAGED") != "1" {
 		t.Skip("requires a packaged desktop and a window server")
 	}
@@ -393,6 +397,10 @@ func TestPackagedDesktopSmoke(t *testing.T) {
 	}
 	awaitFrame := func(n int) { t.Helper(); awaitDisplay("part", "webgl2", map[string]int{"features": n}) }
 	awaitFrame(0)
+	if progressSource != "" {
+		checkPackagedProgress(t, c, newMCPTestClient(t, addr), progressSource, work, awaitDisplay)
+		return
+	}
 	if projection := c.mustTool("inspect", map[string]any{"what": "runtime"})["projection"]; projection != "orthographic" && projection != "perspective" {
 		t.Fatalf("missing viewport projection: %v", projection)
 	}

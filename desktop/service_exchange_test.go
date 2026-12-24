@@ -14,6 +14,29 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
+// Measure the cold service path separately from encoding the WebView payload.
+func BenchmarkOpenOSD(b *testing.B) {
+	path := os.Getenv("OPEN_SOLID_BENCH_OSD")
+	if path == "" {
+		b.Skip("set OPEN_SOLID_BENCH_OSD to a local .osd file")
+	}
+	for b.Loop() {
+		s := newSolid()
+		s.enableGUI(nil)
+		start := time.Now()
+		snap, err := s.OpenPath(path)
+		if err != nil || snap.Kernel == nil || snap.Dirty {
+			b.Fatalf("open failed: %v", err)
+		}
+		opened := time.Now()
+		data, err := json.Marshal(snap)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Logf("open %v (%s), snapshot %v (%d bytes), %d bodies, volume %.8f", opened.Sub(start), snap.Kernel.Source, time.Since(opened), len(data), len(snap.Bodies), snap.reportedVolume())
+	}
+}
+
 // Use a local model so large or proprietary STEP files stay outside the repo.
 func BenchmarkOpenSTEP(b *testing.B) {
 	path := os.Getenv("OPEN_SOLID_BENCH_STEP")
