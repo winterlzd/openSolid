@@ -9542,3 +9542,35 @@ func TestMCPSheetPerpendicularFlanges(t *testing.T) {
 		t.Fatal(in.Sheet, err)
 	}
 }
+
+func TestMCPMotionStudyKeys(t *testing.T) {
+	s := newSolid()
+	start, err := s.NewDoc("driveTrain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	study := objMap{"mateId": start.Assembly.Study.MateID, "driver": "A", "profile": "keyframes", "rpm": 30, "duration": 2, "fps": 8}
+	for _, k := range []objMap{{"time": 0}, {"time": 0, "percent": nil}, {"time": 0, "percent": 10, "speed": 0}} {
+		study["keys"] = []objMap{k, {"time": 2, "percent": 100}}
+		reply := c.rpc("tools/call", objMap{"name": "assembly", "arguments": objMap{"action": "motion_study", "params": objMap{"study": study, "mode": "save"}}})
+		if reply.Error == nil || s.State().Revision != start.Revision {
+			t.Fatal("accepted invalid motor point", k)
+		}
+	}
+	study["keys"] = []objMap{{"time": 0, "percent": 0}, {"time": .5, "percent": 100}, {"time": 1, "percent": 100}, {"time": 1.5, "percent": -100}, {"time": 2, "percent": 0}}
+	rows := c.mustTool("assembly", objMap{"action": "motion_study", "params": objMap{"study": study, "start": 10, "limit": 1}})
+	frame := rows["samples"].([]any)[0].([]any)
+	if num(rows, "nextStart") != 11 || frame[0] != 1.25 || frame[1] != 157.5 || frame[2] != 0. || frame[3] != -720. || s.State().Revision != start.Revision {
+		t.Fatal("keyframe sample", rows)
+	}
+	c.mustTool("assembly", objMap{"action": "motion_study", "params": objMap{"study": study, "mode": "save"}})
+	rows = c.mustTool("assembly", objMap{"action": "motion_study", "params": objMap{"start": 16}})
+	if rows["samples"].([]any)[0].([]any)[1] != 90. {
+		t.Fatal(rows)
+	}
+	out := c.mustTool("assembly", objMap{"action": "inspect"})
+	if len(out["study"].(objMap)["keys"].([]any)) != 5 {
+		t.Fatal("missing keys", out["study"])
+	}
+}

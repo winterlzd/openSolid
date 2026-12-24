@@ -8,8 +8,17 @@ type Ink = THREE.Material & {
   color?: THREE.Color; linewidth?: number; size?: number;
   uniforms?: Record<string,{value:unknown}>;
 };
+// Two views of the same allocation. A covered opaque pixel is one word
+// store, while translucent overlays still use channel-by-channel blending.
+// Pack through a clamped view so rounding and byte order match ImageData.
+function surfaceBuffer(ctx:CanvasRenderingContext2D,w:number,h:number) {
+  const image=ctx.createImageData(w,h);
+  const data=image.data;
+  return {image,data,rgba:new Uint32Array(data.buffer,data.byteOffset,w*h)};
+}
+type PixelBuffer=ReturnType<typeof surfaceBuffer>;
 type ProjectedCopy = {
-  pixels: ImageData; depth: Float32Array;
+  pixels: PixelBuffer; depth: Float32Array;
   width: number; height: number;
   left: number; top: number; near: number;
 };
@@ -19,7 +28,18 @@ const axes = [[0,1],[0,2],[0,4],[1,3],[1,5],[2,3],[2,6],[3,7],[4,5],[4,6],[5,7],
 const light = new THREE.Vector3(-.38,.62,.69).normalize();
 
 export class CPUViewport {
-  private pixels?: ImageData;
+  private pixels?: PixelBuffer;
+  private readonly packedBytes=new Uint8ClampedArray([0,0,0,255]);
+  private readonly packedWord=new Uint32Array(this.packedBytes.buffer);
+  private readonly shadeTable=new Uint32Array(256);
+  private readonly tableColor=new THREE.Color(-1,-1,-1);
+
+  private pack(r:number,g:number,b:number) {
+    this.packedBytes[0]=r;
+    this.packedBytes[1]=g;
+    this.packedBytes[2]=b;
+    return this.packedWord[0]!;
+  }
   private gradient?: { top: THREE.Color; bottom: THREE.Color; bytes: Uint8ClampedArray };
   private depth: Float32Array = new Float32Array(0);
   private readonly view = new THREE.Matrix4();
@@ -39,12 +59,14 @@ export class CPUViewport {
   private readonly b = new THREE.Vector3();
   private readonly c = new THREE.Vector3();
   private readonly color = new THREE.Color();
+  private readonly tint = new THREE.Color();
   private width = 0;
   private height = 0;
   private work = 0;
   private remaining = 0;
   private linePixels = 0;
   private coarse = false;
+  private message="";
 
   constructor(private ctx: CanvasRenderingContext2D, private status: HTMLElement) {
     status.className = "cpu-preview";
@@ -59,7 +81,7 @@ export class CPUViewport {
     if (width === this.width && height === this.height) return;
     this.width = this.ctx.canvas.width = width;
     this.height = this.ctx.canvas.height = height;
-    this.pixels = this.ctx.createImageData(width, height);
+    this.pixels = surfaceBuffer(this.ctx,width,height);
     this.gradient = undefined;
     this.depth = new Float32Array(width*height);
   }
@@ -87,7 +109,7 @@ export class CPUViewport {
   }
 
   draw(scene: THREE.Scene, camera: THREE.Camera, w: number, h: number, moving: boolean,
-       top?: THREE.Color, bottom?: THREE.Color) {
+       top?: THREE.Color, bottom?: THREE.Color, reason="") {
     if (w <= 0 || h <= 0) return 0;
     let calls=0;
     this.resize(w,h,moving);
@@ -197,9 +219,9 @@ export class CPUViewport {
         }
       }
     }
-    this.ctx.putImageData(this.pixels!,0,0);
-    const label = this.coarse ? "CPU 预览 · 已简化大型几何" : "CPU 预览";
-    if (this.status.textContent !== label) this.status.textContent = label;
+    this.ctx.putImageData(this.pixels!.image,0,0);
+    const label = "CPU 预览"+(reason?" · "+reason:"")+(this.coarse?" · 已简化大型几何":"");
+    if (this.message!==label) this.status.textContent=this.message=label;
     return calls;
   }
 
@@ -207,6 +229,13 @@ export class CPUViewport {
     const g=o.geometry;
     const positions=g.getAttribute("position"),colors=g.getAttribute("color");
     this.remaining -= (end-start)/3;
+    const vertexTint=copy>=0 && mat.vertexColors && colors;
+    if (copy<0) this.tint.setRGB(1,1,1);
+    else if (o instanceof THREE.InstancedMesh && o.instanceColor) o.getColorAt(copy,this.tint);
+    else this.tint.copy(mat.color!);
+    // Flat-shaded coplanar triangles and surfaces turned away from the
+    // studio light often share a colour. Avoid repeating sRGB conversion.
+    let lastLight=-1,packed=0;
     for (let i=start; i+2<end; i+=3) {
       if (this.work<0) {this.coarse=true;break}
       const id=g.index?.getX(i) ?? i;
@@ -214,13 +243,16 @@ export class CPUViewport {
       this.b.fromBufferAttribute(positions,g.index?.getX(i+1) ?? i+1);
       this.c.fromBufferAttribute(positions,g.index?.getX(i+2) ?? i+2);
       this.normal.subVectors(this.b,this.a).cross(this.delta.subVectors(this.c,this.a)).transformDirection(this.cameraSpace);
-      if (copy<0) this.color.setRGB(1,1,1);
-      else if (mat.vertexColors && colors) this.color.fromBufferAttribute(colors,id);
-      else if (o instanceof THREE.InstancedMesh && o.instanceColor) o.getColorAt(copy,this.color);
-      else this.color.copy(mat.color!);
-      this.color.multiplyScalar(.40+.60*Math.max(0,this.normal.dot(light))).convertLinearToSRGB();
       this.project(this.a); this.project(this.b); this.project(this.c);
-      this.fill(mat.depthTest,opacity);
+      const shade=Math.max(0,this.normal.dot(light));
+      if (vertexTint || shade!==lastLight) {
+        if (vertexTint) this.color.fromBufferAttribute(vertexTint,id);
+        else this.color.copy(this.tint);
+        this.color.multiplyScalar(.40+.60*shade).convertLinearToSRGB();
+        packed=this.pack(this.color.r*255,this.color.g*255,this.color.b*255);
+        lastLight=shade;
+      }
+      this.fill(mat.depthTest,opacity,packed);
     }
   }
 
@@ -251,7 +283,7 @@ export class CPUViewport {
       if (!tile||tile.depth.length<count) {
         const capacity=Math.min(65536,2**Math.ceil(Math.log2(count)));
         tile=this.buffers[index]={width:0,height:0,left:0,top:0,near:0,
-          pixels:this.ctx.createImageData(capacity,1),depth:new Float32Array(capacity)};
+          pixels:surfaceBuffer(this.ctx,capacity,1),depth:new Float32Array(capacity)};
       }
       tile.width=tw;tile.height=th;tile.left=x-tx;tile.top=y-ty;
       const z=(box.min.z+box.max.z)*.5;
@@ -276,16 +308,19 @@ export class CPUViewport {
     if(o.instanceColor)o.getColorAt(k,this.color);
     else this.color.copy(mat.color!);
     const {r,g:green,b}=this.color.convertLinearToSRGB();
-    const data=this.pixels!.data,source=tile.pixels.data;
+    const data=this.pixels!.rgba,source=tile.pixels.data;
+    if(!this.tableColor.equals(this.color)) {
+      this.tableColor.copy(this.color);
+      for(let i=0;i<256;i++)this.shadeTable[i]=this.pack(r*i,green*i,b*i);
+    }
     const depth=this.depth,local=tile.depth;
     for(let row=y0;row<y1;row++){
       let src=(row-y)*tile.width+(x0-x);
       for(let dst=row*this.width+x0,last=row*this.width+x1;dst<last;dst++,src++){
         const d=local[src]!+z;
         if (d>1||d< -1||d>depth[dst]!) continue;
-        const level=source[src*4]!, f=dst*4;
         depth[dst]=d;
-        data[f]=r*level;data[f+1]=green*level;data[f+2]=b*level;data[f+3]=255;
+        data[dst]=this.shadeTable[source[src*4]!]!;
       }
     }
     return true;
@@ -308,9 +343,9 @@ export class CPUViewport {
     }
   }
 
-  private fill(depthTest: boolean, opacity: number) {
+  private fill(depthTest: boolean, opacity: number, packed:number) {
     const {a,b,c,width,height,depth,color} = this;
-    const data = this.pixels!.data;
+    const {data,rgba}=this.pixels!;
     // A long bend can have hundreds of narrow facets. Rasterizing each
     // triangle's bounding rectangle wastes most of the frame on empty
     // space. Walk covered scanlines only, using half-open pixel centres so
@@ -356,8 +391,7 @@ export class CPUViewport {
       for (let index=y*width+x0,end=y*width+x1;index<end;index++,z+=dzdx) {
         if (Math.abs(z)>1 || (depthTest && z>depth[index]!)) continue;
         depth[index]=z;
-        const f=index*4;
-        data[f]=r;data[f+1]=g;data[f+2]=blue;data[f+3]=255;
+        rgba[index]=packed;
       }
     }
   }
@@ -366,7 +400,8 @@ export class CPUViewport {
     const {a,b,width,height,depth,color} = this;
     this.project(a); this.project(b);
     if (Math.max(a.x,b.x)<0 || Math.max(a.y,b.y)<0 || Math.min(a.x,b.x)>=width || Math.min(a.y,b.y)>=height) return;
-    const data=this.pixels!.data;
+    const rgba=this.pixels!.rgba;
+    const packed=this.pack(color.r*255,color.g*255,color.b*255);
     const n=Math.min(2*(width+height), Math.max(1,Math.ceil(Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y)))));
     if (!Number.isFinite(n)) return;
     this.linePixels -= (n+1)*(2*radius+1)**2;
@@ -377,8 +412,7 @@ export class CPUViewport {
       if (Math.abs(z)>1 || x<0 || x>=width || y<0 || y>=height || depthTest && z>depth[y*width+x]!+.0007) continue;
       for(let j=Math.max(0,y-radius);j<=Math.min(height-1,y+radius);j++) {
         for(let i=Math.max(0,x-radius);i<=Math.min(width-1,x+radius);i++) {
-          const f=4*(j*width+i);
-          data[f]=color.r*255; data[f+1]=color.g*255; data[f+2]=color.b*255; data[f+3]=255;
+          rgba[j*width+i]=packed;
         }
       }
     }
@@ -395,8 +429,12 @@ export class NavigationRaster {
 
   static create(canvas:HTMLCanvasElement) {
     const surface=document.createElement("canvas");
-    const ctx=surface.getContext("2d",{alpha:false,willReadFrequently:true});
-    return ctx ? new NavigationRaster(canvas,ctx) : null;
+    try {
+      const ctx=surface.getContext("2d",{alpha:false,willReadFrequently:true});
+      return ctx ? new NavigationRaster(canvas,ctx) : null;
+    } catch {
+      return null;
+    }
   }
 
   private constructor(private source:HTMLCanvasElement, ctx:CanvasRenderingContext2D) {
@@ -413,8 +451,19 @@ export class NavigationRaster {
 
   get active(){return !this.surface.hidden;}
 
-  paint(scene:THREE.Scene,camera:THREE.Camera,w:number,h:number,background:THREE.ShaderMaterial) {
-    const calls=this.raster.draw(scene,camera,w,h,true,background.uniforms.uTop!.value,background.uniforms.uBottom!.value);
+  // A WebGL canvas keeps its context type even if the device disappears.
+  // The sibling owns the temporary image, never the input or selection.
+  interrupted(value:boolean) {
+    this.status.title=value
+      ?"图形设备不可用，透明度、剖切和材质效果受限。恢复后自动切回完整视图。"
+      :"软件渲染下使用简化着色，停止拖动后恢复完整显示。";
+    if(value)this.status.setAttribute("role","status");
+    else this.status.removeAttribute("role");
+  }
+
+  paint(scene:THREE.Scene,camera:THREE.Camera,w:number,h:number,background:THREE.ShaderMaterial,
+      moving=true,reason="") {
+    const calls=this.raster.draw(scene,camera,w,h,moving,background.uniforms.uTop!.value,background.uniforms.uBottom!.value,reason);
     if (!this.active) {
       this.surface.hidden=false;
       this.source.dataset.motionBackend="canvas2d";

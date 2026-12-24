@@ -1,10 +1,12 @@
-import type { AssemblyView, MotionResult, MotionSeries, MotionStudy } from "./mygo";
+import type { AssemblyView, MotionResult, MotionSeries } from "./mygo";
+import { readMotorKeys, type MotorSettings } from "./motor_keys";
 
 export type MotionMetric = "position" | "speed" | "acceleration";
 export const motorProfiles = [
   {id:"constant", label:"恒速"},
   {id:"smooth", label:"平滑启停"},
   {id:"oscillate", label:"往复一周期"},
+  {id:"keyframes", label:"分段速度"},
 ];
 
 export function motorChoices(assembly: AssemblyView) {
@@ -23,14 +25,17 @@ export function motorChoices(assembly: AssemblyView) {
   });
 }
 
-export function initialMotor(assembly: AssemblyView, selected?: string): MotionStudy {
+export function initialMotor(assembly: AssemblyView, selected?: string): MotorSettings {
   const choices = motorChoices(assembly);
   const saved = assembly.study;
   const choice = choices.find(c => c.id === (selected || saved?.mateId)) ?? choices[0];
   if (!choice) throw new Error("请先建立有效的机械配合，并解除输入端固定");
   const driver = saved?.mateId === choice.id && choice.options.some(o => o.id === saved.driver)
     ? saved.driver : choice.options[0]!.id;
-  return { rpm:30, duration:2, fps:30, profile:"constant", ...saved, mateId:choice.id, driver };
+  const { keys, ...fields } = saved ?? {};
+  const spec: MotorSettings = { rpm:30, duration:2, fps:30, profile:"constant", ...fields, mateId:choice.id, driver };
+  if (keys) spec.keys = readMotorKeys(keys);
+  return spec;
 }
 
 export function seriesLabel(s: MotionSeries) {

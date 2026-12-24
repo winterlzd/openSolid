@@ -2217,7 +2217,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 
 	var study *cad.MotionStudy
 	if doc.Study != nil {
-		st := *doc.Study
+		st := doc.Study.Clone()
 		study = &st
 	}
 	return Snapshot{

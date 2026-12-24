@@ -440,6 +440,8 @@ export class Viewport {
   private readonly cpu?: CPUViewport;
   private navigationRaster?: NavigationRaster | null;
   private projections?: AssemblyProjection;
+  private rasterReason="";
+  private releaseContextListeners?:()=>void;
   private motionBackend="webgl2";
   host: ViewportHost;
 
@@ -609,7 +611,7 @@ export class Viewport {
   private assemblyLayer: AssemblyViewportLayer;
   private studio?: ProceduralStudioEnvironmentHandle;
   private readonly reflection = () => {
-    if (!this.renderer) return null;
+    if (!this.renderer||this.rasterReason) return null;
     this.studio ??= createProceduralStudioEnvironment(this.renderer, {
       width: 256, height: 128, topColor: "#bcc8d5", horizonColor: "#8392a5", bottomColor: "#485365",
     });
@@ -736,7 +738,7 @@ export class Viewport {
     this.invalidate();
   });
   private readonly frames = new FrameQueue(now => {
-    if (!this.cpu && (!this.renderer || this.renderer.getContext().isContextLost())) return;
+    if (!this.cpu && !this.rasterReason && (!this.renderer || this.renderer.getContext().isContextLost())) return;
     const started = this.motion.moving ? performance.now() : 0;
     if (this.anim) this.stepAnim(now);
     this.updateCamera();
@@ -830,11 +832,16 @@ export class Viewport {
     }
     this.renderer = renderer;
     this.linuxSoftware = this.linuxViewport && !!renderer && (software || softwareRasterizer(renderer.getContext() as WebGL2RenderingContext));
-    const ctx = !renderer && this.linuxViewport ? canvas.getContext("2d") : null;
-    canvas.parentElement?.classList.toggle("software-viewport",!!ctx || this.linuxSoftware);
+    let ctx:CanvasRenderingContext2D|null=null;
+    if (!renderer && this.linuxViewport) {
+      try { ctx=canvas.getContext("2d",{willReadFrequently:true}); }
+      catch { /* A partially initialized GL context may own the canvas. */ }
+      if (!ctx) this.useRasterBackup("WebGL 初始化失败");
+    }
+    canvas.parentElement?.classList.toggle("software-viewport",!!ctx || this.linuxSoftware || !!this.rasterReason);
     if (ctx) {
       this.cpu = new CPUViewport(ctx, message);
-    } else if (!renderer) {
+    } else if (!renderer && !this.rasterReason) {
       unavailable(software
         ? "软件渲染未能启动。请更新 Microsoft Edge WebView2 和显卡驱动后重试。"
         : "三维视口未能启动。请检查系统 WebView 和 WebGL 2 图形支持。", "unavailable");
@@ -863,17 +870,31 @@ export class Viewport {
       this.scene.background = null;
     }
     if (renderer) {
-      canvas.addEventListener("webglcontextlost", () => {
-        unavailable("图形设备连接中断，正在等待视口恢复。", "lost");
-      });
-      canvas.addEventListener("webglcontextrestored", () => {
+      const lost=(event:Event)=>{
+        event.preventDefault();
+        if(this.linuxViewport && this.useRasterBackup("等待图形设备恢复")) {
+          this.frames.request(true);
+        } else unavailable("图形设备连接中断，正在等待视口恢复。", "lost");
+      };
+      const restored=()=>{
         message.remove();
+        this.rasterReason="";
+        this.navigationRaster?.interrupted(false);
+        canvas.parentElement?.classList.toggle("software-viewport",this.linuxSoftware);
+        this.projections?.dispose();
+        this.projections=undefined;
         this.studio?.dispose();
         this.studio = undefined;
         this.applyStyle();
         this.keyLight.shadow.needsUpdate = true;
         this.frames.request(true);
-      });
+      };
+      canvas.addEventListener("webglcontextlost",lost);
+      canvas.addEventListener("webglcontextrestored",restored);
+      this.releaseContextListeners=()=>{
+        canvas.removeEventListener("webglcontextlost",lost);
+        canvas.removeEventListener("webglcontextrestored",restored);
+      };
       renderer.autoClear = false;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.shadowMap.enabled = true;
@@ -1245,7 +1266,17 @@ export class Viewport {
     this.frames.request();
   }
 
+  private useRasterBackup(reason:string) {
+    this.navigationRaster??=NavigationRaster.create(this.canvas);
+    if(!this.navigationRaster) return false;
+    this.rasterReason=reason;
+    this.navigationRaster.interrupted(true);
+    this.canvas.parentElement?.classList.add("software-viewport");
+    return true;
+  }
+
   dispose() {
+    this.releaseContextListeners?.();
     this.navigationRaster?.dispose();
     window.removeEventListener("blur", this.cancelInteraction);
     this.pendingPointerMove = null;
@@ -6132,7 +6163,7 @@ export class Viewport {
 
   private syncDrawingBuffer(moving: boolean) {
     const w = this.cssW, h = this.cssH;
-    if (!this.renderer || !w || !h) return;
+    if (!this.renderer || this.rasterReason || !w || !h) return;
     if (moving && this.canRasterNavigate) {
       if (this.navigationRaster===undefined) this.navigationRaster=NavigationRaster.create(this.canvas);
       if (this.navigationRaster) return;
@@ -6178,7 +6209,7 @@ export class Viewport {
 
   private render(constrained = false, blur = false) {
     const renderer = this.renderer;
-    if (!renderer && !this.cpu) return;
+    if (!renderer && !this.cpu && !this.rasterReason) return;
     if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
       this.assemblyLayer.updateTriadScale(this.distance);
     }
@@ -6216,11 +6247,15 @@ export class Viewport {
       (item, e) => this.applySelectionUpdate([item], e.shiftKey || e.ctrlKey || e.metaKey),
     );
 
-    if (!renderer) {
+    if (this.rasterReason && this.navigationRaster) {
+      this.movingDrawCalls=this.navigationRaster.paint(this.scene,this.camera,cw,ch,this.bgMat,
+        this.adaptiveMotion && (this.motion.moving||!!this.anim),this.rasterReason);
+    } else if (!renderer) {
       this.movingDrawCalls=this.cpu!.draw(this.scene,this.camera,cw,ch,this.adaptiveMotion && (this.motion.moving || !!this.anim));
     } else if (this.navigationRaster && this.canRasterNavigate && (this.motion.moving || this.anim)) {
       this.movingDrawCalls=this.navigationRaster.paint(this.scene,this.camera,cw,ch,this.bgMat);
     } else if (blur) {
+      this.navigationRaster?.restore();
       this.motionBlur.draw(renderer, () => {
         this.drawScene();
         this.movingDrawCalls = renderer.info.render.calls;
@@ -6243,9 +6278,9 @@ export class Viewport {
       if (this.motion.moving && this.motionBlur.poseChanged) this.movingDrawCalls = renderer.info.render.calls;
     }
     // Report the frame actually drawn, including the Linux CPU preview.
-    if (this.snap && !renderer?.getContext().isContextLost()) {
+    if (this.snap && (this.rasterReason || !renderer?.getContext().isContextLost())) {
       const info = this.canvas.dataset;
-      const backend = renderer ? "webgl2" : "canvas2d";
+      const backend = renderer && !this.rasterReason ? "webgl2" : "canvas2d";
       const projection = this.camera instanceof THREE.OrthographicCamera ? "orthographic" : "perspective";
       const copies = String(this.isAssemblyMode() ? this.assemblyLayer.instancedCopies() : 0);
       if (info.instancedCopies !== copies) info.instancedCopies = copies;

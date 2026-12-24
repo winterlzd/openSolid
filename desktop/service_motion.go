@@ -170,7 +170,7 @@ func (s *Solid) runMotion(ctx context.Context, settings *cad.MotionStudy, docID 
 		s.mu.Unlock()
 		return nil, fmt.Errorf("当前装配尚未定义运动研究")
 	}
-	spec := *settings
+	spec := settings.Clone()
 	n, err := spec.Intervals()
 	if err != nil {
 		s.mu.Unlock()
@@ -271,7 +271,7 @@ func (s *Solid) SaveMotionStudy(ctx context.Context, study cad.MotionStudy, fram
 			return Snapshot{}, err
 		}
 		label = fmt.Sprintf("应用运动研究第 %d 帧", frame)
-	} else if t.asmDoc.Study != nil && *t.asmDoc.Study == study {
+	} else if t.asmDoc.Study != nil && t.asmDoc.Study.Equal(study) {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, nil
@@ -286,7 +286,8 @@ func (s *Solid) SaveMotionStudy(ctx context.Context, study cad.MotionStudy, fram
 		t.lastInterference = nil
 		t.bodyRev++
 	}
-	t.asmDoc.Study = &study
+	saved := study.Clone()
+	t.asmDoc.Study = &saved
 	t.syncDirty()
 	t.rev++
 	t.last = "已" + label

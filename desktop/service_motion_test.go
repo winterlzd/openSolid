@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 func TestMotionStudyPreviewApplyAndUndo(t *testing.T) {
@@ -77,7 +78,7 @@ func TestMotionStudyPreviewApplyAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored, err := newSolid().OpenPath(name)
-	if err != nil || *restored.Assembly.Study != study || math.Abs(restored.Assembly.Mates[10].Drive.Travel-10) > 1e-6 {
+	if err != nil || !restored.Assembly.Study.Equal(study) || math.Abs(restored.Assembly.Mates[10].Drive.Travel-10) > 1e-6 {
 		t.Fatal(err)
 	}
 	cur := s.State()
@@ -147,5 +148,51 @@ func TestMotionStudyCSVGuard(t *testing.T) {
 	}
 	if err = s.ExportPath("motion-csv", dest+".osa"); err == nil {
 		t.Fatal("extension guard")
+	}
+}
+
+func TestMotionStudyKeyframesSnapshotAndUndo(t *testing.T) {
+	s := newSolid()
+	start, err := s.NewDoc("driveTrain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	study := start.Assembly.Study.Clone()
+	study.Profile, study.FPS = "keyframes", 8
+	study.Keys = []cad.MotorKey{{Time: 0, Percent: 0}, {Time: .5, Percent: 100}, {Time: 1.5, Percent: 100}, {Time: 2, Percent: 0}}
+	want := study.Clone()
+	preview, err := s.PreviewMotionStudy(t.Context(), study, start.DocID, start.Revision)
+	if err != nil || math.Abs(preview.Result.Series[0].Position[16]-270) > 1e-6 {
+		t.Fatal(err)
+	}
+	preview.Result.Study.Keys[1].Percent = -60
+	if !study.Equal(want) {
+		t.Fatal("preview retained input")
+	}
+	saved, err := s.SaveMotionStudy(t.Context(), study, -1, start.DocID, start.Revision)
+	if err != nil || saved.Revision <= start.Revision || !saved.Assembly.Study.Equal(want) || saved.BodyRev != start.BodyRev {
+		t.Fatal("save", err)
+	}
+	study.Keys[1].Percent = -100
+	saved.Assembly.Study.Keys[2].Percent = -90
+	if cur := s.State(); !cur.Assembly.Study.Equal(want) {
+		t.Fatal("snapshot or parameter refers to live motor")
+	}
+	again, err := s.SaveMotionStudy(t.Context(), want, -1, start.DocID, saved.Revision)
+	if err != nil || again.Revision != saved.Revision {
+		t.Fatal("identical definition created undo record", err)
+	}
+	applied, err := s.SaveMotionStudy(t.Context(), want, 16, start.DocID, saved.Revision)
+	if err != nil || math.Abs(applied.Assembly.Mates[10].Drive.Travel-5) > 1e-6 {
+		t.Fatal("frame", err)
+	}
+	if back := s.Undo(); !back.Assembly.Study.Equal(want) || back.Assembly.Mates[10].Drive.Travel != 0 {
+		t.Fatal("undo pose")
+	}
+	if back := s.Undo(); !back.Assembly.Study.Equal(*start.Assembly.Study) || back.CanUndo {
+		t.Fatal("undo motor")
+	}
+	if again := s.Redo(); !again.Assembly.Study.Equal(want) {
+		t.Fatal("redo")
 	}
 }

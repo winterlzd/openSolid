@@ -44,30 +44,38 @@ func (k MateKind) PowerTransmission() bool { return k == MateBelt || k == MateCh
 func (k MateKind) rotaryPair() bool        { return k == MateGear || k == MateBelt || k == MateChain }
 func (k MateKind) linearFollower() bool    { return k == MateCam || k == MateRack }
 
-func (a *AssemblyDoc) usesMotionFeatures() bool {
+func (a *AssemblyDoc) motionVersion() int {
 	seen := map[*AssemblyDoc]bool{}
-	var visit func(*AssemblyDoc) bool
-	visit = func(doc *AssemblyDoc) bool {
-		if doc == nil || seen[doc] {
-			return false
+	version := 0
+	var visit func(*AssemblyDoc)
+	visit = func(doc *AssemblyDoc) {
+		if doc == nil || seen[doc] || version >= motorKeysAssemblyVersion {
+			return
 		}
 		seen[doc] = true
 		if doc.Study != nil {
-			return true
+			if doc.Study.Profile == "keyframes" || len(doc.Study.Keys) > 0 {
+				version = motorKeysAssemblyVersion
+				return
+			}
+			version = transmissionAssemblyVersion
 		}
-		for _, m := range doc.Mates {
-			if m != nil && m.Kind.PowerTransmission() {
-				return true
+		if version == 0 {
+			for _, m := range doc.Mates {
+				if m != nil && m.Kind.PowerTransmission() {
+					version = transmissionAssemblyVersion
+					break
+				}
 			}
 		}
 		for _, c := range doc.Components {
-			if c != nil && visit(c.EmbeddedAssembly) {
-				return true
+			if c != nil {
+				visit(c.EmbeddedAssembly)
 			}
 		}
-		return false
 	}
-	return visit(a)
+	visit(a)
+	return version
 }
 
 // Value is derived once on creation/edit and verified when a file is read.

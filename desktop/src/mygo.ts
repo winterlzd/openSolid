@@ -2873,6 +2873,7 @@ export interface MotionStudy {
   rpm: number;
   duration: number;
   fps: number;
+  keys?: unknown[];
 }
 
 /**

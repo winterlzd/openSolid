@@ -39,7 +39,11 @@ func TestBeltPathAndChainDrive(t *testing.T) {
 		}
 		checkDrive(t, a, 720, tc.turn, 0)
 		path := a.Mate("m").DriveReadout(a).Path
-		if path == nil || path.Centers != 30 || path.CenterA != V3(2, 0, 0) || path.CenterB != V3(32, 0, 0) {
+		// Reconstructing the axis after two rotations can leave a few ulps
+		// of residual translation on arm64.
+		const tol = 1e-10 // mm
+		if path == nil || math.Abs(path.Centers-30) > tol ||
+			path.CenterA.Sub(V3(2, 0, 0)).Len() > tol || path.CenterB.Sub(V3(32, 0, 0)).Len() > tol {
 			t.Fatalf("path %+v", path)
 		}
 		if tc.kind == MateChain {

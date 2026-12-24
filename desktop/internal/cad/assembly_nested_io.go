@@ -61,8 +61,8 @@ func (a *AssemblyDoc) usesFlexible() bool {
 }
 
 func (a *AssemblyDoc) assemblyMarshalVersion() int {
-	if a.usesMotionFeatures() {
-		return transmissionAssemblyVersion
+	if v := a.motionVersion(); v != 0 {
+		return v
 	}
 	if a.usesFlexible() {
 		return flexibleAssemblyVersion
@@ -153,7 +153,10 @@ func (a *AssemblyDoc) checkVersionLoaded() error {
 			}
 		}
 	}
-	if a.Version < transmissionAssemblyVersion && a.usesMotionFeatures() {
+	if required := a.motionVersion(); a.Version < required {
+		if required == motorKeysAssemblyVersion {
+			return fmt.Errorf("马达关键帧需要装配版本 %d", required)
+		}
 		return fmt.Errorf("皮带、链条、凸轮和运动研究需要装配版本 %d", transmissionAssemblyVersion)
 	}
 	if a.Version < flexibleAssemblyVersion && a.usesFlexible() {

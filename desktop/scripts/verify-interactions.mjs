@@ -38,6 +38,7 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
     if (graphicsFailure) {
       const getContext = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function (kind, options) {
+        if (graphicsFailure === "occupied" && this.id==="canvas" && (kind==="webgl2" || kind==="2d")) return null;
         if (kind === "webgl2" && (graphicsFailure === "all" || options?.antialias)) return null;
         return getContext.call(this, kind, options);
       };
@@ -66,7 +67,7 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
     };
   }, {platform, graphicsFailure});
   await page.goto(url + entry);
-  if (graphicsFailure === "all" && platform === "linux") {
+  if (["all","occupied"].includes(graphicsFailure) && platform === "linux") {
     await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=canvas2d]');
   } else if (graphicsFailure === "all") {
     await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=unavailable]');
@@ -245,6 +246,119 @@ async function mechanicalMotion() {
   }finally{await native.close()}
 }
 
+
+async function motorKeyframes() {
+  await reset();
+  const base=await rpc("NewDoc","driveTrain");
+  const page=await open("linux",1,"","all");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const motor=key=>page.locator(`[data-motor="motor${key}"]`);
+  const frame=(i,name)=>page.getByLabel(`关键帧 ${i} ${name}`,{exact:true});
+  const modal=page.locator("dialog.ms-key-dialog");
+  const edit=()=>page.locator("#ms-edit-keys").click();
+  const ready=(n=17)=>page.locator("#ms-summary").filter({hasText:n+" 帧"}).waitFor();
+  try {
+    await page.setViewportSize({width:1050,height:710});
+    await button("传动与运动").click();
+    await button("运动研究").click();
+    await ready(61);
+    assert.equal(await page.locator("#ms-edit-keys").isVisible(),false);
+    await motor("FPS").fill("8");
+    await motor("Profile").selectOption("keyframes");
+    await ready();
+    await edit();
+    await modal.waitFor();
+    assert.equal(await frame(1,"时刻").isEditable(),false);
+    assert.equal(await frame(4,"时刻").isEditable(),false);
+    assert.match(await modal.locator(".mk-summary").textContent(),/270°/);
+    const shape=modal.locator(".mk-plot"), p=await shape.boundingBox();
+    await page.mouse.dblclick(p.x+p.width*.5,p.y+p.height*.5);
+    assert.equal(await modal.locator("tbody tr").count(),5);
+    assert.ok(Math.abs(Number(await frame(3,"速度").inputValue()))<=1);
+    await button("删除第 3 帧").click();
+    await button("在第 1 帧后插入").click();
+    assert.equal(await frame(2,"速度").inputValue(),"50");
+    await button("删除第 2 帧").click();
+    const node=modal.locator(".mk-point").nth(1);
+    const b=await node.boundingBox();
+    await page.mouse.move(b.x+b.width/2,b.y+b.height/2);
+    await page.mouse.down();
+    await page.mouse.move(p.x+p.width*.3,p.y+p.height*.25,{steps:5});
+    await page.mouse.up();
+    const dragged=Number(await frame(2,"速度").inputValue());
+    assert.ok(Math.abs(dragged-50)<3,dragged);
+    await node.press("ArrowUp");
+    assert.equal(Number(await frame(2,"速度").inputValue()),dragged+1);
+    await frame(2,"时刻").fill("1.7");
+    assert.ok(await modal.locator("#mk-ok").isDisabled());
+    await frame(2,"时刻").fill("0.65");
+    await frame(2,"速度").fill("");
+    assert.ok(await modal.locator("#mk-ok").isDisabled());
+    await page.keyboard.press("Escape");
+    await modal.waitFor({state:"detached"});
+    assert.equal((await state()).revision,base.revision);
+    await edit();
+    assert.equal(await frame(2,"速度").inputValue(),"100");
+    assert.equal(await frame(2,"时刻").inputValue(),"0.5");
+    await button("中间停留").click();
+    assert.match(await modal.locator(".mk-summary").textContent(),/0°/);
+    await button("正反转").click();
+    assert.match(await modal.locator(".mk-summary").textContent(),/90°/);
+    if(process.env.OPEN_SOLID_MOTOR_SCREENSHOT)await page.screenshot({path:process.env.OPEN_SOLID_MOTOR_SCREENSHOT});
+    await frame(4,"速度").press("Enter");
+    await modal.waitFor({state:"detached"});
+    await ready();
+    assert.equal((await state()).revision,base.revision);
+    assert.equal(await page.locator("#ms-keys i").count(),3);
+    await page.locator("#ms-series").selectOption("0");
+    await button("末帧").click();
+    assert.equal(await page.locator("#ms-value").textContent(),"90 °");
+    const dl=page.waitForEvent("download");
+    await button("导出 CSV").click();
+    const file=await dl;
+    const csv=(await import("node:fs")).readFileSync(await file.path(),"utf8").trim().split(/\r?\n/);
+    assert.equal(csv.length,18);
+    assert.deepEqual(csv[11].split(",").slice(0,4).map(Number),[1.25,157.5,0,-720]);
+    await motor("Profile").selectOption("smooth");
+    await motor("Duration").fill("4");
+    await motor("Profile").selectOption("keyframes");
+    await ready(33);
+    await edit();
+    assert.equal(await frame(4,"时刻").inputValue(),"3");
+    assert.equal(await frame(4,"速度").inputValue(),"-100");
+    assert.match(await modal.locator(".mk-summary").textContent(),/180°/);
+    await modal.locator("#mk-cancel").click();
+    await modal.waitFor({state:"detached"});
+    await page.locator("#cc-ok").click();
+    const saved=await waitForDocument(page,d=>d.revision>base.revision);
+    assert.equal(saved.assembly.study.keys.length,5);
+    assert.equal(saved.assembly.study.keys[4].time,4);
+    assert.equal(saved.assembly.mates[10].drive.travel,0);
+    await page.locator("#ms-frame").waitFor({state:"detached"});
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.assembly.study.profile==="constant"&&!d.assembly.study.keys);
+    console.log("PASS motor key drag, keyboard, midpoint, validation, modal cancel, retime, CSV, save and undo");
+  } catch(e) {
+    console.error("motor keyframes", await modal.allTextContents(),await page.locator("#ms-summary,#pm-error").allTextContents(),errors);
+    throw e;
+  } finally { await page.close() }
+  const native=await open("linux",1,"/canvas.html","all");
+  try {
+    const input=(kind,id,value)=>native.evaluate(action=>window.trigger("workspace:input",JSON.stringify(action)),{kind,id,value});
+    await input("command","asm:motion");
+    await native.waitForFunction(()=>window.nativeState?.fields?.motorRPM===30);
+    await input("field","motorProfile","keyframes");
+    await native.waitForFunction(()=>window.nativeState?.actions?.some(a=>a.id==="keys"));
+    await input("action","keys");
+    await native.getByRole("button",{name:"中间停留"}).click();
+    await native.locator("#mk-ok").click();
+    await native.locator("dialog.ms-key-dialog").waitFor({state:"detached"});
+    await native.waitForFunction(()=>window.nativeState?.preview?.includes("61 帧") && document.querySelectorAll("#ms-keys i").length===4);
+    await input("action","commit");
+    await waitForDocument(native,d=>d.assembly.study?.keys?.length===6);
+    console.log("PASS Linux native motion keyframe action, draft and save");
+  }finally{await native.close()}
+}
 
 async function quickMates() {
   await reset();
@@ -951,6 +1065,77 @@ async function mechanicalSheet() {
     assert.equal(added.sideFlanges[0].length,12);
     console.log("PASS native property commands, closed corner, refold and transverse flange");
   } finally {await native.close();}
+}
+
+// Losing a live GL context leaves the canvas bound to its original type.
+// Exercise the recovery path in a real renderer, including input while offline.
+async function linuxContextRecovery() {
+  await reset();
+  const initial=await rpc("AddFeature",{kind:"sheet",sheet:{width:48,thickness:2,
+    insideRadius:3,kFactor:.4,lengths:[86],angles:[]}});
+  const page=await open("linux");
+  try {
+    await page.setViewportSize({width:960,height:720});
+    const canvas=page.locator("#canvas");
+    const lose=()=>canvas.evaluate(c=>{
+      window.lose=c.getContext("webgl2").getExtension("WEBGL_lose_context");
+      if(!window.lose) throw new Error("WEBGL_lose_context missing");
+      window.lose.loseContext();
+    });
+    const cpu=page.locator(".cpu-navigation:not([hidden])");
+    const recover=async()=>{
+      await page.evaluate(()=>window.lose.restoreContext());
+      await page.waitForSelector('#canvas[data-renderer="webgl2"]:not([data-motion-backend])');
+      await cpu.waitFor({state:"hidden"});
+      assert.equal(await page.locator(".viewport-failure:visible,.cpu-preview:visible").count(),0);
+      assert.equal(await canvas.evaluate(c=>c.getContext("webgl2").isContextLost()),false);
+    };
+    await lose();
+    await page.waitForSelector('#canvas[data-renderer="canvas2d"][data-motion-backend="canvas2d"]');
+    await page.locator(".cpu-preview").filter({hasText:"等待图形设备恢复"}).waitFor();
+    for(const command of ["vis:origin","view:top","view:fit"]) {
+      await page.evaluate(c=>window.triggerAsync("command",c),command);
+      if(command.startsWith("view:"))await page.waitForTimeout(500);
+    }
+    await cpu.waitFor();
+    const bounds=await canvas.boundingBox();
+    assert.deepEqual(await cpu.boundingBox(),bounds);
+    const centre=await cpu.evaluate(c=>{
+      const ctx=c.getContext("2d"),w=c.width,h=c.height;
+      return [...ctx.getImageData(w/2,h/2,1,1).data,...ctx.getImageData(4,h/2,1,1).data];
+    });
+    assert.ok(centre.slice(0,3).some((v,i)=>Math.abs(v-centre[i+4])>10),"CPU fallback is blank");
+    const x=bounds.x+bounds.width/2,y=bounds.y+bounds.height/2;
+    await page.mouse.click(x,y);
+    await page.locator(".context-toolbar").getByRole("button",{name:"正视于"}).waitFor();
+    await page.mouse.move(x,y);
+    await page.mouse.down({button:"middle"});
+    await page.mouse.move(x+65,y+37,{steps:8});
+    await page.mouse.up({button:"middle"});
+    await page.waitForFunction(()=>JSON.parse(document.getElementById("canvas").dataset.navigation??"{}").backend==="canvas2d");
+    await recover();
+    assert.equal((await state()).revision,initial.revision);
+    // Recovery must not accumulate hidden canvases or duplicate listeners.
+    await lose();
+    await cpu.waitFor();
+    await recover();
+    assert.equal(await page.locator(".cpu-navigation").count(),1);
+    assert.equal((await state()).revision,initial.revision);
+    console.log("PASS Linux live WebGL loss, CPU redraw, picking, orbit and repeated recovery");
+  } finally {await page.close();}
+  // A partial GL startup can already own the canvas, preventing a 2D context
+  // there. Exercise the independent surface even without a live renderer.
+  const occupied=await open("linux",1,"","occupied");
+  try {
+    const cpu=occupied.locator(".software-viewport .cpu-navigation:not([hidden])");
+    await cpu.waitFor();
+    await occupied.locator(".cpu-preview").filter({hasText:"WebGL 初始化失败"}).waitFor();
+    assert.equal(await occupied.locator(".viewport-failure:visible").count(),0);
+    assert.deepEqual(await cpu.boundingBox(),await occupied.locator("#canvas").boundingBox());
+    assert.ok(await cpu.evaluate(c=>c.width>0 && c.height>0 && c.getContext("2d")!==null));
+    assert.equal((await state()).revision,initial.revision);
+    console.log("PASS Linux partial WebGL startup with the original canvas occupied");
+  } finally {await occupied.close();}
 }
 
 async function windowsGraphicsStartup() {
@@ -2966,6 +3151,8 @@ async function coreInteractions() {
 try {
   if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {
     await windowsGraphicsStartup();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-recovery") {
+    await linuxContextRecovery();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "tray") {
     await trayInteractions();
     await multipleFlanges();
@@ -2980,10 +3167,17 @@ try {
       await quickMates();
       await mechanicalTransmission();
       await mechanicalMotion();
-      if (process.env.OPEN_SOLID_E2E_GPU!=="1") await linuxProjection();
+      await motorKeyframes();
+      if (process.env.OPEN_SOLID_E2E_GPU!=="1") {
+        await linuxProjection();
+        await linuxContextRecovery();
+      }
     }
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "motion") {
     await mechanicalMotion();
+    await motorKeyframes();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "keys") {
+    await motorKeyframes();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "quick-mates") {
     await quickMates();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "transmission") {

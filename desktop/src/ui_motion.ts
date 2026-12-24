@@ -1,6 +1,8 @@
 import type { AssemblyView, MotionExport, MotionPreview, MotionStudy, Snapshot } from "./mygo";
 import { curveData, defaultSeries, initialMotor, motionNumber, motorChoices, motorProfiles, playbackFrame, seriesLabel, type MotionMetric } from "./motion_chart";
 import { escapeHTML } from "./ui";
+import { motorKeyError, motorPattern, rescaleKeys, type MotorKey, type MotorSettings } from "./motor_keys";
+import { openMotorKeys } from "./ui_motor_keys";
 
 type Handlers = {
   open(dock: HTMLElement): () => void;
@@ -34,7 +36,9 @@ export class MotionEditor {
   private readonly dock=document.createElement("section");
   private readonly closeDock:()=>void;
   private readonly motors:ReturnType<typeof motorChoices>;
-  private spec:MotionStudy;
+  private spec:MotorSettings;
+  private keyDialog?:HTMLDialogElement;
+  private previousKeys?:MotorKey[];
   private panel?:HTMLElement;
   private data?: MotionPreview;
   private curve?:ReturnType<typeof curveData>;
@@ -90,6 +94,7 @@ export class MotionEditor {
         <div id="ms-axis"></div>
         <div class="ms-plot">
           <div id="ms-grid" aria-hidden="true"></div>
+          <div id="ms-keys" aria-hidden="true"></div>
           <svg preserveAspectRatio="none" viewBox="0 0 1000 100" aria-hidden="true"><path id="ms-line"/></svg>
           <div id="ms-cursor"><i></i></div>
           <div id="ms-ticks"></div>
@@ -133,6 +138,7 @@ export class MotionEditor {
       motorDuration:m.duration,motorFPS:m.fps,motorApply:this.applyPose};
     const choices={motorMate:this.motors.map(({id,label})=>({id,label})),motorSide:motor.options,motorProfile:motorProfiles};
     const actions=[{id:"commit",label:"确定"},{id:"cancel",label:"取消"},{id:"calculate",label:"计算"}];
+    if(m.profile==="keyframes")actions.push({id:"keys",label:"编辑关键帧…"});
     if(this.assembly.study)actions.push({id:"remove",label:this.removeArmed?"确认删除":"删除"});
     return {panel:"运动研究",fields,choices,actions,preview:this.status()};
   }
@@ -167,6 +173,7 @@ export class MotionEditor {
         <div class="pm-group">
           <div class="pm-group-title">旋转马达</div>
           ${select("motorMate","驱动配合")}${select("motorSide","输入端")}${select("motorProfile","速度曲线")}
+          <button type="button" class="relbtn" id="ms-edit-keys">编辑关键帧…</button>
           ${input("motorRPM","峰值转速","r/min",.001,6000)}
           <label class="pm-check"><input type="checkbox" data-motor="motorReverse" ${f.motorReverse?"checked":""}>反向旋转</label>
         </div>
@@ -189,6 +196,7 @@ export class MotionEditor {
     element("pm-ok").onclick=()=>void this.commit();
     element("pm-cancel").onclick=()=>this.cancel();
     element("ms-calc").onclick=()=>this.schedule(0);
+    element("ms-edit-keys").onclick=()=>this.editKeys();
     if(this.assembly.study)element("ms-delete").onclick=()=>void this.remove();
     for(const el of host.querySelectorAll<HTMLInputElement|HTMLSelectElement>("[data-motor]")){
       el.addEventListener(el.type==="number"?"input":"change",()=>{
@@ -200,7 +208,7 @@ export class MotionEditor {
   }
 
   field(key:string,value:string|number|boolean) {
-    if(this.saving||this.disposed)return;
+    if(this.saving||this.disposed||this.keyDialog)return;
     const m=this.spec;
     this.removeArmed=false;
     switch(key){
@@ -213,10 +221,25 @@ export class MotionEditor {
         break;
       }
       case "motorSide":m.driver=String(value);break;
-      case "motorProfile":m.profile=String(value);break;
+      case "motorProfile":{
+        if(!motorProfiles.some(p=>p.id===value)||m.profile===value)return;
+        m.profile=String(value);
+        if(m.profile==="keyframes"){
+          const duration=m.duration>=.05&&m.duration<=600?m.duration:2;
+          m.keys=rescaleKeys(this.previousKeys,duration);
+        }else if(m.keys){
+          this.previousKeys=m.keys;
+          delete m.keys;
+        }
+        break;
+      }
       case "motorRPM":m.rpm=Number(value)>0 ? (this.reverse?-1:1)*Number(value) : 0;break;
       case "motorReverse":this.reverse=!!value;m.rpm=Math.abs(m.rpm)*(value?-1:1);break;
-      case "motorDuration":m.duration=Number(value);break;
+      case "motorDuration":{
+        m.duration=Number(value);
+        if(m.keys)m.keys=rescaleKeys(m.keys,m.duration);
+        break;
+      }
       case "motorFPS":m.fps=Number(value);break;
       case "motorApply":this.applyPose=!!value;this.refresh();return;
       default:return;
@@ -224,6 +247,23 @@ export class MotionEditor {
     this.schedule(220);
   }
 
+
+  editKeys(){
+    if(this.disposed||this.saving||this.keyDialog||this.spec.profile!=="keyframes")return;
+    const {duration,rpm,keys}=this.spec;
+    if(!(duration>=.05 && duration<=600 && Math.abs(rpm)>=.001 && Math.abs(rpm)<=6000)){
+      this.h.notice("请先输入有效的时长和转速");
+      return;
+    }
+    this.pause();
+    this.keyDialog=openMotorKeys(keys??motorPattern(duration),duration,rpm,draft=>{
+      this.keyDialog=undefined;
+      if(!draft||this.disposed)return;
+      this.spec.keys=draft;
+      this.removeArmed=false;
+      this.schedule(0);
+    });
+  }
 
   private status(){
     if(this.error)return this.error;
@@ -253,6 +293,11 @@ export class MotionEditor {
       if(alert){alert.hidden=!this.error;alert.textContent=this.error}
       const summary=p.querySelector<HTMLElement>("#ms-summary");
       if(summary)summary.textContent=this.error?"":this.status();
+      const edit=p.querySelector<HTMLButtonElement>("#ms-edit-keys");
+      if(edit){
+        edit.hidden=this.spec.profile!=="keyframes";
+        edit.textContent="编辑关键帧 ("+(this.spec.keys?.length??0)+")…";
+      }
       for (const el of p.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>("button,input,select")){
         el.disabled=this.saving || el.id==="pm-ok" && (!ready&&!this.pending || this.applyPose&&!ready);
       }
@@ -272,6 +317,7 @@ export class MotionEditor {
     if(!Number.isFinite(m.duration)||m.duration<.05||m.duration>600)return "时长应在 0.05 至 600 秒之间";
     if(!Number.isInteger(m.fps)||m.fps<1||m.fps>120)return "采样率应为 1 至 120 的整数";
     if(Math.ceil(m.fps*m.duration)>1200)return "采样间隔超过 1200 个，请缩短时长或降低采样率";
+    if(m.profile==="keyframes")return motorKeyError(m.keys??[],m.duration);
     return "";
   }
 
@@ -346,6 +392,11 @@ export class MotionEditor {
       return line;
     }));
     ticks(this.find("ticks"),[0,.25,.5,.75,1].map(u=>motionNumber(u*this.spec.duration)+" s"));
+    this.find("keys").replaceChildren(...(this.spec.keys??[]).slice(1,-1).map(k=>{
+      const mark=document.createElement("i");
+      mark.style.left=k.time/this.spec.duration*100+"%";
+      return mark;
+    }));
     const range=this.find("range");
     range.textContent=motionNumber(c.min)+" 至 "+motionNumber(c.max)+" "+c.unit;
     range.title=range.textContent;
@@ -485,7 +536,7 @@ export class MotionEditor {
   }
 
   async commit(){
-    if(this.saving||this.disposed)return;
+    if(this.saving||this.disposed||this.keyDialog)return;
     const invalid=this.panel?.querySelector<HTMLInputElement>("input:invalid");
     if(invalid){invalid.reportValidity();return}
     if(this.valid()||(!this.data&&!this.pending))return;
@@ -494,7 +545,7 @@ export class MotionEditor {
   }
 
   async remove(){
-    if(!this.assembly.study||this.saving||this.disposed)return;
+    if(!this.assembly.study||this.saving||this.disposed||this.keyDialog)return;
     if(!this.removeArmed){this.removeArmed=true;this.refresh();return}
     await this.write(this.h.remove);
   }
@@ -513,12 +564,16 @@ export class MotionEditor {
   }
 
   redisplay(){if(this.data&&!this.playing)this.safePaint(false)}
-  calculate(){this.schedule(0)}
-  cancel(){ if(!this.disposed&&!this.saving)this.h.cancel() }
+  calculate(){if(!this.keyDialog)this.schedule(0)}
+  cancel(){
+    if(this.keyDialog){this.keyDialog.close();return}
+    if(!this.disposed&&!this.saving)this.h.cancel();
+  }
 
   dispose(){
     if(this.disposed)return;
     this.disposed=true;
+    this.keyDialog?.close();
     this.interrupt();
     document.removeEventListener("visibilitychange",this.hidden);
     this.closeDock();

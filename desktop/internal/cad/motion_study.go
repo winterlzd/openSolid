@@ -14,12 +14,13 @@ import (
 // poses or solver state are stored in the assembly. RPM is signed peak speed.
 // Every run starts from the current (unexploded) assembly pose.
 type MotionStudy struct {
-	MateID   string  `json:"mateId"`
-	Driver   string  `json:"driver"`
-	Profile  string  `json:"profile"`
-	RPM      float64 `json:"rpm"`
-	Duration float64 `json:"duration"`
-	FPS      int     `json:"fps"`
+	MateID   string     `json:"mateId"`
+	Driver   string     `json:"driver"`
+	Profile  string     `json:"profile"`
+	RPM      float64    `json:"rpm"`
+	Duration float64    `json:"duration"`
+	FPS      int        `json:"fps"`
+	Keys     []MotorKey `json:"keys,omitempty"`
 }
 
 // MotionSeries is columnar to avoid repeating labels and IDs every frame.
@@ -54,11 +55,18 @@ func (s MotionStudy) Intervals() (int, error) {
 	if !isFinite(s.Duration) || s.Duration < .05 || s.Duration > 600 || s.FPS < 1 || s.FPS > 120 {
 		return 0, fmt.Errorf("时长应在 0.05 至 600 秒之间，采样率应为 1 至 120 的整数")
 	}
+	if s.Profile != "keyframes" && len(s.Keys) != 0 {
+		return 0, fmt.Errorf("只有分段速度曲线支持关键帧")
+	}
 	n := max(4, int(math.Ceil(s.Duration*float64(s.FPS))))
 	switch s.Profile {
 	case "constant", "smooth":
 	case "oscillate":
 		n += n % 2
+	case "keyframes":
+		if err := s.validateKeys(); err != nil {
+			return 0, err
+		}
 	default:
 		return 0, fmt.Errorf("未知马达速度曲线")
 	}
@@ -74,6 +82,9 @@ func (s MotionStudy) Intervals() (int, error) {
 // Integrate the velocity law directly. Stepping by v*dt would introduce
 // endpoint drift and make the motion depend on the graphics frame rate.
 func (s MotionStudy) motor(u float64) (angle, speed, acceleration float64) {
+	if s.Profile == "keyframes" {
+		return s.keyMotion(u * s.Duration)
+	}
 	v := s.RPM * 6
 	sn, cs := math.Sincos(2 * math.Pi * u)
 	if u == 0 || u == 1 {
@@ -148,7 +159,7 @@ func (a *AssemblyDoc) SimulateMotion(ctx context.Context, s MotionStudy, visit f
 	if err := studyJoints(trial, "", 0, &joints); err != nil {
 		return nil, err
 	}
-	r := &MotionResult{Study: s, Times: make([]float64, n+1)}
+	r := &MotionResult{Study: s.Clone(), Times: make([]float64, n+1)}
 	add := func(id, name, quantity string) {
 		r.Series = append(r.Series, MotionSeries{MateID: id, Name: name, Quantity: quantity, Position: make([]float64, n+1), Speed: make([]float64, n+1), Acceleration: make([]float64, n+1)})
 	}
@@ -167,6 +178,27 @@ func (a *AssemblyDoc) SimulateMotion(ctx context.Context, s MotionStudy, visit f
 		}
 	}
 	var prev float64
+	stops := s.keyStops()
+	for i := range stops {
+		last := 0.0
+		if i > 0 {
+			last = stops[i-1]
+		}
+		if min(stops[i]-last, s.Duration-stops[i]) < s.Duration/float64(n)-1e-12 {
+			r.Warning = "关键帧或反向点之间的行程采样偏少，建议提高采样率"
+			break
+		}
+	}
+	advance := func(i int, t, angle float64) error {
+		if math.Abs(angle-prev) < 1e-8 {
+			return nil
+		}
+		if err := trial.driveMateContext(ctx, s.MateID, s.Driver, angle-prev); err != nil {
+			return fmt.Errorf("第 %d 帧 (%.8g s) 马达受限，%w", i, t, err)
+		}
+		prev = angle
+		return nil
+	}
 	for i := 0; i <= n; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -174,11 +206,18 @@ func (a *AssemblyDoc) SimulateMotion(ctx context.Context, s MotionStudy, visit f
 		u := float64(i) / float64(n)
 		r.Times[i] = u * s.Duration
 		angle, speed, acc := s.motor(u)
-		if i != 0 && math.Abs(angle-prev) >= 1e-8 {
-			if err := trial.driveMateContext(ctx, s.MateID, s.Driver, angle-prev); err != nil {
-				return nil, fmt.Errorf("第 %d 帧 (%.5g s) 马达受限，%w", i, r.Times[i], err)
+		for len(stops) > 0 && stops[0] <= r.Times[i] {
+			t := stops[0]
+			stops = stops[1:]
+			if t < r.Times[i] {
+				at, _, _ := s.keyMotion(t)
+				if err := advance(i, t, at); err != nil {
+					return nil, err
+				}
 			}
-			prev = angle
+		}
+		if err := advance(i, r.Times[i], angle); err != nil {
+			return nil, err
 		}
 		r.Series[0].Position[i], r.Series[0].Speed[i], r.Series[0].Acceleration[i] = angle, speed, acc
 		for _, j := range joints {

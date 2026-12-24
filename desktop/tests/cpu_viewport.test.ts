@@ -128,3 +128,48 @@ test("Linux dense edge strokes honor all shader instance transforms without a ph
   for (const x of [32,96]) expect(p[4*(64*128+x)+3]).toBe(255);
   expect(p[4*(64*128+64)+3]).toBe(0);
 });
+
+test("CPU packed colors keep independent vertex tints even on equally lit triangles",()=>{
+  const draw=harness(),scene=new THREE.Scene();
+  const geometry=new THREE.PlaneGeometry(1.75,1.75).toNonIndexed();
+  const colors=new THREE.Float32BufferAttribute([
+    1,0,0, 1,0,0, 1,0,0,
+    0,0,1, 0,0,1, 0,0,1,
+  ],3);
+  geometry.setAttribute("color",colors);
+  const part=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({vertexColors:true}));
+  scene.add(part);
+  const pixel=(frame:Uint8ClampedArray,n:number)=>[...frame.slice(4*(128*n+n),4*(128*n+n)+4)];
+  const first=draw(scene);
+  const red=pixel(first,32),blue=pixel(first,96);
+  expect(red[0]).toBeGreaterThan(160);
+  expect(red.slice(1)).toEqual([0,0,255]);
+  expect(blue).toEqual([0,0,red[0]!,255]);
+  for(let i=0;i<3;i++)colors.setXYZ(i,0,1,0);
+  const next=draw(scene);
+  expect(pixel(next,32)).toEqual([0,red[0]!,0,255]);
+  expect(pixel(next,96)).toEqual(blue);
+  expect(pixel(first,32)).toEqual(red);
+});
+
+test("reused CPU coverage updates the packed shade table between frames",()=>{
+  const draw=harness(),scene=new THREE.Scene();
+  const geometry=new THREE.PlaneGeometry(.75,.75,8,8);
+  const batch=new THREE.InstancedMesh(geometry,new THREE.MeshBasicMaterial(),2);
+  for(let i=0;i<2;i++){
+    batch.setMatrixAt(i,new THREE.Matrix4().makeTranslation(i-.5,0,0));
+    batch.setColorAt(i,new THREE.Color(0x000000));
+  }
+  scene.add(batch);
+  const pixel=(frame:Uint8ClampedArray,x:number)=>[...frame.slice(4*(128*64+x),4*(128*64+x)+4)];
+  const black=draw(scene);
+  expect(pixel(black,32)).toEqual([0,0,0,255]);
+  expect(pixel(black,96)).toEqual([0,0,0,255]);
+  batch.setColorAt(0,new THREE.Color(0xff0000));
+  batch.setColorAt(1,new THREE.Color(0x00ff00));
+  const next=draw(scene),r=pixel(next,32)[0]!;
+  expect(r).toBeGreaterThan(160);
+  expect(pixel(next,32)).toEqual([r,0,0,255]);
+  expect(pixel(next,96)).toEqual([0,r,0,255]);
+  expect(pixel(next,64)).toEqual([0,0,0,0]);
+});

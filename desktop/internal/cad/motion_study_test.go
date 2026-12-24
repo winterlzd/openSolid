@@ -20,7 +20,7 @@ func TestMotionStudyCamAndCSV(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := UnmarshalAssembly(initial)
-	if err != nil || b.Study == nil || *b.Study != *a.Study || b.Version != transmissionAssemblyVersion {
+	if err != nil || b.Study == nil || !b.Study.Equal(*a.Study) || b.Version != transmissionAssemblyVersion {
 		t.Fatal(err)
 	}
 	var frames int
@@ -133,5 +133,118 @@ func TestMotionStudyChecksLimitsBetweenFrames(t *testing.T) {
 	}
 	if a.Components[1].Pose != before || m.Motion.AngleA != 0 {
 		t.Fatal("failed study mutated input")
+	}
+}
+
+func TestMotionStudyKeyframeIntegration(t *testing.T) {
+	a, err := NewTransmissionAssembly()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := a.Study.Clone()
+	s.Profile, s.FPS = "keyframes", 8
+	s.Keys = []MotorKey{{0, 0}, {.5, 100}, {1, 100}, {1.5, -100}, {2, 0}}
+	a.Study = &s
+	raw, err := a.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := UnmarshalAssembly(raw)
+	if err != nil || reopened.Version != motorKeysAssemblyVersion || reopened.Study == nil || !reopened.Study.Equal(s) {
+		t.Fatal("keyframe round trip", err)
+	}
+	if _, err := UnmarshalAssembly(bytes.Replace(raw, []byte(`"version": 12`), []byte(`"version": 11`), 1)); err == nil {
+		t.Fatal("accepted keyframes in older assembly")
+	}
+	if _, err := UnmarshalAssembly(bytes.Replace(raw, []byte(`"percent": 0`), []byte(`"percent": null`), 1)); err == nil {
+		t.Fatal("accepted null motor speed")
+	}
+	visits := 0
+	r, err := reopened.SimulateMotion(t.Context(), s, func(i int, d *AssemblyDoc) error { visits++; return nil })
+	if err != nil || len(r.Times) != 17 || visits != 17 {
+		t.Fatal(visits, err)
+	}
+	for _, want := range []struct {
+		i       int
+		a, v, b float64
+	}{
+		{0, 0, 0, 360}, {4, 45, 180, 0}, {8, 135, 180, -720}, {10, 157.5, 0, -720}, {12, 135, -180, 360}, {16, 90, 0, 360},
+	} {
+		i := want.i
+		m := r.Series[0]
+		if m.Position[i] != want.a || m.Speed[i] != want.v || m.Acceleration[i] != want.b ||
+			math.Abs(r.Series[1].Position[i]-want.a) > 1e-6 {
+			t.Fatalf("frame %d: got %g, %g, %g, shaft %g", i, m.Position[i], m.Speed[i], m.Acceleration[i], r.Series[1].Position[i])
+		}
+	}
+	var w bytes.Buffer
+	if err := r.WriteCSV(&w); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(&w).ReadAll()
+	if err != nil || len(rows) != 18 || strings.Join(rows[11][:4], ",") != "1.25,157.5,0,-720" {
+		t.Fatal(err, w.String())
+	}
+	s.FPS = 7
+	s.RPM = -30
+	r2, err := reopened.SimulateMotion(t.Context(), s, nil)
+	if err != nil || len(r2.Times) != 15 || r2.Series[0].Position[14] != -90 || math.Abs(r2.Series[1].Position[14]+90) > 1e-6 {
+		t.Fatal("negative motor with sub-frame reversal", err)
+	}
+	s.Keys[1].Percent = 25
+	if r.Study.Keys[1].Percent != 100 || r2.Study.Keys[1].Percent != 100 {
+		t.Fatal("shared motor definition")
+	}
+}
+
+func TestMotionStudyKeyframeValidation(t *testing.T) {
+	base := MotionStudy{MateID: "m", Driver: "A", RPM: 60, Duration: 1, FPS: 4, Profile: "keyframes", Keys: []MotorKey{{0, 0}, {.3, 100}, {1, 0}}}
+	if _, e := base.Intervals(); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, acc := base.keyMotion(math.Nextafter(.3, 0)); math.Abs(acc+360/.7) > 1e-8 {
+		t.Fatal("wrong side of knot", acc)
+	}
+	for _, mutate := range []func(*MotionStudy){
+		func(s *MotionStudy) { s.Keys = nil },
+		func(s *MotionStudy) { s.Keys = make([]MotorKey, 33) },
+		func(s *MotionStudy) { s.Profile = "constant" },
+		func(s *MotionStudy) { s.Keys[0].Time = .1 },
+		func(s *MotionStudy) { s.Keys[2].Time = .99 },
+		func(s *MotionStudy) { s.Keys[1].Time = 1 },
+		func(s *MotionStudy) { s.Keys[1].Time = .00009 },
+		func(s *MotionStudy) { s.Keys[1].Time = math.NaN() },
+		func(s *MotionStudy) { s.Keys[1].Percent = math.Inf(-1) },
+		func(s *MotionStudy) { s.Keys[1].Percent = -101 },
+		func(s *MotionStudy) { s.Keys[1].Percent = 0 },
+	} {
+		s := base.Clone()
+		mutate(&s)
+		if _, err := s.Intervals(); err == nil {
+			t.Fatalf("accepted %+v", s)
+		}
+	}
+}
+
+func TestMotionStudyKeyframeReversalBetweenSamples(t *testing.T) {
+	s := MotionStudy{MateID: "mRack", Driver: "A", Profile: "keyframes", RPM: 60, FPS: 4, Duration: 1,
+		Keys: []MotorKey{{0, 100}, {.25, -100}, {.5, 100}, {.75, -100}, {1, 100}}}
+	a := buildRackLimitDoc(t, 0, 15, 20, 14.9, 15.1, false)
+	before := a.Components[1].Pose
+	for i := 0; i <= 4; i++ {
+		if angle, _, _ := s.motor(float64(i) / 4); angle != 0 {
+			t.Fatal("test assumes aliased samples")
+		}
+	}
+	if r, err := a.SimulateMotion(t.Context(), s, nil); err == nil || r != nil || !strings.Contains(err.Error(), "0.125 s") {
+		t.Fatal("missed stop between samples", r, err)
+	}
+	if a.Components[1].Pose != before || a.Mate("mRack").Motion.AngleA != 0 {
+		t.Fatal("changed input")
+	}
+	a = buildRackLimitDoc(t, 0, 15, 20, 1, 29, false)
+	r, err := a.SimulateMotion(t.Context(), s, nil)
+	if err != nil || r.Warning == "" || len(r.Times) != 5 {
+		t.Fatal("expected alias warning", err)
 	}
 }

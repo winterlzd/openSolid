@@ -1806,6 +1806,14 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 4. 使用 `export` 的 `format:"motion-csv"` 和绝对 `path` 导出已保存研究的全部通道。要把第 30 帧的位置提交给模型，用 `assembly {"action":"motion_study","params":{"mode":"apply","frame":30}}`，可一步撤销。`mode:"remove"` 只删除研究定义。
 
+分段速度曲线使用 `profile:"keyframes"` 和 `study.keys`。2 至 32 个节点均需填写 `time`（秒）和 `percent`（相对带符号 `rpm` 的 −100 至 100，至少一个非零）。首末时刻为 0 和 `duration`，相邻节点至少相隔 0.0001 秒。速度线性插值。保存该定义使用装配格式 v12。其他曲线不传 `keys`。
+
+下面的 `assembly` 示例可用于联动装配。预览第 10 帧时，马达在 1.25 s 反向，返回 `[1.25,157.5,0,-720]`。每个转速过零点都参与行程限位检查。导出的等间隔帧不额外插入极值点。
+
+```json
+{"action":"motion_study","params":{"study":{"mateId":"m15","driver":"A","profile":"keyframes","rpm":30,"duration":2,"fps":8,"keys":[{"time":0,"percent":0},{"time":0.5,"percent":100},{"time":1,"percent":100},{"time":1.5,"percent":-100},{"time":2,"percent":0}]},"channel":0,"start":10,"limit":1}}
+```
+
 预览默认返回 8 行，每次最多 32 行。`channel` 与 `start` 均从 0 开始，按 `nextStart` 续取。每行依次为时间、位置、速度、加速度，单位见 `columns`。马达角是从当前位姿起算的增量，配合读数为连续角度或直线行程，配合速度与加速度由采样差分估计。请关注 `warning` 并核对采样率。结果不含碰撞检测、力或载荷。
 
 ### W3-A 焊件（Weldments）、结构型材库与工程图切割清单（MCP 扩展）

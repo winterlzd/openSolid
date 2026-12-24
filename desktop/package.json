@@ -15,6 +15,7 @@
     "build:web": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test:interactions": "bun run build:web && OPEN_SOLID_E2E_BROWSER=1 go test -count=1 -timeout=300s -v -run ^TestBrowserInteractions$ .",
+    "test:mechanical": "bun run build:web && OPEN_SOLID_E2E_BROWSER=1 OPEN_SOLID_E2E_FOCUS=mechanical OPEN_SOLID_E2E_TIMEOUT_MS=30000 go test -count=1 -timeout=1200s -v -run ^TestBrowserInteractions$ .",
     "test": "go test ./..."
   },
   "dependencies": {

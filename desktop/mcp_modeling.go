@@ -6144,7 +6144,7 @@ func (a *mcpAdapter) motionStudy(ctx context.Context, flat json.RawMessage, args
 				a.svc.mu.Lock()
 				t, e := a.svc.requireAssemblyTab()
 				if e == nil && t.asmDoc.Study != nil && (args.DocID == "" || t.id == args.DocID) && (args.Revision == 0 || t.rev == args.Revision) {
-					study := *t.asmDoc.Study
+					study := t.asmDoc.Study.Clone()
 					in.Study = &study
 					args.DocID, args.Revision = t.id, t.rev
 				}

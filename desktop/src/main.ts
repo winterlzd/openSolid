@@ -9929,6 +9929,7 @@ async function nativeAction({kind,id,value}:NativeAction){
         if(id==="commit")await motionEditor.commit();
         else if(id==="cancel")motionEditor.cancel();
         else if(id==="calculate")motionEditor.calculate();
+        else if(id==="keys")motionEditor.editKeys();
         else if(id==="remove")await motionEditor.remove();
         break;
       }

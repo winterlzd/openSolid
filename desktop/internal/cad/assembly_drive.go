@@ -115,6 +115,10 @@ func (a *AssemblyDoc) driveMateContext(ctx context.Context, id, driver string, d
 // and exploded views stay shared and read-only. Never call Rebuild on it.
 func (a *AssemblyDoc) MotionCopy() *AssemblyDoc {
 	trial := *a
+	if a.Study != nil {
+		s := a.Study.Clone()
+		trial.Study = &s
+	}
 	trial.Components = make([]*AssemblyComponent, len(a.Components))
 	for i, c := range a.Components {
 		cp := *c

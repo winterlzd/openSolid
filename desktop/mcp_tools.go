@@ -4201,7 +4201,7 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 		"features":   features,
 	}
 	if t.asmDoc.Study != nil {
-		out["study"] = *t.asmDoc.Study
+		out["study"] = t.asmDoc.Study.Clone()
 	}
 	out["componentCount"] = len(t.asmDoc.Components)
 	out["mateCount"] = len(t.asmDoc.Mates)

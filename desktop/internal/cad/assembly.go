@@ -17,7 +17,8 @@ const (
 	flexibleAssemblyVersion     = 9
 	sharedArchiveVersion        = 10
 	transmissionAssemblyVersion = 11
-	AssemblyVersion             = transmissionAssemblyVersion
+	motorKeysAssemblyVersion    = 12
+	AssemblyVersion             = motorKeysAssemblyVersion
 )
 
 // Quat is a unit quaternion (x, y, z, w) representing an SO(3) rotation.
