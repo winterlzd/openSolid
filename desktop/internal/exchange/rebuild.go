@@ -2,6 +2,7 @@ package exchange
 
 import (
 	"bytes"
+	"context"
 	"errors"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -41,10 +42,17 @@ func ActivateOpenedPart(d *cad.Document, b, previous *cad.BuildResult) error {
 
 // Keep external process management out of the portable Go CAD package.
 func ActivatePart(d *cad.Document, b, previous *cad.BuildResult) error {
+	return ActivatePartContext(context.Background(), d, b, previous)
+}
+
+func ActivatePartContext(ctx context.Context, d *cad.Document, b, previous *cad.BuildResult) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return b.ActivateNative(d, previous, func(plan *cad.ExactPlan) (*cad.ImportedBody, *cad.ExactMetrics, error) {
-		body, err := RebuildPart(plan)
+		body, err := rebuildPartContext(ctx, plan)
 		if errors.Is(err, ErrLegacyWorker) && !d.RequireExact {
-			report, err := InspectPart(plan, 0)
+			report, err := evaluatePartContext(ctx, plan, "", nil, 0)
 			return nil, &report.Model, err
 		}
 		return body, nil, err

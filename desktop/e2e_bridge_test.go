@@ -20,6 +20,9 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 // Match mygo/ipc.go wire serialization (encoding/json/v2 encodes nil slices as []
@@ -67,6 +70,60 @@ func (b *e2eBridge) handler(distDir string) http.Handler {
 
 	mux.HandleFunc("/__e2e/state", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"result": b.current().State()})
+	})
+
+	// A deterministic pause at the worker boundary lets a real browser send
+	// Esc while a small model is rebuilding. Only the test bridge has this hook.
+	mux.HandleFunc("POST /__e2e/wait-for-rebuild", func(w http.ResponseWriter, r *http.Request) {
+		s := b.current()
+		started := make(chan struct{})
+		s.mu.Lock()
+		s.activatePart = func(ctx context.Context, _ *cad.Document, _, _ *cad.BuildResult) error {
+			s.mu.Lock()
+			s.activatePart = nil
+			s.mu.Unlock()
+			close(started)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(8 * time.Second):
+				return fmt.Errorf("Esc did not reach the worker")
+			}
+		}
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.(http.Flusher).Flush()
+		select {
+		case <-started:
+			fmt.Fprint(w, "true")
+		case <-r.Context().Done():
+		case <-time.After(8 * time.Second):
+			fmt.Fprint(w, "false")
+		}
+	})
+
+	// Seed a damaged support as it could arrive from a saved document. A
+	// normal feature edit would correctly reject the dangling downstream node.
+	mux.HandleFunc("POST /__e2e/split-support", func(w http.ResponseWriter, r *http.Request) {
+		s := b.current()
+		d := cad.NewPresetPart("block")
+		var base cad.TopoID
+		for _, f := range d.Rebuild().BodyTess[0].FaceGroups {
+			if f.Normal.Z > .99 {
+				base = f.ID
+			}
+		}
+		line := &cad.Sketch{ID: "divider", Name: "分割草图", Plane: cad.PlaneXY(), Hidden: true, Entities: []*cad.Entity{{ID: "cutLine", Kind: cad.EntityLine, Pts: []cad.Vec2{cad.V2(-24, 0), cad.V2(24, 0)}}}}
+		child := &cad.Sketch{ID: "supported", Name: "下游草图", Plane: cad.PlaneXY(), SupportRef: &cad.SupportRef{Kind: "face", Face: &cad.FaceRef{TopoID: base}}}
+		d.Sketches = append(d.Sketches, line, child)
+		d.Features = append(d.Features, &cad.Feature{ID: "divide", Name: "分割线", Kind: cad.FeatSplitLine, SketchID: line.ID, TargetFaces: []cad.FaceRef{{TopoID: base}}})
+		build := d.RebuildFrom(nil)
+		s.mu.Lock()
+		tab := s.ws.activeTab()
+		tab.partDoc, tab.partBuild = d, build
+		tab.bodyRev++
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"problem": build.SupportErrors[child.ID]})
 	})
 
 	mux.HandleFunc("/rpc/", func(w http.ResponseWriter, r *http.Request) {

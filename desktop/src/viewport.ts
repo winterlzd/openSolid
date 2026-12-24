@@ -9,13 +9,15 @@ import { sampleSpline } from "./spline";
 import { buildBodyTopology, type DisplayFace as BodyFaceGroup } from "./body_topology";
 import { placeSketchLabel, placeRelationGlyph, type LabelObstacle } from "./sketch_labels";
 import { PMIOverlay, type PMIEvents } from "./pmi_overlay";
-import type { ModelMeasurement } from "./mygo";
+import type { ModelMeasurement, ReferenceTarget } from "./mygo";
 import { applyFinish, bodyMaterial, createProceduralStudioEnvironment, type ProceduralStudioEnvironmentHandle } from "./render_workspace";
 import { DatumOverlay } from "./datum_overlay";
 import type { DatumView } from "./mygo";
 import { Silhouette } from "./silhouette";
 import { MotionBlur } from "./motion_blur";
 import { FrameQueue } from "./frame_queue";
+import { DeferredBounds } from "./viewport_pages";
+import { AssemblyBatches } from "./assembly_batches";
 import { planeName, sidePlane, sideView, standardPlane, standardPlanes } from "./standard_planes";
 import { viewportPixelRatio, NavigationMotion, NavigationStats, viewKey, WheelNavigation, mergeNavigation, type NavigationDelta } from "./navigation";
 import { adaptiveNavigationEnabled, viewControls, getViewportFontFamily, onAppSettingsChange, sketchPreferences } from "./settings";
@@ -307,6 +309,7 @@ export interface ViewportHost extends PMIEvents {
   onSectionOffsetDrag?(offset: number, committed: boolean): void;
   formatSectionOffset?(offsetMm: number): string;
   onViewChange?(info: { name: string; canPrevious: boolean }): void;
+  onSketchCameraChange?(): void;
   onTriadClick?(axis: "x" | "y" | "z" | "-x" | "-y" | "-z" | "iso", viewName: string): void;
   onZoomArea?(rect: { x: number; y: number; w: number; h: number } | null): void;
   onComponentDragStart?(compId: string): void;
@@ -510,6 +513,8 @@ export class Viewport {
   private lastTriadHover: string | null = "__init__";
   private lastTriadDark: boolean | null = null;
   private bodyCache: BuiltBody[] = [];
+  private readonly builtSources = new WeakMap<BuiltBody,BodyView>();
+  private readonly pendingBounds = new DeferredBounds();
   private lastBodyRev: number | null = null;
   private planeEntries: PlaneEntry[] = [];
   private axisEntries: AxisEntry[] = [];
@@ -858,9 +863,11 @@ export class Viewport {
     this.background.renderOrder = -Infinity;
     this.scene.add(this.background);
 
-    this.assemblyLayer = new AssemblyViewportLayer(this.resolution, this.reflection);
+    this.assemblyLayer = new AssemblyViewportLayer(this.resolution, this.reflection,
+      new AssemblyBatches(this.renderer.capabilities.maxVertexUniforms));
 
     this.scene.add(
+      this.pendingBounds.lines,
       this.bodies,
       this.edges,
       this.curves3dGroup, // port-part-adv
@@ -1188,6 +1195,9 @@ export class Viewport {
     this.offSettings();
     this.keyLight.shadow.dispose();
     this.motionBlur.dispose();
+    this.pendingBounds.lines.geometry.dispose();
+    this.pendingBounds.lines.material.dispose();
+    this.clearBodies();
     this.assemblyLayer.dispose();
     this.studio?.dispose();
     this.background.geometry.dispose();
@@ -3419,6 +3429,44 @@ export class Viewport {
     this.invalidate();
   }
 
+  // Repair candidates refer to the history prefix. Highlight only exact
+  // names still visible in this revision, never a nearby coplanar region.
+  previewReferences(targets: ReferenceTarget[]) {
+    if (!targets.length) { this.setSelection(this.selectedItems); return 0; }
+    const wanted = new Set(targets.map(t=>t.id)), shown = new Set<string>();
+    const faces: number[] = [], edges: number[] = [], vertices: number[] = [];
+    const shownBodies = new Set<string>();
+    for (const b of this.bodyCache) {
+      if (b.hidden || this.visibility.hiddenIds.has(b.id) || b.surfaceId || this.bodyAppearances.get(b.id)?.visible === false) continue;
+      shownBodies.add(b.id);
+      for (const face of b.faceGroups) {
+        if (!face.topoId || !wanted.has(face.topoId)) continue;
+        shown.add(face.topoId);
+        for (const x of face.positions) faces.push(x);
+      }
+      for (const {a,b:end,topoId} of b.edgeSegments) {
+        if (!topoId || !wanted.has(topoId)) continue;
+        shown.add(topoId);
+        edges.push(a.x,a.y,a.z,end.x,end.y,end.z);
+      }
+    }
+    for (const t of targets) {
+      if (t.geometry !== "vertex" || !t.displayBodyId || !shownBodies.has(t.displayBodyId)) continue;
+      vertices.push(t.point.x, t.point.y, t.point.z);
+      shown.add(t.id);
+    }
+    this.setVertexOverlay(vertices);
+    this.selectedFaceMesh.visible = faces.length > 0;
+    if (faces.length) this.setFaceHighlight(this.selectedFaceMesh, new Float32Array(faces));
+    this.selectedEdges.visible = edges.length > 0;
+    if (edges.length) {
+      this.selectedEdges.geometry.dispose();
+      this.selectedEdges.geometry = new LineSegmentsGeometry().setPositions(edges);
+    }
+    this.invalidate();
+    return shown.size;
+  }
+
   setSelection(items: SelectionItem[]) {
     this.selectedItems = [...items];
     const edges: { edgeRef: EdgeRef; bodyId?: string; topoId?: string }[] = [];
@@ -3497,16 +3545,20 @@ export class Viewport {
     } else {
       this.selectedFaceMesh.visible = false;
     }
-    if (verts.length >= 3) {
-      this.selectedVertices.geometry.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
-      this.selectedVertices.visible = true;
-    } else {
-      this.selectedVertices.visible = false;
-    }
+    this.setVertexOverlay(verts);
     this.selectedPlaneKeys = planeKeys;
     this.syncPlaneAndAxisVisibility();
     this.setHighlightSketchEntities(sketchIds, this.hoverSketchId);
     this.invalidate();
+  }
+
+  private setVertexOverlay(verts: number[]) {
+    this.selectedVertices.visible = verts.length >= 3;
+    if (!this.selectedVertices.visible) return;
+    this.selectedVertices.geometry.dispose();
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.Float32BufferAttribute(verts, 3));
+    this.selectedVertices.geometry = geometry;
   }
 
   private findMatchingFaceGroup(body: BuiltBody, ref: FaceRef): BodyFaceGroup | undefined {
@@ -3606,6 +3658,34 @@ export class Viewport {
     this.snapshotHooks.push(cb);
   }
 
+  releaseDisplay() {
+    if (!this.snap) return;
+    this.clearBodies();
+    this.assemblyLayer.clearComponents();
+    this.pendingBounds.clear();
+    this.lastBodyRev=null;
+    this.snap=null;
+  }
+
+  refreshGeometry(snap:SnapshotEx) {
+    if (this.snap!==snap) {
+      if (!this.snap?.assembly || !this.snap.bodiesOmitted || this.snap.docId!==snap.docId || this.snap.bodyRev!==snap.bodyRev) return;
+      snap=this.snap;
+    }
+    this.otherFaces.restore();
+    this.pendingBounds.update(snap);
+    if (snap.assembly) {
+      const theme=SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
+      this.assemblyLayer.update(snap.assembly,false,this.style,theme.hlvFill,this.sectionCfg?.enabled?[this.sectionClipPlane]:null);
+    } else {
+      this.rebuildBodies(snap);
+      this.setSelection(this.selectedItems);
+    }
+    this.refreshDepthBounds();
+    if (this.sectionCfg) this.updateSectionGeometry();
+    this.invalidate();
+  }
+
   setSnapshot(snap: SnapshotEx, colors?: Record<string, string>) {
     this.otherFaces.restore();
     if (this.snap?.docId !== snap.docId) {
@@ -3624,12 +3704,14 @@ export class Viewport {
     const nextDocType = snap.docType || "part";
     this.snap = snap;
     this.lastDocType = nextDocType;
+    if (!snap.assembly || prevAsm!==snap.assembly) this.pendingBounds.update(snap);
 
     if (snap.hiddenIds) {
       this.visibility.hiddenIds = new Set(snap.hiddenIds);
     }
 
     if (nextDocType === "assembly") {
+      if (this.bodyCache.length) this.clearBodies();
       this.bodies.visible = false;
       this.edges.visible = false;
       this.sectionStencilGroup.visible = false;
@@ -3673,10 +3755,11 @@ export class Viewport {
     this.sketchGroup.visible = true;
 
     const switchedBackToPart = prevDocType !== "part";
+    if (prevDocType === "assembly") this.assemblyLayer.clearComponents();
     const skipBodies =
       !switchedBackToPart &&
       (((snap.bodiesOmitted || snap.bodiesUnchanged) && prevBodies !== undefined) ||
-        (snap.bodyRev !== undefined && snap.bodyRev === this.lastBodyRev && prevBodies !== undefined));
+        (snap.bodyRev !== undefined && snap.bodyRev === this.lastBodyRev && prevBodies === snap.bodies));
 
     if (!skipBodies) {
       this.rebuildBodies(snap);
@@ -3960,21 +4043,9 @@ export class Viewport {
   }
 
   private resizePlanesToScene() {
-    const box = new THREE.Box3();
-    let any = false;
-    if (this.isAssemblyMode()) {
-      any = this.assemblyLayer.computeWorldBounds(box);
-    } else {
-      for (const b of this.bodyCache) {
-        if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
-        if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
-          box.union(b.mesh.geometry.boundingBox);
-          any = true;
-        }
-      }
-    }
+    const box = this.modelBounds();
     let size = 140;
-    if (any) {
+    if (box) {
       const sz = box.getSize(new THREE.Vector3());
       size = clamp(Math.max(sz.x, sz.y, sz.z) * 1.45, 100, 1200);
     }
@@ -3983,8 +4054,11 @@ export class Viewport {
     }
   }
 
-  private rebuildBodies(snap: SnapshotEx) {
+  private clearBodies(keep = new Set<BodyView>()): Map<BodyView,BuiltBody> {
+    const cached = new Map<BodyView,BuiltBody>();
     for (const b of this.bodyCache) {
+      const source = this.builtSources.get(b);
+      if (source && keep.has(source)) { cached.set(source,b); continue; }
       b.mesh.geometry.dispose();
       const base = this.baseBodyMats.get(b.mesh);
       base?.dispose();
@@ -3999,11 +4073,17 @@ export class Viewport {
     this.bodies.clear();
     this.edges.clear();
     this.sectionStencilGroup.clear();
+    return cached;
+  }
 
-    for (const b of [...snap.bodies, ...(snap.surfaces ?? [])]) {
-      const built = this.buildBodyObject(b.surface
+  private rebuildBodies(snap: SnapshotEx) {
+    const visible = [...snap.bodies, ...(snap.surfaces ?? [])].filter(b=>!b.deferred);
+    const cached = this.clearBodies(new Set(visible));
+    for (const b of visible) {
+      const built = cached.get(b) ?? this.buildBodyObject(b.surface
         ? { ...b, appearance: { color: b.color, metalness: 0.24, roughness: 0.38 } }
         : (b.color || b.opacity) ? { ...b, appearance: { color: b.color || undefined, opacity: b.opacity || undefined } } : b); // port-part-adv
+      this.builtSources.set(built,b);
       this.bodyCache.push(built);
       this.bodies.add(built.mesh);
       if (built.stencilBack) this.sectionStencilGroup.add(built.stencilBack);
@@ -4304,20 +4384,18 @@ export class Viewport {
   // ---- Section View ----
 
   private modelBounds(): THREE.Box3 | null {
-    const box = new THREE.Box3();
-    let any = false;
+    const box = this.pendingBounds.bounds.clone();
     if (this.isAssemblyMode()) {
-      any = this.assemblyLayer.computeWorldBounds(box);
+      this.assemblyLayer.computeWorldBounds(box);
     } else {
       for (const b of this.bodyCache) {
         if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
         if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
           box.union(b.mesh.geometry.boundingBox);
-          any = true;
         }
       }
     }
-    return any && !box.isEmpty() ? box : null;
+    return !box.isEmpty() ? box : null;
   }
 
   private refreshDepthBounds() {
@@ -4358,22 +4436,10 @@ export class Viewport {
     const signedOff = this.sectionCfg.flipped ? -this.sectionCfg.offset : this.sectionCfg.offset;
     this.sectionClipPlane.set(clipN, signedOff);
 
-    const box = new THREE.Box3();
-    let any = false;
-    if (this.isAssemblyMode()) {
-      any = this.assemblyLayer.computeWorldBounds(box);
-    } else {
-      for (const b of this.bodyCache) {
-        if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
-        if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
-          box.union(b.mesh.geometry.boundingBox);
-          any = true;
-        }
-      }
-    }
-    const boxCenter = any ? box.getCenter(new THREE.Vector3()) : new THREE.Vector3();
-    const boxSize = any ? box.getSize(new THREE.Vector3()) : new THREE.Vector3();
-    const frameSize = any ? clamp(boxSize.length() * 1.15, 40, 2000) : 120;
+    const box = this.modelBounds();
+    const boxCenter = box ? box.getCenter(new THREE.Vector3()) : new THREE.Vector3();
+    const boxSize = box ? box.getSize(new THREE.Vector3()) : new THREE.Vector3();
+    const frameSize = box ? clamp(boxSize.length() * 1.15, 40, 2000) : 120;
     const frameCenter = boxCenter.clone().addScaledVector(n, signedOff - n.dot(boxCenter));
 
     const capSize = Math.max(frameSize * 2.5, 200);
@@ -5378,6 +5444,7 @@ export class Viewport {
     }
 
     if (!any || scope === "all") {
+      if (!this.pendingBounds.bounds.isEmpty()) { box.union(this.pendingBounds.bounds); any=true; }
       if (this.isAssemblyMode()) {
         if (this.assemblyLayer.computeWorldBounds(box)) {
           any = true;
@@ -5819,6 +5886,7 @@ export class Viewport {
     // Keep az/el approximately synced for legacy inspectors
     this.el = Math.asin(clamp(-fwd.y, -1, 1));
     this.az = Math.atan2(-fwd.x, -fwd.z);
+    if (this.snap?.sketch) this.host.onSketchCameraChange?.();
   }
 
   private resize() {
@@ -5956,6 +6024,7 @@ export class Viewport {
    * immediately before blitting). Restores camera & display style cleanly.
    */
   captureSnapshot(opts: CaptureViewportOptions = {}): CaptureViewportResult {
+    if (!this.pendingBounds.bounds.isEmpty()) throw Error("可见几何尚未加载完成，请先加载组件或调整视口预算");
     const view: CaptureViewMode = opts.view ?? "iso";
     const side = opts.sideView ?? sideView();
     const width = Math.max(64, Math.min(2048, Math.round(opts.width ?? 768)));

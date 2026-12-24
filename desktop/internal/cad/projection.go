@@ -12,6 +12,7 @@ import (
 // face signature detects a changed boundary (e.g. a new inner loop) rather
 // than silently reusing the old, now incomplete set of projected edges.
 type ProjectionRef struct {
+	VertexID     TopoID `json:"vertexId,omitempty"`
 	Endpoint     string `json:"endpoint,omitempty"`
 	EndpointAxis *Vec3  `json:"endpointAxis,omitempty"`
 	EdgeID       TopoID `json:"edgeTopoId"`
@@ -69,11 +70,11 @@ func (d *Document) projectionSource(sketchID string, bodies []*Mesh) (topologySe
 		if f.Suppressed || !slices.Contains(f.sketchIDs(), sketchID) {
 			continue
 		}
-		raw, err := d.Marshal()
+		state, err := d.Checkpoint()
 		if err != nil {
 			return nil, err
 		}
-		cp, err := UnmarshalDocument(raw)
+		cp, err := state.Restore()
 		if err != nil {
 			return nil, err
 		}
@@ -101,11 +102,33 @@ func (set topologySet) boundary(id TopoID) ([]TopoID, string, error) {
 		return nil, "", fmt.Errorf("面 %s 没有可投影的边界", id)
 	}
 	slices.Sort(ids)
+	return ids, boundarySignature(ids), nil
+}
+
+func boundarySignature(ids []TopoID) string {
 	hash := sha256.New()
 	for _, key := range ids {
 		fmt.Fprintf(hash, "%d:%s", len(key), key)
 	}
-	return ids, fmt.Sprintf("%x", hash.Sum(nil)[:16]), nil
+	return fmt.Sprintf("%x", hash.Sum(nil)[:16])
+}
+
+// A converted face must still have exactly the same boundary, including all
+// holes. Prove a bijection before accepting renamed edges as a whole loop.
+func (s *Sketch) mappedBoundary(b *BuildResult, ref *ProjectionRef, ids []TopoID) bool {
+	var old, mapped []TopoID
+	for _, e := range s.Entities {
+		if p := e.Projection; p != nil && p.FaceID == ref.FaceID && p.Boundary == ref.Boundary {
+			id, err := b.liveEdge(p.EdgeID)
+			if err != nil {
+				return false
+			}
+			old, mapped = append(old, p.EdgeID), append(mapped, id)
+		}
+	}
+	slices.Sort(old)
+	slices.Sort(mapped)
+	return slices.Equal(mapped, ids) && boundarySignature(old) == ref.Boundary
 }
 
 // Orthographic projection of analytic lines, circles and circular arcs.
@@ -180,7 +203,7 @@ func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
 	return e, nil
 }
 
-func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef) (*Entity, error) {
+func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tessellation, build *BuildResult) (*Entity, error) {
 	if ref.CurveKind != edge.CurveKind {
 		return nil, fmt.Errorf("源边 %s 的曲线类型已改变", ref.EdgeID)
 	}
@@ -194,8 +217,18 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef) (*Enti
 			ref.EndpointAxis = &axis
 		}
 		point := edge.Start
-		if (ref.Endpoint == "end") != (axis.Dot(*ref.EndpointAxis) < 0) {
-			point = edge.End
+		if ref.VertexID != "" {
+			var err error
+			if point, err = build.vertexOn(t, edge, ref.VertexID); err != nil {
+				return nil, err
+			}
+		} else {
+			if (ref.Endpoint == "end") != (axis.Dot(*ref.EndpointAxis) < 0) {
+				point = edge.End
+			}
+			if edge.ID == ref.EdgeID {
+				ref.VertexID = t.VertexID(point)
+			}
 		}
 		e = &Entity{Kind: EntityPoint, Pts: []Vec2{s.Plane.ToLocal(point)}, Construction: true}
 	} else {
@@ -229,6 +262,10 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef) (*Enti
 // Work on a copy and solve the dependent dimensions before changing the
 // sketch. Partial projection results must not survive a missing source.
 func (s *Sketch) refreshProjections(set topologySet) error {
+	return s.refreshProjectionsAt(set, nil)
+}
+
+func (s *Sketch) refreshProjectionsAt(set topologySet, build *BuildResult) error {
 	trial := s.Clone()
 	faces := map[TopoID]string{}
 	changed := false
@@ -239,9 +276,19 @@ func (s *Sketch) refreshProjections(set topologySet) error {
 		}
 		if ref.FaceID != "" {
 			if _, ok := faces[ref.FaceID]; !ok {
-				_, signature, err := set.boundary(ref.FaceID)
+				face := ref.FaceID
+				if build != nil {
+					var err error
+					if face, err = build.liveFace(face); err != nil {
+						return err
+					}
+				}
+				ids, signature, err := set.boundary(face)
 				if err != nil {
 					return err
+				}
+				if signature != ref.Boundary && s.mappedBoundary(build, ref, ids) {
+					signature = ref.Boundary
 				}
 				faces[ref.FaceID] = signature
 			}
@@ -249,11 +296,11 @@ func (s *Sketch) refreshProjections(set topologySet) error {
 				return fmt.Errorf("面 %s 的边界已改变，请重新转换", ref.FaceID)
 			}
 		}
-		edge, _, err := set.edge(ref.EdgeID)
+		edge, body, err := build.resolveEdge(set, ref.EdgeID)
 		if err != nil {
 			return err
 		}
-		e, err := reproject(s, old, edge, *ref)
+		e, err := reproject(s, old, edge, *ref, set[body], build)
 		if err != nil {
 			return err
 		}
@@ -309,11 +356,11 @@ func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceR
 		if seen[key] {
 			return nil
 		}
-		edge, _, err := set.edge(id)
+		edge, body, err := set.edge(id)
 		if err != nil {
 			return err
 		}
-		e, err := reproject(s, nil, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, FaceID: face, Boundary: signature, Endpoint: endpoint})
+		e, err := reproject(s, nil, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, FaceID: face, Boundary: signature, Endpoint: endpoint}, set[body], nil)
 		if err != nil {
 			return err
 		}
@@ -383,11 +430,11 @@ func (d *Document) RebindProjection(s *Sketch, bodies []*Mesh, id string, source
 	if err != nil {
 		return err
 	}
-	edge, _, err := set.edge(source)
+	edge, body, err := set.edge(source)
 	if err != nil {
 		return err
 	}
-	e, err := reproject(s, old, edge, ProjectionRef{EdgeID: source, CurveKind: edge.CurveKind, Endpoint: old.Projection.Endpoint, EndpointAxis: old.Projection.EndpointAxis})
+	e, err := reproject(s, old, edge, ProjectionRef{EdgeID: source, CurveKind: edge.CurveKind, Endpoint: old.Projection.Endpoint, EndpointAxis: old.Projection.EndpointAxis}, set[body], nil)
 	if err != nil {
 		return err
 	}
@@ -411,7 +458,7 @@ func (t *Tessellation) MatchProjection(pl Plane, old *Entity, id TopoID, endpoin
 	if err != nil {
 		return nil
 	}
-	current, err := reproject(&Sketch{Plane: pl}, old, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, Endpoint: endpoint})
+	current, err := reproject(&Sketch{Plane: pl}, old, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, Endpoint: endpoint}, t, nil)
 	if err != nil || len(current.Pts) != len(old.Pts) || current.CW != old.CW || math.Abs(current.Radius-old.Radius) > 1e-7 {
 		return nil
 	}

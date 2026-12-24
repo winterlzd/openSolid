@@ -179,7 +179,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":       map[string]any{"enum": []string{"status", "settings", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "set_kernel", "configure"}},
+				"action":       map[string]any{"enum": []string{"status", "settings", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure"}},
 				"title":        strT,
 				"docKind":      map[string]any{"enum": []string{"part", "assembly", "drawing"}},
 				"docId":        strT,
@@ -350,7 +350,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "select_chain", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "move", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}},
+				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "repair_profile", "select_chain", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "move", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}},
 				"sketchId":   strT,
 				"plane":      strT,
 				"faceTopoId": strT,

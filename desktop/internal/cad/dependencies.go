@@ -9,13 +9,17 @@ import (
 // HistoryNode records explicit references only. A merge or a cut without a
 // target reference also depends on the running body set, checked by trial.
 type HistoryNode struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Kind       string   `json:"kind"`
-	Parents    []string `json:"parents,omitempty"`
-	Children   []string `json:"children,omitempty"`
-	Problem    string   `json:"problem,omitempty"`
-	Suppressed bool     `json:"suppressed,omitempty"`
+	// Live replacements contribute to evaluation but suppressing one may
+	// restore the authored name. Keep them out of destructive cascades.
+	RebuildParents  []string `json:"rebuildParents,omitempty"`
+	RebuildChildren []string `json:"rebuildChildren,omitempty"`
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Kind            string   `json:"kind"`
+	Parents         []string `json:"parents,omitempty"`
+	Children        []string `json:"children,omitempty"`
+	Problem         string   `json:"problem,omitempty"`
+	Suppressed      bool     `json:"suppressed,omitempty"`
 }
 
 type HistoryImpact struct {
@@ -93,10 +97,74 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		a.Parents = append(a.Parents, parent)
 		b.Children = append(b.Children, child)
 	}
+	// A sketch resolves at its first consumer. A replacement after that
+	// boundary must not appear to drive it, or create a cycle in the graph.
+	order := map[string]int{}
+	firstUse := map[string]int{}
+	for i, f := range d.Features {
+		order[f.ID] = i
+		if f.Suppressed || build.RolledBack[f.ID] {
+			continue
+		}
+		for _, id := range f.sketchIDs() {
+			if _, ok := firstUse[id]; !ok {
+				firstUse[id] = i
+			}
+		}
+	}
+	for _, p := range d.RefPoints {
+		if i, ok := order[p.AfterID]; ok {
+			firstUse[p.ID] = i + 1
+		} else if p.AfterID == "import" {
+			firstUse[p.ID] = 0
+		}
+	}
+	type replacement struct {
+		feature string
+		target  TopoID
+	}
+	changes := map[TopoID]replacement{}
+	if !build.HistoryLimited && !build.Retained {
+		for _, step := range build.FaceHistory {
+			for _, m := range step.Modified {
+				if !m.WasSplit && len(m.NewTopoIDs) == 1 {
+					changes[m.OldTopoID] = replacement{step.FeatureID, m.NewTopoIDs[0]}
+				}
+			}
+		}
+	}
 	// Face IDs start with their producing feature. A logical edge consists
 	// of the IDs of both adjacent faces followed by its chain index.
 	topo := func(child string, id TopoID) {
-		for _, face := range strings.Split(strings.TrimPrefix(string(id), "edge:"), "|") {
+		if id == "" {
+			return
+		}
+		limit := len(d.Features)
+		if i, ok := order[child]; ok {
+			limit = i
+		} else if i, ok := firstUse[child]; ok {
+			limit = i
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(string(id), "edge:"), "vertex:")
+		if strings.HasPrefix(string(id), "edge:") {
+			if pos := strings.LastIndexByte(name, '#'); pos >= 0 {
+				name = name[:pos]
+			}
+		}
+		for _, face := range strings.Split(name, "|") {
+			last := -1
+			for next, ok := changes[TopoID(face)]; ok; next, ok = changes[next.target] {
+				i, known := order[next.feature]
+				if !known || i <= last || i >= limit {
+					break
+				}
+				last = i
+				a, b := g.find(child), g.find(next.feature)
+				if a != nil && b != nil && !slices.Contains(a.RebuildParents, next.feature) {
+					a.RebuildParents = append(a.RebuildParents, next.feature)
+					b.RebuildChildren = append(b.RebuildChildren, child)
+				}
+			}
 			// A split preserves its producing face and appends #feature:branch.
 			// A trailing edge chain number is not a producer.
 			for _, part := range strings.Split(face, "#") {
@@ -125,6 +193,7 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 	for _, p := range d.RefPoints {
 		link(p.ID, p.AfterID)
 		topo(p.ID, p.EdgeID)
+		topo(p.ID, p.VertexID)
 		for _, id := range p.Refs {
 			link(p.ID, id)
 		}
@@ -155,6 +224,7 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		for _, e := range s.Entities {
 			if ref := e.Projection; ref != nil {
 				topo(s.ID, ref.EdgeID)
+				topo(s.ID, ref.VertexID)
 				topo(s.ID, ref.FaceID)
 			}
 		}
@@ -331,11 +401,11 @@ func (d *Document) ApplyHistory(in HistoryChange, previous *BuildResult) (*Docum
 	if d.RollbackAfter != "" {
 		return nil, nil, fmt.Errorf("请先将回退栏移至特征树末尾")
 	}
-	raw, err := d.Marshal()
+	state, err := d.Checkpoint()
 	if err != nil {
 		return nil, nil, err
 	}
-	cp, err := UnmarshalDocument(raw)
+	cp, err := state.Restore()
 	if err != nil {
 		return nil, nil, err
 	}

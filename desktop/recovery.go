@@ -82,7 +82,7 @@ func (s *Solid) recoveryPath(id string) string {
 	return filepath.Join(s.recoveryDir, id+".osrec")
 }
 
-func (s *Solid) writeRecovery(t *docTab, id string, data []byte) error {
+func (s *Solid) writeRecovery(t *docTab, id string, write func(io.Writer) error) error {
 	if !recoveryID.MatchString(id) {
 		return fmt.Errorf("恢复编号无效")
 	}
@@ -94,8 +94,7 @@ func (s *Solid) writeRecovery(t *docTab, id string, data []byte) error {
 		if err := json.NewEncoder(f).Encode(entry); err != nil {
 			return err
 		}
-		_, err := f.Write(data)
-		return err
+		return write(f)
 	})
 }
 
@@ -124,7 +123,10 @@ func (s *Solid) checkpoint() error {
 		}
 		data, err := t.marshalDoc()
 		if err == nil {
-			err = s.writeRecovery(t, t.id, data)
+			err = s.writeRecovery(t, t.id, func(w io.Writer) error {
+				_, err := w.Write(data)
+				return err
+			})
 		}
 		if err != nil {
 			problems = append(problems, err)
@@ -142,7 +144,14 @@ func (s *Solid) backupPrevious(t *docTab, path string) error {
 		return err
 	}
 	hash := sha256.Sum256([]byte(full))
-	return s.writeRecovery(t, fmt.Sprintf("backup-%x", hash[:16]), []byte(t.savedJSON))
+	id := fmt.Sprintf("backup-%x", hash[:16])
+	if t.savedPart != nil {
+		return s.writeRecovery(t, id, t.savedPart.WriteBackup)
+	}
+	return s.writeRecovery(t, id, func(w io.Writer) error {
+		_, err := io.WriteString(w, t.savedJSON)
+		return err
+	})
 }
 
 func (s *Solid) readRecovery(id string, withDoc bool) (RecoveryEntry, []byte, error) {

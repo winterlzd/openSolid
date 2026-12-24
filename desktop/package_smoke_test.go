@@ -407,7 +407,7 @@ func testPackagedDesktop(t *testing.T, progressSource string) {
 	result := c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "radius": 10, "depth": 32})
 	awaitFrame(1)
 	if runtime.GOOS == "darwin" {
-		sampleWebKitPan(t, c, "native")
+		sampleWebKitPan(t, c, "native", 0)
 	}
 	// The native canvas must present appearance-only revisions without a
 	// second copy of the mesh. Restore the cylinder's undo stack afterwards.
@@ -770,16 +770,30 @@ func testPackagedDesktop(t *testing.T, progressSource string) {
 	checkGears()
 	c.mustTool("workspace", map[string]any{"action": "undo"})
 	checkGears()
-	arrayID := prepareNavigationAssembly(t, c)
-	awaitFrame(1)
+	var arrayID string
+	copies := 64
+	if os.Getenv("OPEN_SOLID_NAV_MODEL") == "gears" {
+		arrayID = prepareGearNavigationAssembly(t, c)
+		copies = 400
+		awaitFrame(0)
+	} else {
+		arrayID = prepareNavigationAssembly(t, c)
+		awaitFrame(1)
+	}
 	c.mustTool("workspace", map[string]any{"action": "switch", "docId": arrayID})
-	awaitDisplay("assembly", "webgl2", map[string]int{"instancedCopies": 64})
+	awaitDisplay("assembly", "webgl2", map[string]int{"instancedCopies": copies})
 	if runtime.GOOS == "darwin" {
 		// Simulate the same buffer workload on a virtual 1x display. Alternate
 		// trial order, allowing a fresh full-size frame after every gesture.
 		for _, mode := range []string{"fixed2x", "adaptive2x", "adaptive2x", "fixed2x", "fixed2x", "adaptive2x"} {
-			if !sampleWebKitPan(t, c, mode) {
+			if !sampleWebKitPan(t, c, mode, copies) {
+				if copies == 400 {
+					t.Fatal("requested gear benchmark did not collect a full gesture")
+				}
 				break
+			}
+			if os.Getenv("OPEN_SOLID_NAV_FENCES") == "1" && !sampleWebKitPan(t, c, mode+"-fence", copies) {
+				t.Fatal("no WebGL completion timing for", mode)
 			}
 		}
 		c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "navigation_probe", "source": "reset"})
@@ -808,11 +822,34 @@ func prepareNavigationAssembly(t *testing.T, c *mcpTestClient) string {
 	return str(assembly, "docId")
 }
 
-// Never gate on the refresh rate of a hosted runner. Assert only that
-// the idle frame and actual draw dimensions agree with the requested mode.
-func sampleWebKitPan(t *testing.T, c *mcpTestClient, mode string) bool {
+// Use the same source and transforms as the browser navigation fixture.
+// Source triangle counts exclude instance copies in the runtime estimate.
+func prepareGearNavigationAssembly(t *testing.T, c *mcpTestClient) string {
 	t.Helper()
 	type obj = map[string]any
+	assembly := c.mustTool("workspace", obj{"action": "new", "docKind": "assembly"})
+	seed := c.mustTool("assembly", obj{"action": "insert", "presetKind": "gear40", "fixed": true})
+	c.mustTool("assembly", obj{"action": "pattern", "pattern": obj{
+		"kind": "linear", "sourceIds": []string{str(seed, "createdId")},
+		"count1": 20, "spacing1": 90, "dir1": obj{"x": 1},
+		"count2": 20, "spacing2": 90, "dir2": obj{"y": 1},
+	}})
+	estimate := c.mustTool("inspect", obj{"what": "runtime", "kind": "geometry"})["estimated"].(obj)
+	count := num(c.mustTool("assembly", obj{"action": "mass"}), "componentCount")
+	if count != 400 || num(estimate, "sources") != 1 || num(estimate, "triangles")*count < 1e6 {
+		t.Fatal("wrong navigation assembly", count, estimate)
+	}
+	t.Logf("%.0f gears, %.0f triangles, shared source %v", count, num(estimate, "triangles")*count, estimate)
+	c.mustTool("workspace", obj{"action": "new", "docKind": "part"})
+	return str(assembly, "docId")
+}
+
+// Never gate on the refresh rate of a hosted runner. Assert only that
+// the idle frame and actual draw dimensions agree with the requested mode.
+func sampleWebKitPan(t *testing.T, c *mcpTestClient, mode string, copies int) bool {
+	t.Helper()
+	type obj = map[string]any
+	base, fence := strings.CutSuffix(mode, "-fence")
 	probe := c.mustTool("inspect", obj{"what": "runtime", "kind": "navigation_probe", "source": mode})
 	if probe["started"] != true {
 		t.Log("WKWebView was not visible, skipping frame timing")
@@ -823,10 +860,13 @@ func sampleWebKitPan(t *testing.T, c *mcpTestClient, mode string) bool {
 		time.Sleep(250 * time.Millisecond)
 		status := c.mustTool("inspect", obj{"what": "runtime"})
 		nav, ok := status["navigation"].(obj)
-		if !ok {
+		if !ok || fence && nav["fenceFrames"] == nil {
 			continue
 		}
 		t.Logf("WKWebView trackpad pan, %s, physical DPR %v, idle %vx%v, moving %v", mode, status["dpr"], status["width"], status["height"], nav)
+		if fence && (num(nav, "fenceFrames") != 24 || num(nav, "fenceMedianMs") <= 0 || num(nav, "fenceP95Ms") < num(nav, "fenceMedianMs")) {
+			t.Fatal("invalid WebGL completion timing", nav)
+		}
 		if nav["gesture"] != "pan" || num(nav, "idleWidth") != num(status, "width") || num(nav, "idleHeight") != num(status, "height") ||
 			num(nav, "calls") < 1 || num(nav, "p95Ms") <= 0 || num(nav, "intervals") < 3 || num(nav, "width") > num(status, "width") || num(nav, "height") > num(status, "height") {
 			t.Fatalf("invalid navigation samples %v", status)
@@ -836,9 +876,12 @@ func sampleWebKitPan(t *testing.T, c *mcpTestClient, mode string) bool {
 				t.Fatalf("missing viewport clock or default pan blur: %v", nav)
 			}
 			reduced := num(nav, "width") < 2400 && num(nav, "height") < 1500
-			if nav["adaptive"] != (mode == "adaptive2x") || reduced != (mode == "adaptive2x") ||
-				num(status, "width") != 2400 || num(status, "height") != 1500 || num(status, "instancedCopies") != 64 {
+			if nav["adaptive"] != (base == "adaptive2x") || reduced != (base == "adaptive2x") ||
+				num(status, "width") != 2400 || num(status, "height") != 1500 || num(status, "instancedCopies") != float64(copies) {
 				t.Fatal("failed simulated 2x buffer restoration or missing instances", mode, status)
+			}
+			if copies == 400 && (num(nav, "calls") >= 50 || !fence && num(nav, "intervals") < 32) {
+				t.Fatal("dense assembly lost batching or split one gesture", nav)
 			}
 		}
 		return true

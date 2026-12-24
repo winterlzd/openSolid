@@ -2,6 +2,7 @@
 // verify-interactions.mjs, independent of the desktop or a user's documents.
 import * as THREE from "three";
 import { OtherFaces } from "../src/other_faces";
+import { AssemblyBatches } from "../src/assembly_batches";
 import { AssemblyViewportLayer } from "../src/viewport_assembly";
 import type { AssemblyView, BodyView, ComponentView } from "../src/mygo";
 
@@ -23,8 +24,8 @@ const makeBody = (): BodyView => ({
   id:"block", positions:Array.from(shape.getAttribute("position").array),
   normals:Array.from(shape.getAttribute("normal").array), edges:[], volume:90, area:126, triangles:12,
 });
-function setup(shared: boolean) {
-  const layer = new AssemblyViewportLayer(new THREE.Vector2(width, height));
+function setup(shared: boolean, batches?: AssemblyBatches) {
+  const layer = new AssemblyViewportLayer(new THREE.Vector2(width, height), undefined, batches);
   const components = Array.from({ length:count }, (_, i) => {
     const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(i*.15, i*.3, .29));
     const pos = { x:(i%side-5)*10, y:(Math.floor(i/side)-5)*10, z:i%3*4 };
@@ -38,7 +39,7 @@ function setup(shared: boolean) {
   return {layer,components,update,masks:new OtherFaces()};
 }
 const single = setup(false);
-const shared = setup(true);
+let shared = setup(true);
 function draw(model: typeof single, angle = 0.15) {
   single.layer.setVisible(model === single);
   shared.layer.setVisible(model === shared);
@@ -90,6 +91,20 @@ async function orbit(n: number) {
 async function verify(n=0) {
   const stats = [compare("opaque")];
   const submitMs = n ? await orbit(n) : undefined;
+  // Expanding one multi-body component across pages must not recreate
+  // geometry already in the scene. Eviction releases only the removed body.
+  const initial = single.layer.faceTarget("c0", "block")!;
+  const list = single.components[0]!.bodies;
+  list.unshift({...makeBody(), id:"extra"});
+  single.update();
+  const extra = single.layer.faceTarget("c0", "extra")!;
+  if (!extra || single.layer.faceTarget("c0", "block") !== initial) throw Error("second page rebuilt resident body");
+  let disposed = 0;
+  extra.mesh.geometry.addEventListener("dispose", () => disposed++);
+  list.shift();
+  single.update();
+  if (disposed !== 1 || initial.geometry.users !== 1 || single.layer.faceTarget("c0", "block") !== initial) throw Error("incorrect page eviction");
+  compare("resident after page eviction");
   for (const model of [single,shared]) {
     const body = model.layer.faceTarget("c0","block")!;
     const face = body.faceGroups.find(f => f.normal.z > .9)!;
@@ -102,6 +117,16 @@ async function verify(n=0) {
     model.layer.refreshBatches();
   }
   stats.push(compare("restored"));
+  // Exercise the same dense shader at a smaller per-batch triangle limit.
+  // Four batches, including a short final group, use different uniforms.
+  shared.layer.dispose();
+  scene.remove(shared.layer.root);
+  shared = setup(true, new AssemblyBatches(256, 36*12));
+  const dense = [compare("dense shared edges")];
+  if (dense[0]!.calls[1] !== 8) throw Error("dense copies were not split into four groups");
+  shared.layer.clearComponents();
+  shared.update();
+  dense.push(compare("dense after release"));
   for (const model of [single,shared]) {
     model.components[0]!.hidden = true;
     model.components[2]!.suppressed = true;
@@ -111,6 +136,17 @@ async function verify(n=0) {
     model.update();
     model.layer.highlightComponents(["c11"]);
   }
+  dense.push(compare("hidden/suppressed/transparent/wire/pose/selection"));
+  for (const model of [single,shared]) model.layer.setStyle("shadedEdges","#fff",[new THREE.Plane(new THREE.Vector3(1,-.3,0).normalize(),4)]);
+  dense.push(compare("dense clipped edges"));
+  const mixed=shared.components;
+  shared.layer.dispose();
+  scene.remove(shared.layer.root);
+  shared=setup(true);
+  shared.components.splice(0, mixed.length, ...mixed);
+  shared.update();
+  shared.layer.highlightComponents(["c11"]);
+  for (const model of [single, shared]) model.layer.setStyle("shadedEdges", "#fff", null);
   stats.push(compare("hidden/suppressed/transparent/wire/pose/selection"));
   for (const model of [single,shared]) model.layer.setStyle("shaded","#fff",[new THREE.Plane(new THREE.Vector3(1,-.3,0).normalize(),4)]);
   stats.push(compare("shaded + clipped"));
@@ -120,6 +156,6 @@ async function verify(n=0) {
   }
   shape.dispose();
   renderer.dispose();
-  return {stats,submitMs};
+  return {stats,dense,submitMs};
 }
 Object.assign(globalThis,{verifyAssemblyDraw:verify});

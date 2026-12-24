@@ -28,13 +28,14 @@ const (
 	TopoRefUnchanged TopoRefStatus = "unchanged"
 	TopoRefRemapped  TopoRefStatus = "remapped"
 	TopoRefSplit     TopoRefStatus = "support_split"
+	TopoRefMerged    TopoRefStatus = "merged"
 	TopoRefMissing   TopoRefStatus = "support_missing"
 )
 
 // TopoRefOutcome describes how one persistent reference resolved against a
 // Tessellation and TopoHistoryDelta.
 type TopoRefOutcome struct {
-	Kind       string        `json:"kind"` // "face" | "edge" | "support"
+	Kind       string        `json:"kind"` // "face" | "edge" | "vertex" | "support"
 	OwnerID    string        `json:"ownerId,omitempty"`
 	OldTopoID  TopoID        `json:"oldTopoId"`
 	NewTopoID  TopoID        `json:"newTopoId,omitempty"`

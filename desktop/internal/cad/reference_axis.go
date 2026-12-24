@@ -113,7 +113,7 @@ func edgeAxis(eg EdgeGroup, original Vec3) (Vec3, Vec3, error) {
 func (d *Document) ResolveAxis(res *BuildResult, axis *RefAxis) error {
 	switch {
 	case axis.EdgeID != "":
-		edge, _, err := ResolveEdge(res.Bodies, axis.EdgeID)
+		edge, _, err := res.resolveEdge(sourceTopology(res.Bodies), axis.EdgeID)
 		if err != nil {
 			return err
 		}
@@ -222,7 +222,7 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 }
 
 func updateEdgeAxis(res *BuildResult, axis *EdgeRef) error {
-	edge, _, err := ResolveEdge(res.Bodies, axis.TopoID)
+	edge, _, err := res.resolveEdge(sourceTopology(res.Bodies), axis.TopoID)
 	if err != nil {
 		return err
 	}

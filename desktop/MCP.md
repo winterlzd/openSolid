@@ -172,6 +172,8 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 
 只查导航可用 `inspect {"what":"runtime","kind":"navigation"}`，仅返回 `viewport` 与 `navigation`，无样本时后者为 `null`。`over24Ms` 统计最近至多 180 个提交间隔中超过 24 ms 的次数，包含输入停顿，不能直接换算成丢帧数。`fallback` 表示本次手势有帧进入 macOS 持续慢帧处理模式，允许延后稠密曲面轮廓重算。该标志与导航开始时的缓冲区降采样独立。`displayLink` 表示最后一个移动帧是否由 macOS 原生显示时钟触发，`blurredFrames` 是该手势实际提交动态模糊绘制的帧数。停手后的清晰重绘不计入移动帧。macOS 可请求 120 Hz，`fps` 只统计视口提交节奏，无法证明显示器实际呈现了每一帧。诊断不返回原始采样序列或网格。
 
+仅在打包测试显式启用 `OPEN_SOLID_TEST_PACKAGED=1` 和 `OPEN_SOLID_NAV_FENCES=1` 时，另一次逐帧回放会在 `navigation` 中报告 `fenceFrames`、`fenceMedianMs`、`fenceP95Ms`。它们分别是预热后的样本数、输入到 GPU 完成绘制的中位数和 P95。计时包含 WebView 调度和轮询开销。日常查询不会触发测试或等待 GPU。测量条件与复测命令见[高分屏硬件实测](GUIDE.md#高分屏硬件实测)。
+
 ### 环境变量配置
 
 | 环境变量 | 默认值 | 说明 |
@@ -311,14 +313,14 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
-| `workspace` | 系统设置查询、多文档标签、文件读写、单位、撤销/重做与重建 | `action` 支持 `status` \| `settings` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `configure`。可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace` |
+| `workspace` | 系统设置查询、多文档标签、文件读写、单位、撤销/重做与重建 | `action` 支持 `status` \| `settings` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `cancel_rebuild` \| `set_kernel` \| `configure`。可选 `docKind` (`part`\|`assembly`\|`drawing`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace`。取消重建需 `docId` 和 `ifRevision` |
 | `inspect` | 只读查询几何、拓扑与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `ray` \| `holes` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `profile` \| `flat` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`direction`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50） |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `torus` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`majorRadius`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops`: `[{type: "primitive"\|"feature"\|"ref_geom"\|"manage_feature"\|"sketch"\|"configure"\|"pmi", params: {...}}]`；可选 `dryRun`、`inspect`、`newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
-| `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action`: `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op`: `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
+| `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action` 支持 `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `repair_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op` 指定 `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
 | `export` | 导出零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId` |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/行程/间隙/孔对齐与质量评估 | `action`: `create_from_parts` \| `insert` \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `linear_travel` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` |
 | `drawing` | 2D 工程图创建、高级视图、BOM、序号、GD&T/粗糙度、焊接/孔标/中心线/详图与表格 | `action`: `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view`（支持 `sectionLine.mode=straight\|offset\|half\|aligned`） \| `move_view` \| `delete_view` \| `auxiliary` \| `break` \| `crop` \| `broken_out` \| `alt_pos` \| `tangent` \| `hatch` \| `ordinate` \| `chamfer` \| `import_items` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `add_bom` \| `edit_bom` \| `auto_balloon` \| `auto_centermarks` \| `add_weld` \| `add_hole_callout` \| `add_centerline` \| `auto_centerlines` \| `add_hole_table` \| `add_revision_table` \| `add_revision_row` \| `delete_annotation` \| `inspect`（支持顶层或 `params` 传参） |
@@ -901,7 +903,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ]}
 ```
 
-### 追踪零件实体面
+### 追踪零件实体面、边和顶点
 
 按 `build_part` 加载 [圆环槽与密封圈](testdata/advanced/ring-clearance.json)，可用下列 `inspect` 请求追踪槽两侧的面。示例中的 ID 来自空白零件，其他文档应从 `faces` 或 `references` 读取实际 ID。
 
@@ -909,7 +911,9 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"what":"references","kind":"history","id":"f4:cap_top"}
 ```
 
-`events` 按特征顺序给出 `generated`、`split`、`replaced`、`deleted`。`featureId` 限定产生变化的特征，`id` 按 TopoID 追踪当前面与后代，`start/limit` 按事件分页，每页最多 64 条。`resolution` 在最终零件上报告 `unchanged`、`remapped`、`support_split` 或 `support_missing`，候选过多时另给 `candidateCount`。即使只剩一个子面也保留分裂提示。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。
+`events` 按特征顺序给出 `generated`、`split`、`replaced`、`deleted`，最后追加相邻两次重建中核实的 `merged` 事件。`featureId` 限定产生变化的特征，`start/limit` 按事件分页，每页最多 64 条。用 `inspect` 的 `{"what":"edges","limit":8}` 取得边的 `topoId`，可核对的直线端点另有 `startVertexId`、`endVertexId`。将其中一个值作为 `history` 查询的 `id`，即可查看对应的支撑面事件和该边或顶点的 `resolution`。顶点须有三个独立平面与实际相接的边。保存含持久顶点的参考点或投影时，零件格式升级到 v46。
+
+`resolution.status` 可为 `unchanged`、`remapped`、`support_split`、`merged` 或 `support_missing`。一对一替换时可读 `newTopoId`。分裂后仅剩一个子项，或在连续两次重建中确认分裂子面合回原平面时，都需要人工核对 `candidates`，候选过多时另给 `candidateCount`。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。
 
 ```json
 {"what":"select","kind":"face","params":{"parentTopoId":"f4:cap_top","splitBy":"f7","area":{"min":740},"mode":"one"}}
@@ -1338,14 +1342,25 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 自动模式下，`workspace` 打开无后续特征、仅含导入实体且归档至少 8 MiB 的 `.osd` 时，校验通过后返回 `kernel:"archive"` 和 `volumeBasis:"archive"`。总体积来自存档。`inspect` 的 `summary` 提供同一体积来源及各实体的 `measurementBasis`，普通 `mass` 按网格估算。此状态没有本次 OCCT 检查点。`inspect` 的 `rebuild` 返回带修订号的 `nextInspect`，按需调用 `exact` 可复核原始 B-Rep。严格模式、显式重建和精确导出仍使用 OCCT，复杂曲面可能超时。响应不含显示网格或 B-Rep 数据。
 - `create_primitive`、`create_feature`、`build_part` 可传 `requireExact:true`。成功后保留严格模式，无法精确重建时取消操作。批处理在提交前对最终历史执行校验，支持 `dryRun:true`。使用 `workspace.rebuild` 或 `force_rebuild` 时检查失败结果中的 `issues` 与 `blockedBy`。
 - 用 `inspect` 的 `{"what":"references","kind":"repair"}` 列出绑定，加 `id` 筛选引用方，再加 `source`（绑定的 `from` 值）查询可用目标。支持 `start` 与 `limit`，检查 `truncated`。候选按引用处的历史位置及对象类型筛选。
+- `targets[].lineage` 提示候选的历史来源。须从 `targets[].id` 明确选择替代项。参考点有 `kind:"vertex"` 绑定时可重选来源边或可追溯后代边上的端点，`displayBodyId` 用于定位当前可核对的实体。换边和换端点须分开提交。关联投影改用 `sketch` 的 `rebind` 操作。
 - 单次修复使用 `manage_feature`，例如 `{"action":"repair","featureId":"sk2","params":{"docId":"part1","revision":5,"replacements":{"oldFace":"newFace"},"preview":true}}`。将示意 ID 和修订号替换为检查结果，确认后用原修订号传 `preview:false`。同一引用方的多个替换同时生效。批处理的操作为 `{"type":"manage_feature","params":{"action":"repair","featureId":"sk2","params":{"replacements":{"oldFace":"newFace"}}}}`，将 `docId`、`ifRevision`、`dryRun` 放在 `build_part` 外层。
 
 #### 草图诊断与批量校验
 
-- `sketch` 的 `diagnose` 可返回逐图元活动度 `mobility`、冲突分组 `conflictGroups`、部分冗余 `partial`。遇到 `diagnosticsLimited` 或 `mobilityTruncated` 时，结果只覆盖部分诊断或图元。
+- `sketch` 的 `diagnose` 可返回逐图元活动度 `mobility`、冲突分组 `conflictGroups`、部分冗余 `partial`。`mobility` 最多返回 16 项，可用 `entityIds` 筛选。`axes:"xy"` 且带 `direction` 表示沿当前切线移动，多个点可能共享同一自由度。请以 `dof` 读取整张草图的自由度。遇到 `diagnosticsLimited` 或 `mobilityTruncated` 时，结果只覆盖部分诊断或图元。
 - `inspect` 传 `{"what":"profile","sketchId":"sk2","limit":12}`。省略 `sketchId` 时检查正在编辑的草图。返回普通轮廓提取结果 `extrudable`、`closedProfiles`、`holeCount` 及问题的类型、级别、图元 ID、局部锚点。请检查 `truncated`。曲线交点按采样段计算，文字只统计轮廓。
 - `sketch` 的 `add_entities` 整组成功才写入，支持普通实体的 `pts` 和内联轮廓语法。可用 `toggle_construction` 和 `entityIds` 切换构造几何。独立调用 `check_profile` 返回诊断，至多显示 16 项。
 - `build_part` 中在 `sketch` 的 `add_entities` 和 `finish` 之间加入 `{"type":"sketch","params":{"action":"check_profile"}}` 可严格校验。遇到错误、警告、截断或缺少闭合区域会失败，默认回滚整批。普通建模允许选择混合轮廓中的可用区域。
+
+用 `sketch` 试算正在编辑的轮廓。`gapTolerance` 默认为 0.1 mm，须大于 0.0001 mm 且不超过 1 mm。
+
+```json
+{"action":"repair_profile","params":{"preview":true,"gapTolerance":0.05}}
+```
+
+`repair` 中的 `joins`、`maxGap`、`duplicates`、`profiles` 和 `holes` 分别给出重合关系数、最大间隙、转为构造几何的重复图元数、轮廓数和内孔数。`constraints` 和 `construction` 各最多列出 16 个 ID，超出时有 `truncated`。核对后去掉 `preview`，传入试算返回的 `docId`，用 `revision` 设置 `ifRevision`，保留同一公差。整次修复可一次撤销。批处理中在 `check_profile` 前加 `{"type":"sketch","params":{"action":"repair_profile","gapTolerance":0.05}}`，用外层 `dryRun:true` 试算。
+
+仅闭合可唯一配对的开放端点，重复处理限于无保护关系的完全重合直线、圆及圆弧。分叉、自交、部分重叠、求解冲突或修复后仍有警告时请手动处理。
 
 #### 约束诊断与一次性调整
 
@@ -1403,9 +1418,19 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 历史与依赖
 
-- `inspect {"what":"dependencies"}` 返回显式引用图。指定 `id` 时返回 `node`、直接 `parents` 和全部下游 `dependents`。检查 `truncated` 和 `limit`。未指定目标的布尔运算由试算验证。
+- `inspect {"what":"dependencies"}` 返回显式引用图。指定 `id` 时返回 `node`、直接 `parents` 和全部下游 `dependents`。节点的 `rebuildParents` 和 `rebuildChildren` 另列本次沿面替换历史形成的依赖，删除和压缩的级联范围仍按原始引用确定。检查 `truncated` 和 `limit`。未指定目标的布尔运算由试算验证。
 - `manage_feature` 的 `delete`、`suppress`，`sketch` 的 `delete` 和 `ref_geom` 的删除操作如影响关联项会拒绝执行。核对范围后才传 `"cascade":true`。删除影响全部零件配置，压缩作用于当前配置。撤销一次恢复整次操作。`ref_geom` 创建 `kind:"edge"` 的轴时可传 `edgeTopoId` 保存来源。
 - `workspace` 的 `rebuild` 复用未变历史，`force_rebuild` 完整重建。零件的 `rebuild` 摘要含复用数 `reused`、求值数 `evaluated`、首个变化特征 `firstChanged`（如有）、显示网格复用标记 `reusedDisplay` 和 `forced`。
+- `workspace` 的 `undo`、`redo` 在零件副本上恢复并校验历史，支持 `cancel_rebuild`。只有重建成功且活动文档和修订号仍匹配时才移动历史位置。导入件的历史、`build_part` 试算与保存基线共用只读归档，修改的参数彼此隔离。`save`、备份和 `recover` 仍使用包含完整归档的文档，工具响应只返回摘要。
+
+#### 取消零件重建与检查显示预算
+
+- 零件重建期间，可从另一会话调用 `inspect {"what":"rebuild"}`。如有 `runningRevision`，把它和 `docId` 传给 `workspace`，例如 `{"action":"cancel_rebuild","docId":"part1","ifRevision":5}`。请替换示例值。`cancelRequested:true` 表示已向匹配的任务发出取消请求。未找到任务或活动文档、修订号已变化时返回 `false`。原请求结束后再检查结果。已取消的任务不会写入模型或移动历史位置。该操作不覆盖装配体、工程图或任意批处理。
+- 在草图编辑期间撤销或重做时，`inspect {"what":"rebuild"}` 仅返回 `docId`、`revision`、`runningRevision`，便于另一个会话取消操作。结束草图编辑后再查询已提交的几何与重建诊断。
+- `inspect {"what":"runtime","kind":"progress"}` 返回原生进度窗口的 `visible`，显示时可读 `progress.cancelable`。`inspect {"what":"runtime","kind":"geometry"}` 查询零件或装配体的 `bodyRev`、`paged`、`policy` 和 `estimated`。`policy` 记录 `lightweight`、`memoryMiB` 和 `gpuMiB`，默认预算为 512 和 256 MiB。`estimated` 按共享源统计 `sources`、`triangles`、`memoryBytes` 和 `gpuBytes`，包括尚未加载的源。这是完整显示几何的估算值，不代表进程或驱动实际占用。
+- 在树中多选时，视口按整组所需的源几何核算预算，包括尚未请求的页。总量超出任一预算时保留已有可见几何。无头 `--mcp-stdio` 会话默认没有画布，`paged` 为 `false`，仍可查询估算值。
+- `estimated.sources` 统计显示网格来源。要确认精确实体数，请查 `inspect {"what":"exact"}` 的 `model.solids`。例如[环形件阵列](testdata/advanced/ring-array.osd)的 100 个实体由两个源网格显示，合计 57,600 个三角形。
+- 视口分批传输已离散化的几何，未加载的可见项以包围盒占位。`snapshot` 会拒绝截取缺少可见实体的画面。请在画布上加载可见项或提高预算。MCP 只返回汇总，复测步骤见[高分屏硬件实测](GUIDE.md#高分屏硬件实测)。
 
 #### 配置、方程和设计表
 
@@ -1684,6 +1709,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `dimensions` 根据输入几何创建驱动尺寸。直线、中心线和中点线支持 `length` 和 `angle`。方向角在草图局部坐标系内从 +X 逆时针计，示例为 315°，单线角度约束带 `dir:"xAxis"`。圆和圆弧可指定 `diameter` 或 `radius`，矩形可指定 `width` 和 `height`。固定宽高的旋转矩形使用两条边的长度。正方形只需一个长度和一条相等关系。
 - `midpointline` 依次给中点、端点。`rect` 可选 `mode` 为 `corner`、`center`、`threePt`、`threePtCenter` 或 `parallelogram`。`slot` 可选 `straight`、`centerStraight` 或 `arc`，给定 `width`。圆弧槽使用圆心、起点、终点和 `cw`。完整示例和参数可按需请求 `{"what":"schema","kind":"sketch"}`。
 - 对上例的第二条线，`{"action":"move","params":{"entityId":"$last","pointIndex":1,"point":[32,15],"preview":true}}` 只求解预览，响应返回实际位置、自由度和版本。确认后去掉 `preview` 再提交。一次只能选择点移动、整体 `delta:[dx,dy]` 或圆的 `radius`。点移动允许最多两个 `contacts`，例如 `[{"kind":"midpoint","targetEntity":"$1"}]`。移动和吸附可一次撤销。`build_part` 内的移动预览统一用批次级 `dryRun`。
+- 移动直线端点到水平或竖直位置时，单独传 `contacts:[{"kind":"horizontal"}]` 或 `contacts:[{"kind":"vertical"}]`，无需目标图元。试算与提交应使用相同的端点、坐标和 `contacts`。
 
 ### 画线组合吸附与关系去重
 

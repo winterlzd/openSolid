@@ -223,17 +223,25 @@ func (d *Document) ApplyDesign(change DesignChange) (*Document, *BuildResult, er
 	if d.RollbackAfter != "" {
 		return nil, nil, fmt.Errorf("请先将回退栏移至特征树末尾")
 	}
-	raw, err := d.Marshal()
+	state, err := d.Checkpoint()
 	if err != nil {
 		return nil, nil, err
 	}
-	return ApplyDesignSnapshot(raw, change)
+	return state.ApplyDesign(change)
 }
 
-// ApplyDesignSnapshot runs on an immutable serialized input and is suitable
-// for background evaluation with a revision check at commit time.
+// ApplyDesignSnapshot accepts an independent serialized document.
 func ApplyDesignSnapshot(raw []byte, change DesignChange) (*Document, *BuildResult, error) {
-	trial, err := UnmarshalDocument(raw)
+	return applyDesign(func() (*Document, error) { return UnmarshalDocument(raw) }, change)
+}
+
+// ApplyDesign keeps the same immutable archive for all CSV row trials.
+func (cp *PartCheckpoint) ApplyDesign(change DesignChange) (*Document, *BuildResult, error) {
+	return applyDesign(cp.Restore, change)
+}
+
+func applyDesign(restore func() (*Document, error), change DesignChange) (*Document, *BuildResult, error) {
+	trial, err := restore()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -313,7 +321,7 @@ func ApplyDesignSnapshot(raw []byte, change DesignChange) (*Document, *BuildResu
 			if other.ID == table.ActiveID {
 				continue
 			}
-			cp, err := UnmarshalDocument(raw)
+			cp, err := restore()
 			if err != nil {
 				return nil, nil, err
 			}

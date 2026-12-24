@@ -245,6 +245,7 @@ type EdgeGroupView struct {
 
 // BodyView is one solid, tessellated with logical face/edge groups for the viewport.
 type BodyView struct {
+	Deferred         *ViewportBody     `json:"deferred,omitempty"`
 	IndexedTriangles []byte            `json:"indexedTriangles,omitempty"`
 	Finish           *cad.MaterialSpec `json:"finish,omitempty"`
 	Surface          *SurfaceInfo      `json:"surface,omitempty"`
@@ -519,6 +520,7 @@ type Snapshot struct {
 }
 
 type undoFrame struct {
+	part            *cad.PartCheckpoint
 	drawing         *cad.DrawingCheckpoint
 	sketchSession   *sketchSession
 	sketch3DSession *sketchSession // port-sketch3d
@@ -533,16 +535,17 @@ type undoFrame struct {
 type sketchSession struct {
 	id            string
 	isNew         bool
-	beforeJSON    string
+	beforeJSON    string              // existing 2D sketch only
+	beforePart    *cad.PartCheckpoint // 3D sessions also restore the ID sequence
 	beforeUndoLen int
 	beforeDesign  *cad.DesignTable
 }
 
 type dragSession struct {
-	point      cad.PointRef
-	sketchID   string
-	beforeJSON string
-	moved      bool
+	point    cad.PointRef
+	sketchID string
+	before   *cad.PartCheckpoint
+	moved    bool
 }
 
 var saveDialogFunc = mygo.Dialog.Save
@@ -550,8 +553,11 @@ var saveDialogFunc = mygo.Dialog.Save
 // Solid is the bound service: every method the page calls, and the single
 // owner of the multi-document workspace.
 type Solid struct {
+	viewport        ViewportPolicy
+	lastPacked      packedViewport
+	rebuilds        map[*docTab]rebuildJob
 	importCache     exchange.ImportCache
-	activatePart    func(*cad.Document, *cad.BuildResult, *cad.BuildResult) error
+	activatePart    partActivator
 	recoveryDir     string
 	recoveryMinutes int
 	backupDisabled  bool
@@ -701,10 +707,12 @@ func (s *Solid) New() Snapshot {
 	t.activeSheetID = ""
 	t.path = ""
 	t.savedJSON = string(raw)
+	t.savedPart, t.savedDrawingState = nil, ""
 	t.dirty = false
 	t.modified = false
 	t.undo = nil
 	t.redo = nil
+	t.edit3DID, t.sketch3DSession, t.solve3D = "", nil, cad.SolveResult{}
 	t.editID = ""
 	t.sketchSession = nil
 	t.dragSession = nil
@@ -871,7 +879,9 @@ func (s *Solid) SavePath(path string) error {
 		return err
 	}
 	t.path = path
-	t.savedJSON = string(data)
+	if !t.markImportedBaseline() {
+		t.savedJSON = string(data)
+	}
 	t.markDrawingBaseline()
 	t.dirty = false
 	t.rev++
@@ -1510,11 +1520,19 @@ func (s *Solid) Undo() Snapshot { return s.moveHistory(false) }
 func (s *Solid) Redo() Snapshot { return s.moveHistory(true) }
 
 func (s *Solid) moveHistory(redo bool) Snapshot {
-	s.mu.Lock()
-	changed, err := s.moveHistoryLocked(redo)
-	if changed {
-		return s.unlockAndNotify(false)
+	operation := "撤销"
+	if redo {
+		operation = "重做"
 	}
+	progress := s.startProgress(operation, "正在还原文档…")
+	s.mu.Lock()
+	changed, err := s.moveHistoryLocked(context.Background(), redo, progress)
+	if changed {
+		snap := s.unlockAndNotify(false)
+		progress.complete(snap.DocID, snap.Revision)
+		return snap
+	}
+	progress.finish()
 	snap := s.snapshot(false)
 	if err != nil {
 		snap.Message = err.Error()
@@ -1523,7 +1541,7 @@ func (s *Solid) moveHistory(redo bool) Snapshot {
 	return snap
 }
 
-func (s *Solid) moveHistoryLocked(redo bool) (bool, error) {
+func (s *Solid) moveHistoryLocked(ctx context.Context, redo bool, progress *progressJob) (bool, error) {
 	t := s.ws.activeTab()
 	from, to, label := &t.undo, &t.redo, "已撤销："
 	if redo {
@@ -1534,9 +1552,13 @@ func (s *Solid) moveHistoryLocked(redo bool) (bool, error) {
 	}
 	top := (*from)[len(*from)-1]
 	cur := t.captureFrame(top.label)
-	if err := s.applyFrameLocked(t, top); err != nil {
+	if cur.part == nil && cur.drawing == nil && cur.docJSON == "" {
+		return false, fmt.Errorf("无法记录当前文档，历史保持不变")
+	}
+	if err := s.applyFrameLocked(ctx, t, top, progress); err != nil {
 		return false, err
 	}
+	(*from)[len(*from)-1] = undoFrame{}
 	*from = (*from)[:len(*from)-1]
 	*to = append(*to, cur)
 	t.last = label + top.label
@@ -2060,7 +2082,11 @@ func (s *Solid) changeSketchLocked(label string, changesReferences bool, fn sket
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请先开始或编辑草图")
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
+	before, err := t.partDoc.Checkpoint()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	var bodies []*cad.Mesh
 	if t.partBuild != nil {
 		bodies = t.partBuild.Bodies
@@ -2081,12 +2107,14 @@ func (s *Solid) changeSketchLocked(label string, changesReferences bool, fn sket
 		}
 	}
 	if err != nil {
-		t.loadDocJSON(string(beforeRaw))
+		if restored, restoreErr := before.Restore(); restoreErr == nil {
+			t.partDoc = restored
+		}
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	t.pushUndoRaw(string(beforeRaw), label)
+	t.pushFrame(t.frameWithPart(before, label))
 	t.solve = res
 	t.syncDirty()
 	t.rev++
@@ -2667,8 +2695,9 @@ func (s *Solid) BeginSketchDrag() {
 	if t.dragSession != nil {
 		return
 	}
-	raw, _ := t.partDoc.Marshal()
-	t.dragSession = &dragSession{sketchID: sk.ID, beforeJSON: string(raw)}
+	if before, err := t.partDoc.Checkpoint(); err == nil {
+		t.dragSession = &dragSession{sketchID: sk.ID, before: before}
+	}
 }
 
 // DragPoint moves one handle toward a target without altering a frozen point.
@@ -2688,15 +2717,23 @@ func (s *Solid) EndSketchDrag(commit bool) Snapshot {
 	}
 	ds := t.dragSession
 	t.dragSession = nil
-	if ds == nil || !ds.moved || ds.beforeJSON == "" || ds.sketchID != t.editID {
+	if ds == nil || !ds.moved || ds.sketchID != t.editID {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap
 	}
 	if !commit {
-		t.loadDocJSON(ds.beforeJSON)
+		restored, err := ds.before.Restore()
+		if err != nil {
+			t.dragSession = ds
+			snap := s.snapshot(true)
+			snap.Message = err.Error()
+			s.mu.Unlock()
+			return snap
+		}
+		t.partDoc = restored
 	} else {
-		t.pushUndoRaw(ds.beforeJSON, "拖动草图")
+		t.pushFrame(t.frameWithPart(ds.before, "拖动草图"))
 	}
 	if sk := t.partDoc.Sketch(t.editID); sk != nil {
 		t.solve = cad.Solve(sk, cad.SolveOptions{})
@@ -2784,7 +2821,9 @@ func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
 	return s.applyFeature("", in, false)
 }
 
-func (s *Solid) applyFeature(id string, in FeatureInput, edit bool) (Snapshot, error) {
+func (s *Solid) applyFeature(id string, in FeatureInput, edit bool) (out Snapshot, resultErr error) {
+	progress := s.startProgress("重建特征", "正在准备参数…")
+	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	fail := func(err error) (Snapshot, error) {
 		snap := s.snapshot(true)
@@ -2804,34 +2843,45 @@ func (s *Solid) applyFeature(id string, in FeatureInput, edit bool) (Snapshot, e
 			in.Kind = string(old.Kind)
 		}
 	}
-	raw, err := t.partDoc.Marshal()
+	before, err := t.partDoc.Checkpoint()
 	if err != nil {
 		return fail(err)
 	}
-	// Allocate IDs and resolve the history on a private copy. A failed
-	// operation must preserve the active sketch, redo stack and linked tabs.
-	trial := *t
-	trial.partDoc, err = cad.UnmarshalDocument(raw)
-	if err != nil {
-		return fail(err)
-	}
-	f, err := s.featureFromInput(&trial, id, in)
-	if err != nil {
-		return fail(err)
-	}
+	// Restore and validate the private copy outside the lock, including
+	// any large imported display archive. Only keep immutable input geometry.
+	trial := docTab{editID: t.editID, partBuild: t.partBuild}
+	var f *cad.Feature
 	label := "添加"
 	if edit {
 		label = "修改"
-	} else {
-		f.Name = s.featureName(&trial, f)
 	}
-	if err := stageFeature(&trial, f, edit); err != nil {
+	previous := trial.partBuild
+	err = s.runPartJobLocked(context.Background(), t, progress, func(ctx context.Context, activate partActivator) error {
+		doc, err := before.Restore()
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		trial.partDoc = doc
+		f, err = s.featureFromInput(&trial, id, in)
+		if err != nil {
+			return err
+		}
+		if !edit {
+			f.Name = s.featureName(&trial, f)
+		}
+		if err := stageFeatureContext(ctx, &trial, f, edit, progress.feature); err != nil {
+			return err
+		}
+		progress.stage("正在校验几何 · Esc 取消")
+		return activate(ctx, trial.partDoc, trial.partBuild, previous)
+	})
+	if err != nil {
 		return fail(err)
 	}
-	if err := s.activateTrialLocked(t, trial.partDoc, trial.partBuild, false); err != nil {
-		return fail(err)
-	}
-	t.pushUndoRaw(string(raw), label+f.Name)
+	t.pushFrame(t.frameWithPart(before, label+f.Name))
 	t.partDoc, t.partBuild = trial.partDoc, trial.partBuild
 	t.last = trial.last
 	if !edit {
@@ -3297,7 +3347,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if f.MirrorPlane == "" && f.MirrorPlaneFace == nil {
 			f.MirrorPlane = "Front"
 		}
-		if f.MirrorPlaneFace == nil && !cad.IsStandardPlaneID(f.MirrorPlane) && s.findRefPlane(f.MirrorPlane) == nil {
+		if f.MirrorPlaneFace == nil && !cad.IsStandardPlaneID(f.MirrorPlane) && t.findRefPlane(f.MirrorPlane) == nil {
 			return nil, fmt.Errorf("镜像只支持标准基准面、参考基准面或实体平面")
 		}
 	case cad.FeatScale:
@@ -3675,9 +3725,7 @@ func (s *Solid) AddRefPlane(in RefPlaneInput) (Snapshot, error) {
 	if baseRef == "" && kind != "threePoint" && kind != "normal" && in.BaseFace == nil {
 		baseRef = "Front"
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
 	rp := &cad.RefPlane{
-		ID:       t.partDoc.NewID("rp"),
 		Name:     strings.TrimSpace(in.Name),
 		Kind:     kind,
 		BaseRef:  baseRef,
@@ -3693,12 +3741,12 @@ func (s *Solid) AddRefPlane(in RefPlaneInput) (Snapshot, error) {
 		rp.Name = fmt.Sprintf("基准面%d", len(t.partDoc.RefPlanes)+1)
 	}
 	if err := cad.BuildRefPlane(t.partDoc, t.partBuild, rp); err != nil {
-		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	t.pushUndoRaw(string(beforeRaw), "新建参考基准面")
+	t.pushUndo("新建参考基准面")
+	rp.ID = t.partDoc.NewID("rp")
 	t.partDoc.RefPlanes = append(t.partDoc.RefPlanes, rp)
 	t.syncDirty()
 	t.created = rp.ID
@@ -3959,7 +4007,11 @@ func (s *Solid) RaiseMessage(text string) Snapshot {
 // --- internals ---
 
 func stageFeature(t *docTab, f *cad.Feature, edit bool) error {
-	build, err := t.partDoc.StageFeature(f, edit, t.partBuild)
+	return stageFeatureContext(context.Background(), t, f, edit, nil)
+}
+
+func stageFeatureContext(ctx context.Context, t *docTab, f *cad.Feature, edit bool, progress func(int, int)) error {
+	build, err := t.partDoc.StageFeatureContext(ctx, f, edit, t.partBuild, progress)
 	if err != nil {
 		return err
 	}
@@ -3976,7 +4028,10 @@ func stageFeature(t *docTab, f *cad.Feature, edit bool) error {
 }
 
 func (s *Solid) findRefPlane(id string) *cad.RefPlane {
-	t := s.ws.activeTab()
+	return s.ws.activeTab().findRefPlane(id)
+}
+
+func (t *docTab) findRefPlane(id string) *cad.RefPlane {
 	if t == nil || t.partDoc == nil {
 		return nil
 	}
@@ -4247,9 +4302,6 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		Platform:        platformName(),
 	}
 	kernel := t.partBuild.Kernel
-	if kernel.Source != "archive" {
-		t.archiveTriangles = nil
-	}
 	if kernel.Metrics != nil {
 		metrics := *kernel.Metrics
 		kernel.Metrics = &metrics
@@ -4307,28 +4359,18 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	populateSnapshotSketchAdv(t, consumed, &p)
 	if !omitBodies {
 		if len(t.partBuild.BodyTess) > 0 {
-			p.Bodies = tessellationsToBodyViews(t.partBuild.BodyTess)
+			var size displaySize
+			size.add(t.partBuild.BodyTess)
+			if s.pageGeometry(size, false) {
+				p.Bodies = viewportManifest(t.partBuild.BodyTess)
+			} else {
+				p.Bodies = tessellationsToBodyViews(t.partBuild.BodyTess)
+			}
 		} else {
 			p.Bodies = buildBodyViewsFromMeshes(t.partBuild.Bodies)
 		}
 		for i := range p.Bodies {
 			p.Bodies[i].Hidden = t.hiddenIDs["body:"+p.Bodies[i].ID]
-			if s.gui && kernel.Source == "archive" && len(p.Bodies) == len(t.partBuild.BodyTess) && p.Bodies[i].Triangles >= 32768 {
-				body := &p.Bodies[i]
-				mesh := t.partBuild.BodyTess[i]
-				if t.archiveTriangles == nil {
-					t.archiveTriangles = make(map[*cad.Tessellation][]byte)
-				}
-				packed, ok := t.archiveTriangles[mesh]
-				if !ok {
-					packed = exchange.ViewportTriangles(mesh)
-					t.archiveTriangles[mesh] = packed
-				}
-				if packed != nil {
-					body.IndexedTriangles = packed
-					body.Positions, body.Normals = []float64{}, []float64{}
-				}
-			}
 		}
 		applyWeldmentBodyNames(p.Bodies, t.partBuild) // port-weldments
 		for _, info := range t.partBuild.Surfaces {

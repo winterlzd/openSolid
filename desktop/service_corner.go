@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -150,10 +152,11 @@ func trialSketchDimension(doc *cad.Document, sk *cad.Sketch, id string, value fl
 		if err := doc.CheckParameterEdit(sk.ID+"."+id, c.Value, value); err != nil {
 			return nil, empty, "", err
 		}
+		previous := c.Value
 		c.Value = value
 		res := cad.Solve(trial, cad.SolveOptions{})
 		if !res.Solved {
-			return nil, empty, "", fmt.Errorf("尺寸修改失败，%s", res.Message)
+			return nil, res, c.Kind, fmt.Errorf("尺寸修改失败，%s（%g → %g），%s", id, previous, value, sketchConflictReason(trial, res, id))
 		}
 		if err := sk.CheckCornerProfile(trial); err != nil {
 			return nil, empty, "", err
@@ -161,4 +164,42 @@ func trialSketchDimension(doc *cad.Document, sk *cad.Sketch, id string, value fl
 		return trial, res, c.Kind, nil
 	}
 	return nil, empty, "", fmt.Errorf("尺寸不存在")
+}
+
+func sketchConflictReason(sk *cad.Sketch, res cad.SolveResult, id string) string {
+	ids, label := res.Conflicting, "请检查"
+	for _, group := range res.ConflictGroups {
+		if slices.Contains(group, id) {
+			ids, label = group, "冲突组"
+			break
+		}
+	}
+	names := map[cad.ConstraintKind]string{cad.Fixed: "固定", cad.Horizontal: "水平", cad.Vertical: "竖直", cad.Coincident: "重合", cad.Equal: "等长", cad.EqualRadius: "等半径", cad.Distance: "距离", cad.Radius: "半径", cad.AngleRel: "角度", cad.ArcLength: "弧长", cad.Diameter: "直径", cad.Tangent: "相切", cad.Parallel: "平行", cad.Perpendicular: "垂直", cad.PointOnLine: "点在线上", cad.PointOnCircle: "点在圆上", cad.Midpoint: "中点", cad.Concentric: "同心", cad.Symmetric: "对称"}
+	var reasons []string
+	for _, c := range sk.Constraints {
+		if !slices.Contains(ids, c.ID) {
+			continue
+		}
+		name := names[c.Kind]
+		if name == "" {
+			name = string(c.Kind)
+		}
+		refs := slices.Clone(c.Refs)
+		for _, p := range []cad.PointRef{c.A, c.B} {
+			if p.Entity != "" {
+				refs = append(refs, fmt.Sprintf("%s 点%d", p.Entity, p.Point+1))
+			}
+		}
+		if c.IsDimension() {
+			name += fmt.Sprintf(" %g", c.Value)
+		}
+		reasons = append(reasons, fmt.Sprintf("%s %s（%s）", c.ID, name, strings.Join(refs, "、")))
+		if len(reasons) == 5 {
+			break
+		}
+	}
+	if len(reasons) == 0 {
+		return res.Message
+	}
+	return res.Message + "。" + label + " " + strings.Join(reasons, "、")
 }

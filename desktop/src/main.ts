@@ -2,6 +2,7 @@ import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction
 import { blendEnd, expandViewportTriangles } from "./cad_transport";
 import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive } from "./ui";
 import { applySettingsEdits, settingsPages } from "./settings";
+import { ViewportPages } from "./viewport_pages";
 import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model_selection";
 import "./macos.css";
 import { filterKeys, filterLabels, renderFilterBar } from "./selection_filters";
@@ -180,6 +181,7 @@ import {
   renderBreadcrumb,
   renderCommandBar,
   renderProfileReport,
+  askNumber,
   renderConfirmationCorner,
   renderDimXpertPanel,
   renderDisplayPanel,
@@ -238,9 +240,22 @@ let cachedSurfaces: BodyView[] = [];
 let lastBodyRev = 0;
 let openingDocument: Promise<void> | null = null;
 let externalOpens = 0;
+let showOpenProgress = 0;
 
 function guardOpenInput() {
-  $(nativeCanvas ? "#viewport" : "#app").inert = !!openingDocument || externalOpens > 0;
+  const busy = !!openingDocument || externalOpens > 0;
+  $(nativeCanvas ? "#viewport" : "#app").inert = busy;
+  // The desktop host has a system progress sheet. Only the standalone web
+  // workspace needs its own indicator while waiting for the first snapshot.
+  if (nativeCanvas) return;
+  const indicator = $("#document-opening");
+  if (!busy) {
+    clearTimeout(showOpenProgress);
+    showOpenProgress = 0;
+    indicator.hidden = true;
+  } else if (!showOpenProgress) {
+    showOpenProgress = window.setTimeout(() => { indicator.hidden = false; }, 150);
+  }
 }
 
 // apply() schedules zoom-to-fit, which in turn requests the first model frame.
@@ -712,6 +727,26 @@ let activeSketchAdvPM: SketchAdvPMKind | null = null; // port-sketch3d
 
 const canvas = $<HTMLCanvasElement>("#canvas");
 const overlay = $("#overlay");
+const loadingGeometry = document.createElement("div");
+loadingGeometry.className="geometry-status";
+loadingGeometry.setAttribute("role","status");
+canvas.parentElement!.append(loadingGeometry);
+function displayPolicy() {
+  const {lightweight,memoryMiB,gpuMiB}=getAppSettings();
+  return {lightweight,memoryMiB,gpuMiB};
+}
+const pages = new ViewportPages((doc,rev,req,signal)=>Solid.viewportPage.with({signal})(doc,rev,req), state=>{
+  if (state===snap) vp.refreshGeometry(state as SnapshotEx);
+},(text,action)=>{
+  loadingGeometry.textContent=text;
+  if (action) {
+    const button=document.createElement("button");
+    button.type="button";
+    button.textContent=action;
+    button.onclick=()=>{ if (!pages.pause()) pages.resume(); };
+    loadingGeometry.append(button);
+  }
+},e=>showToast(e,true));
 
 let filterBarOpen = false;
 const vp = new Viewport(canvas, overlay, {
@@ -998,6 +1033,10 @@ const vp = new Viewport(canvas, overlay, {
     if(nativeCanvas)scheduleNative();
     const el = document.querySelector("#view-name");
     if (el) el.textContent = name.startsWith("*") ? name : `*${name}`;
+  },
+
+  onSketchCameraChange() {
+    sketch.refreshMobilityScale();
   },
 
   onTriadClick(_axis, viewName) {
@@ -1946,10 +1985,19 @@ async function boot() {
     },
   });
   applyAppSettings();
+  let policy=displayPolicy();
+  await Solid.configureViewport(policy);
   if(nativeCanvas) await syncNative("settings",settingsPages());
   let preferredSide = sidePlane();
   await syncInitialViews();
   onAppSettingsChange(() => {
+    const nextPolicy=displayPolicy();
+    if (JSON.stringify(policy)!==JSON.stringify(nextPolicy)) {
+      policy=nextPolicy;
+      void Solid.configureViewport(policy).then(()=>Solid.state()).then(state=>{
+        if (policy===nextPolicy && state.docId===snap?.docId && state.revision===snap.revision) apply(state);
+      }).catch(showToast);
+    }
     if(nativeCanvas) void syncNative("settings",settingsPages());
     displayStyle = getAppSettings().displayStyle;
     sketch.resetInputSize();
@@ -2225,6 +2273,7 @@ function apply(nextRaw: Snapshot) {
   if (docSwitched || !next.sketch) activeSketchAdvPM = null; // port-sketch3d
 
   if (docSwitched) {
+    rebuilding = null;
     bodyAppearances = {};
     materialTargetBodyId = "";
     resetTransientWorkspaceState();
@@ -2395,6 +2444,8 @@ function currentUIOptions() {
 
 function render() {
   if (!snap) return;
+  pages.bind(snap,displayPolicy());
+  if (snap.drawing) vp.releaseDisplay();
   // A document already open at launch reaches render without going through apply.
   const planes = planeVisibilityByDocument.get(snap.docId) ?? defaultStandardPlanesVisible(snap);
   if (planes !== visibility.planes) visibility = { ...visibility, planes };
@@ -2693,6 +2744,7 @@ function renderTreePanel() {
           selectedAsmCompIds = selectedTreeKeys
             .filter((k) => k.startsWith("component:"))
             .map((k) => k.slice("component:".length));
+          pages.select(selectedAsmCompIds);
           vp.highlightComponents(selectedAsmCompIds);
           if (asmPanel === "move" && selectedAsmCompIds[0]) {
             moveDraft = { ...moveDraft, compId: selectedAsmCompIds[0] };
@@ -3061,6 +3113,8 @@ function resolvePlaneByKey(key: string) {
 }
 
 function syncTreeSelectionToViewport(id: string, kind: string) {
+  const bodyIds=selectedTreeKeys.filter(k=>k.startsWith("body:")).map(k=>k.slice("body:".length));
+  pages.select(bodyIds);
   if (kind === "surface" || (kind === "feature" && snap?.surfaces?.some(s=>s.featureId===id))) {
     vpSelection = (snap?.surfaces ?? []).filter(s=>s.featureId && (selectedTreeKeys.includes("surface:"+s.featureId) ||
       selectedTreeKeys.includes("feature:"+s.featureId))).map(s=>({kind:"surface",id:s.featureId!,bodyId:s.id,label:s.name}));
@@ -3099,7 +3153,9 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
     void runCommand("evaluate:material");
     return;
   } else if (kind === "body") {
-    vpSelection = [{ kind: "body", id, bodyId: id, label: "实体" }];
+    vpSelection = bodyIds.map(bodyId=>({kind:"body",id:bodyId,bodyId,label:"实体"}));
+    selectedFace = null;
+    selectedEdges = [];
     vp.setSelection(vpSelection);
   } else {
     vpSelection = [];
@@ -3408,6 +3464,23 @@ async function selectProfileIssue(id: string, issue: ProfileIssue) {
   showToast(issue.message, issue.severity === "error");
 }
 
+async function closeProfileGaps(id: string) {
+  if (!snap?.sketch || snap.sketch.id !== id) return;
+  const {docId,revision} = snap;
+  const tol = await askNumber("修复草图轮廓", "最大间隙，范围 0.0001 至 1", 0.1);
+  if (tol === null) return;
+  if (!(tol > .0001 && tol <= 1)) throw new Error("间隙公差应大于 0.0001 mm 且不超过 1 mm");
+  const report = await Solid.repairProfile(docId,revision,id,tol,true);
+  const message=[report.joins?`将添加 ${report.joins} 个重合关系，最大间隙 ${+report.maxGap.toPrecision(4)} mm。`:"",
+    report.duplicates?`将 ${report.duplicates} 个重复图元转为构造几何，保留原图元。`:"",
+    `修复后有 ${report.profiles} 个轮廓和 ${report.holes} 个内孔。`].join("");
+  const yes = nativeCanvas ? (await nativeDialog("确认修复轮廓",message,[{id:"apply",label:"应用"}])).id : window.confirm(message);
+  if (!yes) return;
+  await Solid.repairProfile(docId,revision,id,tol,false);
+  apply(await Solid.stateFor(lastBodyRev));
+  if (snap?.docId===docId && snap.sketch?.id===id) await checkProfile(id);
+}
+
 async function inspectExact(density: number, frame: string, indices?: number[]) {
   if (!snap) return;
   const { docId, revision } = snap;
@@ -3470,14 +3543,18 @@ function renderProps() {
 
   if (evalPanel === "profile" && profileResult) {
     const id = profileResult.sketchId!;
+    const repair = snap.sketch?.id===id && profileResult.issues?.some(i=>i.kind==="open_endpoint"||i.kind==="duplicate_overlap")
+      ? () => void closeProfileGaps(id).catch(e=>showToast(e,true)) : undefined;
+    const close = () => {
+      profileResult = null;
+      evalPanel = null;
+      managerTab = snap?.sketch ? "props" : "tree";
+      render();
+    };
     bindProperties(renderProfileReport,panel, profileResult,
       issue => void selectProfileIssue(id, issue).catch(err => showToast(err)),
-      () => {
-        profileResult = null;
-        evalPanel = null;
-        managerTab = snap?.sketch ? "props" : "tree";
-        render();
-      });
+      close,repair);
+    if (nativeCanvas) nativeHandlers = {close,repairGaps:repair};
     return;
   }
   if (evalPanel === "exact" && exactResult) {
@@ -4007,6 +4084,9 @@ function renderProps() {
           if(snap?.docId!==doc || snap.sketch?.id!==active) return;
           sketch.selectedRelId = c && !isSketchDimension(c) ? c.id : null;
           sketch.selectedDimId = c && isSketchDimension(c) ? c.id : null;
+          const group = c && snap.sketch.conflictGroups?.find(ids => ids.includes(c.id));
+          const affected = group ? constraintsOf(snap.sketch).filter(k=>group.includes(k.id)) : c ? [c] : [];
+          vp.setHighlightSketchEntities(c ? [...new Set(affected.flatMap(k=>[...k.refs??[],k.a?.entity,k.b?.entity]).filter(Boolean))] : sketch.selection,null);
           sketch.syncAnnotations(snap.sketch);
         }, apply, id);
       },
@@ -4643,13 +4723,16 @@ function cancelFeaturePM() {
 }
 
 async function commitFeature() {
-  if (!draft || draft.sheetInvalid || draft.surfaceInvalid) return;
+  if (!snap || rebuilding || !draft || draft.sheetInvalid || draft.surfaceInvalid) return;
   if (missingRegion(draft)) { showToast("请至少选择一个封闭区域", true); return; }
   const input = draftToFeatureInput(draft);
+  const task = { docId: snap.docId, revision: snap.revision };
+  rebuilding = task;
   try {
     const next = editFeatureId
       ? await Solid.updateFeature(editFeatureId, input)
       : await Solid.addFeature(input);
+    if (rebuilding !== task || snap.docId !== task.docId || next.revision < snap.revision) return;
     draft = null;
     editFeatureId = "";
     confirmAtCursor = null;
@@ -4667,11 +4750,12 @@ async function commitFeature() {
       showToast("特征重建失败，详见特征树", true);
     }
   } catch (err) {
+    if (rebuilding !== task) return;
     const pmHost = nativeCanvas?null:document.querySelector<HTMLElement>("#panel-props");
     if (pmHost?.querySelector("#pm-error") && managerTab === "props") {
       showError(pmHost, err instanceof Error ? err.message : String(err));
     } else showToast(err, true);
-  }
+  } finally { if (rebuilding === task) rebuilding = null; }
 }
 
 async function commitRefPlanes() {
@@ -5215,27 +5299,24 @@ async function runCommand(id: string) {
         break;
       }
 
-      case "undo":
-        if (snap?.sketch) sketch.clearPending();
-        apply(await Solid.undo());
+      case "undo": case "redo":
+      case "rebuild": case "forceRebuild": case "requireExact": {
+        if (id === "requireExact" && snap?.docType !== "part") break;
+        if (!snap || rebuilding) break;
+        if (snap.sketch && (id === "undo" || id === "redo")) sketch.clearPending();
+        const task = { docId: snap.docId, revision: snap.revision };
+        if (snap.docType === "part") rebuilding = task;
+        try {
+          const next = await (id === "undo" ? Solid.undo()
+            : id === "redo" ? Solid.redo()
+            : id === "requireExact" ? Solid.setRequireExact(!snap.kernel?.required, task.docId, task.revision)
+            : id === "forceRebuild" ? Solid.rebuildAll() : Solid.rebuildChanged());
+          if (snap.docId === task.docId && next.docId === task.docId && next.revision >= snap.revision) apply(next);
+        } finally { if (rebuilding === task) rebuilding = null; }
         break;
-
-      case "redo":
-        if (snap?.sketch) sketch.clearPending();
-        apply(await Solid.redo());
-        break;
-
-      case "rebuild":
-        apply(await Solid.rebuildChanged());
-        break;
+      }
       case "repairReference":
-        await showReferenceRepair(apply);
-        break;
-      case "requireExact":
-        if (snap?.docType === "part") apply(await Solid.setRequireExact(!snap.kernel?.required, snap.docId, snap.revision));
-        break;
-      case "forceRebuild":
-        apply(await Solid.rebuildAll());
+        await showReferenceRepair(apply, targets => vp.previewReferences(targets));
         break;
 
       case "refresh":
@@ -6091,6 +6172,11 @@ function onKey(e: KeyboardEvent) {
   if (openingDocument || externalOpens) return;
   if (!snap || e.defaultPrevented) return;
   if (isNewDocDialogOpen() || document.querySelector("dialog[open]")) return;
+  if (e.key === "Escape" && rebuilding?.docId === snap.docId && rebuilding.revision === snap.revision) {
+    e.preventDefault();
+    if (!e.repeat) void Solid.cancelRebuild(snap.docId,snap.revision).then(ok=>{ if(ok)showToast("已请求取消重建"); }).catch(showToast);
+    return;
+  }
   if (isEditableElement(e.target)) return;
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
@@ -6175,6 +6261,7 @@ function onKey(e: KeyboardEvent) {
   }
 
   if (e.key === "Escape") {
+    if (pages.pause()) { e.preventDefault(); return; }
     if (isNewDocDialogOpen()) {
       hideNewDocDialog();
       return;
@@ -6578,7 +6665,8 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent, chosen?: ViewportPick) 
 }
 
 function applyFastAssemblyPose(previewSnap: Snapshot) {
-  if (!previewSnap.assembly) return;
+  if (!previewSnap.assembly || previewSnap.docId!==snap?.docId || previewSnap.bodyRev!==snap.bodyRev) return;
+  pages.inherit(previewSnap);
   vp.setSnapshot(previewSnap as SnapshotEx);
   if (!nativeCanvas && asmPanel === "move") refreshMoveLimits($("#panel-props"), [...previewSnap.assembly.mates, ...previewSnap.assembly.joints ?? []], currentUnits());
 }
@@ -8895,6 +8983,7 @@ async function commitWeldmentDraft() {
 // The browser development entry and the native shell share CAD operations.
 // In the desktop entry we only bind the operations, without mounting a form.
 let nativeSheet:DrawingSheetInput={};
+let rebuilding: {docId:string;revision:number}|null=null;
 let nativePreview="";
 let nativeHandlers: Record<string,any> = {};
 function bindProperties<A extends unknown[]>(renderWeb:(...args:A)=>unknown,...args:A){
@@ -8906,7 +8995,7 @@ function bindProperties<A extends unknown[]>(renderWeb:(...args:A)=>unknown,...a
 const nativeActions:Record<string,string>={
   ok:"确定",finish:"完成",commit:"确定",commitAndClose:"确定",insert:"插入",browseFile:"浏览",run:"运行",
   calculate:"计算",travel:"直线行程检查…",applyMove:"移动",applyRotate:"旋转",createView:"创建",addStep:"添加步骤",
-  cancel:"取消",close:"关闭"
+  repairGaps:"修复草图轮廓…",cancel:"取消",close:"关闭"
 };
 function panelState(){
   const editor=controlEditor||modelItems||pmiEditor||datumEditor;
@@ -8947,6 +9036,8 @@ function panelState(){
   const currentPanel=currentUIOptions().propertyPanel;
   const title=Object.values(COMMAND_GROUPS).flatMap(gs=>gs.flatMap(g=>g.items.flatMap(a=>"stack" in a?a.stack:[a]))).find(a=>a.id===currentPanel)?.label;
   let preview=result?Object.entries(result).filter(([,v])=>typeof v==="string"||typeof v==="number").map(([k,v])=>k+"  "+v).join("\n"):"";
+  if (kind==="profile" && profileResult) preview=[profileResult.summary,...(profileResult.issues??[]).slice(0,6).map(i=>i.message)].join("\n");
+  if (kind==="草图" && snap?.sketch?.dof) preview=`${snap.sketch.dof} 个自由度。选择图元查看青色可动方向，多个箭头可能联动。`;
   if (kind === "material" && snap) {
     const m = materialsCache?.find(entry => entry.id === selectedMaterialId);
     const current = snap.materialSpecs?.[snap.bodyMaterials?.[materialTargetBodyId] ?? ""] ?? snap.material;
@@ -9081,6 +9172,7 @@ async function nativeAction({kind,id,value}:NativeAction){
       selectedTreePrimary=key;
       if(snap.assembly){
         selectedAsmCompIds=selectedTreeKeys.filter(k=>k.startsWith("component:")).map(k=>k.slice(10));
+        pages.select(selectedAsmCompIds);
         vp.highlightComponents(selectedAsmCompIds);
       }else if(snap.drawing){drwSelected={kind:value,id};drawingCanvas?.setSelected(value,id)}
       else if(value==="plane"&&(evalPanel==="pickPlane"||evalPanel==="relinkPlane"))await selectSketchPlane(planeSupport(id));

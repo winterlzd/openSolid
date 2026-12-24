@@ -105,6 +105,8 @@ type SketchMobility struct {
 	Entity string `json:"entity"`
 	Point  int    `json:"point"`
 	Axes   string `json:"axes"`
+	// Coupled x/y components may describe just one local tangent.
+	Direction *Vec2 `json:"direction,omitempty"`
 }
 
 // Determine *which* dimensions add information in document order. QR pivot

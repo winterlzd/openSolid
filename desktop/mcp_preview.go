@@ -40,17 +40,17 @@ func (a *mcpAdapter) previewWorkspace(args mcpBuildPartArgs, view *previewInspec
 	}
 	editID, edit3DID := src.editID, src.edit3DID
 	originalKernel := src.partBuild.Kernel
-	data, err := src.partDoc.Marshal()
+	state, err := src.partDoc.Checkpoint()
 	a.svc.mu.Unlock()
 	if err != nil {
 		return nil, guard, mcp.ErrorResult(err.Error())
 	}
-	doc, err := cad.UnmarshalDocument(data)
+	doc, build, err := state.RestoreAndRebuild(context.Background(), nil, nil)
 	if err != nil {
 		return nil, guard, mcp.ErrorResult(err.Error())
 	}
 	tab := &docTab{id: "preview", kind: DocKindPart, rev: revision, partDoc: doc, editID: editID, edit3DID: edit3DID, hiddenIDs: map[string]bool{}}
-	tab.partBuild = doc.RebuildFrom(nil)
+	tab.partBuild = build
 	// Use the original verified volume as the baseline, without sharing a geometry cache.
 	tab.partBuild.Kernel = originalKernel
 	if sk := doc.Sketch(editID); sk != nil {

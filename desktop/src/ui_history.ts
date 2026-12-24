@@ -8,8 +8,10 @@ export function showHistory(impact: HistoryImpact, action: "inspect" | "delete" 
   const inspect = action === "inspect";
   const title = inspect ? "父子关系" : action === "delete" ? "确认一并删除" : "确认一并压缩";
   const { node, parents, dependents } = impact;
+  const dynamic = [node.rebuildParents?.length && `当前替换来源　${node.rebuildParents.join("、")}`,
+    node.rebuildChildren?.length && `随本次替换更新　${node.rebuildChildren.join("、")}`].filter(Boolean).join("\n");
   const targets = action === "suppress" ? dependents.filter(d => d.kind === "feature" && !d.suppressed) : dependents;
-  if(nativeCanvas)return nativeDialog(title+" · "+node.name,inspect?node.problem??"":targets.map(x=>x.name).join("、"),
+  if(nativeCanvas)return nativeDialog(title+" · "+node.name,inspect?[node.problem,dynamic].filter(Boolean).join("\n"):targets.map(x=>x.name).join("、"),
     inspect?[...parents,...targets].map(x=>({id:x.id,label:(parents.includes(x)?"父项 · ":"子项 · ")+x.name})):[{id:"confirm",label:title}]).then(r=>r.id||null);
   const group = (heading: string, list: HistoryNode[]) => `
     <div class="design-subtitle"><strong>${heading}（${list.length}）</strong></div>
@@ -27,6 +29,7 @@ export function showHistory(impact: HistoryImpact, action: "inspect" | "delete" 
       <header><strong>${title} · ${escapeHTML(node.name)}</strong><button type="button" data-close aria-label="关闭">✕</button></header>
       <section>
       ${node.problem ? `<div class="pm-msg-box">${escapeHTML(node.problem)}</div>` : ""}
+      ${inspect && dynamic ? `<div class="pm-msg-box info">${escapeHTML(dynamic)}</div>` : ""}
       ${inspect ? group("直接父项", parents) : ""}
       ${group(inspect ? "全部关联子项" : "受影响的子项", targets)}
       <p>${inspect ? "单击条目可查看它的父子关系。列表按显式引用生成，未指定目标的布尔运算另行试算。" :

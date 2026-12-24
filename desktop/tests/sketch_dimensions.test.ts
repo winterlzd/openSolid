@@ -121,6 +121,74 @@ test("Command-click adds and removes individual endpoint highlights in the viewp
   expect(markers.visible).toBeFalse();
 });
 
+test("a coupled point draws one tangent, follows zoom and is hidden outside selection", () => {
+  const sk = sketchView([
+    {id:"a",kind:"point",pts:[origin]},
+    {id:"b",kind:"point",pts:[{x:70,y:20}]},
+  ]);
+  sk.solved = true;
+  sk.mobility = [
+    {entity:"a",point:0,axes:"xy",direction:{x:0.6,y:0.8}},
+    {entity:"b",point:0,axes:"xy"},
+  ];
+  const vp = controllerViewport(sk);
+  let scale = 1;
+  vp.project = p => ({x:p.x*scale,y:p.y*scale,behind:false,ndcZ:0});
+  const controller = new SketchController(vp, {} as SketchHost);
+  const click = {x:0,y:0,sketch:origin,shift:false,ctrl:true};
+  controller.onDown(click,sk);
+  const active = () => vp.scene.children.flatMap(group=>group.children).filter(line=>line.visible) as LineSegments2[];
+  const checkTangent = () => {
+    expect(active()).toHaveLength(1);
+    const geometry = active()[0]!.geometry;
+    expect(geometry.instanceCount).toBe(6);
+    const tip = geometry.getAttribute("instanceEnd");
+    expect(tip.getX(0)*scale).toBeCloseTo(-13*0.6,4);
+    expect(tip.getY(0)*scale).toBeCloseTo(-13*0.8,4);
+  };
+  checkTangent();
+  scale = 5;
+  controller.refreshMobilityScale();
+  checkTangent();
+  controller.setTool("line");
+  expect(active()).toHaveLength(0);
+  controller.setTool("select");
+  checkTangent();
+  controller.setSelection([]);
+  expect(active()[0]!.geometry.instanceCount).toBe(18);
+});
+
+test("endpoint preview and drop use the same inferred alignment, Ctrl bypasses it", async () => {
+  const sk = sketchView([{id:"l",kind:"line",pts:[{x:10,y:30},{x:90,y:60}]}]);
+  const moves: unknown[] = [];
+  const controller = new SketchController(controllerViewport(sk), {
+    previewDrag: async ({target,contacts}) => { moves.push({target,contacts}); return sk; },
+    showDragPreview() {},
+    commitDrag: async ({target,contacts}) => { moves.push({target,contacts}); },
+  } as SketchHost);
+  const pointer=(x:number,y:number,ctrl=false)=>({x,y,sketch:{x,y},shift:false,ctrl});
+  for (const ctrl of [false,true]) {
+    moves.length=0;
+    controller.onDown(pointer(90,60),sk);
+    const end=pointer(100,32,ctrl);
+    controller.onMove(end,sk);
+    await controller.onUp(end);
+    expect(moves).toHaveLength(2);
+    expect(moves[0]).toEqual(moves[1]);
+    expect(moves[0]).toEqual(ctrl ? {target:{x:100,y:32},contacts:undefined} : {
+      target:{x:100,y:30},contacts:[{kind:"horizontal",refs:[],a:{entity:"l",point:1},b:{entity:"",point:0},requireTouch:true,snapTolerance:8}],
+    });
+  }
+  moves.length=0;
+  controller.onDown(pointer(90,60),sk);
+  controller.onMove(pointer(12,120),sk);
+  await controller.flushEdits();
+  await controller.finishDrag(true);
+  expect(moves).toHaveLength(2);
+  expect(moves[1]).toEqual(moves[0]);
+  expect(moves[1]).toMatchObject({target:{x:10,y:120},contacts:[{kind:"vertical"}]});
+});
+
 test("dragging an endpoint snaps to another segment instead of its own endpoint and attaches only on release", async () => {
   const sk = sketchView([
     { id: "source", kind: "line", pts: [{ x: 10, y: 20 }, { x: 30, y: 20 }] },

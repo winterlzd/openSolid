@@ -18,18 +18,23 @@ type ReferenceBinding struct {
 	Problem  string `json:"problem,omitempty"`
 }
 type ReferenceTarget struct {
-	ParentID  TopoID `json:"parentTopoId,omitempty"`
-	SplitBy   string `json:"splitBy,omitempty"`
-	ID        TopoID `json:"id"`
-	Geometry  string `json:"geometry"`
-	Point     Vec3   `json:"point"`
-	Direction Vec3   `json:"direction"`
+	// A historical vertex can be chosen even if a later cut has consumed
+	// it. Only attach a display body after verifying the final corner.
+	DisplayBodyID string `json:"displayBodyId,omitempty"`
+	Lineage       string `json:"lineage,omitempty"`
+	ParentID      TopoID `json:"parentTopoId,omitempty"`
+	SplitBy       string `json:"splitBy,omitempty"`
+	ID            TopoID `json:"id"`
+	Geometry      string `json:"geometry"`
+	Point         Vec3   `json:"point"`
+	Direction     Vec3   `json:"direction"`
 }
 type repairSlot struct {
 	ReferenceBinding
 	face   *FaceRef
 	edge   *EdgeRef
 	datum  *TopoID
+	point  *RefPoint
 	sketch *Sketch
 	planar bool
 }
@@ -102,8 +107,12 @@ func (d *Document) repairSlots(owner string, b *BuildResult) []repairSlot {
 		}
 	}
 	for _, p := range d.RefPoints {
+		if slot := add(p.ID, "参考点端点", "vertex", p.VertexID, "vertex"); slot != nil {
+			slot.point = p
+		}
 		if slot := add(p.ID, "参考点", "edge", p.EdgeID, p.EdgeKind); slot != nil {
 			slot.datum = &p.EdgeID
+			slot.point = p
 		}
 	}
 	for _, c := range d.Curves3D {
@@ -136,7 +145,7 @@ func (d *Document) ReferenceBindings(owner string, b *BuildResult) []ReferenceBi
 
 // Reconstruct the state immediately before the owner or its first active
 // consumer. An edge consumed by a fillet is usually absent from the final body.
-func (d *Document) repairSource(owner string, b *BuildResult) (topologySet, error) {
+func (d *Document) repairSource(owner string, b *BuildResult) (*BuildResult, error) {
 	if d.RollbackAfter != "" {
 		return nil, fmt.Errorf("请先将回退栏移至末尾")
 	}
@@ -148,6 +157,19 @@ func (d *Document) repairSource(owner string, b *BuildResult) (topologySet, erro
 		return nil, fmt.Errorf("请先解除抑制")
 	}
 	consumers := map[string]bool{owner: true}
+	if pt := d.RefPointByID(owner); pt != nil && pt.AfterID != "" {
+		cp, err := d.trialCopy()
+		if err != nil {
+			return nil, err
+		}
+		cp.RollbackAfter = pt.AfterID
+		if pt.AfterID == "import" {
+			cp.RollbackAfter = "__start__"
+		} else if cp.Feature(pt.AfterID) == nil || cp.Feature(pt.AfterID).Suppressed {
+			return nil, fmt.Errorf("请先恢复参考点的来源特征")
+		}
+		return cp.RebuildFrom(b), nil
+	}
 	for _, n := range impact.Dependents {
 		consumers[n.ID] = true
 	}
@@ -164,14 +186,14 @@ func (d *Document) repairSource(owner string, b *BuildResult) (topologySet, erro
 			cp.RollbackAfter = d.Features[i-1].ID
 		}
 		prefix := cp.RebuildFrom(b)
-		return topologySet(prefix.BodyTess), nil
+		return prefix, nil
 	}
 	// Even a retained display cannot be used as a source for repairs.
 	_, actual, err := d.RebuildCopy(b)
 	if err != nil {
 		return nil, err
 	}
-	return topologySet(actual.BodyTess), nil
+	return actual, nil
 }
 
 // Resolve an entire list of replacement choices in one pass. A repeated name
@@ -253,10 +275,90 @@ func (s repairSlot) resolve(ix repairIndex, id TopoID, apply bool) (ReferenceTar
 				refreshEdgeRef(s.edge, e)
 			} else {
 				*s.datum = id
+				if s.point != nil {
+					s.point.VertexID, s.point.Forward = "", nil
+				}
 			}
 		}
 	}
 	return choice, nil
+}
+
+func repairLineage(set, current *BuildResult, from TopoID) TopoRefOutcome {
+	lineage := set.Descendants(from)
+	if lineage.Status == TopoRefMissing && current != nil {
+		if v := current.Descendants(from); v.Status == TopoRefMerged {
+			return v
+		}
+	}
+	return lineage
+}
+
+type endpointChoice struct {
+	ReferenceTarget
+	edge     *EdgeGroup
+	fraction float64
+}
+
+// An endpoint edit must identify both a real corner and a unique supporting
+// edge at the point's original history position. Changing the source to an
+// unrelated edge remains a separate explicit edge repair.
+func endpointChoices(set, current *BuildResult, p *RefPoint) map[TopoID]endpointChoice {
+	line := repairLineage(set, current, p.EdgeID)
+	wanted := faceSet{}
+	if line.NewTopoID != "" {
+		wanted[line.NewTopoID] = true
+	}
+	for _, id := range line.Candidates {
+		wanted[id] = true
+	}
+	out := map[TopoID]endpointChoice{}
+	ix := indexRepairs(set.BodyTess)
+	for _, body := range set.BodyTess {
+		if body == nil {
+			continue
+		}
+		var edges []*EdgeGroup
+		var points []Vec3
+		for i := range body.EdgeGroups {
+			e := &body.EdgeGroups[i]
+			if wanted[e.ID] && ix.edges[e.ID] == e && e.CurveKind == "line" {
+				edges = append(edges, e)
+				points = append(points, e.Start, e.End)
+			}
+		}
+		vertices := body.VertexIDs(points)
+		for i, point := range points {
+			id := vertices[point]
+			if id == "" || id == p.VertexID {
+				continue
+			}
+			if _, dup := out[id]; dup {
+				out[id] = endpointChoice{}
+				continue
+			}
+			out[id] = endpointChoice{ReferenceTarget{ID: id, Geometry: "vertex", Point: point}, edges[i/2], float64(i % 2)}
+		}
+	}
+	for id, c := range out {
+		if c.edge == nil {
+			delete(out, id)
+			continue
+		}
+		if current == nil || current.Retained || current.HistoryLimited {
+			continue
+		}
+		e, i, err := topologySet(current.BodyTess).edge(c.edge.ID)
+		if err != nil {
+			continue
+		}
+		body := current.BodyTess[i]
+		if live, err := current.vertexOn(body, e, id); err == nil && live.Dist(c.Point) <= 1e-7 {
+			c.DisplayBodyID = body.BodyID
+			out[id] = c
+		}
+	}
+	return out
 }
 
 func (d *Document) ReferenceTargets(owner string, from TopoID, b *BuildResult) ([]ReferenceTarget, error) {
@@ -268,23 +370,46 @@ func (d *Document) ReferenceTargets(owner string, from TopoID, b *BuildResult) (
 		if err != nil {
 			return nil, err
 		}
-		ix := indexRepairs(set)
-		var out []ReferenceTarget
-		add := func(id TopoID) {
-			if c, err := s.resolve(ix, id, false); err == nil {
-				out = append(out, c)
-			}
+		lineage := repairLineage(set, b, from)
+		candidates := faceSet{}
+		for _, id := range lineage.Candidates {
+			candidates[id] = true
 		}
-		if s.Kind == "face" {
-			for id := range ix.faces {
-				add(id)
+		var out []ReferenceTarget
+		add := func(c ReferenceTarget) {
+			if candidates[c.ID] || lineage.NewTopoID == c.ID {
+				c.Lineage = string(lineage.Status)
+			}
+			out = append(out, c)
+		}
+		if s.Kind == "vertex" {
+			for _, c := range endpointChoices(set, b, s.point) {
+				add(c.ReferenceTarget)
 			}
 		} else {
-			for id := range ix.edges {
-				add(id)
+			ix := indexRepairs(set.BodyTess)
+			offer := func(id TopoID) {
+				if c, err := s.resolve(ix, id, false); err == nil {
+					add(c)
+				}
+			}
+			if s.Kind == "face" {
+				for id := range ix.faces {
+					offer(id)
+				}
+			} else {
+				for id := range ix.edges {
+					offer(id)
+				}
 			}
 		}
 		slices.SortFunc(out, func(a, b ReferenceTarget) int {
+			if (a.Lineage != "") != (b.Lineage != "") {
+				if a.Lineage != "" {
+					return -1
+				}
+				return 1
+			}
 			if (a.ParentID == from) != (b.ParentID == from) {
 				if a.ParentID == from {
 					return -1
@@ -312,11 +437,27 @@ func (d *Document) TrialReferenceRepair(owner string, replacements map[string]st
 	if err != nil {
 		return nil, nil, err
 	}
-	ix := indexRepairs(set)
+	var ix repairIndex
 	used := map[string]bool{}
 	for _, s := range cp.repairSlots(owner, before) {
 		from := string(s.From)
 		if to, ok := replacements[from]; ok {
+			if s.Kind == "vertex" {
+				if len(replacements) != 1 {
+					return nil, nil, fmt.Errorf("请分别重选参考点的边线和端点")
+				}
+				c, ok := endpointChoices(set, before, s.point)[TopoID(to)]
+				if !ok {
+					return nil, nil, fmt.Errorf("顶点不在可验证的来源边上，请重新选择")
+				}
+				forward := c.edge.End.Sub(c.edge.Start).Unit()
+				s.point.EdgeID, s.point.VertexID, s.point.Forward, s.point.Fraction = c.edge.ID, c.ID, &forward, c.fraction
+				used[from] = true
+				continue
+			}
+			if ix.faces == nil {
+				ix = indexRepairs(set.BodyTess)
+			}
 			if _, err := s.resolve(ix, TopoID(to), true); err != nil {
 				return nil, nil, err
 			}

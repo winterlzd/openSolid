@@ -180,7 +180,6 @@ function disposeObject3D(obj: THREE.Object3D) {
 export class AssemblyViewportLayer {
   readonly root = new THREE.Group();
   private readonly componentsGroup = new THREE.Group();
-  private readonly batches = new AssemblyBatches();
   private readonly interferenceGroup = new THREE.Group();
   private readonly sectionGroup = new THREE.Group();
   private readonly triadGroup = new THREE.Group();
@@ -208,7 +207,8 @@ export class AssemblyViewportLayer {
   private themeHlvFill = "#f4f7fa";
   private clipPlanes: THREE.Plane[] | null = null;
 
-  constructor(resolution: THREE.Vector2, private readonly reflection: ReflectionMap = () => null) {
+  constructor(resolution: THREE.Vector2, private readonly reflection: ReflectionMap = () => null,
+              private readonly batches = new AssemblyBatches()) {
     this.resolution = resolution;
     this.root.name = "assembly-layer";
     this.componentsGroup.add(this.batches.root);
@@ -325,7 +325,7 @@ export class AssemblyViewportLayer {
       const comp = comps[idx]!;
       const existing = this.components.get(comp.id);
       const source = comp.geometryOf ? sources.get(comp.geometryOf) : comp;
-      const local = source?.bodies ?? [];
+      const local = source?.bodies?.filter(b=>!b.deferred) ?? [];
       // A new configuration can replace the owner while an instance
       // retains its own ComponentView. Compare the resolved shapes.
       if (existing && (bodiesOmitted || (existing.bodies.length === local.length &&
@@ -334,11 +334,11 @@ export class AssemblyViewportLayer {
         existing.baseColor = comp.color?.trim() || COMP_PALETTE[existing.paletteIndex % COMP_PALETTE.length]!;
         this.applyPoseToGroup(existing.group, comp.displayPose ?? comp.pose);
       } else {
+        const built = this.buildComponent(comp, idx, local, existing);
         if (existing) {
           this.componentsGroup.remove(existing.group);
           disposeComponent(existing);
         }
-        const built = this.buildComponent(comp, idx, local);
         this.components.set(comp.id, built);
         this.componentsGroup.add(built.group);
       }
@@ -359,23 +359,29 @@ export class AssemblyViewportLayer {
     group.updateMatrixWorld(true);
   }
 
-  private buildComponent(comp: ComponentView, fallbackIdx: number, local: BodyView[]): BuiltComponent {
+  private buildComponent(comp: ComponentView, fallbackIdx: number, local: BodyView[], previous?: BuiltComponent): BuiltComponent {
     const group = new THREE.Group();
     group.name = `comp:${comp.id}`;
     group.userData = { componentId: comp.id, componentName: comp.name };
     const paletteIndex = fallbackIdx >= 0 ? fallbackIdx : hashString(comp.partName || comp.id);
     const baseColor = comp.color?.trim() || COMP_PALETTE[paletteIndex % COMP_PALETTE.length]!;
 
+    // A page adds or evicts individual bodies. Keep the other meshes, pick
+    // indices and materials alive, even for a component with no instances.
+    const reusable = new Map(previous?.bodies.map(body => [body.geometry, body]));
     const bodies: BuiltCompBody[] = [];
     for (const b of local) {
-      const builtBody = this.buildComponentBody(comp, b, baseColor);
+      const geometry = this.geometry.get(b);
+      const builtBody = (geometry && reusable.get(geometry)) ?? this.buildComponentBody(comp, b, baseColor);
       if (builtBody) {
+        reusable.delete(builtBody.geometry);
         bodies.push(builtBody);
         group.add(builtBody.mesh);
         if (builtBody.sharpEdges) group.add(builtBody.sharpEdges);
         if (builtBody.hiddenEdges) group.add(builtBody.hiddenEdges);
       }
     }
+    if (previous) previous.bodies = previous.bodies.filter(body => body.mesh.parent !== group);
 
     this.applyPoseToGroup(group, comp.displayPose ?? comp.pose);
 
@@ -1323,14 +1329,23 @@ export class AssemblyViewportLayer {
     return out;
   }
 
-  dispose() {
+  clearComponents() {
     this.travelComponent = null;
-    this.batches.dispose();
+    this.batches.update(new Map());
     for (const entry of this.components.values()) {
       disposeComponent(entry);
     }
     this.components.clear();
     this.componentsGroup.clear();
+    this.componentsGroup.add(this.batches.root);
+    this.updateInterference(undefined);
+    if (this.activeSection) this.setAssemblySection(null);
+    this.selectedCompIds.clear();
+  }
+
+  dispose() {
+    this.clearComponents();
+    this.batches.dispose();
     disposeObject3D(this.interferenceGroup);
     this.interferenceGroup.clear();
     this.interferencePairs = [];

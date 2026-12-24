@@ -15,7 +15,8 @@ const chrome = process.env.OPEN_SOLID_CHROME || [
 const browser = await chromium.launch({
   executablePath: chrome,
   headless: true,
-  args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage"],
+  args: process.env.OPEN_SOLID_E2E_GPU === "1" ? ["--enable-gpu", ...(process.platform==="darwin"?["--use-angle=metal"]:[])]
+    : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--disable-dev-shm-usage"],
 });
 const errors = [];
 const state = async () => (await (await fetch(url + "/__e2e/state")).json()).result;
@@ -701,12 +702,76 @@ async function assemblyDraw() {
   await page.close();
 }
 
+// Separate from the normal throughput measurement. One input per completed
+// WebGL fence measures the input-to-completion upper bound, including browser
+// scheduling and polling. A signalled fence does not measure screen scanout.
+async function completedFrames(page,accelerated,x,y) {
+  const canvas=page.locator("#canvas");
+  await canvas.evaluate((c,mode)=>c.dispatchEvent(new CustomEvent("opensolid-test-buffer",{detail:mode})),accelerated?"adaptive2x":"fixed2x");
+  await page.mouse.move(x,y);
+  await page.mouse.down({button:"middle"});
+  const sample=await canvas.evaluate(async (c,{x,y})=>{
+    const gl=c.getContext("webgl2"), ext=gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer=ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER);
+    const times=[];
+    for(let i=1;i<=27;i++) {
+      const painted=new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error("no navigation frame")),4000);
+        c.addEventListener("opensolid-test-painted",()=>{clearTimeout(timer);resolve();},{once:true});
+      });
+      const start=performance.now();
+      c.dispatchEvent(new PointerEvent("pointermove",{isPrimary:true,pointerType:"mouse",pointerId:1,buttons:4,
+        clientX:x+i*3,clientY:y+Math.sin(i/8)*36,bubbles:true}));
+      await painted;
+      const sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+      if(!sync) throw Error("missing WebGL fence");
+      gl.flush();
+      try {
+        for (;;) {
+          const status=gl.clientWaitSync(sync,0,0);
+          if(status===gl.ALREADY_SIGNALED || status===gl.CONDITION_SATISFIED) break;
+          if(status===gl.WAIT_FAILED || performance.now()-start>4000) throw Error("WebGL fence failed");
+          await new Promise(resolve=>setTimeout(resolve,1));
+        }
+      } finally { gl.deleteSync(sync); }
+      if(i>3) times.push(performance.now()-start);
+    }
+    times.sort((a,b)=>a-b);
+    const pct=p=>+times[Math.ceil(times.length*p)-1].toFixed(2);
+    return {renderer,dpr:devicePixelRatio,width:c.width,height:c.height,count:times.length,medianMs:pct(.5),p95Ms:pct(.95),error:gl.getError()};
+  },{x,y});
+  await page.mouse.up({button:"middle"});
+  await canvas.evaluate(c=>c.dispatchEvent(new CustomEvent("opensolid-test-buffer",{detail:"reset"})));
+  assert.equal(sample.error,0);
+  if (process.env.OPEN_SOLID_E2E_GPU === "1") {
+    assert.doesNotMatch(sample.renderer,/swiftshader|llvmpipe|software|basic render driver/i);
+    if (process.platform === "darwin") assert.match(sample.renderer,/Metal Renderer/i);
+  }
+  assert.equal(sample.width*sample.height<2400*1500,accelerated);
+  console.log("WebGL fence",JSON.stringify({accelerated,...sample}));
+}
+
 async function navigate() {
   await reset();
-  const { sketchId } = await rpc("BeginSketch", "Front");
-  for (const radius of [42, 16]) await rpc("AddEntity", { kind: "circle", pts: [{ x: 0, y: 0 }], radius });
-  await rpc("FinishSketch");
-  const doc = await rpc("AddFeature", { kind: "extrude", sketchId, op: "boss", depth: 40 });
+  let doc;
+  if (process.env.OPEN_SOLID_NAV_MODEL === "gears") {
+    await rpc("NewDoc","assembly");
+    const seed=await rpc("InsertComponent",{presetKind:"gear40",fixed:true});
+    const source=seed.assembly.components[0];
+    doc=await rpc("AddComponentPattern",{kind:"linear",sourceIds:[source.id],
+      dir1:{x:1,y:0,z:0},spacing1:90,count1:20,dir2:{x:0,y:1,z:0},spacing2:90,count2:20});
+    const instances=doc.assembly.components.length;
+    assert.equal(instances,400);
+    assert.equal(doc.assembly.components.filter(c=>c.geometryOf===source.id).length,instances-1);
+    const triangles=instances*source.bodies.reduce((sum,b)=>sum+b.triangles,0);
+    assert.ok(triangles>500000);
+    console.log("Navigation model",JSON.stringify({instances,triangles}));
+  } else {
+    const { sketchId } = await rpc("BeginSketch", "Front");
+    for (const radius of [42, 16]) await rpc("AddEntity", { kind: "circle", pts: [{ x: 0, y: 0 }], radius });
+    await rpc("FinishSketch");
+    doc = await rpc("AddFeature", { kind: "extrude", sketchId, op: "boss", depth: 40 });
+  }
   const page = await open("darwin", 2);
   page.on("console", msg => {
     if (/Shader Error|INVALID_FRAMEBUFFER|GL_INVALID|Framebuffer is incomplete/.test(msg.text())) errors.push(msg.text());
@@ -724,6 +789,7 @@ async function navigate() {
   assert.ok(await motionBlur.isChecked());
   await confirmSettings(page);
   const canvas = page.locator("#canvas");
+  if (doc.assembly) assert.equal(Number(await canvas.getAttribute("data-instanced-copies")),doc.assembly.components.length);
   const bb = await canvas.boundingBox();
   const x = bb.x + bb.width / 2, y = bb.y + bb.height / 2;
   const run = async accelerated => {
@@ -762,10 +828,12 @@ async function navigate() {
     assert.equal(await canvas.evaluate(c => c.getContext("webgl2").getError()), 0);
     assert.deepEqual([stats.idleWidth,stats.idleHeight],[width,height]);
     assert.ok(stats.calls>0 && stats.submitP95Ms>=0);
+    if (doc.assembly) assert.ok(stats.calls<50,"dense assembly returned to per-copy draw calls");
     assert.ok(stats.intervals >= 32, "one captured gesture should not split on slow frames");
     assert.deepEqual(await canvas.boundingBox(), bb);
     assert.equal((await state()).revision, doc.revision);
     console.log("Navigation", JSON.stringify(stats));
+    if (process.env.OPEN_SOLID_NAV_FENCES==="1") await completedFrames(page,accelerated,x,y);
     await page.waitForTimeout(400);
   };
   const trials = Number(process.env.OPEN_SOLID_NAV_TRIALS ?? 1);
@@ -782,6 +850,185 @@ async function navigate() {
   }
   await page.close();
   console.log("PASS adaptive navigation at 2x, restore, CSS bounds and opt-out");
+}
+
+async function displayPages() {
+  const fixture=await browser.newPage();
+  try {
+    await fixture.addScriptTag({content:execFileSync("bun",["build","--target=browser","--format=iife","scripts/viewport-pages.ts"],{encoding:"utf8",maxBuffer:6<<20})});
+    await fixture.evaluate(()=>window.verifyViewportPages());
+    console.log("PASS shared source, hidden owners, pose, same-revision reuse, stale response, CPU/GPU eviction and batching");
+  } finally { await fixture.close(); }
+  await reset();
+  await rpc("NewDoc","assembly");
+  for(const [i,presetKind] of ["block","plate"].entries()) await rpc("InsertComponent",{presetKind,hasPos:true,pos:{x:i*70,y:0,z:0},fixed:true});
+  const start=await state();
+  const page=await open("darwin",2);
+  const pages=[];
+  page.on("request",r=>{if(r.url().endsWith("/rpc/Solid.ViewportPage")) pages.push(r.postDataJSON());});
+  await openSettings(page,"性能");
+  await page.locator("#set-lightweight").check();
+  await confirmSettings(page);
+  const progress=page.locator(".geometry-status");
+  await progress.filter({hasText:"轻量化"}).waitFor();
+  const next=await state();
+  assert.equal(pages.length,0);
+  assert.equal(next.revision,start.revision);
+  assert.ok(next.assembly.components.every(c=>c.bodies.every(b=>b.deferred && !b.positions.length)));
+  const first=await page.locator("#canvas").screenshot();
+  for (const [index,c] of next.assembly.components.entries()) {
+    const response=page.waitForResponse(r=>r.url().endsWith("/rpc/Solid.ViewportPage"));
+    await page.locator(`[data-key="component:${c.id}"]`).first().click();
+    const data=await (await response).json();
+    assert.ok(data.result[0].positions.length>0);
+    assert.equal(pages[index][2][0].component,c.id);
+  }
+  await progress.waitFor({state:"hidden"});
+  assert.ok(!first.equals(await page.locator("#canvas").screenshot()));
+  assert.equal((await state()).revision,start.revision);
+  const refreshed=page.waitForResponse("**/rpc/Solid.StateFor");
+  await page.evaluate(()=>window.trigger("command","refresh"));
+  await (await refreshed).finished();
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(!await progress.isVisible() && pages.length===2,"refresh lost resident geometry");
+  await page.reload();
+  await ready(page);
+  await progress.filter({hasText:"轻量化"}).waitFor();
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  await page.route("**/rpc/Solid.ViewportPage",async route=>{
+    await held;
+    await route.abort().catch(()=>{});
+  },{times:1});
+  const started=page.waitForRequest("**/rpc/Solid.ViewportPage");
+  await progress.getByRole("button",{name:"加载可见项"}).click();
+  await started;
+  await page.keyboard.press("Escape");
+  await progress.filter({hasText:"已暂停"}).waitFor();
+  release();
+  await progress.getByRole("button",{name:"继续加载"}).click();
+  await progress.waitFor({state:"hidden"});
+  assert.equal((await state()).revision,start.revision);
+  await page.close();
+  console.log("PASS lightweight assembly, selected source fetches, pause, resume and unchanged document");
+}
+
+async function cancelRebuild() {
+  await reset();
+  const sk=await rpc("BeginSketch","Front");
+  await rpc("AddRectangle",{x:-30,y:-20},{x:30,y:20});
+  await rpc("FinishSketch");
+  await rpc("AddFeature",{kind:"extrude",sketchId:sk.sketchId,op:"boss",depth:30});
+  await rpc("SetUnits", "cm");
+  await rpc("Undo");
+  const page=await open();
+  const before=await state();
+  assert.ok(before.canUndo && before.canRedo);
+  for (const [command, method] of [["forceRebuild", "RebuildAll"], ["undo", "Undo"], ["redo", "Redo"]]) {
+    const held = await fetch(url + "/__e2e/wait-for-rebuild", {method:"POST"});
+    const result = page.waitForResponse("**/rpc/Solid." + method);
+    await page.evaluate(id => window.trigger("command", id), command);
+    assert.equal(await held.json(), true, command);
+    const cancel = page.waitForResponse("**/rpc/Solid.CancelRebuild");
+    await page.keyboard.press("Escape");
+    assert.equal((await (await cancel).json()).result, true);
+    assert.match((await (await result).json()).result.message, /重建已取消/);
+    const after = await state();
+    for (const k of ["revision", "bodyRev", "volume", "units", "undoLabel", "redoLabel"]) assert.equal(after[k], before[k], command + " changed " + k);
+  }
+  await page.evaluate(()=>window.trigger("command","rebuild"));
+  await waitForDocument(page,d=>d.revision>before.revision && d.volume===before.volume);
+  await page.close();
+  console.log("PASS Esc cancels rebuild, undo and redo, preserves both stacks and allows another rebuild");
+}
+
+async function ambiguousReferences() {
+  await reset();
+  const fixture=await (await fetch(url+"/__e2e/split-support",{method:"POST"})).json();
+  assert.ok(fixture.problem,"expected a broken support");
+  const page=await open();
+  const before=await state();
+  const canvas=page.locator("#canvas");
+  // Compare just the viewport pixels. The changing select text and backdrop
+  // must not count as evidence of a successful geometry highlight.
+  await page.addStyleTag({content: ".reference-repair, .reference-repair::backdrop { opacity: 0 !important; }"});
+  await page.keyboard.press("Control+1");
+  await page.waitForTimeout(400);
+  const clean=await canvas.screenshot();
+  await page.evaluate(()=>window.trigger("command","repairReference"));
+  const dialog=page.locator(".reference-repair");
+  const to=dialog.getByLabel("替换为");
+  await dialog.locator("output").filter({hasText:"已高亮 2 项"}).waitFor();
+  assert.match(await dialog.locator("output").innerText(),/2 个候选，请重新选择/);
+  assert.equal(await to.inputValue(),"");
+  assert.ok(await dialog.getByRole("button",{name:"应用"}).isDisabled());
+  const both=await canvas.screenshot();
+  assert.ok(!clean.equals(both),"candidate faces not visible");
+  await to.selectOption({index:1});
+  await dialog.locator("output").filter({hasText:"已高亮 1 项"}).waitFor();
+  assert.ok(!both.equals(await canvas.screenshot()),"candidate change did not update highlight");
+  await dialog.getByRole("button",{name:"关闭"}).click();
+  await dialog.waitFor({state:"detached"});
+  assert.ok(clean.equals(await canvas.screenshot()),"candidate highlight was not cleared");
+  assert.equal((await state()).revision,before.revision);
+  await page.close();
+  console.log("PASS split support, explicit selection, candidate highlighting and cancel");
+}
+
+async function repairDatumEndpoint() {
+  await reset();
+  const sk=await rpc("BeginSketch","Front");
+  await rpc("AddRectangle",{x:-30,y:-20},{x:30,y:20});
+  await rpc("FinishSketch");
+  await rpc("AddFeature",{kind:"extrude",sketchId:sk.sketchId,op:"boss",depth:30});
+  const part=await state();
+  const e=part.bodies[0].edgeGroups.find(e=>e.a.z===e.b.z && e.a.x!==e.b.x);
+  await rpc("ApplyDatum",{kind:"edge",edgeId:e.topoId,fraction:0},part.docId,part.revision);
+  const before=await state();
+  assert.deepEqual(before.datums[0].pos,e.a);
+  const page=await open();
+  const canvas=page.locator("#canvas");
+  await page.addStyleTag({content: ".reference-repair, .reference-repair::backdrop { opacity: 0 !important; }"});
+  const clean=await canvas.screenshot();
+  await page.evaluate(()=>window.trigger("command","repairReference"));
+  const dialog=page.locator(".reference-repair");
+  const to=dialog.getByLabel("替换为");
+  await dialog.locator("output").filter({hasText:"已高亮 1 项"}).waitFor();
+  assert.match(await dialog.getByLabel("原始引用").inputValue(),/^vertex:/);
+  assert.equal(await to.inputValue(),"");
+  assert.ok(!clean.equals(await canvas.screenshot()),"endpoint not drawn");
+  await to.selectOption({index:1});
+  await dialog.getByRole("button",{name:"试算"}).click();
+  await dialog.locator("output").filter({hasText:"试算通过"}).waitFor();
+  assert.equal((await state()).revision,before.revision);
+  await dialog.getByRole("button",{name:"应用"}).click();
+  await dialog.waitFor({state:"detached"});
+  const changed=await waitForDocument(page,d=>d.revision>before.revision);
+  assert.deepEqual(changed.datums[0].pos,e.b);
+  await page.keyboard.press("Control+z");
+  const restored=await waitForDocument(page,d=>d.revision>changed.revision);
+  assert.deepEqual(restored.datums[0].pos,e.a);
+  await page.close();
+  console.log("PASS endpoint highlight, explicit rebind, trial and undo");
+}
+
+async function profileRecovery() {
+  await reset();
+  await rpc("BeginSketch","Front");
+  const pts=[[0,0],[20,0],[20,10],[0,10],[0,.03]].map(([x,y])=>({x,y}));
+  for(let i=0;i<4;i++) await rpc("AddEntity",{kind:"line",pts:pts.slice(i,i+2)});
+  const before=await state();
+  const page=await open();
+  await page.evaluate(()=>window.trigger("command","sketch:checkProfile"));
+  await page.click("#repair-gaps");
+  page.once("dialog",d=>{assert.match(d.message(),/1 个重合关系/);void d.accept();});
+  await page.click("#m-ok");
+  await waitForDocument(page,d=>d.sketch.constraints.length===1);
+  await page.evaluate(()=>window.trigger("command","undo"));
+  await waitForDocument(page,d=>d.sketch.constraints.length===0);
+  assert.deepEqual((await state()).sketch.entities,before.sketch.entities);
+  await page.close();
+  console.log("PASS profile diagnosis, repair preview, commit and undo");
 }
 
 async function linearTravel() {
@@ -1025,7 +1272,8 @@ async function openPart() {
     window.trigger("command","open");
   });
   await page.waitForFunction(()=>window.finishOpen !== undefined);
-  assert.ok(await page.locator("#document-opening").isVisible());
+  await page.locator("#document-opening progress").waitFor();
+  assert.ok(await page.locator("#app").evaluate(app=>app.inert));
   await page.evaluate(()=>window.finishOpen());
   await page.waitForFunction(()=>document.querySelector("#doc-name").textContent==="countersunk-plate" && !document.querySelector("#app").inert);
   assert.equal(await page.evaluate(()=>window.fetchCount),0);
@@ -1544,6 +1792,11 @@ async function coreInteractions() {
   await settings();
   await sketch();
   await numericSketch();
+  await profileRecovery();
+  await displayPages();
+  await cancelRebuild();
+  await ambiguousReferences();
+  await repairDatumEndpoint();
   await selectOther();
   await loops();
   await filters();
@@ -1553,7 +1806,16 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "materials") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "paging") {
+    await displayPages();
+    await profileRecovery();
+    await cancelRebuild();
+    await ambiguousReferences();
+    await repairDatumEndpoint();
+    await assemblyDraw();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "navigation") {
+    await navigate();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "materials") {
     await materialDisplay();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "travel") {
     await linearTravel();

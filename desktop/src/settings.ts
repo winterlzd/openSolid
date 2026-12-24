@@ -119,6 +119,9 @@ export interface AppSettings {
   backup: boolean;
   viewLabels: boolean;
   adaptiveNavigation: boolean;
+  lightweight: boolean;
+  memoryMiB: number;
+  gpuMiB: number;
   controls: ViewControls;
   gbViews: boolean;
   sketch: SketchPreferences;
@@ -131,6 +134,7 @@ const STORAGE_KEY = "openSolid.settings.v1";
 export function defaultSettings(): AppSettings {
   return {
     adaptiveNavigation: true,
+    lightweight: false, memoryMiB: 512, gpuMiB: 256,
     windowBlur: true, displayStyle: "shadedEdges", recoveryMinutes: 1, backup: true, viewLabels: true,
     controls: {
       motionBlur: true, perspective: false, reverseWheel: false, zoomAboutCenter: false, arrowDegrees: 15,
@@ -231,8 +235,11 @@ const pages = [
   { title: "字体", icon: "textformat", note: "默认使用内置朱雀仿宋。自定义字体需已安装，界面始终使用系统字体。", rows: [
     ...fonts("viewportFont", "3D 视图字体"), ...fonts("drawingFont", "工程图字体"),
   ] },
-  { title: "性能", icon: "speedometer", note: "高分屏导航加速会在连续旋转、平移或缩放时降低视口分辨率，停止后恢复。捕捉精度和截图不受影响。", rows: [
+  { title: "性能", icon: "speedometer", note: "导航停止后恢复完整分辨率。轻量化时在树中选择组件以加载几何。预算按视口几何估算，超出时显示包围盒。", rows: [
     option("adaptiveNavigation", "高分屏导航加速"), option("controls.animate", "切换视图时播放过渡动画"), option("controls.motionBlur", "旋转和平移时启用动态模糊"),
+    option("lightweight", "轻量化打开装配体"),
+    option("memoryMiB", "几何内存预算（MiB）", [64,128,256,512,1024,2048,4096]),
+    option("gpuMiB", "几何显存预算（MiB）", [32,64,128,256,512,1024,2048]),
   ] },
   { title: "备份与恢复", icon: "clock.arrow.circlepath", note: "自动恢复定期保存已修改文档的副本。通过“文件 → 恢复文档”找回副本或上次保存的版本。关闭备份会保留已有副本。", rows: [
     option("recoveryMinutes", "自动恢复间隔", [1, 3, 5, 10, 15, 30], [1, 3, 5, 10, 15, 30].map(n => `${n} 分钟`)),

@@ -1,8 +1,8 @@
-import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
-import { Solid, type Snapshot, type Vec3 } from "./mygo";
+import { nativeCanvas, nativeDialog } from "./native_workspace";
+import { Solid, type ReferenceTarget, type Snapshot, type Vec3 } from "./mygo";
 
 const geometryNames: Record<string, string> = {
-  line:"直线", arc:"圆弧", circle:"圆", polyline:"复合边",
+  vertex:"顶点", line:"直线", arc:"圆弧", circle:"圆", polyline:"复合边",
   plane:"平面", cylinder:"圆柱面", sphere:"球面", cone:"圆锥面", torus:"环面", general:"曲面",
 };
 
@@ -11,24 +11,38 @@ function xyz(p: Vec3) {
 }
 
 // Never derive a replacement from proximity. Only the service knows which
-// faces and edges were present before the first consuming feature.
-export async function showReferenceRepair(apply: (state: Snapshot) => void) {
+// faces, edges and corners were present before the first consuming feature.
+export async function showReferenceRepair(apply: (state: Snapshot) => void, highlight: (targets: ReferenceTarget[]) => number) {
   if (document.querySelector(".reference-repair")) return;
   const { bindings = [], docId, revision } = await Solid.repairOptions("", "");
-  if (!bindings.length) throw new Error("当前零件没有可替换的实体面或边引用");
+  if (!bindings.length) throw new Error("当前零件没有可替换的面、边或顶点引用");
+  const reason: Record<string,string> = { support_split:"分裂子项", merged:"合并后", remapped:"沿历史替换" };
+  function locate(targets: ReferenceTarget[], selected = "") {
+    const choices = targets.filter(t => selected ? t.id === selected : t.lineage || t.geometry === "vertex");
+    const visible = highlight(choices);
+    if (!choices.length) return "";
+    const hint = choices.length > 1 ? `有 ${choices.length} 个候选，请重新选择。` : "";
+    return hint + (visible === choices.length ? `已高亮 ${visible} 项` : `当前视图可见 ${visible} 项，部分历史几何已隐藏、未加载或被消耗`);
+  }
   if(nativeCanvas){
+    try {
     const choice=await nativeDialog("修复拓扑引用","选择原始引用",bindings.map((b,i)=>({id:String(i),label:b.name+" · "+b.role+" · "+b.from})));
     if(!choice.id)return;
     const b=bindings[+choice.id]!;
     const list=await Solid.repairOptions(b.owner,b.from);
     if(list.docId!==docId||list.revision!==revision)throw new Error("文档已更改，请重新打开修复窗口");
-    const target=await nativeDialog("替换为",b.problem??"",list.targets?.map(t=>({id:t.id,label:t.geometry+" · "+t.id}))??[]);
+    const targets = list.targets ?? [];
+    if (!targets.length) throw new Error(b.kind === "vertex" ? "来源边没有可确认的其他顶点，请先重选参考点的边线" : "此历史位置没有其他同类型的唯一参考");
+    const hint=locate(targets);
+    const target=await nativeDialog("替换为",[b.problem,hint].filter(Boolean).join("\n"),targets.map(t=>({id:t.id,label:(reason[t.lineage??""]??geometryNames[t.geometry]??t.geometry)+(t.geometry==="vertex"?` (${xyz(t.point)})`:"")+" · "+t.id})));
     if(!target.id)return;
+    const shown=locate(targets,target.id);
     const input={docId,revision,owner:b.owner,replacements:{[b.from]:target.id}};
     const report=await Solid.repairReference({...input,preview:true});
-    if((await nativeDialog("试算结果",`影响 ${report.dependents} 个下游节点，剩余 ${report.remaining} 个问题`,[{id:"apply",label:"应用"}])).id){
+    if((await nativeDialog("试算结果",`${shown}\n影响 ${report.dependents} 个下游节点，剩余 ${report.remaining} 个问题`,[{id:"apply",label:"应用"}])).id){
       await Solid.repairReference({...input,preview:false});apply(await Solid.state())
     }
+    } finally { highlight([]); }
     return;
   }
   const dialog = document.createElement("dialog");
@@ -64,6 +78,7 @@ export async function showReferenceRepair(apply: (state: Snapshot) => void) {
     owner.add(new Option((b.problem ? "⚠ " : "") + b.name + "  (" + b.owner + ")", b.owner));
   }
   let request = 0;
+  let candidates: ReferenceTarget[] = [];
   let committing = false;
   function update() {
     changes.innerText = Array.from(replacements, ([a,b]) => a + " → " + b).join("\n");
@@ -79,6 +94,8 @@ export async function showReferenceRepair(apply: (state: Snapshot) => void) {
   }
   async function load() {
     update();
+    candidates = [];
+    highlight([]);
     const seq = request;
     to.disabled = true;
     to.replaceChildren(new Option("正在查找可用参考…", ""));
@@ -87,13 +104,16 @@ export async function showReferenceRepair(apply: (state: Snapshot) => void) {
       if (seq !== request) return;
       if (list.docId !== docId || list.revision !== revision) throw new Error("文档已更改，请重新打开修复窗口");
       to.replaceChildren(new Option("保留原引用", ""));
-      for (const x of list.targets ?? []) {
+      candidates = list.targets ?? [];
+      for (const x of candidates) {
         const g = geometryNames[x.geometry] ?? x.geometry;
-        to.add(new Option(`${g}　点 (${xyz(x.point)})　方向 (${xyz(x.direction)})　${x.id}`, x.id));
+        const dir = x.geometry === "vertex" ? "" : `　方向 (${xyz(x.direction)})`;
+        to.add(new Option(`${reason[x.lineage??""]??""} ${g}　点 (${xyz(x.point)})${dir}　${x.id}`, x.id));
       }
       to.disabled = false;
       to.value = replacements.get(from.value) ?? "";
-      if (!list.targets?.length) error("此历史位置没有其他同类型的唯一参考。");
+      message.textContent = locate(candidates, to.value);
+      if (!candidates.length) error(from.value.startsWith("vertex:") ? "来源边没有可确认的其他顶点，请先重选参考点的边线。" : "此历史位置没有其他同类型的唯一参考。");
     } catch (e) {
       if (seq === request) {
         to.replaceChildren(new Option("无法获取候选", ""));
@@ -141,15 +161,20 @@ export async function showReferenceRepair(apply: (state: Snapshot) => void) {
   owner.onchange = changeOwner;
   from.onchange = load;
   to.onchange = () => {
-    if (to.value) replacements.set(from.value, to.value);
+    if (to.value) {
+      // An endpoint choice already specifies its supporting edge.
+      if (bindings.some(b=>b.owner===owner.value && b.kind==="vertex")) replacements.clear();
+      replacements.set(from.value, to.value);
+    }
     else replacements.delete(from.value);
     update();
+    message.textContent = locate(candidates, to.value);
   };
   preview.onclick = () => void run(true);
   confirm.onclick = () => void run(false);
   dialog.querySelector("button")!.onclick = () => { if (!committing) dialog.close(); };
   dialog.oncancel = e => { if (committing) e.preventDefault(); };
-  dialog.onclose = () => { request++; dialog.remove(); };
+  dialog.onclose = () => { request++; highlight([]); dialog.remove(); };
   document.body.appendChild(dialog);
   dialog.showModal();
   changeOwner();

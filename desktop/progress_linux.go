@@ -8,8 +8,23 @@ import (
 
 type gtkProgress struct {
 	window, heading, stage uintptr
+	button                 uintptr
 	timer                  uint32
 }
+
+var progressButton = sync.OnceValue(func() uintptr {
+	return purego.NewCallback(func(_ uintptr, window uintptr) { requestProgressCancel(window) })
+})
+
+var progressKey = sync.OnceValue(func() uintptr {
+	return purego.NewCallback(func(_ uintptr, key, _, _ uint32, window uintptr) int32 {
+		if key != 0xff1b {
+			return 0
+		} // GDK_KEY_Escape
+		requestProgressCancel(window)
+		return 1
+	})
+})
 
 // One GLib callback for all windows, invoked only on GTK's main loop.
 var progressPulse = sync.OnceValue(func() uintptr {
@@ -48,6 +63,15 @@ func systemProgress(owner uintptr) progressPanel {
 	gtkFunc[func(uintptr, int32, int32)]("widget_set_size_request")(bar, 320, -1)
 	appendChild(box, bar)
 	p.stage = label("dim-label")
+	p.button = gtkFunc[func(string) uintptr]("button_new_with_label")("取消重建")
+	gtkFunc[func(uintptr, bool)]("widget_set_visible")(p.button, false)
+	appendChild(box, p.button)
+	var connect func(uintptr, string, uintptr, uintptr, uintptr, uint32) uintptr
+	purego.RegisterLibFunc(&connect, settingsGTK(), "g_signal_connect_data")
+	connect(p.button, "clicked", progressButton(), w, 0, 0)
+	keys := gtkFunc[func() uintptr]("event_controller_key_new")()
+	connect(keys, "key-pressed", progressKey(), w, 0, 0)
+	gtkFunc[func(uintptr, uintptr)]("widget_add_controller")(w, keys)
 	var timeout func(uint32, uintptr, uintptr) uint32
 	purego.RegisterLibFunc(&timeout, settingsGTK(), "g_timeout_add")
 	p.timer = timeout(80, progressPulse(), bar)
@@ -61,7 +85,13 @@ func (p *gtkProgress) update(title, detail string) {
 	set(p.stage, detail)
 }
 
+func (p *gtkProgress) setCancel(action *progressCancel) {
+	setProgressCancel(p.window, action)
+	gtkFunc[func(uintptr, bool)]("widget_set_visible")(p.button, action != nil)
+}
+
 func (p *gtkProgress) close() {
+	setProgressCancel(p.window, nil)
 	var remove func(uint32) bool
 	purego.RegisterLibFunc(&remove, settingsGTK(), "g_source_remove")
 	remove(p.timer)

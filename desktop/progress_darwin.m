@@ -1,15 +1,20 @@
 //go:build darwin && cgo
 
 #import <AppKit/AppKit.h>
+extern void openSolidProgressCancel(uintptr_t handle);
 
 @interface OSProgressPanel : NSPanel {
 @public
     NSWindow *owner;
     NSTextField *heading, *stage;
     NSProgressIndicator *bar;
+    NSButton *cancelButton;
 }
 @end
 @implementation OSProgressPanel
+- (void)cancelOperation:(id)sender {
+    if (!cancelButton.hidden) openSolidProgressCancel((uintptr_t)self);
+}
 @end
 
 // A non-blocking AppKit sheet leaves the main run loop available for
@@ -25,6 +30,11 @@ uintptr_t openSolidProgress(uintptr_t owner) {
     panel->heading.frame = NSMakeRect(24,70,328,20);
     panel->heading.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
     [panel.contentView addSubview:panel->heading];
+    panel->cancelButton = [NSButton buttonWithTitle:@"取消重建" target:panel action:@selector(cancelOperation:)];
+    panel->cancelButton.frame = NSMakeRect(260,65,98,28);
+    panel->cancelButton.keyEquivalent = @"\033";
+    panel->cancelButton.hidden = YES;
+    [panel.contentView addSubview:panel->cancelButton];
     panel->stage = [NSTextField labelWithString:@""];
     panel->stage.frame = NSMakeRect(24,19,328,18);
     panel->stage.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
@@ -36,6 +46,12 @@ uintptr_t openSolidProgress(uintptr_t owner) {
     [panel.contentView addSubview:panel->bar];
     panel->owner = window;
     return (uintptr_t)panel;
+}
+
+void openSolidProgressCancelable(uintptr_t handle, int enabled) {
+    OSProgressPanel *panel = (OSProgressPanel *)handle;
+    panel->cancelButton.hidden = !enabled;
+    panel->heading.frame = NSMakeRect(24,70,enabled ? 230 : 328,20);
 }
 
 void openSolidProgressUpdate(uintptr_t handle, const char *title, const char *detail) {

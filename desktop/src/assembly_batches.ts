@@ -6,8 +6,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 // segment buffer per repeated shape. Bound its extra storage across the
 // assembly (6 floats per segment, up to 6 MB on each side of WebGL).
 const MAX_SEGMENTS = 250_000;
-// Avoid merging a very dense family, where giving up per-instance frustum
-// culling while zoomed in could cost more than the saved draw calls.
+// Keep dense families in independently culled groups when zoomed in.
 const MAX_TRIANGLES_PER_BATCH = 1_000_000;
 export const MIN_COPIES = 4;
 
@@ -38,16 +37,31 @@ class Batch {
   readonly lines?: LineSegments2;
   private readonly positions?: Float32Array;
 
-  constructor(parent: THREE.Group, source: DrawCopy, capacity: number, readonly segments: number) {
+  constructor(parent: THREE.Group, source: DrawCopy, capacity: number, readonly segments: number, readonly dense: boolean) {
     const material = source.mesh.material.clone();
     material.color.set(0xffffff);
     this.solid = new THREE.InstancedMesh(source.mesh.geometry, material, capacity);
     this.solid.name = "assembly-instances";
     parent.add(this.solid);
     if (segments && source.edges) {
-      this.positions = new Float32Array(6*segments);
-      const geometry = new LineSegmentsGeometry().setPositions(this.positions);
-      this.lines = new LineSegments2(geometry, source.edges.material);
+      const positions = new Float32Array(6*segments);
+      const geometry = new LineSegmentsGeometry().setPositions(positions);
+      let lineMaterial = source.edges.material;
+      if (dense) {
+        // LineSegments2 instances a quad per segment. Repeat each pair of
+        // local endpoints for all copies, varying only the pose in the shader.
+        positions.set(source.localEdges!);
+        const start = geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
+        (start.data as THREE.InstancedInterleavedBuffer).meshPerAttribute = capacity;
+        geometry.instanceCount = capacity * segments;
+        lineMaterial = lineMaterial.clone();
+        lineMaterial.uniforms.copyTransforms = { value: this.solid.instanceMatrix.array };
+        lineMaterial.uniforms.copyCount = { value: capacity };
+        lineMaterial.vertexShader = `uniform mat4 copyTransforms[${capacity}];\nuniform int copyCount;\n` +
+          lineMaterial.vertexShader.replace(/modelViewMatrix \* vec4\( instance(Start|End),/g,
+            "modelViewMatrix * copyTransforms[gl_InstanceID % copyCount] * vec4( instance$1,");
+      } else this.positions = positions;
+      this.lines = new LineSegments2(geometry, lineMaterial);
       this.lines.renderOrder = source.edges.renderOrder;
       this.lines.frustumCulled = false;
       parent.add(this.lines);
@@ -77,11 +91,18 @@ class Batch {
     if (this.lines) {
       // Borrow from a currently eligible source. The previous first copy
       // may now be highlighted, transparent, hidden or deleted.
-      this.lines.material = first.edges!.material;
       const geometry = this.lines.geometry;
-      geometry.instanceCount = offset/6;
-      const start = geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
-      start.data.needsUpdate = true;
+      if (this.dense) {
+        const mat=this.lines.material;
+        if (mat.clippingPlanes?.length !== clips?.length) mat.needsUpdate=true;
+        mat.clippingPlanes=clips;
+        mat.uniformsNeedUpdate=true;
+      } else {
+        this.lines.material = first.edges!.material;
+        geometry.instanceCount = offset/6;
+        const start = geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
+        start.data.needsUpdate = true;
+      }
       geometry.boundingSphere!.copy(this.solid.boundingSphere!);
       geometry.boundingSphere!.getBoundingBox(geometry.boundingBox!);
     }
@@ -93,6 +114,7 @@ class Batch {
     this.solid.material.dispose();
     this.lines?.removeFromParent();
     this.lines?.geometry.dispose();
+    if (this.dense) this.lines?.material.dispose();
   }
 }
 
@@ -100,6 +122,12 @@ export class AssemblyBatches {
   private batches = new Map<string, Batch>();
   copies = 0;
   readonly root = new THREE.Group();
+  private readonly transforms: number;
+
+  constructor(vertexUniforms = 256, private readonly triangleLimit = MAX_TRIANGLES_PER_BATCH) {
+    // Leave at least 64 vec4 uniforms for the camera, clipping and line style.
+    this.transforms = Math.min(64, Math.floor((vertexUniforms - 64) / 4));
+  }
 
   // Called at shape, pose, selection or material changes. Navigation never
   // rebuilds these buffers. Unsupported styles retain their individual draw.
@@ -107,30 +135,43 @@ export class AssemblyBatches {
     let remaining = MAX_SEGMENTS;
     this.copies = 0;
     const next = new Map<string, Batch>();
-    for (const [key,copies] of groups) {
-      if (copies.length < MIN_COPIES) continue;
-      const geometry = copies[0]!.mesh.geometry;
-      const vertices = geometry.index?.count ?? geometry.getAttribute("position").count;
-      if (vertices * copies.length > MAX_TRIANGLES_PER_BATCH * 3) continue;
-      const segments = copies.reduce((n,c) =>
-        n + (c.edges?.visible && c.localEdges ? c.localEdges.length/6 : 0), 0);
-      if (segments > remaining) continue;
-
+    const add = (key:string, copies:DrawCopy[], segments:number, dense:boolean) => {
+      if (segments > remaining || copies.length < MIN_COPIES) return;
       let batch = this.batches.get(key);
       if (batch) {
         this.batches.delete(key);
         const capacity = batch.solid.instanceMatrix.count;
         if (batch.solid.material.envMap !== copies[0]!.mesh.material.envMap || capacity < copies.length || capacity > copies.length*2 ||
-            batch.segments < segments || batch.segments > Math.min(segments*2, remaining)) {
+            (dense && capacity !== copies.length) || batch.segments < segments || batch.segments > Math.min(segments*2, remaining)) {
           batch.dispose();
           batch = undefined;
         }
       }
-      batch ??= new Batch(this.root, copies[0]!, copies.length, segments);
+      batch ??= new Batch(this.root, copies[0]!, copies.length, segments, dense);
       remaining -= batch.segments;
       this.copies += copies.length;
       batch.update(copies);
       next.set(key,batch);
+    };
+    for (const [key,copies] of groups) {
+      if (copies.length < MIN_COPIES) continue;
+      const geometry = copies[0]!.mesh.geometry;
+      const vertices = geometry.index?.count ?? geometry.getAttribute("position").count;
+      const segments = copies.reduce((n,c) =>
+        n + (c.edges?.visible && c.localEdges ? c.localEdges.length/6 : 0), 0);
+      if (segments <= remaining && vertices * copies.length <= this.triangleLimit * 3) {
+        add(key,copies,segments,false);
+        continue;
+      }
+      const count = Math.min(this.transforms, Math.floor(this.triangleLimit * 3 / vertices));
+      if (count < MIN_COPIES) continue;
+      for (const showEdges of [true,false]) {
+        const family = copies.filter(c=>!!c.edges?.visible===showEdges);
+        for (let i=0;i<family.length;i+=count) {
+          const part = family.slice(i,i+count);
+          add(`${key}:${showEdges}:${i}`,part,showEdges ? part[0]!.localEdges!.length/6 : 0,true);
+        }
+      }
     }
     for (const batch of this.batches.values()) batch.dispose();
     this.batches = next;

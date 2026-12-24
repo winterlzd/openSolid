@@ -154,7 +154,11 @@ func (s *Solid) BeginSketch3D() (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请先完成或取消当前草图编辑")
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
+	before, err := t.partDoc.Checkpoint()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	sk3 := &cad.Sketch3D{
 		ID:          t.partDoc.NewID("sk3d"),
 		Name:        fmt.Sprintf("3D草图%d", len(t.partDoc.Sketches3D)+1),
@@ -164,7 +168,7 @@ func (s *Solid) BeginSketch3D() (Snapshot, error) {
 	t.sketch3DSession = &sketchSession{
 		id:            sk3.ID,
 		isNew:         true,
-		beforeJSON:    string(beforeRaw),
+		beforePart:    before,
 		beforeUndoLen: len(t.undo),
 	}
 	t.partDoc.Sketches3D = append(t.partDoc.Sketches3D, sk3)
@@ -198,11 +202,15 @@ func (s *Solid) EditSketch3D(id string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("3D 草图不存在")
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
+	before, err := t.partDoc.Checkpoint()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.sketch3DSession = &sketchSession{
 		id:            sk3.ID,
 		isNew:         false,
-		beforeJSON:    string(beforeRaw),
+		beforePart:    before,
 		beforeUndoLen: len(t.undo),
 	}
 	t.edit3DID = sk3.ID
@@ -242,21 +250,24 @@ func (s *Solid) FinishSketch3D() (Snapshot, error) {
 	if err != nil {
 		return fail(err)
 	}
-	t.partDoc, t.partBuild, t.solve3D = trial, build, result
 	sess := t.sketch3DSession
+	current, err := trial.Checkpoint()
+	if err != nil {
+		return fail(err)
+	}
+	t.partDoc, t.partBuild, t.solve3D = trial, build, result
 	t.edit3DID = ""
 	t.sketch3DSession = nil
 	if sess != nil {
 		if sess.beforeUndoLen <= len(t.undo) {
 			t.undo = t.undo[:sess.beforeUndoLen]
 		}
-		curRaw, _ := t.partDoc.Marshal()
-		if string(curRaw) != sess.beforeJSON {
+		if current.JSON != sess.beforePart.JSON {
 			label := "编辑 " + name
 			if sess.isNew {
 				label = "新建 " + name
 			}
-			t.pushUndoRaw(sess.beforeJSON, label)
+			t.pushFrame(t.frameWithPart(sess.beforePart, label))
 		}
 	}
 	s.propagatePartUpdateLocked(t.id, t.path)
@@ -278,15 +289,22 @@ func (s *Solid) CancelSketch3D() Snapshot {
 		return snap
 	}
 	sess := t.sketch3DSession
-	t.edit3DID = ""
-	t.sketch3DSession = nil
 	if sess != nil {
+		restored, err := sess.beforePart.Restore()
+		if err != nil {
+			snap := s.snapshot(true)
+			snap.Message = err.Error()
+			s.mu.Unlock()
+			return snap
+		}
+		t.partDoc = restored
 		if sess.beforeUndoLen <= len(t.undo) {
 			t.undo = t.undo[:sess.beforeUndoLen]
 		}
 		t.redo = nil
-		t.loadDocJSON(sess.beforeJSON)
 	}
+	t.edit3DID = ""
+	t.sketch3DSession = nil
 	s.rebuildTabLocked(t)
 	t.syncDirty()
 	t.rev++
@@ -317,16 +335,15 @@ func (s *Solid) AddEntity3D(in Entity3DInput, cons []Constraint3DInput) (Snapsho
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请先开始或编辑 3D 草图")
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
-	e, err := buildEntity3D(t.partDoc, in)
+	seq := cad.Document{NextID: t.partDoc.NextID}
+	e, err := buildEntity3D(&seq, in)
 	if err != nil {
-		t.loadDocJSON(string(beforeRaw))
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	t.pushUndoRaw(string(beforeRaw), "绘制 3D "+kind3DLabel(in.Kind))
-	sk3 = t.partDoc.Sketch3D(t.edit3DID)
+	t.pushUndo("绘制 3D " + kind3DLabel(in.Kind))
+	t.partDoc.NextID = seq.NextID
 	sk3.Entities = append(sk3.Entities, e)
 	for _, ci := range cons {
 		if c, err := buildConstraint3D(t.partDoc, sk3, e.ID, ci); err == nil {
@@ -517,15 +534,15 @@ func (s *Solid) AddConstraint3D(in Constraint3DInput) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("请先开始或编辑 3D 草图")
 	}
-	beforeRaw, _ := t.partDoc.Marshal()
-	c, err := buildConstraint3D(t.partDoc, sk3, "", in)
+	seq := cad.Document{NextID: t.partDoc.NextID}
+	c, err := buildConstraint3D(&seq, sk3, "", in)
 	if err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
 		return snap, err
 	}
-	t.pushUndoRaw(string(beforeRaw), "添加 3D 约束")
-	sk3 = t.partDoc.Sketch3D(t.edit3DID)
+	t.pushUndo("添加 3D 约束")
+	t.partDoc.NextID = seq.NextID
 	sk3.Constraints = append(sk3.Constraints, c)
 	t.solve3D = cad.Solve3D(sk3, cad.Solve3DOptions{})
 	t.syncDirty()

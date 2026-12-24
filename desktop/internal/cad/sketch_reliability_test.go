@@ -55,13 +55,63 @@ func TestSolverMobilityAndZeroLength(t *testing.T) {
 		t.Fatal(r, s.Entity("l"))
 	}
 	s.Constraints = s.Constraints[:2]
-	if r = Solve(s, SolveOptions{}); r.DOF != 1 || !reflect.DeepEqual(r.Mobility, []SketchMobility{{"l", 1, "y"}}) {
+	if r = Solve(s, SolveOptions{}); r.DOF != 1 || !reflect.DeepEqual(r.Mobility, []SketchMobility{{Entity: "l", Point: 1, Axes: "y"}}) {
 		t.Fatalf("%+v", r)
 	}
 	length.Value = 0
 	s.Constraints = append(s.Constraints, length)
 	if r = Solve(s, SolveOptions{}); !r.Solved || r.DOF != 0 || len(r.Redundant) > 0 || !slices.Equal(r.Partial, []string{"d"}) {
 		t.Fatal(r)
+	}
+}
+
+func TestLocalMobilityIsTangentToConstraint(t *testing.T) {
+	s := sketchOnXY(&Entity{ID: "base", Kind: EntityLine, Pts: []Vec2{{}, {12, 16}}}, &Entity{ID: "q", Kind: EntityPoint, Pts: []Vec2{{3, 4}}})
+	s.Constraints = []*Constraint{{ID: "lock", Kind: Fixed, Refs: []string{"base"}}, {ID: "slide", Kind: PointOnLine, A: PointRef{"q", 0}, Refs: []string{"base"}}}
+	r := Solve(s, SolveOptions{})
+	if !r.Solved || r.DOF != 1 || len(r.Mobility) != 1 || r.Mobility[0].Direction == nil || math.Abs(math.Abs(r.Mobility[0].Direction.Dot(V2(.6, .8)))-1) > 1e-6 {
+		t.Fatalf("unexpected local tangent %+v", r)
+	}
+	s.Constraints = s.Constraints[:1]
+	if r = Solve(s, SolveOptions{}); r.DOF != 2 || r.Mobility[0].Direction != nil {
+		t.Fatal(r)
+	}
+}
+
+func TestProfileRepairNestedContourAndConflicts(t *testing.T) {
+	pts := []Vec2{{0, 0}, {20, 0}, {20, 20}, {0, 20}, {0, .05}}
+	s := sketchOnXY(&Entity{ID: "hole", Kind: EntityCircle, Pts: []Vec2{{10, 10}}, Radius: 2})
+	for i, id := range []string{"a", "b", "c", "d"} {
+		s.Entities = append(s.Entities, &Entity{ID: id, Kind: EntityLine, Pts: slices.Clone(pts[i : i+2])})
+	}
+	s.Entities = append(s.Entities, &Entity{ID: "copy", Kind: EntityLine, Pts: []Vec2{pts[1], pts[0]}})
+	s.Constraints = []*Constraint{{ID: "lock", Kind: Fixed, Refs: []string{"a"}}}
+	before := s.Clone()
+	trial, next, res, report, err := s.CloseProfileGaps(42, .1)
+	if err != nil || !res.Solved || report.Holes != 1 || report.Profiles != 1 || report.Joins != 1 || report.Duplicates != 1 || !trial.Entity("copy").Construction || next != 43 || !reflect.DeepEqual(before, s) {
+		t.Fatal(report, next, res, err)
+	}
+	for _, tol := range []float64{.01, math.NaN(), -1, 2} {
+		if _, _, _, _, err = s.CloseProfileGaps(42, tol); err == nil {
+			t.Fatal(tol)
+		}
+	}
+	for _, scenario := range []string{"conflict", "ambiguous", "projection", "locked duplicate"} {
+		bad := s.Clone()
+		switch scenario {
+		case "conflict":
+			bad.Constraints = append(bad.Constraints, &Constraint{ID: "other", Kind: Fixed, Refs: []string{"d"}})
+		case "ambiguous":
+			bad.Entities = append(bad.Entities, &Entity{ID: "other", Kind: EntityLine, Pts: []Vec2{{.02, .02}, {-15, 5}}})
+		case "projection":
+			bad.Entity("d").Projection = &ProjectionRef{EdgeID: "source"}
+		case "locked duplicate":
+			bad.Constraints = append(bad.Constraints, &Constraint{ID: "other", Kind: Fixed, Refs: []string{"copy"}})
+		}
+		original := bad.Clone()
+		if out, n, _, _, err := bad.CloseProfileGaps(42, .1); err == nil || out != nil || n != 42 || !reflect.DeepEqual(original, bad) {
+			t.Fatal(scenario, out, n, err)
+		}
 	}
 }
 

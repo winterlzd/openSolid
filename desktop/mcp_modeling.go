@@ -390,15 +390,22 @@ type mcpBuildPartArgs struct {
 // Stage edits on an independent document under the workspace lock. During
 // a trial the regular rebuild path must not move components or overwrite
 // the linked drawing's embedded part. Only the final state is propagated.
-func beginPartTrial(t *docTab) (func(), error) {
-	doc := clonePartDoc(t.partDoc)
-	if doc == nil {
-		return nil, fmt.Errorf("无法创建零件试算")
+func beginPartTrial(t *docTab, state *cad.PartCheckpoint) (func(), error) {
+	if state == nil {
+		var err error
+		state, err = t.partDoc.Checkpoint()
+		if err != nil {
+			return nil, err
+		}
+	}
+	doc, build, err := state.RestoreAndRebuild(context.Background(), t.partBuild, nil)
+	if err != nil {
+		return nil, fmt.Errorf("无法创建零件试算：%w", err)
 	}
 	old := *t
 	t.trialPart = true
 	t.partDoc = doc
-	t.partBuild = doc.RebuildFrom(t.partBuild)
+	t.partBuild = build
 	return func() { *t = old }, nil
 }
 
@@ -477,7 +484,7 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 	previousBuild := t.partBuild
 	baseline := capturePartBaselineLocked(t)
 	before := t.captureFrame("")
-	rollback, err := beginPartTrial(t)
+	rollback, err := beginPartTrial(t, before.part)
 	if err != nil {
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
@@ -551,7 +558,7 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 	previousBuild := t.partBuild
 	baseline := capturePartBaselineLocked(t)
 	before := t.captureFrame("")
-	rollback, err := beginPartTrial(t)
+	rollback, err := beginPartTrial(t, before.part)
 	if err != nil {
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
@@ -739,7 +746,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		t.trialPart = true
 	} else {
 		before = t.captureFrame("")
-		restore, err = beginPartTrial(t)
+		restore, err = beginPartTrial(t, before.part)
 		if err != nil {
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult(err.Error()), nil
@@ -826,7 +833,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		// performed by a failed operation (including generated sketches).
 		var undoOp func()
 		if !rollbackOnErr {
-			undoOp, err = beginPartTrial(t)
+			undoOp, err = beginPartTrial(t, nil)
 			if err != nil {
 				rollbackBatchLocked()
 				a.svc.mu.Unlock()
@@ -4010,7 +4017,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	// Keep diagnostics scalar even if the WebView later adds raw samples.
 	if nav, ok := info["navigation"].(map[string]any); ok && info["docType"] != "drawing" {
 		summary := map[string]any{}
-		for _, key := range []string{"gesture", "adaptive", "fallback", "width", "height", "idleWidth", "idleHeight", "calls", "intervals", "meanMs", "medianMs", "p95Ms", "submitP95Ms", "fps", "over24Ms", "displayLink", "blurredFrames"} {
+		for _, key := range []string{"gesture", "adaptive", "fallback", "width", "height", "idleWidth", "idleHeight", "calls", "intervals", "meanMs", "medianMs", "p95Ms", "submitP95Ms", "fps", "over24Ms", "displayLink", "blurredFrames", "fenceFrames", "fenceMedianMs", "fenceP95Ms"} {
 			switch v := nav[key].(type) {
 			case string, bool, float64, int, json.Number:
 				summary[key] = v
@@ -4126,6 +4133,10 @@ func (args mcpSketchArgs) moveInput(t *docTab) (SketchMoveInput, error) {
 		return in, fmt.Errorf("contacts require a point move and up to two targets")
 	}
 	for _, anchor := range args.Contacts {
+		if (anchor.Kind == "horizontal" || anchor.Kind == "vertical") && anchor.TargetEntity == "" && len(args.Contacts) == 1 {
+			in.Contacts = append(in.Contacts, RelationInput{Kind: anchor.Kind, A: cad.PointRef{Entity: in.EntityID, Point: in.PointIndex}, RequireTouch: true, SnapTolerance: 1e-6})
+			continue
+		}
 		if err := resolveEntityRef(sk, &anchor.TargetEntity, ""); err != nil {
 			return in, err
 		}
@@ -4279,7 +4290,7 @@ func (a *mcpAdapter) updateDimension(args mcpSketchArgs, guard mcpRevisionGuard,
 	frame := t.captureFrame(args.dimensionEditName())
 	rollback := func() {}
 	if rebuild {
-		rollback, err = beginPartTrial(t)
+		rollback, err = beginPartTrial(t, frame.part)
 		if err != nil {
 			s.mu.Unlock()
 			return mcp.ErrorResult(err.Error())
@@ -4365,6 +4376,16 @@ func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
 			return "", err
 		}
 		id = c.ID
+	case "repair_profile":
+		if args.Preview || args.SketchID != "" && args.SketchID != sk.ID {
+			return "", fmt.Errorf("请编辑指定草图，批量预览使用 dryRun")
+		}
+		trial, next, result, _, err := sk.CloseProfileGaps(t.partDoc.NextID, args.GapTolerance)
+		if err != nil {
+			return "", err
+		}
+		*sk, t.partDoc.NextID, t.solve = *trial, next, result
+		return sk.ID, nil
 	case "repair":
 		if len(args.Repairs) == 0 || args.SketchID != "" && args.SketchID != sk.ID {
 			return "", fmt.Errorf("请指定当前草图要调整的约束")
@@ -5787,6 +5808,9 @@ func compactFaceHistory(t *docTab, id, feature string, start, limit int) *mcp.To
 	rows := []event{}
 	total := 0
 	related := map[cad.TopoID]bool{cad.TopoID(id): true}
+	for _, face := range cad.TopoID(id).SupportFaces() {
+		related[face] = true
+	}
 	add := func(row event) {
 		if feature != "" && feature != row.FeatureID {
 			return
@@ -5823,6 +5847,13 @@ func compactFaceHistory(t *docTab, id, feature string, start, limit int) *mcp.To
 			}
 		}
 	}
+	for _, merge := range b.FaceMerges {
+		for _, child := range merge.Children {
+			if id == "" || related[child] || related[merge.Parent] {
+				add(event{merge.FeatureID, "merged", merge.Parent, child})
+			}
+		}
+	}
 	result := map[string]any{"docId": t.id, "revision": t.rev, "basis": "featureHistory", "start": min(start, total), "total": total, "events": rows, "truncated": start < total-len(rows)}
 	if b.HistoryLimited {
 		result["historyLimited"] = true
@@ -5831,7 +5862,7 @@ func compactFaceHistory(t *docTab, id, feature string, start, limit int) *mcp.To
 		result["retained"] = true
 	}
 	if id != "" && !b.Retained && !b.HistoryLimited {
-		outcome := b.FaceDescendants(cad.TopoID(id))
+		outcome := b.Descendants(cad.TopoID(id))
 		if len(outcome.Candidates) > limit {
 			result["candidateCount"] = len(outcome.Candidates)
 			outcome.Candidates = outcome.Candidates[:limit]

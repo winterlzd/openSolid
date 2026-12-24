@@ -322,6 +322,10 @@ func InspectPart(plan *cad.ExactPlan, density float64) (Report, error) {
 }
 
 func evaluatePart(plan *cad.ExactPlan, format string, w io.Writer, density float64) (Report, error) {
+	return evaluatePartContext(context.Background(), plan, format, w, density)
+}
+
+func evaluatePartContext(ctx context.Context, plan *cad.ExactPlan, format string, w io.Writer, density float64) (Report, error) {
 	var report Report
 	if plan == nil {
 		return report, fmt.Errorf("缺少精确特征历史")
@@ -337,7 +341,7 @@ func evaluatePart(plan *cad.ExactPlan, format string, w io.Writer, density float
 	if err != nil {
 		return Report{}, err
 	}
-	return evaluateRequest(mode, format, w, nil, densities, func(f io.Writer) error {
+	return evaluateRequest(ctx, mode, format, w, nil, densities, func(f io.Writer) error {
 		if err := writeRequest(f, plan); err != nil || len(supports) == 0 {
 			return err
 		}
@@ -361,7 +365,7 @@ func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (
 		}
 		mode = "export-assembly"
 	}
-	report, err := evaluateRequest(mode, format, w, plan, nil, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
+	report, err := evaluateRequest(context.Background(), mode, format, w, plan, nil, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
 	if err != nil {
 		return Report{}, err
 	}
@@ -392,11 +396,15 @@ func prepareHistory(encode func(io.Writer) error) func(string) error {
 // RebuildPart returns a validated B-Rep and tessellation of one native shape.
 // Older optional helpers may still inspect a model but cannot create checkpoints.
 func RebuildPart(plan *cad.ExactPlan) (*cad.ImportedBody, error) {
+	return rebuildPartContext(context.Background(), plan)
+}
+
+func rebuildPartContext(ctx context.Context, plan *cad.ExactPlan) (*cad.ImportedBody, error) {
 	if plan == nil {
 		return nil, fmt.Errorf("缺少精确特征历史")
 	}
 	var body *cad.ImportedBody
-	err := run("rebuild-part", prepareHistory(func(w io.Writer) error { return writeRequest(w, plan) }), func(_ string, data []byte) error {
+	err := runContext(ctx, "rebuild-part", prepareHistory(func(w io.Writer) error { return writeRequest(w, plan) }), func(_ string, data []byte) error {
 		var err error
 		body, err = cad.NewImportedBody("rebuild", "brep", data)
 		return err
@@ -418,9 +426,9 @@ func RebuildPart(plan *cad.ExactPlan) (*cad.ImportedBody, error) {
 
 var ErrLegacyWorker = errors.New("当前 OCCT 组件仅支持检查，请更新精确几何组件")
 
-func evaluateRequest(mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, densities []float64, encode func(io.Writer) error) (Report, error) {
+func evaluateRequest(ctx context.Context, mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, densities []float64, encode func(io.Writer) error) (Report, error) {
 	var report Report
-	err := run(mode, prepareHistory(encode), func(dir string, data []byte) error {
+	err := runContext(ctx, mode, prepareHistory(encode), func(dir string, data []byte) error {
 		r := bytes.NewReader(data[4:])
 		var err error
 		report.Kernel = "OCCT 7.9.3"

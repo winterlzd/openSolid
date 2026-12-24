@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
@@ -59,13 +60,13 @@ type docTab struct {
 	created   string
 
 	// Part state (kind == DocKindPart)
-	partDoc          *cad.Document
-	partBuild        *cad.BuildResult
-	archiveTriangles map[*cad.Tessellation][]byte
-	editID           string
-	sketchSession    *sketchSession
-	dragSession      *dragSession
-	solve            cad.SolveResult
+	savedPart     *cad.PartCheckpoint // imported part baseline, in place of savedJSON
+	partDoc       *cad.Document
+	partBuild     *cad.BuildResult
+	editID        string
+	sketchSession *sketchSession
+	dragSession   *dragSession
+	solve         cad.SolveResult
 	// port-sketch3d: 3D Sketch active editing state
 	edit3DID        string
 	sketch3DSession *sketchSession
@@ -188,8 +189,22 @@ func prepareBuiltPartTab(doc *cad.Document, build *cad.BuildResult, path string,
 // Imports and recovery copies have no saved baseline. Avoid re-encoding
 // large embedded geometry just to immediately discard it.
 func (t *docTab) markPartBaseline() {
+	if t.markImportedBaseline() {
+		return
+	}
 	raw, _ := t.partDoc.Marshal()
 	t.savedJSON = string(raw)
+}
+
+func (t *docTab) markImportedBaseline() bool {
+	t.savedPart = nil
+	if t.kind == DocKindPart && t.partDoc != nil && t.partDoc.Imported != nil {
+		if cp, err := t.partDoc.Checkpoint(); err == nil {
+			t.savedJSON, t.savedPart = "", cp
+			return true
+		}
+	}
+	return false
 }
 
 func (wm *WorkspaceManager) attachPartIdentity(t *docTab) *docTab {
@@ -425,15 +440,6 @@ func (t *docTab) marshalDoc() ([]byte, error) {
 
 func (t *docTab) loadDocJSON(jsonText string) {
 	switch t.kind {
-	case DocKindPart:
-		d, err := cad.UnmarshalDocument([]byte(jsonText))
-		if err != nil {
-			return
-		}
-		t.partDoc = d
-		if t.editID != "" && t.partDoc.Sketch(t.editID) == nil {
-			t.editID = ""
-		}
 	case DocKindAssembly:
 		a, err := cad.UnmarshalAssembly([]byte(jsonText))
 		if err != nil {
@@ -473,6 +479,15 @@ func (t *docTab) syncDirty() {
 	}
 	if t.kind == DocKindPart && t.partDoc != nil {
 		t.partDoc.SyncDesign()
+		if t.savedPart != nil {
+			cp, err := t.partDoc.Checkpoint()
+			t.dirty = err != nil || cp.JSON != t.savedPart.JSON
+			return
+		}
+		if t.savedJSON == "" {
+			t.dirty = true
+			return
+		}
 	}
 	cur, err := t.marshalDoc()
 	if err != nil {
@@ -483,6 +498,10 @@ func (t *docTab) syncDirty() {
 }
 
 func (t *docTab) captureFrame(label string) undoFrame {
+	if t.kind == DocKindPart && t.partDoc != nil {
+		cp, _ := t.partDoc.Checkpoint()
+		return t.frameWithPart(cp, label)
+	}
 	if t.kind == DocKindDrawing && t.drwDoc != nil {
 		if cp, err := t.drwDoc.Checkpoint(); err == nil && cp != nil {
 			frame := t.frameWithDocument("", label)
@@ -492,6 +511,12 @@ func (t *docTab) captureFrame(label string) undoFrame {
 	}
 	cur, _ := t.marshalDoc()
 	return t.frameWithDocument(string(cur), label)
+}
+
+func (t *docTab) frameWithPart(cp *cad.PartCheckpoint, label string) undoFrame {
+	frame := t.frameWithDocument("", label)
+	frame.part = cp
+	return frame
 }
 
 func (t *docTab) frameWithDocument(docJSON, label string) undoFrame {
@@ -512,7 +537,7 @@ func (t *docTab) frameWithDocument(docJSON, label string) undoFrame {
 }
 
 func (t *docTab) pushUndo(label string) {
-	if frame := t.captureFrame(label); frame.drawing != nil || frame.docJSON != "" {
+	if frame := t.captureFrame(label); frame.part != nil || frame.drawing != nil || frame.docJSON != "" {
 		t.pushFrame(frame)
 	}
 }
@@ -524,6 +549,7 @@ func (t *docTab) pushUndoRaw(docJSON, label string) {
 func (t *docTab) pushFrame(frame undoFrame) {
 	t.undo = append(t.undo, frame)
 	if len(t.undo) > 100 {
+		clear(t.undo[:len(t.undo)-100])
 		t.undo = t.undo[len(t.undo)-100:]
 	}
 	t.redo = nil
@@ -630,16 +656,16 @@ func (wm *WorkspaceManager) ResolveAssembly(docID, path string) (*cad.AssemblyDo
 	return nil, nil, fmt.Errorf("未找到引用的装配体")
 }
 
-// clonePartDoc makes an independent deep copy of a Part document via JSON round-trip.
+// clonePartDoc isolates editable state and keeps the read-only archive shared.
 func clonePartDoc(d *cad.Document) *cad.Document {
 	if d == nil {
 		return nil
 	}
-	raw, err := d.Marshal()
+	state, err := d.Checkpoint()
 	if err != nil {
 		return nil
 	}
-	cp, err := cad.UnmarshalDocument(raw)
+	cp, err := state.Restore()
 	if err != nil {
 		return nil
 	}
@@ -845,45 +871,42 @@ func (s *Solid) rebuildDrawingLocked(t *docTab, progress *progressJob) {
 	t.drwBuild = t.drwDoc.RebuildWithProgress(t.activeSheetID, s.ws, t.drwBuild, progress.view)
 }
 
-func (s *Solid) applyFrameLocked(t *docTab, f undoFrame) error {
+func (s *Solid) applyFrameLocked(ctx context.Context, t *docTab, f undoFrame, progress *progressJob) error {
 	if t.kind == DocKindPart {
-		d, err := cad.UnmarshalDocument([]byte(f.docJSON))
+		path, previous := t.path, t.partBuild
+		var tmp docTab
+		prepare := func(d *cad.Document) {
+			// A pre-save frame must retain the title from Save As.
+			if path != "" && d.Title == cad.DefaultPartTitle {
+				d.Title = titleFromPath(path)
+			}
+			if sk := d.Sketch(f.editID); f.editID != "" && sk != nil {
+				tmp.editID, tmp.solve = f.editID, cad.Solve(sk, cad.SolveOptions{})
+				if f.sketchSession != nil && f.sketchSession.id == tmp.editID {
+					tmp.sketchSession = f.sketchSession
+				}
+			}
+			if sk := d.Sketch3D(f.edit3DID); f.edit3DID != "" && sk != nil {
+				tmp.edit3DID, tmp.solve3D = f.edit3DID, cad.Solve3D(sk, cad.Solve3DOptions{})
+				if f.sketch3DSession != nil && f.sketch3DSession.id == tmp.edit3DID {
+					tmp.sketch3DSession = f.sketch3DSession
+				}
+			}
+		}
+		err := s.runPartJobLocked(ctx, t, progress, func(ctx context.Context, activate partActivator) error {
+			progress.stage("正在重建历史状态 · Esc 取消")
+			d, b, err := f.part.RestoreAndRebuild(ctx, previous, prepare)
+			if err != nil {
+				return err
+			}
+			tmp.partDoc, tmp.partBuild = d, b
+			progress.stage("正在校验几何 · Esc 取消")
+			return activate(ctx, d, b, previous)
+		})
 		if err != nil {
 			return err
 		}
-		// Pre-save history must not restore the unnamed placeholder after Save As.
-		if t.path != "" && d.Title == cad.DefaultPartTitle {
-			d.Title = titleFromPath(t.path)
-		}
-		tmp := &docTab{}
-
-		if f.editID != "" && d != nil && d.Sketch(f.editID) != nil {
-			tmp.editID = f.editID
-			tmp.solve = cad.Solve(d.Sketch(f.editID), cad.SolveOptions{})
-		} else {
-			tmp.editID = ""
-		}
-		tmp.sketchSession = nil
-		if f.sketchSession != nil && f.sketchSession.id == tmp.editID {
-			tmp.sketchSession = f.sketchSession
-		}
-		// port-sketch3d: Restore 3D sketch editing state on Undo/Redo
-		if f.edit3DID != "" && d != nil && d.Sketch3D(f.edit3DID) != nil {
-			tmp.edit3DID = f.edit3DID
-			tmp.solve3D = cad.Solve3D(d.Sketch3D(f.edit3DID), cad.Solve3DOptions{})
-		} else {
-			tmp.edit3DID = ""
-		}
-		tmp.sketch3DSession = nil
-		if f.sketch3DSession != nil && f.sketch3DSession.id == tmp.edit3DID {
-			tmp.sketch3DSession = f.sketch3DSession
-		}
-
-		b := d.RebuildFrom(t.partBuild)
-		if err = s.activateTrialLocked(t, d, b, false); err != nil {
-			return err
-		}
-		t.partDoc, t.partBuild = d, b
+		t.partDoc, t.partBuild = tmp.partDoc, tmp.partBuild
 		t.editID, t.solve, t.sketchSession = tmp.editID, tmp.solve, tmp.sketchSession
 		t.edit3DID, t.solve3D, t.sketch3DSession = tmp.edit3DID, tmp.solve3D, tmp.sketch3DSession
 		t.dragSession = nil

@@ -16,6 +16,10 @@ func (d *Document) RebuildCopy(previous *BuildResult) (*Document, *BuildResult, 
 	return cp, cp.RebuildFrom(previous), nil
 }
 
+// RebuildInput captures mutable inputs while the workspace owns the document.
+// The caller may then run RebuildContext without holding the workspace lock.
+func (d *Document) RebuildInput() (*Document, error) { return d.trialCopy() }
+
 func (d *Document) trialCopy() (*Document, error) {
 	if d == nil {
 		return nil, fmt.Errorf("未找到零件文档")

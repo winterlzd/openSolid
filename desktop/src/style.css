@@ -1231,6 +1231,15 @@ html, body {
 .pm-quick-planes button:hover { border-color: var(--accent); background: var(--accent-soft); }
 
 /* ---- Center 3D Viewport & Overlays ---- */
+.geometry-status:not(:empty) {
+  position: absolute; right: 14px; bottom: 34px; z-index: 5; pointer-events: none;
+  padding: 4px 9px; border-radius: 4px; background: #23384de0; color: white;
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.geometry-status button {
+  margin-left: 8px; pointer-events: auto; color: inherit; text-decoration: underline;
+  cursor: pointer; border: none; background: transparent; font: inherit;
+}
 .viewport {
   position: relative;
   flex: 1;
@@ -1985,6 +1994,8 @@ html, body {
 .unit-opt.active { font-weight: 600; color: var(--accent); background: #edf4fc; }
 
 /* ---- Fallback Modal Prompt ---- */
+#document-opening[hidden] { display: none; }
+#document-opening progress { width: 100%; accent-color: var(--accent); }
 .modal-back {
   position: fixed;
   inset: 0;

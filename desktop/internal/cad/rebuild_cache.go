@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"slices"
@@ -222,9 +223,27 @@ func (cache *rebuildCache) rememberDisplay(src []*Tessellation) {
 // build. A cache miss, a failure or a memory limit falls back to evaluation.
 // Passing nil forces evaluation and seeds a new cache for the next edit.
 func (d *Document) RebuildFrom(previous *BuildResult) *BuildResult {
+	result, _ := d.RebuildContext(context.Background(), previous, nil)
+	return result
+}
+
+// RebuildContext is for a private document. Never publish a partial prefix.
+func (d *Document) RebuildContext(ctx context.Context, previous *BuildResult, progress func(int, int)) (*BuildResult, error) {
+	return d.rebuildContext(ctx, previous, progress, nil)
+}
+
+func (d *Document) rebuildContext(ctx context.Context, previous *BuildResult, progress func(int, int), initial *decodedImport) (*BuildResult, error) {
 	var old *rebuildCache
 	if previous != nil {
 		old = previous.cache
 	}
-	return d.rebuild(old, true, nil)
+	result := d.rebuild(old, true, initial, ctx, progress)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	result.recordMerges(previous)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }

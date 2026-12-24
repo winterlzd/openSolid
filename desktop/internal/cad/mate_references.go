@@ -95,7 +95,7 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 			}
 		}
 		for _, e := range t.EdgeGroups {
-			if e.ID == ref.TopoID && ref.RefKind != "face" {
+			if e.ID == faceID && ref.RefKind != "face" {
 				if err := validateEdgeSource(t, e); err != nil {
 					return err
 				}
@@ -128,6 +128,9 @@ func refreshMateRef(ref *MateRef, byID map[string]*ResolvedComponent) error {
 
 func mateLiveFace(rc *ResolvedComponent, ref *MateRef) (TopoID, error) {
 	b := rc.PartBuild
+	if strings.HasPrefix(string(ref.TopoID), "edge:") && ref.RefKind != "face" {
+		return b.liveEdge(ref.TopoID)
+	}
 	if b == nil || ref.RefKind != "face" && !(ref.RefKind == "axis" && strings.HasPrefix(ref.SourceClass, "face:")) {
 		return ref.TopoID, nil
 	}

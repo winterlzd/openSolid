@@ -95,6 +95,9 @@ func (s *nativeWorkspace) canvas() {
 							ui.Text(info.Operation)
 							ui.ProgressBar(-1.0).Label(info.Operation).Style(style.Width(style.Fill))
 							ui.Text(info.detail()).Style(style.TextColor(style.Palette.TextMuted), style.FontSize(12))
+							if info.cancel != nil {
+								ui.Button("取消重建").OnClick(info.cancel.request)
+							}
 						})
 					})
 					return

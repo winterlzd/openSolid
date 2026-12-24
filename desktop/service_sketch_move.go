@@ -68,6 +68,9 @@ func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchEditTrial
 	if sk == nil {
 		return nil, fmt.Errorf("请先编辑草图")
 	}
+	// A snapped preview must use the same constraints and diagnostics as
+	// the drop. For large free drags retain the previous rank between snaps.
+	fast = fast && len(in.Contacts) == 0 && len(sk.Entities) > 64
 	opt := cad.SolveOptions{SkipDiagnostics: fast}
 	switch in.Mode {
 	case "point":
@@ -102,6 +105,37 @@ func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchEditTrial
 			return nil, fmt.Errorf("请指定拖动端点的吸附关系")
 		}
 		seq := cad.Document{NextID: move.nextID}
+		if r.Kind == "horizontal" || r.Kind == "vertical" {
+			e := move.sketch.Entity(in.EntityID)
+			if e.Kind != cad.EntityLine && e.Kind != cad.EntityCenterline || len(e.Pts) != 2 || len(r.Refs) != 0 || r.B.Entity != "" || !validAxisSnap(r.SnapTolerance) {
+				return nil, fmt.Errorf("方向吸附需要有效的直线端点和容差")
+			}
+			delta := e.Pts[1].Sub(e.Pts[0])
+			off := math.Abs(delta.Y)
+			if r.Kind == "vertical" {
+				off = math.Abs(delta.X)
+			}
+			if off > r.SnapTolerance || delta.Len() <= off {
+				return nil, fmt.Errorf("当前约束使端点无法对齐")
+			}
+			c := &cad.Constraint{ID: seq.NewID("k"), Kind: cad.ConstraintKind(r.Kind), Refs: []string{e.ID}, Driving: true, Inferred: true}
+			if matchingRelation(move.sketch, c) != "" {
+				continue
+			}
+			attached := move.sketch.Clone()
+			attached.Constraints = append(attached.Constraints, c)
+			solved := cad.Solve(attached, cad.SolveOptions{})
+			if solved.Solved && solved.DOF < move.solve.DOF && dependentCount(solved) <= dependentCount(move.solve) {
+				if attached.Entity(e.ID).Pts[in.PointIndex].Dist(in.Target) > r.SnapTolerance {
+					return nil, fmt.Errorf("端点偏离了吸附目标")
+				}
+				if err := sk.CheckCornerProfile(attached); err != nil {
+					return nil, err
+				}
+				move = &sketchEditTrial{attached, solved, seq.NextID, true}
+			}
+			continue
+		}
 		c := buildRelationConstraint(&seq, "", *r)
 		attached, solved, _, err := trialSketchRelation(move.sketch, c, *r)
 		if err != nil {
@@ -123,6 +157,8 @@ func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchEditTrial
 	}
 	return move, nil
 }
+
+func validAxisSnap(tolerance float64) bool { return tolerance > 0 && !math.IsInf(tolerance, 0) }
 
 func (move *sketchEditTrial) apply(t *docTab) {
 	*t.partDoc.Sketch(t.editID) = *move.sketch

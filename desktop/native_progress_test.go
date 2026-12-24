@@ -13,10 +13,12 @@ import (
 type testPanel struct {
 	title, detail string
 	closed        int
+	action        *progressCancel
 }
 
-func (p *testPanel) update(title, detail string) { p.title, p.detail = title, detail }
-func (p *testPanel) close()                      { p.closed++ }
+func (p *testPanel) setCancel(action *progressCancel) { p.action = action }
+func (p *testPanel) update(title, detail string)      { p.title, p.detail = title, detail }
+func (p *testPanel) close()                           { p.closed++ }
 
 func TestProgressLifetime(t *testing.T) {
 	synctest.Test(t, testProgressLifetime)
@@ -81,6 +83,23 @@ func testProgressLifetime(t *testing.T) {
 	if panel.closed != 2 || h.visible.Load() != nil {
 		t.Fatal("missing canvas stranded the panel")
 	}
+	canceled := 0
+	job := h.begin("重建特征", "试算")
+	job.allowCancel(func() { canceled++ })
+	advance(150 * time.Millisecond)
+	if !h.visible.Load().Cancelable || panel.action == nil {
+		t.Fatal("missing native cancel action")
+	}
+	setProgressCancel(42, panel.action)
+	requestProgressCancel(42)
+	job.complete("part", 8)
+	flush()
+	setProgressCancel(42, panel.action)
+	requestProgressCancel(42)
+	if canceled != 1 || h.visible.Load().Cancelable || panel.action != nil {
+		t.Fatal("cancel remained active after publication")
+	}
+	h.presented("part", 8)
 	late := h.begin("导出模型", "准备")
 	advance(150 * time.Millisecond)
 	h.shutdown()
@@ -88,7 +107,7 @@ func testProgressLifetime(t *testing.T) {
 	late.finish()
 	flush()
 	late.reveal()
-	if panel.closed != 3 || h.visible.Load() != nil || len(h.jobs) != 0 {
+	if panel.closed != 4 || h.visible.Load() != nil || len(h.jobs) != 0 {
 		t.Fatal(panel)
 	}
 }

@@ -4691,7 +4691,7 @@ export interface CheckGeometryResultUI {
 }
 
 export function renderProfileReport(host: HTMLElement, report: ProfileReport,
-  onSelect: (issue: ProfileIssue) => void, onClose: () => void) {
+  onSelect: (issue: ProfileIssue) => void, onClose: () => void, onRepair?: () => void) {
   const issues = report.issues ?? [];
   const exact = report.exact;
   host.innerHTML = `<div class="property">
@@ -4700,6 +4700,7 @@ export function renderProfileReport(host: HTMLElement, report: ProfileReport,
     <div class="pm-body">
       <div class="pm-msg-box ${report.extrudable && !issues.length ? "info" : ""}">${escapeHTML(report.summary)}</div>
       <p class="pm-note">普通拉伸按采样轮廓检查，忽略构造线和孤立点。</p>
+      ${onRepair ? '<button type="button" class="nd-btn" id="repair-gaps">修复草图轮廓…</button>' : ''}
       ${exact ? `<div id="profile-exact" class="pm-msg-box ${exact.eligible ? "info" : ""}">
         <strong>精确截面 · ${exact.eligible ? "可构面" : "不可构面"}</strong>
         ${exact.eligible ? `<div class="pm-dims">
@@ -4719,6 +4720,7 @@ export function renderProfileReport(host: HTMLElement, report: ProfileReport,
       ${report.truncated ? '<p class="pm-note">已达到检查或显示上限，部分结果已省略。请分组检查。</p>' : ""}
     </div></div>`;
   host.querySelector("#pm-cancel")!.addEventListener("click", onClose);
+  if (onRepair) host.querySelector("#repair-gaps")?.addEventListener("click",onRepair);
   host.querySelectorAll<HTMLButtonElement>("[data-issue]").forEach(button =>
     button.onclick = () => onSelect(issues[Number(button.dataset.issue)]!));
 }

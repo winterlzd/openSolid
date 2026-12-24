@@ -28,13 +28,13 @@ func (s *Solid) Configure(change cad.DesignChange, docID string, revision int) (
 		s.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("文档已更改，请重新打开配置")
 	}
-	raw, err := t.partDoc.Marshal()
+	before, err := t.partDoc.Checkpoint()
 	rev := t.rev
 	s.mu.Unlock()
 	if err != nil {
 		return Snapshot{}, err
 	}
-	doc, build, err := cad.ApplyDesignSnapshot(raw, change)
+	doc, build, err := before.ApplyDesign(change)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -47,7 +47,7 @@ func (s *Solid) Configure(change cad.DesignChange, docID string, revision int) (
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
-	t.pushUndoRaw(string(raw), "修改零件配置")
+	t.pushFrame(t.frameWithPart(before, "修改零件配置"))
 	t.partDoc, t.partBuild = doc, build
 	t.syncDirty()
 	t.rev++

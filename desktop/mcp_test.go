@@ -1023,6 +1023,225 @@ func referenceClient(t *testing.T, s *Solid) *mcpTestClient {
 	return newMCPTestClient(t, srv.Addr())
 }
 
+func TestMCPVertexHistoryDisplayAndCancelRebuild(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "plane": "front", "width": 20, "height": 15, "depth": 8})
+	edge := c.mustTool("inspect", obj{"what": "edges", "limit": 1})["edges"].([]any)[0].(obj)
+	for _, key := range []string{"topoId", "startVertexId", "endVertexId"} {
+		id := str(edge, key)
+		if id == "" {
+			t.Fatal(edge)
+		}
+		history := c.mustTool("inspect", obj{"what": "references", "kind": "history", "id": id})
+		res := history["resolution"].(obj)
+		if names := cad.TopoID(id).SupportFaces(); len(names) < 2 || len(history["events"].([]any)) != len(names) {
+			t.Fatal("missing supporting face events", names, history)
+		}
+		if res["status"] != "unchanged" || res["newTopoId"] != id {
+			t.Fatal(res)
+		}
+	}
+	budget := c.mustTool("inspect", obj{"what": "runtime", "kind": "geometry"})
+	if num(budget["estimated"].(obj), "sources") != 1 || num(budget["estimated"].(obj), "gpuBytes") <= 0 {
+		t.Fatal(budget)
+	}
+	before := s.State()
+	entered, release := make(chan struct{}), make(chan struct{})
+	s.activatePart = func(context.Context, *cad.Document, *cad.BuildResult, *cad.BuildResult) error {
+		close(entered)
+		<-release
+		return nil
+	}
+	done := make(chan error, 1)
+	go func() { _, err := s.checkedRebuild(true, nil, before.DocID, before.Revision); done <- err }()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no rebuild job")
+	}
+	state := c.mustTool("inspect", obj{"what": "rebuild"})
+	if num(state, "runningRevision") != float64(before.Revision) {
+		t.Fatal(state)
+	}
+	for _, rev := range []int{before.Revision + 1, before.Revision} {
+		got := c.mustTool("workspace", obj{"action": "cancel_rebuild", "docId": before.DocID, "ifRevision": rev})
+		if got["cancelRequested"] != (rev == before.Revision) {
+			t.Fatal(got)
+		}
+	}
+	close(release)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "取消") {
+		t.Fatal(err)
+	}
+	if after := s.State(); after.Revision != before.Revision || after.BodyRev != before.BodyRev || after.Volume != before.Volume || s.CancelRebuild(before.DocID, before.Revision) {
+		t.Fatal(after.Revision)
+	}
+}
+
+func TestMCPHistoryCancellation(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	observer := newMCPTestClient(t, strings.TrimPrefix(c.baseURL, "http://"))
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 20, "height": 15, "depth": 8})
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	if _, err := s.AddRectangle(cad.V2(1, 2), cad.V2(5, 9)); err != nil {
+		t.Fatal(err)
+	}
+	c.mustTool("workspace", obj{"action": "set_units", "units": "cm"})
+	c.mustTool("workspace", obj{"action": "undo"})
+	before := s.State()
+	if !before.CanUndo || !before.CanRedo || before.Sketch == nil {
+		t.Fatal("fixture requires both history stacks")
+	}
+	for _, action := range []string{"undo", "redo"} {
+		entered, done := make(chan struct{}), make(chan struct{})
+		s.activatePart = func(ctx context.Context, _ *cad.Document, _, _ *cad.BuildResult) error {
+			close(entered)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Second):
+				return fmt.Errorf("timed out waiting for cancellation")
+			}
+		}
+		go func() {
+			defer close(done)
+			t.Run(action, func(sub *testing.T) {
+				worker := *c
+				worker.t = sub
+				_, failed, text := worker.callTool("workspace", obj{"action": action, "docId": before.DocID, "ifRevision": before.Revision})
+				c.nextID = worker.nextID
+				if !failed || !strings.Contains(text, "重建已取消") {
+					sub.Fatal(text)
+				}
+			})
+		}()
+		select {
+		case <-entered:
+		case <-done:
+			t.Fatal("worker never entered history rebuild")
+		case <-time.After(5 * time.Second):
+			t.Fatal("history request blocked")
+		}
+		running := observer.mustTool("inspect", obj{"what": "rebuild"})
+		cancel := observer.mustTool("workspace", obj{"action": "cancel_rebuild", "docId": running["docId"], "ifRevision": running["runningRevision"]})
+		<-done
+		if len(running) != 3 || !reflect.DeepEqual(s.State().Sketch, before.Sketch) {
+			t.Fatal("reported stale build or changed the active sketch", running)
+		}
+		if after := s.State(); cancel["cancelRequested"] != true || after.Revision != before.Revision || after.BodyRev != before.BodyRev || after.UndoLabel != before.UndoLabel || after.RedoLabel != before.RedoLabel || after.Volume != before.Volume {
+			t.Fatal("cancellation changed history", action, cancel, after.Revision)
+		}
+	}
+	s.activatePart = nil
+	if _, failed, _ := observer.callTool("inspect", obj{"what": "rebuild"}); !failed {
+		t.Fatal("reported committed geometry while editing a sketch")
+	}
+	c.mustTool("workspace", obj{"action": "redo", "docId": before.DocID, "ifRevision": before.Revision})
+	if s.State().Units != "cm" {
+		t.Fatal("lost redo after cancel")
+	}
+}
+
+func TestMCPRebindDatumVertex(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 20, "height": 15, "depth": 8})
+	edge := c.mustTool("inspect", obj{"what": "edges", "limit": 1})["edges"].([]any)[0].(obj)
+	c.mustTool("ref_geom", obj{"action": "point", "kind": "edge", "edgeTopoId": edge["topoId"], "datum": obj{"fraction": 0}})
+	before := s.State()
+	id := before.Datums[0].ID
+	lookup := obj{"what": "references", "kind": "repair", "id": id}
+	bindings := c.mustTool("inspect", lookup)["bindings"].([]any)
+	if len(bindings) != 2 || bindings[0].(obj)["from"] != edge["startVertexId"] || bindings[0].(obj)["kind"] != "vertex" {
+		t.Fatal(bindings, edge)
+	}
+	lookup["source"] = edge["startVertexId"]
+	targets := c.mustTool("inspect", lookup)["targets"].([]any)
+	if len(targets) != 1 || targets[0].(obj)["id"] != edge["endVertexId"] || targets[0].(obj)["displayBodyId"] != before.Bodies[0].ID {
+		t.Fatal(targets)
+	}
+	params := obj{"docId": before.DocID, "revision": before.Revision, "preview": true, "replacements": obj{str(edge, "startVertexId"): edge["endVertexId"]}}
+	req := obj{"action": "repair", "featureId": id, "params": params}
+	c.mustTool("manage_feature", req)
+	if after := s.State(); after.Revision != before.Revision || after.Datums[0].Pos != before.Datums[0].Pos {
+		t.Fatal("trial changed point")
+	}
+	params["preview"] = false
+	c.mustTool("manage_feature", req)
+	if after := s.State(); after.Datums[0].Pos == before.Datums[0].Pos || *after.Datums[0].Input.Fraction != 1 {
+		t.Fatal(after.Datums)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if after := s.State(); after.Datums[0].Pos != before.Datums[0].Pos || *after.Datums[0].Input.Fraction != 0 {
+		t.Fatal(after.Datums)
+	}
+}
+
+func TestMCPProfileRepairPreviewBatchAndUndo(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	pts := []cad.Vec2{cad.V2(0, 0), cad.V2(20, 0), cad.V2(20, 10), cad.V2(0, 10), cad.V2(0, .03)}
+	var lines []obj
+	for i := 0; i < 4; i++ {
+		lines = append(lines, obj{"kind": "line", "pts": pts[i : i+2]})
+	}
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": lines})
+	base := s.State()
+	args := obj{"action": "repair_profile", "docId": base.DocID, "ifRevision": base.Revision, "preview": true, "gapTolerance": .05}
+	preview := c.mustTool("sketch", args)
+	if preview["preview"] != true || num(preview["repair"].(obj), "joins") != 1 || s.State().Revision != base.Revision {
+		t.Fatal(preview)
+	}
+	args["preview"] = false
+	committed := c.mustTool("sketch", args)
+	if num(committed, "revision") != float64(s.State().Revision) || c.mustTool("sketch", obj{"action": "check_profile"})["extrudable"] != true {
+		t.Fatal(committed)
+	}
+	if _, bad, _ := c.callTool("sketch", args); !bad {
+		t.Fatal("stale profile edit")
+	}
+	if undo := s.Undo(); !reflect.DeepEqual(undo.Sketch.Entities, base.Sketch.Entities) || len(undo.Sketch.Constraints) != 0 {
+		t.Fatal(undo.Sketch)
+	}
+	c.mustTool("sketch", obj{"action": "cancel"})
+	op := func(params obj) obj { return obj{"type": "sketch", "params": params} }
+	c.mustTool("build_part", obj{"ops": []obj{op(obj{"action": "begin", "plane": "front"}), op(obj{"action": "add_entities", "entities": lines}), op(obj{"action": "repair_profile"}), op(obj{"action": "check_profile"}), op(obj{"action": "finish"})}})
+	if len(s.State().Sketches) != 1 {
+		t.Fatal("missing batch sketch")
+	}
+}
+
+func TestMCPAxisInference(t *testing.T) {
+	type obj = map[string]any
+	s, in, base := moveFixture(t)
+	c := referenceClient(t, s)
+	move := obj{"action": "move", "entityId": in.EntityID, "pointIndex": 1, "point": []int{31, 9}, "contacts": []obj{{"kind": "horizontal"}}, "preview": true}
+	if result := c.mustTool("sketch", move); num(result, "dof") != float64(base.Dof-1) || s.State().Revision != in.Revision {
+		t.Fatal(result)
+	}
+	delete(move, "preview")
+	c.mustTool("sketch", move)
+	if got := s.State().Sketch; got.Dof != base.Dof-1 || !got.Constraints[0].Inferred {
+		t.Fatal(got)
+	}
+}
+
 func TestMCPReferenceRepairAndLinkedBatchIsolation(t *testing.T) {
 	s, id, top := staleSupportFixture(t)
 	c := referenceClient(t, s)
@@ -1348,6 +1567,10 @@ func TestMCPNavigationSummary(t *testing.T) {
 		"displayLink": true, "blurredFrames": 36.0, "fallback": true, "over24Ms": 3.0, "width": 1200.0, "positions": []float64{1, 2, 3}, "calls": []int{1},
 	}}
 	if !reflect.DeepEqual(compactRuntimeInfo(raw)["navigation"], map[string]any{"displayLink": true, "blurredFrames": 36.0, "fallback": true, "over24Ms": 3.0, "width": 1200.0}) {
+		t.Fatal(compactRuntimeInfo(raw))
+	}
+	raw["navigation"] = map[string]any{"fenceFrames": 24, "fenceMedianMs": 14.0, "fenceP95Ms": 21.0, "samples": []float64{1, 2, 3}}
+	if !reflect.DeepEqual(compactRuntimeInfo(raw)["navigation"], map[string]any{"fenceFrames": 24, "fenceMedianMs": 14.0, "fenceP95Ms": 21.0}) {
 		t.Fatal(compactRuntimeInfo(raw))
 	}
 }
@@ -3186,6 +3409,20 @@ func TestMCPStepPartColors(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "彩色.osd")
 	c.mustTool("workspace", obj{"action": "save", "path": path})
+	tab := s.ws.activeTab()
+	archive := tab.partDoc.Imported.Archive
+	c.mustTool("workspace", obj{"action": "set_units", "units": "cm"})
+	if len(tab.undo) == 0 || tab.undo[len(tab.undo)-1].part == nil || !s.IsDirty() {
+		t.Fatal("missing imported part checkpoint")
+	}
+	for _, action := range []string{"undo", "redo", "undo"} {
+		result := c.mustTool("workspace", obj{"action": action})
+		if s.IsDirty() != (action == "redo") || (tab.partDoc.Units == "cm") != (action == "redo") ||
+			&tab.partDoc.Imported.Archive[0] != &archive[0] || result["archive"] != nil || result["bodies"] != nil {
+			t.Fatal("imported history, dirty state or compact response", action, result)
+		}
+		check(s.State())
+	}
 	state, err := newSolid().OpenPath(path)
 	if err != nil {
 		t.Fatal(err)

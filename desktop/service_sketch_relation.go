@@ -117,7 +117,7 @@ func trialSketchRelation(sk *cad.Sketch, c *cad.Constraint, in RelationInput) (*
 	}
 	res := cad.Solve(trial, options)
 	if !res.Solved {
-		return nil, empty, "", fmt.Errorf("该关系与现有约束冲突，%s", res.Message)
+		return nil, empty, "", fmt.Errorf("该关系与现有约束冲突，%s", sketchConflictReason(trial, res, c.ID))
 	}
 	if before.Solved {
 		// An implied relation adds no independent equation. In particular, do

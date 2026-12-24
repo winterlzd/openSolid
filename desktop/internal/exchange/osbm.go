@@ -2,6 +2,7 @@ package exchange
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -85,13 +86,16 @@ func wrapTessellations(bodies []*cad.Tessellation) []*OSBMBody {
 
 // Preserve triangle order and sharp edges. Only bit-identical position/normal
 // pairs can share an index, including across logical face boundaries.
-func indexVertices(t *cad.Tessellation) (positions, normals []float64, indices []uint32) {
+func indexVertices(ctx context.Context, t *cad.Tessellation) (positions, normals []float64, indices []uint32) {
 	count := len(t.Positions) / 3
 	vertices := make(map[[6]uint64]uint32, count/6)
 	positions = make([]float64, 0, count/2)
 	normals = make([]float64, 0, count/2)
 	indices = make([]uint32, count)
 	for vi := range indices {
+		if vi%8192 == 0 && ctx.Err() != nil {
+			return nil, nil, nil
+		}
 		off := vi * 3
 		p, n := t.Positions[off:off+3], t.Normals[off:off+3]
 		key := [6]uint64{
@@ -114,17 +118,30 @@ func indexVertices(t *cad.Tessellation) (positions, normals []float64, indices [
 // The snapshot already carries face spans, edges and the triangle count.
 // Layout: XYZ float64, normal XYZ float64, then 3 uint32 indices per triangle.
 func ViewportTriangles(t *cad.Tessellation) []byte {
-	if t == nil || t.Triangles <= 0 || t.Triangles > osbmMaxIndices/3 || len(t.Positions) != t.Triangles*9 || len(t.Normals) != len(t.Positions) {
+	return ViewportTrianglesContext(context.Background(), t)
+}
+
+func ViewportTrianglesContext(ctx context.Context, t *cad.Tessellation) []byte {
+	if ctx.Err() != nil || t == nil || t.Triangles <= 0 || t.Triangles > osbmMaxIndices/3 || len(t.Positions) != t.Triangles*9 || len(t.Normals) != len(t.Positions) {
 		return nil
 	}
-	p, n, indices := indexVertices(t)
+	p, n, indices := indexVertices(ctx, t)
+	if indices == nil {
+		return nil
+	}
 	data := make([]byte, 0, 16*len(p)+4*len(indices))
 	for _, values := range [][]float64{p, n} {
-		for _, value := range values {
+		for i, value := range values {
+			if i%32768 == 0 && ctx.Err() != nil {
+				return nil
+			}
 			data = binary.LittleEndian.AppendUint64(data, math.Float64bits(value))
 		}
 	}
-	for _, index := range indices {
+	for i, index := range indices {
+		if i%32768 == 0 && ctx.Err() != nil {
+			return nil
+		}
 		data = binary.LittleEndian.AppendUint32(data, index)
 	}
 	return data
@@ -188,7 +205,7 @@ func EncodeOSBMBodies(docRevision uint64, float32Coords bool, bodies ...*OSBMBod
 			st.intern(eg.FeatureID)
 		}
 
-		pb.positions, pb.normals, pb.indices = indexVertices(t)
+		pb.positions, pb.normals, pb.indices = indexVertices(context.Background(), t)
 
 		// Build per-triangle FaceGroup index table.
 		pb.triFaceGroupIdx = make([]uint32, triCount)

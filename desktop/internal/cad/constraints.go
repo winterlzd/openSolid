@@ -1401,12 +1401,31 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 				axes += "y"
 			}
 			if axes != "" {
-				res.Mobility = append(res.Mobility, SketchMobility{e.ID, i, axes})
+				m := SketchMobility{Entity: e.ID, Point: i, Axes: axes}
+				if axes == "xy" && rank > 0 {
+					// Restrict the nullspace projector I-QQᵀ to this point. A
+					// rank-one block gives the tangent even on a rotated line.
+					xx, xy, yy := 1., 0., 1.
+					for j := 0; j < rank; j++ {
+						x, y := qCols[activePos[base]][j], qCols[activePos[base+1]][j]
+						xx -= x * x
+						xy -= x * y
+						yy -= y * y
+					}
+					if xx*yy-xy*xy <= 1e-10*(xx+yy)*(xx+yy) {
+						dir := V2(xx, xy).Unit()
+						if yy > xx {
+							dir = V2(xy, yy).Unit()
+						}
+						m.Direction = &dir
+					}
+				}
+				res.Mobility = append(res.Mobility, m)
 			}
 		}
 		for i, label := range []string{"radius", "rx", "ry", "rotation"} {
 			if col, ok := sol.index[varKey{e.ID, -1 - i}]; ok && varFree(col) {
-				res.Mobility = append(res.Mobility, SketchMobility{e.ID, -1 - i, label})
+				res.Mobility = append(res.Mobility, SketchMobility{Entity: e.ID, Point: -1 - i, Axes: label})
 			}
 		}
 		if st, bad := entityProblem[e.ID]; bad {

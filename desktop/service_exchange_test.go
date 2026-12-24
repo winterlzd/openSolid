@@ -211,6 +211,7 @@ func TestOCCTImportedPartSubsequentCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	archive := s.ws.activeTab().partDoc.Imported.Archive
 	top := findFaceGroup(t, sn.Bodies, func(f FaceGroupView) bool { return f.Planar && f.Normal.Z > 0.99 })
 	n, err := s.BeginSketchOnPlane(SketchSupportInput{Kind: "face", TopoID: top.TopoID, Origin: cad.V3(25, 0, 12)})
 	if err != nil {
@@ -235,6 +236,97 @@ func TestOCCTImportedPartSubsequentCut(t *testing.T) {
 	checkExactVolume(t, r.Model, (4800-100*math.Pi)*12-16*math.Pi*7)
 	s.Undo()
 	r, err = s.InspectExact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkExactVolume(t, r.Model, (4800-100*math.Pi)*12)
+	if next := s.Redo(); len(next.Features) != 1 || !next.Dirty {
+		t.Fatal("lost imported cut on redo", next.Message)
+	}
+	if &s.ws.activeTab().partDoc.Imported.Archive[0] != &archive[0] {
+		t.Fatal("editing or undo cloned the archive")
+	}
+	saved := filepath.Join(t.TempDir(), "with-cut.osd")
+	if err := s.SavePath(saved); err != nil {
+		t.Fatal(err)
+	}
+	other := newSolid()
+	if state, err := other.OpenPath(saved); err != nil || state.Dirty || len(state.Features) != 1 || !bytes.Equal(other.ws.activeTab().partDoc.Imported.Archive, archive) {
+		t.Fatal("saved checkpoint did not round-trip", err)
+	}
+	r, err = other.InspectExact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkExactVolume(t, r.Model, (4800-100*math.Pi)*12-16*math.Pi*7)
+}
+
+func TestOCCTImportedPartCheckpointBackup(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	step := filepath.Join(t.TempDir(), "checkpoint.stp")
+	if err := s.ExportPath("step-exact", step); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenPath(step); err != nil {
+		t.Fatal(err)
+	}
+	s.recoveryDir = t.TempDir()
+	path := filepath.Join(t.TempDir(), "saved.osd")
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	tab := s.ws.activeTab()
+	archive := tab.partDoc.Imported.Archive
+	if tab.savedJSON != "" || tab.savedPart == nil || len(tab.savedPart.JSON) >= len(archive) {
+		t.Fatal("saved part retained a full second archive")
+	}
+	if _, err := s.AddRefPlane(RefPlaneInput{Base: "Top", Offset: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetMaterial("abs", ""); err != nil {
+		t.Fatal(err)
+	}
+	designEdit(t, s, cad.DesignChange{Action: "create", Name: "alternate"})
+	if _, err := s.BeginSketch3D(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddEntity3D(Entity3DInput{Kind: "3d_point", Pts: []cad.Vec3{cad.V3(2, 3, 4)}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.CancelSketch3D()
+	if len(tab.undo) != 3 || &tab.partDoc.Imported.Archive[0] != &archive[0] || len(tab.partDoc.Sketches3D) != 0 {
+		t.Fatal("cancel lost archived state or history")
+	}
+	for _, frame := range tab.undo {
+		if frame.part == nil || frame.docJSON != "" || len(frame.part.JSON) >= len(archive) {
+			t.Fatal("history retained inline geometry", frame.label)
+		}
+	}
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.ListRecovery()
+	if err != nil || len(entries) != 1 || !entries[0].Backup {
+		t.Fatal(entries, err)
+	}
+	other := newSolid()
+	if sn, err := other.OpenPath(path); err != nil || sn.Dirty || other.ws.activeTab().savedPart == nil || other.ws.activeTab().partDoc.MaterialID != "abs" {
+		t.Fatal("updated part missing after save", err)
+	}
+	for _, file := range []string{path, step} {
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other.recoveryDir = s.recoveryDir
+	state, err := other.RecoverDocument(entries[0].ID)
+	doc := other.ws.activeTab().partDoc
+	if err != nil || !state.Dirty || state.Path != "" || doc.MaterialID != "" || doc.Design != nil || len(doc.RefPlanes) != 0 || !bytes.Equal(doc.Imported.Archive, archive) {
+		t.Fatal("backup lost original saved state", err)
+	}
+	r, err := other.InspectExact()
 	if err != nil {
 		t.Fatal(err)
 	}

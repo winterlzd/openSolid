@@ -13,6 +13,10 @@ type winProgress struct {
 }
 
 var progressDialogProc = syscall.NewCallback(func(hwnd, msg, wp, lp uintptr) uintptr {
+	if msg == 0x111 && uint16(wp) == 2 || msg == 0x100 && wp == 0x1b {
+		requestProgressCancel(hwnd)
+		return 1
+	}
 	switch msg {
 	case 0x110, 0x10, 0x111: // WM_INITDIALOG, WM_CLOSE, WM_COMMAND (Esc)
 		return 1
@@ -33,7 +37,8 @@ func systemProgress(owner uintptr) progressPanel {
 	t.text("openSolid")
 	t = append(t, 9)
 	t.text("Segoe UI")
-	t.add(0x82, 10, 14, 10, 208, 12, winVisible, "")
+	t.add(0x82, 10, 14, 10, 146, 12, winVisible, "")
+	t.add(0x80, 2, 162, 5, 60, 18, winTab, "取消重建")
 	t.add(0x82, 11, 14, 46, 208, 13, winVisible, "")
 	// DLGTEMPLATE uses a UTF-16 class name for non-standard controls.
 	if len(t)%2 != 0 {
@@ -66,7 +71,18 @@ func (p *winProgress) update(title, detail string) {
 	}
 }
 
+func (p *winProgress) setCancel(action *progressCancel) {
+	setProgressCancel(p.dialog, action)
+	button, _, _ := settingsChild.Call(p.dialog, 2)
+	var show uintptr
+	if action != nil {
+		show = 5
+	}
+	settingsShow.Call(button, show)
+}
+
 func (p *winProgress) close() {
+	setProgressCancel(p.dialog, nil)
 	settingsMessage.Call(p.bar, 0x40a, 0, 0)
 	if p.restore {
 		settingsEnable.Call(p.owner, 1)

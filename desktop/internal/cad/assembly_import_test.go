@@ -10,7 +10,7 @@ import (
 // makeSolidOSM1ImportedBody constructs a valid closed-box OSM1 ImportedBody
 // whose display cache passes full decode(true), Rebuild, CheckModel, and
 // Marshal/Unmarshal round-trips.
-func makeSolidOSM1ImportedBody(t *testing.T, name string, dx, dy, dz float64, brep []byte) *ImportedBody {
+func makeSolidOSM1ImportedBody(t testing.TB, name string, dx, dy, dz float64, brep []byte) *ImportedBody {
 	t.Helper()
 	return makeSolidOSM1ImportedBodyWithExtraTris(t, name, dx, dy, dz, brep, 0)
 }
@@ -18,7 +18,7 @@ func makeSolidOSM1ImportedBody(t *testing.T, name string, dx, dy, dz float64, br
 // makeSolidOSM1ImportedBodyWithExtraTris builds a closed box (12 triangles)
 // plus extraTris degenerate-area-free valid triangles on the first face so tests
 // can exercise the instance-weighted triangle budget without huge B-Rep blobs.
-func makeSolidOSM1ImportedBodyWithExtraTris(t *testing.T, name string, dx, dy, dz float64, brep []byte, extraTris int) *ImportedBody {
+func makeSolidOSM1ImportedBodyWithExtraTris(t testing.TB, name string, dx, dy, dz float64, brep []byte, extraTris int) *ImportedBody {
 	t.Helper()
 	if len(brep) == 0 {
 		brep = []byte("DBRep_DrawableShape_stub")

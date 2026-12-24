@@ -180,12 +180,10 @@ interface DragState {
   point: number;
   startSketch: Vec2;
   base?: Pick<SketchMoveInput, "docId" | "sketchId" | "revision">;
-  target?: Vec2;
+  target?: SnapResult;
   circleCenter?: Vec2;
   moved: boolean;
-  latest?: Vec2;
   queued?: boolean;
-
 }
 
 export class SketchController {
@@ -229,6 +227,7 @@ export class SketchController {
 
   private readonly preview = new SketchLines(18, 0.94);
   private readonly annotations = new SketchLines(9, 0.9);
+  private readonly mobility = new SketchLines(9, 0.9);
 
   // Click-drag vs click-click & line->tangent arc state
   private pressState: { x: number; y: number; dragged: boolean } | null = null;
@@ -277,7 +276,7 @@ export class SketchController {
   constructor(vp: Viewport, host: SketchHost) {
     this.vp = vp;
     this.host = host;
-    vp.scene.add(this.annotations, this.preview);
+    vp.scene.add(this.annotations, this.mobility, this.preview);
     vp.onSnapshot((snap) => {
       if (snap.docId !== this.docId && this.currentSketch) this.setSketch(null);
       if (snap.docId !== this.docId || snap.revision !== this.revision) {
@@ -364,6 +363,7 @@ export class SketchController {
     this.hoverPoint = null;
     this.vp.setHighlightSketchEntities(this.selection, null);
     this.host.onHoverChange?.(null, null);
+    this.drawMobility(this.currentSketch);
     this.clearCursorSnap();
     this.renderPreview(this.currentSketch);
     this.host.onToolChange?.(tool);
@@ -493,6 +493,7 @@ export class SketchController {
     this.annotations.begin();
     if (!sk) {
       this.annotations.dispose();
+      this.mobility.dispose();
       this.vp.setRelationGlyphs([]);
       return;
     }
@@ -519,6 +520,7 @@ export class SketchController {
     this.annotations.draw(segs, "#2664a8", 1.25);
     this.annotations.draw(selSegs, "#00a8e8", 2);
     this.annotations.draw(conflictSegs, "#d93025", 1.8);
+    this.drawMobility(sk);
 
     // The two point-on-line equations support one virtual sharp. Its
     // construction marker already identifies it without duplicate badges.
@@ -547,6 +549,56 @@ export class SketchController {
     }
     this.vp.setRelationGlyphs(glyphs);
     this.vp.invalidate();
+  }
+
+  refreshMobilityScale() {
+    if (!this.dragging?.moved && this.mobility.active) this.drawMobility(this.currentSketch);
+  }
+
+  // Show local instantaneous directions. Several handles can share a DOF.
+  // Selection and zoom only update this layer, leaving dimension labels intact.
+  private drawMobility(sk: SketchView | null) {
+    this.mobility.begin();
+    if (!sk?.solved || !sk.mobility?.length || this.tool !== "select") return;
+    const focus = new Set([...this.selection, ...this.selectedPoints.map(p => p.entity)]);
+    if (this.dragging) focus.add(this.dragging.entity);
+    const lines: number[] = [], seen = new Set<string>();
+    const unit = this.worldPerPixel(sk);
+    const arrow = (p:Vec2,x:number,y:number) => {
+      const key = [p.x/unit,p.y/unit,x*10,y*10].map(Math.round).join("/");
+      if (seen.has(key)) return;
+      seen.add(key);
+      const point = (along:number, across:number) => this.vp.toWorld(sk, {
+        x:p.x+unit*(x*along-y*across), y:p.y+unit*(y*along+x*across),
+      });
+      for (const sign of [-1,1]) {
+        const tip = point(13*sign,0);
+        for (const tail of [point(4*sign,0),point(10*sign,2),point(10*sign,-2)])
+          lines.push(tail.x,tail.y,tail.z,tip.x,tip.y,tip.z);
+      }
+    };
+    for (const m of sk.mobility) {
+      if (seen.size >= 80) break;
+      if (focus.size && !focus.has(m.entity)) continue;
+      const e = this.index(sk).byId.get(m.entity);
+      if (!e) continue;
+      const p = e.pts[m.point];
+      if (p) {
+        if (m.direction) arrow(p,m.direction.x,m.direction.y);
+        else {
+          if (m.axes.includes("x")) arrow(p,1,0);
+          if (m.axes.includes("y")) arrow(p,0,1);
+        }
+      } else if (e.pts[0]) {
+        const a = (e.rotation??0)+(m.axes==="ry"?Math.PI/2:0);
+        const x = Math.cos(a), y = Math.sin(a), r = m.axes==="ry"?e.ry:e.rx??e.radius;
+        if (r) {
+          const rim = {x:e.pts[0].x+x*r,y:e.pts[0].y+y*r};
+          if (m.axes==="rotation") arrow(rim,-y,x); else arrow(rim,x,y);
+        }
+      }
+    }
+    this.mobility.draw(lines,"#008d83",1.5);
   }
 
   /** Computes dimension overlay specs for DOM `.lbl.dim` rendering. */
@@ -1282,7 +1334,7 @@ export class SketchController {
           this.vp.setCursorBadge(snapped.hint ? { x: ev.x, y: ev.y, hint: snapped.hint, symbol: snapped.symbol, readout: "" } : null);
           this.renderPreview(sk);
         }
-        this.queueDrag(drag, snapped.p);
+        this.queueDrag(drag, snapped);
       }
       return;
     }
@@ -1334,10 +1386,24 @@ export class SketchController {
   private dragTarget(sk: SketchView, drag: DragState, p: Vec2, ctrl: boolean): SnapResult {
     // Translating an entire entity or resizing its radius uses raw pointer
     // deltas. Snapping onto the entity itself otherwise makes it stick.
-    if (drag.mode !== "point" || ctrl || !sketchPreferences().snapping) {
+    if (drag.mode !== "point" || ctrl || this.quickSnap === "off" || (!sketchPreferences().snapping && !this.quickSnap)) {
       return { p, hint:"", symbol:"", inferred:[], guidelines:[] };
     }
     const next = this.snap(sk, p, drag.entity);
+    const line = this.index(sk).byId.get(drag.entity);
+    if ((!this.quickSnap || this.quickSnap === "axis") && !next.inferred.length && line && isSnapLine(line)) {
+      const other = line.pts[1-drag.point];
+      if (other) {
+        const dx=Math.abs(other.x-p.x), dy=Math.abs(other.y-p.y), tol=this.worldPerPixel(sk)*5;
+        if (Math.min(dx,dy)<Math.min(tol,Math.max(dx,dy)*0.06)) {
+          const h=dy<dx;
+          next.p=h?{x:p.x,y:other.y}:{x:other.x,y:p.y};
+          next.hint=h?"水平":"竖直";
+          next.symbol=h?"H":"V";
+          next.inferred=[{kind:h?"horizontal":"vertical"}];
+        }
+      }
+    }
     if (!sketchPreferences().relations) next.inferred = [];
     return next;
   }
@@ -1385,27 +1451,16 @@ export class SketchController {
       const drag = this.dragging;
       const sk = this.currentSketch;
       if (sk && ev?.sketch && dist2(drag.startSketch, ev.sketch) > (this.worldPerPixel(sk) * 2)**2) drag.moved = true;
+      // Saving, finishing the sketch or switching tabs can end a drag without
+      // another pointer event. Keep the preview's contacts with its position.
       const drop = drag.moved && ev?.sketch && sk
-        ? this.dragTarget(sk, drag, ev.sketch, !!ev.ctrl) : null;
-      const tolerance = sk ? this.worldPerPixel(sk) * 8 : 0;
+        ? this.dragTarget(sk, drag, ev.sketch, !!ev.ctrl) : drag.target;
       this.dragging = null;
       this.clearCursorSnap();
       this.renderPreview(sk);
-      if (!drag.moved) return;
-      const target = drop?.p ?? drag.target;
-      if (!target) return;
+      if (!drag.moved || !drop) return;
       this.enqueueEdit(async () => {
-        const input = this.dragInput(drag, target);
-        const contacts = drop?.inferred.filter(isContact);
-        if (contacts?.length) input.contacts = contacts.map(hint => {
-          const join = hint.kind === "coincident";
-          return {
-            kind: hint.kind, refs: hint.targetEntity && !join ? [hint.targetEntity] : [],
-            a: { entity: drag.entity, point: drag.point },
-            b: { entity: join ? hint.targetEntity! : "", point: hint.targetPoint ?? 0 },
-            requireTouch: true, snapTolerance: tolerance,
-          };
-        });
+        const input = this.dragInput(drag, drop.p, drop.inferred);
         try {
           await this.host.commitDrag(input);
         } catch (error) {
@@ -1430,26 +1485,33 @@ export class SketchController {
     await this.flushEdits();
   }
 
-  private dragInput(drag: DragState, target: Vec2): SketchMoveInput {
+  private dragInput(drag: DragState, target: Vec2, inferred: InferredConstraintSpec[] = []): SketchMoveInput {
     // Capture the revision after older queued edits have finished. Every
     // preview and the final drop then refer to this same baseline.
     drag.base ??= { docId: this.docId, sketchId: this.currentSketch!.id, revision: this.revision };
+    const contacts = inferred.filter(h=>isContact(h)||h.kind==="horizontal"||h.kind==="vertical").map(h=>({
+      kind:h.kind, refs:h.targetEntity && h.kind!=="coincident"?[h.targetEntity]:[],
+      a:{entity:drag.entity,point:drag.point}, b:{entity:h.kind==="coincident"?h.targetEntity!:"",point:h.targetPoint??0},
+      requireTouch:true,snapTolerance:this.worldPerPixel(this.currentSketch!)*8,
+    }));
     return {
+      ...(contacts.length ? {contacts} : {}),
       ...drag.base, entityId: drag.entity, mode: drag.mode, pointIndex: drag.point, target,
       delta: { x: target.x - drag.startSketch.x, y: target.y - drag.startSketch.y },
       radius: drag.circleCenter ? Math.hypot(target.x - drag.circleCenter.x, target.y - drag.circleCenter.y) : 0,
     };
   }
 
-  private queueDrag(drag: DragState, p: Vec2) {
-    drag.target = drag.latest = p;
+  private queueDrag(drag: DragState, snap: SnapResult) {
+    drag.target = snap;
     if (drag.queued) return;
     drag.queued = true;
     this.enqueueEdit(async () => {
       try {
-        while (this.dragging === drag && drag.latest) {
-          const input = this.dragInput(drag, drag.latest);
-          drag.latest = undefined;
+        let previewed: SnapResult | undefined;
+        while (this.dragging === drag && drag.target && drag.target !== previewed) {
+          previewed = drag.target;
+          const input = this.dragInput(drag, previewed.p, previewed.inferred);
           if (drag.mode === "circleRadius" && input.radius < 1e-9) continue;
           try {
             const view = await this.host.previewDrag(input);
@@ -2593,6 +2655,7 @@ export class SketchController {
         })),
       ];
       this.vp.setSelection(items);
+      this.drawMobility(this.currentSketch);
       this.host.onSelectionChange?.(items);
     }
   }

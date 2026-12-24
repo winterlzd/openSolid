@@ -31,13 +31,14 @@ export function showSketchRepair(snapshot: Snapshot, units: UnitSystem,
   const items = constraintsOf(sk);
   if(nativeCanvas){
     void (async()=>{
-      const choice=focusId??(await nativeDialog("草图约束诊断",sk.name,items.filter(c=>!internal.has(c.id)).map(c=>({id:c.id,label:c.id+" · "+c.kind+" "+diagnostic(c,sk)})))).id;
+      const groups=(sk.conflictGroups??[]).map((ids,i)=>`冲突组 ${i+1}　${ids.join("、")}`);
+      const choice=focusId??(await nativeDialog("草图约束诊断",[sk.name,...groups].join("\n"),items.filter(c=>!internal.has(c.id)).map(c=>({id:c.id,label:c.id+" · "+c.kind+" "+diagnostic(c,sk)})))).id;
       const c=items.find(c=>c.id===choice);
       if(!c||internal.has(c.id))return;
       highlight(c);
       const options=[{id:"remove",label:"删除"}];
       if(c.value!==undefined)options.unshift({id:c.driving?"reference":"driving",label:c.driving?"改为参考":"改为驱动"});
-      const action=await nativeDialog("调整约束",c.id,options);
+      const action=await nativeDialog("调整约束",`${c.id}　${referenceNames(c)}\n${groups.filter((_,i)=>sk.conflictGroups![i]!.includes(c.id)).join("\n")}`,options);
       if(!action.id)return;
       const plan=[{id:c.id,action:action.id}];
       await Solid.previewSketchRepair(plan,docId,sketchRev);
@@ -85,7 +86,7 @@ export function showSketchRepair(snapshot: Snapshot, units: UnitSystem,
     if (v.diagnosticsLimited) output.textContent += "　诊断未穷尽，仅列出已定位分组或待检查项";
     if (v.partial?.length) output.textContent += "　部分方程相关 " + v.partial.slice(0,6).join("、") + "（仍约束其他方向）";
     if (v.solved && v.mobility?.length) {
-      const coords = v.mobility.slice(0,6).map(m => m.point < 0 ? `${m.entity} ${m.axes}` : `${m.entity} 点${m.point+1} ${m.axes.toUpperCase()}`);
+      const coords = v.mobility.slice(0,6).map(m => m.point < 0 ? `${m.entity} ${m.axes}` : `${m.entity} 点${m.point+1} ${m.direction?`沿 ${+(Math.atan2(m.direction.y,m.direction.x)*180/Math.PI).toFixed(1)}°`:m.axes.toUpperCase()}`);
       output.textContent += "　可动坐标（可相互关联）" + coords.join("、") + (v.mobility.length > 6 ? "…" : "");
     }
     output.dataset.status = v.status;

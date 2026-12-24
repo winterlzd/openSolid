@@ -378,8 +378,8 @@ func decodeSketchArgs(raw json.RawMessage) (mcpSketchArgs, mcp.DecodeReport, err
 	if args.Selection != "" && !strings.EqualFold(strings.TrimSpace(args.Action), "convert") {
 		return args, rep, mcp.InvalidParamsError("selection requires sketch action=convert")
 	}
-	if args.Preview && !strings.EqualFold(strings.TrimSpace(args.Action), "move") {
-		return args, rep, mcp.InvalidParamsError("sketch preview:true requires action=move. For atomic modeling trials use build_part with dryRun:true.")
+	if args.Preview && !strings.EqualFold(strings.TrimSpace(args.Action), "move") && !strings.EqualFold(strings.TrimSpace(args.Action), "repair_profile") {
+		return args, rep, mcp.InvalidParamsError("sketch preview:true requires action=move or repair_profile. For atomic modeling trials use build_part with dryRun:true.")
 	}
 	return args, rep, nil
 }
@@ -405,17 +405,17 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"action":"set_kernel","requireExact":true}`,
 	},
 	"history": {
-		Tool: "inspect", Kind: "history", Summary: "Follow solid face names across successful feature boundaries.",
+		Tool: "inspect", Kind: "history", Summary: "Follow face, edge and supported corner names across successful feature boundaries.",
 		Required: []string{"what=references", "kind=history"},
-		Optional: map[string]any{"id": "face topoId including a former parent", "featureId": "filter events by modifying feature", "start|limit": "page events, max 64"},
-		Notes:    "Generated, split, replaced and deleted authoring names. A split remains ambiguous even if only one child survives. Use inspect what=select kind=face params.parentTopoId and explicit repair. historyLimited or retained suppresses resolution.",
+		Optional: map[string]any{"id": "face or edge topoId, startVertexId or endVertexId from inspect edges", "featureId": "filter events by modifying feature", "start|limit": "page events, max 64"},
+		Notes:    "Events describe supporting faces. A split remains ambiguous even if only one child survives. Merged candidates from consecutive builds also need explicit repair. Use inspect what=select kind=face params.parentTopoId. historyLimited or retained suppresses resolution.",
 		Example:  `{"what":"references","kind":"history","id":"f4:cap_top"}`,
 	},
 	"repair": {
 		Tool: "manage_feature", Kind: "repair", Summary: "Preview or commit simultaneous topology replacements on one owner.",
 		Required: []string{"action=repair", "featureId", "params:{docId,revision,replacements}"},
 		Optional: map[string]any{"params.preview": "boolean"},
-		Notes:    "List inspect(what=references,kind=repair) bindings. Add id=owner and source=from for targets. Use live IDs and revision. For build_part use the outer docId, ifRevision and dryRun, and only replacements inside params.",
+		Notes:    "List inspect(what=references,kind=repair) bindings. Add id=owner and source=from for targets. Choose a vertex on the reference point's source edge in a separate repair. A lineage hint never authorizes automatic selection. Use live IDs and revision. For build_part use the outer docId, ifRevision and dryRun, and only replacements inside params.",
 		Example:  `{"action":"repair","featureId":"sk2","params":{"docId":"p1","revision":5,"replacements":{"old":"new"},"preview":true}}`,
 	},
 	"slddrw": {
@@ -469,7 +469,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"move": {
 		Tool: "sketch", Kind: "move", Summary: "Move a sketch point, translate an entity or resize a circle. Return solved positions in mm.",
 		Required: []string{"action=move", "entityId"},
-		Optional: map[string]any{"point": "[x,y]", "pointIndex": "0-based, default 0", "contacts": "at point, [{kind:midpoint|coincident|pointOnLine|pointOnCircle|fixed,targetEntity,targetPoint}]. For intersections supply two curves.", "delta": "[dx,dy]", "radius": ">0", "preview": "bool; dry run outside build_part", "docId": "string", "ifRevision": "int"},
+		Optional: map[string]any{"point": "[x,y]", "pointIndex": "0-based, default 0", "contacts": "at point, [{kind:midpoint|coincident|pointOnLine|pointOnCircle|fixed,targetEntity,targetPoint}]. For intersections supply two curves. For an aligned line endpoint use just [{kind:horizontal}] or [{kind:vertical}].", "delta": "[dx,dy]", "radius": ">0", "preview": "bool, dry run outside build_part", "docId": "string", "ifRevision": "int"},
 		Notes:    "Choose exactly one of point, delta, radius. Use preview:true first. Commit with ifRevision from preview. Entity aliases $1 and $last accepted.",
 		Example:  `{"action":"move","params":{"entityId":"$1","pointIndex":1,"point":[30,12],"preview":true}}`,
 	},
@@ -1083,8 +1083,10 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Summary:  "Interactive 2D/3D sketch creation and editing.",
 		Notes:    "add_entities: pts are [{x,y},...]. Optional dimensions locks sizes atomically: [length,angle] for line/centerline/midpointline (angle from sketch +X, degrees), [diameter] or [radius] for circle/arc, [width,height] for rect. midpointline [midpoint,end] optional mode horizontal|vertical. rect mode corner|center|threePt|threePtCenter|parallelogram, square optional. slot mode straight|centerStraight|arc (center,start,end and cw) + width. polygon center in pts, sides/radius/rotation radians. All direct pts entities accept anchors:[{point:0,kind:fixed}] or coincident + targetEntity,targetPoint. For midpoint (line/arc), pointOnLine or pointOnCircle specify targetEntity. Numeric $1 etc reference earlier entities. Simple entities also accept inferred[] referencing __new__. tangentArc or normalArc needs just pts:[{x,y}] for the end. Starts at the previous end, or supply from:{entity:$1,point:1}. reverse:true selects the other sweep.",
 		Required: []string{"action"},
-		Optional: map[string]any{"plane": "top|front|right|left", "attach": "top|...", "faceTopoId": "string", "sketchId": "string", "entities": "object[]"},
-		Example:  `{"action":"begin","plane":"top"}`,
+		Optional: map[string]any{"plane": "top|front|right|left", "attach": "top|...", "faceTopoId": "string", "sketchId": "string", "entities": "object[]",
+			"repair_profile": "Active sketch only. params:{preview:true,gapTolerance:0.1} in mm (0.0001,1]. Joins unique gaps and makes free exact duplicates construction geometry. Omit preview to commit.",
+			"move":           "params:{entityId,pointIndex,point:[x,y],preview:true,contacts:[{kind:horizontal|vertical}]} for a line endpoint. diagnose returns conflictGroups and local mobility (direction is a tangent)."},
+		Example: `{"action":"begin","plane":"top"}`,
 	},
 	// Inline profiles
 	"rect": {
@@ -1220,6 +1222,8 @@ func sketchActionExample(action string) string {
 		return `{"action":"add_dimension","dimension":{"kind":"distance","refs":["e1"],"value":50}}`
 	case "update_dimension":
 		return `{"action":"update_dimension","dimensionId":"c1","value":60}`
+	case "repair_profile":
+		return `{"action":"repair_profile","params":{"preview":true,"gapTolerance":0.1}}`
 	case "fillet":
 		return `{"action":"fillet","idA":"e1","idB":"e2","radius":5}`
 	case "chamfer":
@@ -1501,7 +1505,7 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 		case "create_feature":
 			t.Description = "inspect schema, extras in params"
 		case "sketch":
-			t.Description = "move params {entityId:$1,pointIndex,point:[x,y],preview:true}. See schema kind=sketch."
+			t.Description = "move params {entityId:$1,pointIndex,point:[x,y],preview:true}. schema(sketch)."
 		case "build_part":
 			t.Description = "dryRun inspect:{what:views|surfaces|exact|compare}. Replay commitGuard."
 		}

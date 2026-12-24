@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -57,6 +58,38 @@ func TestMovePreviewAndAtomicContact(t *testing.T) {
 	}
 	if redo := s.Redo(); !reflect.DeepEqual(redo.Sketch.Entities, after.Sketch.Entities) || len(redo.Sketch.Constraints) != 1 {
 		t.Fatal("redo lost result")
+	}
+}
+
+func TestDragAxisInferencePreviewCommitUndo(t *testing.T) {
+	s, in, base := moveFixture(t)
+	in.Target = cad.V2(30, 9)
+	in.Contacts = []RelationInput{{Kind: "horizontal", A: cad.PointRef{Entity: in.EntityID, Point: 1}, RequireTouch: true, SnapTolerance: .01}}
+	view, err := s.PreviewSketchMove(in)
+	if err != nil || view.Dof != base.Dof-1 || len(view.Constraints) != 1 || !view.Constraints[0].Inferred || s.State().Revision != in.Revision {
+		t.Fatal(view, err)
+	}
+	committed, err := s.CommitSketchMove(in)
+	if err != nil || committed.Sketch.Dof != view.Dof || !reflect.DeepEqual(view.Entities, committed.Sketch.Entities) || !reflect.DeepEqual(view.Constraints, committed.Sketch.Constraints) {
+		t.Fatal(committed.Sketch, err)
+	}
+	if undo := s.Undo(); !reflect.DeepEqual(undo.Sketch.Entities, base.Entities) || len(undo.Sketch.Constraints) != 0 {
+		t.Fatal(undo.Sketch)
+	}
+}
+
+func TestDimensionConflictGivesWitnesses(t *testing.T) {
+	sk := &cad.Sketch{ID: "s", Plane: cad.PlaneXY(), Entities: []*cad.Entity{{ID: "circle", Kind: cad.EntityCircle, Radius: 3, Pts: []cad.Vec2{{}}}}, Constraints: []*cad.Constraint{
+		{ID: "lock", Kind: cad.Fixed, Refs: []string{"circle"}}, {ID: "r1", Kind: cad.Radius, Driving: true, Value: 3, Refs: []string{"circle"}},
+	}}
+	_, res, _, err := trialSketchDimension(cad.NewDocument(), sk, "r1", 5)
+	if err == nil || res.Solved || sk.Constraints[1].Value != 3 {
+		t.Fatal(err, res)
+	}
+	for _, token := range []string{"lock", "固定", "circle", "r1", "3 → 5"} {
+		if !strings.Contains(err.Error(), token) {
+			t.Fatal(err)
+		}
 	}
 }
 

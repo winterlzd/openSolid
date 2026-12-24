@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -13,11 +14,33 @@ import (
 // All fields except the published diagnostic snapshot belong to the window
 // thread. Workers only post messages, including while holding the CAD lock.
 type progressInfo struct {
-	Operation string `json:"operation"`
-	Stage     string `json:"stage"`
-	Current   int    `json:"current,omitempty"`
-	Total     int    `json:"total,omitempty"`
-	System    bool   `json:"system"`
+	cancel     *progressCancel
+	Cancelable bool   `json:"cancelable,omitempty"`
+	Operation  string `json:"operation"`
+	Stage      string `json:"stage"`
+	Current    int    `json:"current,omitempty"`
+	Total      int    `json:"total,omitempty"`
+	System     bool   `json:"system"`
+}
+
+// Each callback holds the cancellation function of one private trial. Never
+// resolve a later active document when a platform control sends its action.
+type progressCancel struct{ request func() }
+
+var progressCancels sync.Map // native panel handle -> *progressCancel
+
+func setProgressCancel(handle uintptr, action *progressCancel) {
+	if action == nil {
+		progressCancels.Delete(handle)
+	} else {
+		progressCancels.Store(handle, action)
+	}
+}
+
+func requestProgressCancel(handle uintptr) {
+	if action, ok := progressCancels.Load(handle); ok {
+		action.(*progressCancel).request()
+	}
 }
 
 func (i progressInfo) detail() string {
@@ -107,6 +130,21 @@ func (j *progressJob) reveal() {
 }
 
 func (j *progressJob) stage(text string) { j.item(text, 0, 0) }
+
+func (j *progressJob) allowCancel(cancel func()) {
+	if j == nil {
+		return
+	}
+	j.host.post(func() {
+		if !slices.Contains(j.host.jobs, j) {
+			return
+		}
+		j.info.cancel = &progressCancel{cancel}
+		j.info.Cancelable = true
+		j.host.refresh()
+	})
+}
+
 func (j *progressJob) item(text string, current, total int) {
 	if j == nil {
 		return
@@ -147,6 +185,7 @@ func (j *progressJob) complete(docID string, revision int) {
 			return
 		}
 		j.docID, j.revision = docID, revision
+		j.info.cancel, j.info.Cancelable = nil, false
 		j.info.Stage, j.info.Current, j.info.Total = "正在显示文档…", 0, 0
 		h.refresh()
 		j.expiry = time.AfterFunc(5*time.Second, func() { h.post(func() { h.remove(j) }) })
@@ -182,6 +221,9 @@ func (h *windowProgress) remove(j *progressJob) {
 func (h *windowProgress) shutdown() {
 	h.closed = true
 	for _, j := range h.jobs {
+		if j.info.cancel != nil {
+			j.info.cancel.request()
+		}
 		j.stopTimers()
 	}
 	h.jobs = nil
@@ -203,6 +245,9 @@ func (h *windowProgress) refresh() {
 			return
 		}
 		if h.panel != nil {
+			if panel, ok := h.panel.(interface{ setCancel(*progressCancel) }); ok {
+				panel.setCancel(info.cancel)
+			}
 			h.panel.update(info.Operation, info.detail())
 		} else {
 			h.fallback.Set(&info)

@@ -153,7 +153,7 @@ func (d *Document) refreshSketchSupportPlanes(res *BuildResult, refreshed map[st
 					err = d.refreshSupport(res, s)
 				}
 				if err == nil {
-					err = s.refreshProjections(sourceTopology(res.Bodies))
+					err = s.refreshProjectionsAt(sourceTopology(res.Bodies), res)
 				}
 				if err != nil {
 					s.Plane, s.SupportRef = previous, ref

@@ -100,7 +100,7 @@ func (d *Document) sampleEdgePoints(res *BuildResult, after string) {
 		if set == nil {
 			set = sourceTopology(res.Bodies)
 		}
-		if err := p.sample(set); err != nil {
+		if err := p.sampleAt(set, res); err != nil {
 			res.PointErrors[p.ID] = err.Error()
 		} else {
 			delete(res.PointErrors, p.ID)
@@ -109,7 +109,11 @@ func (d *Document) sampleEdgePoints(res *BuildResult, after string) {
 }
 
 func (p *RefPoint) sample(set topologySet) error {
-	edge, body, err := set.edge(p.EdgeID)
+	return p.sampleAt(set, nil)
+}
+
+func (p *RefPoint) sampleAt(set topologySet, res *BuildResult) error {
+	edge, body, err := res.resolveEdge(set, p.EdgeID)
 	if err != nil {
 		return err
 	}
@@ -137,6 +141,14 @@ func (p *RefPoint) sample(set topologySet) error {
 		if dir.Len() < 0.5 {
 			return fmt.Errorf("参考边线长度为零")
 		}
+		if p.VertexID != "" {
+			point, err := res.vertexOn(set[body], edge, p.VertexID)
+			if err != nil {
+				return err
+			}
+			p.Pos, p.EdgeKind = point, edge.CurveKind
+			return nil
+		}
 		if p.Forward == nil {
 			p.Forward = &dir
 		}
@@ -149,6 +161,9 @@ func (p *RefPoint) sample(set topologySet) error {
 			t = 1 - t
 		}
 		p.Pos = edge.Start.Add(edge.End.Sub(edge.Start).Scale(t))
+		if (t == 0 || t == 1) && edge.ID == p.EdgeID {
+			p.VertexID = set[body].VertexID(p.Pos)
+		}
 	}
 	p.EdgeKind = edge.CurveKind
 	return nil
@@ -311,6 +326,9 @@ func (d *Document) stagePoint(in DatumInput, previous *BuildResult) (string, err
 		// Preserve the historical cut and its orientation when only the offset changes.
 		if old != nil && old.EdgeID == p.EdgeID && old.Kind == p.Kind && previous.PointErrors[old.ID] == "" {
 			p.AfterID, p.EdgeKind, p.Forward = old.AfterID, old.EdgeKind, old.Forward
+			if p.Fraction == old.Fraction {
+				p.VertexID = old.VertexID
+			}
 		} else {
 			p.AfterID = "import"
 			for _, f := range d.Features {

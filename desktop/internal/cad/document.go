@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -10,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 45
+const DocumentVersion = 46
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -88,6 +89,7 @@ type RefAxis struct {
 
 // RefPoint is a reference point in 3D model space.
 type RefPoint struct {
+	VertexID TopoID   `json:"vertexId,omitempty"`
 	Kind     string   `json:"kind,omitempty"` // xyz, edge, center, planes, axisPlane, axes
 	Refs     []string `json:"refs,omitempty"`
 	AfterID  string   `json:"afterId,omitempty"`
@@ -380,6 +382,7 @@ func (d *Document) RemoveFeature(id string) {
 // BuildResult is the rebuilt geometry of a document.
 type BuildResult struct {
 	FaceHistory    []FaceStep
+	FaceMerges     []FaceMerge
 	HistoryLimited bool
 	nextLimits     map[string]*FaceRef
 	// Only while building an individual feature. The grouped effect is
@@ -424,9 +427,11 @@ type BuildResult struct {
 // Rebuild evaluates the history in order up to RollbackAfter: every feature sees
 // the bodies left by the ones before it, and a failure marks the feature
 // without discarding the geometry built so far.
-func (d *Document) Rebuild() *BuildResult { return d.rebuild(nil, false, nil) }
+func (d *Document) Rebuild() *BuildResult {
+	return d.rebuild(nil, false, nil, context.Background(), nil)
+}
 
-func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *decodedImport) *BuildResult {
+func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *decodedImport, ctx context.Context, progress func(int, int)) *BuildResult {
 	res := &BuildResult{
 		bodyInputs:    map[string]int{},
 		pipes:         map[string]PipeInfo{},
@@ -438,7 +443,14 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 		ParentChild:   map[string][]string{},
 	}
 
-	defer d.collectIssues(res)
+	if ctx.Err() != nil {
+		return nil
+	}
+	defer func() {
+		if ctx.Err() == nil {
+			d.collectIssues(res)
+		}
+	}()
 	res.Stats.Forced = previous == nil
 	if keepCache {
 		res.cache = &rebuildCache{complete: true}
@@ -501,7 +513,13 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			res.Bodies = copyBodies(res.Bodies)
 		}
 	}
-	for _, f := range d.Features {
+	for idx, f := range d.Features {
+		if progress != nil {
+			progress(idx+1, len(d.Features))
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
 		f.Error = ""
 		if rolled {
 			res.RolledBack[f.ID] = true
@@ -747,6 +765,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			res.Warnings = append(res.Warnings, a.Name+"："+msg)
 		}
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	for _, n := range d.History(res) {
 		if (n.Kind == "refPoint" || n.Kind == "refFrame") && n.Problem != "" {
 			res.Warnings = append(res.Warnings, n.Name+"："+n.Problem)
@@ -776,6 +797,9 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 	} else {
 		res.BodyTess = make([]*Tessellation, len(res.Bodies))
 		for i, b := range res.Bodies {
+			if ctx.Err() != nil {
+				return nil
+			}
 			res.BodyTess[i] = b.BuildTessellation(fmt.Sprintf("body%d", i+1))
 			if res.pristineImport() != nil {
 				res.BodyTess[i].applyFaceAreas(res.importedAreas)
@@ -1379,6 +1403,18 @@ func (d *Document) forStorage() *Document {
 	if d.SourceDensity != 0 {
 		cp.Version = max(cp.Version, 45)
 	}
+	for _, p := range d.RefPoints {
+		if p.VertexID != "" {
+			cp.Version = max(cp.Version, 46)
+		}
+	}
+	for _, s := range d.Sketches {
+		for _, e := range s.Entities {
+			if e != nil && e.Projection != nil && e.Projection.VertexID != "" {
+				cp.Version = max(cp.Version, 46)
+			}
+		}
+	}
 	return &cp
 }
 
@@ -1395,7 +1431,7 @@ func OpenDocument(data []byte) (*Document, *BuildResult, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return d, d.rebuild(nil, true, &initial), nil
+	return d, d.rebuild(nil, true, &initial, context.Background(), nil), nil
 }
 
 func unmarshalDocument(data []byte, initial *decodedImport) (*Document, error) {
@@ -1420,6 +1456,37 @@ func (d *Document) validateLoaded() error {
 // Only an internal drawing checkpoint supplies shared, immutable archives.
 // Validate each distinct buffer once per restore, and every view's metadata.
 func (d *Document) validateWithArchives(checked map[string][]byte, initial *decodedImport) error {
+	validateVertex := func(id TopoID, endpoint bool) error {
+		if id == "" {
+			return nil
+		}
+		name, err := (*BuildResult)(nil).liveVertex(id)
+		if err != nil || name != id || !endpoint || d.Version < 46 {
+			return fmt.Errorf("持久顶点引用无效或文档版本低于 46")
+		}
+		return nil
+	}
+	for _, p := range d.RefPoints {
+		if p != nil {
+			if err := validateVertex(p.VertexID, p.Kind == "edge" && p.EdgeID != "" && (p.Fraction == 0 || p.Fraction == 1)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, sk := range d.Sketches {
+		if sk == nil {
+			continue
+		}
+		for _, e := range sk.Entities {
+			if e == nil || e.Projection == nil {
+				continue
+			}
+			p := e.Projection
+			if err := validateVertex(p.VertexID, p.EdgeID != "" && e.Kind == EntityPoint && (p.Endpoint == "start" || p.Endpoint == "end")); err != nil {
+				return err
+			}
+		}
+	}
 	if d.SourceDensity != 0 && (d.Version < 45 || !ValidSourceDensity(d.SourceDensity)) {
 		return fmt.Errorf("源文件密度无效或文档版本低于 45")
 	}

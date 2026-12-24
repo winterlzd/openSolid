@@ -205,7 +205,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult("no undoable change for this revision"), nil
 		}
-		changed, err := a.svc.moveHistoryLocked(redo)
+		changed, err := a.svc.moveHistoryLocked(ctx, redo, nil)
 		if err != nil {
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult(err.Error()), nil
@@ -217,6 +217,11 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 			a.svc.mu.Unlock()
 		}
 		return mcp.JSONResult(summary), nil
+	case "cancel_rebuild":
+		if args.DocID == "" || args.IfRevision == nil || *args.IfRevision <= 0 {
+			return nil, mcp.InvalidParamsError("cancel_rebuild requires docId and ifRevision")
+		}
+		return mcp.JSONResult(map[string]any{"cancelRequested": a.svc.CancelRebuild(args.DocID, *args.IfRevision)}), nil
 	case "rebuild", "force_rebuild", "set_kernel":
 		action := strings.ToLower(strings.TrimSpace(args.Action))
 		if (action == "set_kernel") != (args.RequireExact != nil) {
@@ -229,7 +234,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 				return nil, mcp.InvalidParamsError("expected a positive revision")
 			}
 		}
-		state, err := a.svc.checkedRebuild(action == "force_rebuild", args.RequireExact, args.DocID, rev)
+		state, err := a.svc.checkedRebuildContext(ctx, action == "force_rebuild", args.RequireExact, args.DocID, rev)
 		if err != nil {
 			return mcp.JSONErrorResult("rebuild_failed", err.Error(), map[string]any{"docId": state.DocID, "revision": state.Revision, "issues": limitedIssues(state.RebuildIssues)}), nil
 		}
@@ -416,12 +421,21 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			return conflict, nil
 		}
 		b := t.partBuild
+		job, running := a.svc.rebuilds[t]
 		if b == nil || t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
+			// A history job can start in a live sketch. Expose the cancel
+			// guard without presenting the previous build as the current edit.
+			if running && job.rev == t.rev {
+				return mcp.JSONResult(map[string]any{"docId": t.id, "revision": t.rev, "runningRevision": job.rev}), nil
+			}
 			return mcp.ErrorResult("Finish the current edit before inspecting the committed rebuild."), nil
 		}
 		result := map[string]any{
 			"docId": t.id, "revision": t.rev, "rollbackAfter": t.partDoc.RollbackAfter,
 			"rebuild": b.Stats, "kernel": b.Kernel, "issueCount": len(b.Issues), "issues": limitedIssues(b.Issues),
+		}
+		if running && job.rev == t.rev {
+			result["runningRevision"] = job.rev
 		}
 		if b.Kernel.Source == "archive" {
 			result["nextInspect"] = map[string]any{"what": "exact", "docId": t.id, "ifRevision": t.rev}
@@ -520,6 +534,24 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		return mcp.JSONResult(out), nil
 	case "runtime":
+		if strings.EqualFold(strings.TrimSpace(args.Kind), "geometry") {
+			a.svc.mu.Lock()
+			defer a.svc.mu.Unlock()
+			t := a.svc.ws.activeTab()
+			if conflict := args.conflictLocked(t); conflict != nil {
+				return conflict, nil
+			}
+			var size displaySize
+			switch {
+			case t.kind == DocKindAssembly && t.asmBuild != nil:
+				size = assemblySize(t.asmBuild.Components)
+			case t.kind == DocKindPart && t.partBuild != nil:
+				size.add(t.partBuild.BodyTess)
+			default:
+				return mcp.ErrorResult("请先打开零件或装配体"), nil
+			}
+			return mcp.JSONResult(map[string]any{"docId": t.id, "revision": t.rev, "bodyRev": t.bodyRev, "policy": a.svc.viewportPolicy(), "estimated": size, "paged": a.svc.pageGeometry(size, t.kind == DocKindAssembly)}), nil
+		}
 		if strings.EqualFold(strings.TrimSpace(args.Kind), "progress") {
 			return mcp.JSONResult(a.progressStatus()), nil
 		}
@@ -1642,6 +1674,9 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 		if ts == nil || (bodyIdx >= 0 && bi != bodyIdx) {
 			continue
 		}
+		first := len(out)
+		var points []cad.Vec3
+		var lines []int
 		for ei, eg := range ts.EdgeGroups {
 			if featureID != "" && eg.FeatureID != featureID && !strings.Contains(string(eg.ID), featureID+":") {
 				continue
@@ -1665,6 +1700,9 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 				item["problem"] = reason
 			} else if eg.CylinderRoot {
 				item["cylinderRoot"] = true
+			} else if eg.CurveKind == "line" {
+				lines = append(lines, len(out)-first)
+				points = append(points, eg.Start, eg.End)
 			}
 			if eg.Radius > 0 {
 				item["radius"] = round4(eg.Radius)
@@ -1672,8 +1710,21 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 			}
 			out = append(out, item)
 			if limit > 0 && len(out) >= limit {
-				return out
+				break
 			}
+		}
+		vertices := ts.VertexIDs(points)
+		for i, offset := range lines {
+			item := out[first+offset]
+			if id := vertices[points[i*2]]; id != "" {
+				item["startVertexId"] = id
+			}
+			if id := vertices[points[i*2+1]]; id != "" {
+				item["endVertexId"] = id
+			}
+		}
+		if limit > 0 && len(out) >= limit {
+			break
 		}
 	}
 	return out
@@ -2331,6 +2382,7 @@ func (a *mcpAdapter) buildCurve3DInputLocked(t *docTab, args mcpRefGeomArgs) (Cu
 // --- 8. sketch ---
 
 type mcpSketchArgs struct {
+	GapTolerance    float64                `json:"gapTolerance,omitempty"`
 	Selection       string                 `json:"selection,omitempty"`
 	Start           int                    `json:"start,omitempty"`
 	Limit           int                    `json:"limit,omitempty"`
@@ -2527,6 +2579,29 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			return sketchErr(err), nil
 		}
 		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
+	case "repair_profile":
+		var guard mcpRevisionGuard
+		if err := json.Unmarshal(flattenMCPParams(raw), &guard); err != nil {
+			return nil, sketchInvalidParams("bad docId or ifRevision")
+		}
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		if conflict := guard.conflictLocked(t); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		id, rev, sk := t.id, t.rev, t.editID
+		a.svc.mu.Unlock()
+		if args.SketchID != "" {
+			sk = args.SketchID
+		}
+		report, err := a.svc.RepairProfile(id, rev, sk, args.GapTolerance, args.Preview)
+		if err != nil {
+			return sketchErr(err), nil
+		}
+		report.Constraints = report.Constraints[:min(16, len(report.Constraints))]
+		report.Construction = report.Construction[:min(16, len(report.Construction))]
+		return mcp.JSONResult(map[string]any{"docId": id, "revision": report.Revision, "preview": args.Preview, "repair": report, "truncated": report.Joins > len(report.Constraints) || report.Duplicates > len(report.Construction), "warnings": decodeRep.Warnings}), nil
 	case "check_profile":
 		r, err := a.svc.CheckSketchProfile(args.SketchID)
 		if err != nil {
@@ -2959,7 +3034,7 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 		return input.EntityID, nil
 	case "update_dimension":
 		return applySketchDimension(t, args)
-	case "fillet", "chamfer", "add_dimension", "add_relation", "repair", "trim":
+	case "fillet", "chamfer", "add_dimension", "add_relation", "repair", "repair_profile", "trim":
 		return applySketchBatchEdit(t, args)
 	case "convert", "detach", "rebind":
 		var bodies []*cad.Mesh

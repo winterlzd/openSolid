@@ -1,0 +1,38 @@
+{
+  "version": 18,
+  "title": "环形件阵列 10 × 10",
+  "units": "mm",
+  "requireExact": true,
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "环形截面",
+      "support": "前视基准面",
+      "supportRef": {"kind": "standard", "id": "Front"},
+      "plane": {
+        "origin": {"x": 0, "y": 0, "z": 0},
+        "xdir": {"x": 1, "y": 0, "z": 0},
+        "ydir": {"x": 0, "y": 1, "z": 0}
+      },
+      "entities": [
+        {"id": "e3", "kind": "line", "pts": [{"x": 28, "y": 0}, {"x": 43, "y": 0}]},
+        {"id": "e4", "kind": "line", "pts": [{"x": 43, "y": 0}, {"x": 45, "y": 2}]},
+        {"id": "e5", "kind": "line", "pts": [{"x": 45, "y": 2}, {"x": 45, "y": 5}]},
+        {"id": "e6", "kind": "line", "pts": [{"x": 45, "y": 5}, {"x": 44, "y": 6}]},
+        {"id": "e7", "kind": "line", "pts": [{"x": 44, "y": 6}, {"x": 28, "y": 6}]},
+        {"id": "e8", "kind": "line", "pts": [{"x": 28, "y": 6}, {"x": 28, "y": 0}]}
+      ],
+      "hidden": true
+    }
+  ],
+  "features": [
+    {"id": "f9", "name": "环形件", "kind": "revolve", "sketchId": "sk2", "op": "boss", "angle": 360, "axis": "y"},
+    {
+      "id": "f10", "name": "双向线性阵列", "kind": "pattern", "op": "boss", "sourceFeature": "f9",
+      "count": 10, "spacing": {"x": 110, "y": 0, "z": 0},
+      "count2": 10, "spacing2": {"x": 0, "y": 0, "z": 110}
+    }
+  ],
+  "nextId": 11,
+  "created": "2026-12-23T00:00:00Z"
+}

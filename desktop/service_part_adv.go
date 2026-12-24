@@ -188,14 +188,14 @@ func (s *Solid) changeMaterialLocked(t *docTab, materialID, bodyID string) error
 		}
 		label = "指定材质 " + spec.NameZH
 	}
-	before, err := t.marshalDoc()
+	before, err := t.partDoc.Checkpoint()
 	if err == nil {
 		err = t.partDoc.AssignMaterial(t.partBuild, bodyID, spec.ID)
 	}
 	if err != nil {
 		return err
 	}
-	t.pushUndoRaw(string(before), label)
+	t.pushFrame(t.frameWithPart(before, label))
 	if t.partBuild != nil && t.partBuild.Weldment != nil {
 		t.partBuild.Weldment.CutList = cad.ComputeWeldmentCutList(t.partDoc, t.partBuild)
 	}

@@ -1803,6 +1803,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		}
 	}
 	compViews := make([]ComponentView, 0, len(t.asmBuild.Roots))
+	paged := !omitBodies && s.pageGeometry(assemblySize(instances), true)
 	var leaves []ComponentView
 	sources := make(snapshotGeometry)
 	for _, rc := range instances {
@@ -1850,7 +1851,11 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		if !omitBodies && !comp.Suppressed {
 			geometryOf = sources.source(comp.ID, rc.LocalTess)
 			if geometryOf == "" {
-				bodies = tessellationsToBodyViews(rc.LocalTess)
+				if paged {
+					bodies = viewportManifest(rc.LocalTess)
+				} else {
+					bodies = tessellationsToBodyViews(rc.LocalTess)
+				}
 			}
 			opacity := 1.0
 			if comp.Transparent {

@@ -155,7 +155,8 @@ type detailEdge struct {
 	curve     *EdgeGroup
 }
 
-func resolveDetailEdges(bodies []*Mesh, refs []EdgeRef) ([]detailEdge, []EdgeRef, error) {
+func resolveDetailEdges(res *BuildResult, refs []EdgeRef) ([]detailEdge, []EdgeRef, error) {
+	bodies := res.Bodies
 	var set topologySet
 	structural := make(map[int][]StructuralEdge)
 	edges := func(i int) []StructuralEdge {
@@ -169,21 +170,21 @@ func resolveDetailEdges(bodies []*Mesh, refs []EdgeRef) ([]detailEdge, []EdgeRef
 	seen := map[TopoID]bool{}
 	for i, ref := range refs {
 		if ref.TopoID != "" {
-			if seen[ref.TopoID] {
-				return nil, nil, fmt.Errorf("边线 %s 被重复选择", ref.TopoID)
-			}
-			seen[ref.TopoID] = true
 			if set == nil {
 				set = sourceTopology(bodies)
 			}
-			eg, bi, err := set.edge(ref.TopoID)
+			eg, bi, err := res.resolveEdge(set, ref.TopoID)
 			if err != nil {
 				return nil, nil, err
 			}
+			if seen[eg.ID] {
+				return nil, nil, fmt.Errorf("边线 %s 被重复选择", eg.ID)
+			}
+			seen[eg.ID] = true
 			if ref.CurveKind != "" && eg.CurveKind != ref.CurveKind {
 				return nil, nil, fmt.Errorf("边线 %s 的几何类型已改变", eg.ID)
 			}
-			updated[i] = EdgeRef{TopoID: eg.ID, CurveKind: eg.CurveKind, A: eg.Start, B: eg.End}
+			updated[i] = EdgeRef{TopoID: ref.TopoID, CurveKind: eg.CurveKind, A: eg.Start, B: eg.End}
 			if eg.CurveKind != "line" {
 				hits = append(hits, detailEdge{index: i, body: bi, curve: &eg})
 				continue
@@ -220,7 +221,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	}
 	fillet := f.Kind == FeatFillet
 	isVarFillet := fillet && f.FilletType == "variable" // port-part-adv
-	hits, refs, err := resolveDetailEdges(res.Bodies, f.Edges)
+	hits, refs, err := resolveDetailEdges(res, f.Edges)
 	if err != nil {
 		return nil, err
 	}

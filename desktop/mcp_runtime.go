@@ -60,7 +60,10 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
                 projection: svg ? null : state?.projection,
                 selectionFilters: !svg && state?.filters ? state.filters.split(" ") : null,
                 dpr: window.devicePixelRatio || 1,
-                navigation: !svg && state?.navigation ? JSON.parse(state.navigation) : null,
+                navigation: !svg && state?.navigation ? {
+                    ...JSON.parse(state.navigation),
+                    ...(state.frameFence ? JSON.parse(state.frameFence) : {})
+                } : null,
 				revision: Number(state?.revision || 0),
                 visibleSurfaces: Number(state?.surfaces || 0),
 				docId: state?.doc || "",
@@ -130,6 +133,10 @@ func (a *mcpAdapter) startNavigationProbe(ctx context.Context, source string) bo
 		mode = `"adaptive2x"`
 	case "fixed2x":
 		mode = `"fixed2x"`
+	case "adaptive2x-fence":
+		mode = `"adaptive2x-fence"`
+	case "fixed2x-fence":
+		mode = `"fixed2x-fence"`
 	case "reset":
 		mode = `"reset"`
 	case "", "native":
@@ -140,7 +147,9 @@ func (a *mcpAdapter) startNavigationProbe(ctx context.Context, source string) bo
         (() => {
             const canvas = document.getElementById("canvas");
             if (!canvas) return false;
-            const mode = `+mode+`;
+            const probe = `+mode+`;
+            const mode = probe.replace(/-fence$/, "");
+            delete canvas.dataset.frameFence;
             canvas.dispatchEvent(new CustomEvent("opensolid-test-buffer", { detail: mode }));
             if (mode === "reset") return true;
             if (canvas.hidden || document.hidden) return false;
@@ -149,18 +158,50 @@ func (a *mcpAdapter) startNavigationProbe(ctx context.Context, source string) bo
             const deadline = performance.now() + 5000;
             let n = 0;
             const pan = deltaX => canvas.dispatchEvent(new WheelEvent("wheel", {deltaX, deltaMode: 0}));
+            // In a separate pass, allow only one outstanding input. A signalled
+            // fence includes the draw and WebKit scheduling, but not scanout.
+            const gl = mode === probe ? null : canvas.getContext("webgl2");
+            if (mode !== probe && !gl) return false;
+            const total = gl ? 28 : 36;
+            const times = [];
+            const afterDraw = start => {
+                const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+                if (!fence) return;
+                gl.flush();
+                const check = () => {
+                    const state = gl.clientWaitSync(fence, 0, 0);
+                    if (state === gl.TIMEOUT_EXPIRED && performance.now() < deadline) {
+                        setTimeout(check, 1);
+                        return;
+                    }
+                    gl.deleteSync(fence);
+                    if (revision !== canvas.dataset.revision || gl.getError() !== gl.NO_ERROR ||
+                        (state !== gl.ALREADY_SIGNALED && state !== gl.CONDITION_SATISFIED)) return;
+                    if (n > 4) times.push(performance.now() - start);
+                    if (n < total) return tick();
+                    times.sort((a,b) => a-b);
+                    const pct = p => +times[Math.ceil(times.length*p)-1].toFixed(2);
+                    canvas.dataset.frameFence = JSON.stringify({fenceFrames:times.length,
+                        fenceMedianMs:pct(.5), fenceP95Ms:pct(.95)});
+                };
+                setTimeout(check, 0);
+            };
             const tick = () => {
                 if (revision !== canvas.dataset.revision) return;
                 if (performance.now() > deadline) {
                     // Restore the exact initial position if a slow test
                     // runner only delivered a prefix of the sequence.
-                    if (n > 0) pan(-2 * Math.min(n,36-n));
+                    if (n > 0) pan(-2 * Math.min(n,total-n));
                     return;
                 }
                 // Shift+wheel is accelerated zoom. A native two-finger
                 // pan is an unmodified horizontal pixel delta.
-                pan(n < 18 ? 2 : -2);
-                if (++n < 36) {
+                if (gl) {
+                    const start = performance.now();
+                    canvas.addEventListener("opensolid-test-painted", () => afterDraw(start), {once:true});
+                }
+                pan(n < total/2 ? 2 : -2);
+                if (++n < total && !gl) {
                     // Drive the next input from the actual submission clock.
                     if (mode === "native") requestAnimationFrame(tick);
                     else canvas.addEventListener("opensolid-test-painted", () => queueMicrotask(tick), {once:true});

@@ -351,6 +351,7 @@ export interface BodyReference {
 
 /** BodyView is one solid, tessellated with logical face/edge groups for the viewport. */
 export interface BodyView {
+  deferred?: ViewportBody;
   indexedTriangles?: string;
   finish?: MaterialSpec;
   surface?: SurfaceInfo;
@@ -2213,6 +2214,12 @@ export interface HistoryImpact {
  * target reference also depends on the running body set, checked by trial.
  */
 export interface HistoryNode {
+  /**
+   * Live replacements contribute to evaluation but suppressing one may
+   * restore the authored name. Keep them out of destructive cascades.
+   */
+  rebuildParents?: string[];
+  rebuildChildren?: string[];
   id: string;
   name: string;
   kind: string;
@@ -2807,6 +2814,19 @@ export interface ProfileIssue {
 /** ProfileIssueKind 表示草图轮廓诊断问题的分类。 */
 export type ProfileIssueKind = "empty_sketch" | "no_closed_profile" | "open_endpoint" | "short_segment" | "duplicate_overlap" | "self_intersection" | "ambiguous_branch" | "mixed_contour" | "analysis_truncated";
 
+/** ProfileRepair is intentionally small enough for the property panel and MCP. */
+export interface ProfileRepair {
+  revision?: number;
+  sketchId: string;
+  duplicates: number;
+  construction?: string[];
+  joins: number;
+  maxGap: number;
+  profiles: number;
+  holes: number;
+  constraints: string[];
+}
+
 /** ProfileReport 是 Sketch.CheckProfile 返回的只读轮廓诊断报告，适用于交互界面与 MCP。 */
 export interface ProfileReport {
   exact?: ExactProfileInfo;
@@ -2864,6 +2884,7 @@ export interface ProjectedViewResult {
  * than silently reusing the old, now incomplete set of projected edges.
  */
 export interface ProjectionRef {
+  vertexId?: TopoID;
   endpoint?: string;
   endpointAxis?: Vec3;
   edgeTopoId: TopoID;
@@ -3025,6 +3046,7 @@ export interface RefPlaneView {
 
 /** RefPoint is a reference point in 3D model space. */
 export interface RefPoint {
+  vertexId?: TopoID;
   /** xyz, edge, center, planes, axisPlane, axes */
   kind?: string;
   refs?: string[];
@@ -3054,6 +3076,12 @@ export interface ReferenceBinding {
 }
 
 export interface ReferenceTarget {
+  /**
+   * A historical vertex can be chosen even if a later cut has consumed
+   * it. Only attach a display body after verifying the final corner.
+   */
+  displayBodyId?: string;
+  lineage?: string;
   parentTopoId?: TopoID;
   splitBy?: string;
   id: TopoID;
@@ -3419,6 +3447,8 @@ export interface SketchMobility {
   entity: string;
   point: number;
   axes: string;
+  /** Coupled x/y components may describe just one local tangent. */
+  direction?: Vec2;
 }
 
 /**
@@ -3848,6 +3878,30 @@ export interface ViewExtResult {
   prims?: DrawPrim[];
 }
 
+export interface ViewportBody {
+  index: number;
+  min: Vec3;
+  max: Vec3;
+  memoryBytes: number;
+  gpuBytes: number;
+}
+
+/**
+ * These budgets apply to resident display geometry. The CAD model, solver,
+ * driver and window backing stores have separate lifetimes.
+ */
+export interface ViewportPolicy {
+  lightweight: boolean;
+  memoryMiB: number;
+  gpuMiB: number;
+}
+
+export interface ViewportRequest {
+  component: string;
+  index: number;
+  bodyId: string;
+}
+
 export interface WeldmentBar {
   number: number;
   profile: string;
@@ -4223,6 +4277,8 @@ export const Solid = {
   beginSketchOnFace: bind<[Vec3, Vec3], Snapshot>("Solid.BeginSketchOnFace", (origin: Vec3, normal: Vec3) => [origin, normal]),
   /** BeginSketchOnPlane starts a new sketch on a standard plane, reference plane, or planar face. */
   beginSketchOnPlane: bind<[SketchSupportInput], Snapshot>("Solid.BeginSketchOnPlane", (support: SketchSupportInput) => [support]),
+  /** A late Esc from another tab or an earlier revision must be harmless. */
+  cancelRebuild: bind<[string, number], boolean>("Solid.CancelRebuild", (docID: string, revision: number) => [docID, revision]),
   /**
    * CancelSketch discards a newly started uncommitted sketch or reverts edits
    * made during the current EditSketch session.
@@ -4272,6 +4328,7 @@ export const Solid = {
    * a late result from replacing a newer edit, even after switching documents.
    */
   configure: bind<[DesignChange, string, number], Snapshot>("Solid.Configure", (change: DesignChange, docID: string, revision: number) => [change, docID, revision]),
+  configureViewport: bind<[ViewportPolicy], void>("Solid.ConfigureViewport", (p: ViewportPolicy) => [p]),
   /**
    * ConfirmCloseTab prompts the user in GUI mode if docID has unsaved changes.
    * Returns true in headless mode or when safe to close.
@@ -4649,6 +4706,7 @@ export const Solid = {
    */
   repairMate: bind<[string], Snapshot>("Solid.RepairMate", (id: string) => [id]),
   repairOptions: bind<[string, string], RepairOptions>("Solid.RepairOptions", (owner: string, from: string) => [owner, from]),
+  repairProfile: bind<[string, number, string, number, boolean], ProfileRepair>("Solid.RepairProfile", (docID: string, revision: number, sketchID: string, tolerance: number, preview: boolean) => [docID, revision, sketchID, tolerance, preview]),
   repairReference: bind<[RepairRequest], RepairReport>("Solid.RepairReference", (in_: RepairRequest) => [in_]),
   /**
    * ReplaceComponent swaps a component's source part while preserving compatible mate references
@@ -4819,6 +4877,11 @@ export const Solid = {
   updateFeature: bind<[string, FeatureInput], Snapshot>("Solid.UpdateFeature", (id: string, in_: FeatureInput) => [id, in_]),
   /** UpdateMate edits an existing mate's parameters and re-solves the assembly. */
   updateMate: bind<[string, MateInput], Snapshot>("Solid.UpdateMate", (mateID: string, in_: MateInput) => [mateID, in_]),
+  /**
+   * Geometry belongs to one immutable body revision. Never resolve by name,
+   * fall back to another component or expose tessellation data through MCP.
+   */
+  viewportPage: bind<[string, number, ViewportRequest[]], BodyView[]>("Solid.ViewportPage", (docID: string, bodyRev: number, requests: ViewportRequest[]) => [docID, bodyRev, requests]),
   /** WorkspaceSync accepts command metadata and model state, never browser layout. */
   workspaceSync: bind<[string, string], void>("Solid.WorkspaceSync", (channel: string, data: string) => [channel, data]),
 } as const;

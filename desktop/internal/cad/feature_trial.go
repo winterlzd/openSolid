@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -10,6 +11,10 @@ import (
 // only after the new feature AND its downstream history have been checked.
 // Preview, direct editing and batched commands all use the rollback bar.
 func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*BuildResult, error) {
+	return d.StageFeatureContext(context.Background(), f, edit, previous, nil)
+}
+
+func (d *Document) StageFeatureContext(ctx context.Context, f *Feature, edit bool, previous *BuildResult, progress func(int, int)) (*BuildResult, error) {
 	if f == nil || f.ID == "" {
 		return nil, fmt.Errorf("缺少特征标识")
 	}
@@ -76,7 +81,10 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 	if err := d.validateHistoryOrder(); err != nil {
 		return nil, err
 	}
-	res := d.RebuildFrom(previous)
+	res, err := d.RebuildContext(ctx, previous, progress)
+	if err != nil {
+		return nil, err
+	}
 	if res.RolledBack[f.ID] {
 		return res, fmt.Errorf("请先将回退栏移到要修改的特征之后")
 	}
@@ -105,11 +113,11 @@ func (d *Document) PreviewFeature(f *Feature) (*BuildResult, error) {
 	if f == nil {
 		return nil, fmt.Errorf("缺少预览特征")
 	}
-	data, err := d.Marshal()
+	state, err := d.Checkpoint()
 	if err != nil {
 		return nil, err
 	}
-	cp, err := UnmarshalDocument(data)
+	cp, err := state.Restore()
 	if err != nil {
 		return nil, err
 	}

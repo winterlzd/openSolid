@@ -6,6 +6,46 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
+func (s *Solid) RepairProfile(docID string, revision int, sketchID string, tolerance float64, preview bool) (cad.ProfileRepair, error) {
+	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		s.mu.Unlock()
+		return cad.ProfileRepair{}, err
+	}
+	valid := func() bool {
+		return s.ws.activeTab() == t && t.id == docID && t.rev == revision && t.editID != "" && t.editID == sketchID && t.dragSession == nil
+	}
+	if !valid() {
+		s.mu.Unlock()
+		return cad.ProfileRepair{}, fmt.Errorf("请重新检查正在编辑的草图")
+	}
+	sk, next := t.partDoc.Sketch(t.editID).Clone(), t.partDoc.NextID
+	s.mu.Unlock()
+	trial, next, solved, report, err := sk.CloseProfileGaps(next, tolerance)
+	if err != nil {
+		return report, err
+	}
+	s.mu.Lock()
+	if !valid() {
+		s.mu.Unlock()
+		return cad.ProfileRepair{}, fmt.Errorf("草图已改变，请重新检查")
+	}
+	if preview {
+		report.Revision = t.rev
+		s.mu.Unlock()
+		return report, nil
+	}
+	t.pushUndo("修复草图轮廓")
+	*t.partDoc.Sketch(t.editID), t.partDoc.NextID, t.solve = *trial, next, solved
+	t.rev++
+	t.sketchRev++
+	t.syncDirty()
+	t.last = fmt.Sprintf("已闭合 %d 处间隙，%d 个重复图元转为构造线，识别 %d 个轮廓、%d 个内孔", report.Joins, report.Duplicates, report.Profiles, report.Holes)
+	report.Revision = s.unlockAndNotify(true).Revision
+	return report, nil
+}
+
 // Take a private, geometry-only copy so a large check cannot hold up edits,
 // and never expose the mutable document to the caller.
 func (s *Solid) CheckSketchProfile(id string) (cad.ProfileReport, error) {

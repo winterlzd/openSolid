@@ -1,32 +1,82 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
-// All ordinary feature, support, configuration and sketch edits evaluate a
-// private revision. The UI remains responsive while the helper is running.
-// Only immutable native checkpoints are read from the previous result.
+type rebuildJob struct {
+	rev    int
+	cancel context.CancelFunc
+}
+
+type partActivator func(context.Context, *cad.Document, *cad.BuildResult, *cad.BuildResult) error
+
+func (s *Solid) partActivator() partActivator {
+	if s.activatePart != nil {
+		return s.activatePart
+	}
+	return exchange.ActivatePartContext
+}
+
+// A late Esc from another tab or an earlier revision must be harmless.
+func (s *Solid) CancelRebuild(docID string, revision int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.ws.activeTab()
+	job, ok := s.rebuilds[t]
+	if !ok || docID != t.id || revision != job.rev || t.rev != revision {
+		return false
+	}
+	job.cancel()
+	return true
+}
+
+// Enter and return with the lock held. The only shared geometry that work
+// may read is the immutable checkpoint captured before dropping the lock.
+func (s *Solid) runPartJobLocked(parent context.Context, t *docTab, progress *progressJob, work func(context.Context, partActivator) error) error {
+	if _, busy := s.rebuilds[t]; busy {
+		return fmt.Errorf("此零件已有重建任务")
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	if s.rebuilds == nil {
+		s.rebuilds = map[*docTab]rebuildJob{}
+	}
+	s.rebuilds[t] = rebuildJob{t.rev, cancel}
+	progress.allowCancel(cancel)
+	rev, bodyRev, sketchRev, active, active3D, drag := t.rev, t.bodyRev, t.sketchRev, t.editID, t.edit3DID, t.dragSession
+	doc, build, activate := t.partDoc, t.partBuild, s.partActivator()
+	s.mu.Unlock()
+	err := work(ctx, activate)
+	s.mu.Lock()
+	delete(s.rebuilds, t)
+	if ctx.Err() != nil {
+		return fmt.Errorf("重建已取消，保留原模型：%w", ctx.Err())
+	}
+	if s.ws.activeTab() != t || t.rev != rev || t.bodyRev != bodyRev || t.sketchRev != sketchRev || t.editID != active || t.edit3DID != active3D || t.dragSession != drag || t.partDoc != doc || t.partBuild != build {
+		return fmt.Errorf("模型或编辑会话已更改，已丢弃过期重建结果")
+	}
+	return err
+}
+
+func (j *progressJob) feature(i, total int) {
+	if i == 1 || i == total || i%max(1, total/100) == 0 {
+		j.item("正在重建特征 · Esc 取消", i, total)
+	}
+}
+
 func (s *Solid) activateTrialLocked(t *docTab, d *cad.Document, b *cad.BuildResult, force bool) error {
 	previous := t.partBuild
 	if force {
 		previous = nil
 	}
-	rev, bodyRev, sketchRev, active, active3D, drag, doc := t.rev, t.bodyRev, t.sketchRev, t.editID, t.edit3DID, t.dragSession, t.partDoc
-	run := s.activatePart
-	if run == nil {
-		run = exchange.ActivatePart
-	}
-	s.mu.Unlock()
-	err := run(d, b, previous)
-	s.mu.Lock()
-	if s.ws.activeTab() != t || t.rev != rev || t.bodyRev != bodyRev || t.sketchRev != sketchRev || t.editID != active || t.edit3DID != active3D || t.dragSession != drag || t.partDoc != doc {
-		return fmt.Errorf("模型或编辑会话已更改，已丢弃过期重建结果")
-	}
-	return err
+	return s.runPartJobLocked(context.Background(), t, nil, func(ctx context.Context, activate partActivator) error {
+		return activate(ctx, d, b, previous)
+	})
 }
 
 func (s *Solid) checkedPartTrialLocked(t *docTab, d *cad.Document) (*cad.BuildResult, error) {
@@ -45,6 +95,10 @@ func (s *Solid) SetRequireExact(required bool, docID string, revision int) (Snap
 }
 
 func (s *Solid) checkedRebuild(force bool, required *bool, docID string, revision int) (out Snapshot, resultErr error) {
+	return s.checkedRebuildContext(context.Background(), force, required, docID, revision)
+}
+
+func (s *Solid) checkedRebuildContext(parent context.Context, force bool, required *bool, docID string, revision int) (out Snapshot, resultErr error) {
 	progress := s.startProgress("重建文档", "正在更新模型…")
 	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
@@ -79,44 +133,50 @@ func (s *Solid) checkedRebuild(force bool, required *bool, docID string, revisio
 	if t.dragSession != nil || t.editID != "" || t.edit3DID != "" {
 		return fail(fmt.Errorf("请先完成草图编辑和拖动"))
 	}
-	previous := t.partBuild
-	if force {
-		previous = nil
+	if _, busy := s.rebuilds[t]; busy {
+		return fail(fmt.Errorf("此零件已有重建任务"))
 	}
-	d, b, err := t.partDoc.RebuildCopy(previous)
+	d, err := t.partDoc.RebuildInput()
 	if err != nil {
 		return fail(err)
 	}
 	if required != nil {
 		d.RequireExact = *required
 	}
-	if b.Error != "" || len(b.Issues) > 0 {
-		// A rolled-back or suppressed parent legitimately leaves unused datums
-		// inactive. It must not mask a new broken reference or an active failure.
-		issueErr := b.CheckRebuildChanges(t.partBuild)
-		if issueErr == nil {
-			for _, i := range b.Issues {
-				if i.Kind == "feature" || i.Kind == "model" {
-					issueErr = i
-					break
-				}
-			}
-		}
-		if issueErr != nil {
-			if required == nil {
-				b.RetainDisplay(t.partBuild, issueErr.Error())
-				t.partBuild = b
-				for _, f := range d.Features {
-					if orig := t.partDoc.Feature(f.ID); orig != nil {
-						orig.Error = f.Error
-					}
-				}
-			}
-			return fail(issueErr)
-		}
+	oldBuild := t.partBuild
+	previous := oldBuild
+	if force {
+		previous = nil
 	}
-	if err = s.activateTrialLocked(t, d, b, force); err != nil {
+	var b *cad.BuildResult
+	var issueErr error
+	err = s.runPartJobLocked(parent, t, progress, func(ctx context.Context, activate partActivator) error {
+		var buildErr error
+		b, buildErr = d.RebuildContext(ctx, previous, progress.feature)
+		if buildErr != nil {
+			return buildErr
+		}
+		issueErr = activeRebuildError(b, oldBuild)
+		if issueErr == nil && ctx.Err() == nil {
+			progress.stage("正在校验几何 · Esc 取消")
+			return activate(ctx, d, b, previous)
+		}
+		return nil
+	})
+	if err != nil {
 		return fail(err)
+	}
+	if issueErr != nil {
+		if required == nil {
+			b.RetainDisplay(t.partBuild, issueErr.Error())
+			t.partBuild = b
+			for _, f := range d.Features {
+				if orig := t.partDoc.Feature(f.ID); orig != nil {
+					orig.Error = f.Error
+				}
+			}
+		}
+		return fail(issueErr)
 	}
 	if required != nil && *required != t.partDoc.RequireExact {
 		t.pushUndo("切换精确重建模式")
@@ -143,6 +203,22 @@ func (s *Solid) checkedRebuild(force bool, required *bool, docID string, revisio
 	t.syncDirty()
 	s.propagatePartUpdateLocked(t.id, t.path)
 	return s.unlockAndNotify(false), nil
+}
+
+func activeRebuildError(b, previous *cad.BuildResult) error {
+	if b.Error == "" && len(b.Issues) == 0 {
+		return nil
+	}
+	// A suppressed parent can legitimately leave an unused datum inactive.
+	if err := b.CheckRebuildChanges(previous); err != nil {
+		return err
+	}
+	for _, issue := range b.Issues {
+		if issue.Kind == "feature" || issue.Kind == "model" {
+			return issue
+		}
+	}
+	return nil
 }
 
 func (s *Solid) checkedRollback(id string) (Snapshot, error) {
