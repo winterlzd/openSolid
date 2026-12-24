@@ -308,3 +308,55 @@ func TestNativeDialogsAndSearch(t *testing.T) {
 		t.Fatalf("replies: %v", sent)
 	}
 }
+
+func TestNativeMechanicalSearch(t *testing.T) {
+	cat := &commandCatalog{
+		Labels: map[string]string{"sheetMetal": "钣金", "plastics": "塑料件", "transmission": "传动与运动"},
+		Groups: map[string][]commandGroup{
+			"sheetMetal": {{Items: []commandSpec{
+				{ID: "feature:sheet", Label: "钣金基体", Keywords: "边线法兰 折弯"},
+				{Stack: commands("sheet:form:flange", "边线法兰")},
+			}}},
+			"plastics":     {{Items: commands("plastic:boss", "螺丝柱")}},
+			"transmission": {{Items: []commandSpec{{ID: "asm:motion", Label: "运动研究", Keywords: "马达 结果导出 motor"}}}},
+		},
+	}
+	for _, tc := range []struct {
+		doc, query, first string
+		count             int
+	}{
+		{"part", "边线法兰", "sheet:form:flange", 2},
+		{"part", "螺丝柱", "plastic:boss", 1},
+		{"assembly", " Motor ", "asm:motion", 1},
+		{"drawing", "螺丝柱", "", 0},
+		{"part", "马达", "", 0},
+		{"assembly", "钣金基体", "", 0},
+	} {
+		items := nativeSearch(cat, tc.doc, tc.query)
+		if len(items) != tc.count || tc.count > 0 && items[0].id != tc.first {
+			t.Fatalf("search %q in %s: %v", tc.query, tc.doc, items)
+		}
+	}
+	s := newWorkspace()
+	var sent []string
+	s.emit = func(message string) { sent = append(sent, message) }
+	tt := ui.NewTester(s.view, 1320, 820)
+	defer checkBindings(t, tt)
+	s.catalog.Set(cat)
+	s.state.Set(&workspaceState{DocType: "part", Disabled: map[string]string{"sheet:form:flange": "请先创建钣金基体"}})
+	s.searchOpen.Set(true)
+	tt.Frame()
+	tt.Type("边线法兰")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if _, ok := tt.Find("请先创建钣金基体"); !ok || !s.searchOpen.Peek() || len(sent) != 0 {
+		t.Fatalf("disabled exact match executed a fallback: %v", sent)
+	}
+	s.state.Set(&workspaceState{DocType: "part"})
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if s.searchOpen.Peek() || s.query.Peek() != "" || len(sent) != 1 || !strings.Contains(sent[0], `"id":"sheet:form:flange"`) {
+		t.Fatalf("expected one dispatch and a clean search: %v", sent)
+	}
+}

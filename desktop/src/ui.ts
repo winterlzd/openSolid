@@ -700,7 +700,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
   ],
   sheetMetal: [
     { id: "sheet-base", label: "钣金", items: [
-      { id: "feature:sheet", label: "钣金基体", icon: "sheetBase", keywords: "sheet metal base flange 折弯 边线法兰" },
+      { id: "feature:sheet", label: "钣金基体", icon: "sheetBase", keywords: "sheet metal base flange 折弯" },
       { id: "sheet:edit", label: "编辑折弯", icon: "properties", keywords: "bend k factor" },
     ] },
     {id:"sheet-form",label:"成形",items:[
@@ -1045,7 +1045,13 @@ function flattenTab(tab: Tab): CommandSpec[] {
   return out;
 }
 
-function allSearchableCommands(): { tab: Tab; spec: CommandSpec }[] {
+function commandTabs(type:string|undefined):Tab[] {
+  return type==="assembly" ? ["assembly","transmission","evaluate","view"]
+    : type==="drawing" ? ["drawingLayout","annotation","sheetFormat"]
+    : ["features","sketch","sheetMetal","weldments","plastics","evaluate","dimxpert","surfaces","view"];
+}
+
+function allSearchableCommands(tabs:Tab[]): { tab: Tab; spec: CommandSpec }[] {
   const out: { tab: Tab; spec: CommandSpec }[] = [];
   const seen = new Set<string>();
   const add = (tab: Tab, spec: CommandSpec) => {
@@ -1059,7 +1065,7 @@ function allSearchableCommands(): { tab: Tab; spec: CommandSpec }[] {
       }
     }
   };
-  (Object.keys(COMMAND_GROUPS) as Tab[]).forEach((t) => {
+  tabs.forEach((t) => {
     for (const c of COMMANDS[t]) add(t, c);
   });
   return out;
@@ -1304,7 +1310,7 @@ function exactUnavailable(s: SnapshotEx, partOnly = false): string {
   return "";
 }
 
-export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => void) {
+export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => void, options:()=>UIOptions) {
   latestTopBar = state;
   const docType = state.snapshot.docType || "part";
   const app = document.querySelector<HTMLElement>("#app");
@@ -1471,10 +1477,10 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
     });
   }
 
-  bindCommandSearch(onCommand);
+  bindCommandSearch(onCommand,options);
 }
 
-function bindCommandSearch(onCommand: (cmd: string) => void) {
+function bindCommandSearch(onCommand: (cmd: string) => void, options:()=>UIOptions) {
   const input = document.querySelector<HTMLInputElement>("#cmd-search");
   const results = document.querySelector<HTMLElement>("#cmd-search-results");
   if (!input || !results) return;
@@ -1489,12 +1495,22 @@ function bindCommandSearch(onCommand: (cmd: string) => void) {
       results.replaceChildren();
       return;
     }
-    matches = allSearchableCommands()
-      .filter(({ spec }) => {
-        const hay = `${spec.label} ${spec.id} ${spec.keywords ?? ""} ${spec.hint ?? ""}`.toLowerCase();
-        return hay.includes(q);
-      })
-      .slice(0, 12);
+    const ui=options();
+    // A command name must win over a keyword in an earlier tab, even
+    // when disabled. Enter must not silently execute a different command.
+    const rank=({spec}: {spec:CommandSpec})=>{
+      const label=spec.label.toLowerCase(), id=spec.id.toLowerCase();
+      if (label===q || id===q) return 0;
+      if (label.startsWith(q)) return 1;
+      if (label.includes(q)) return 2;
+      if (id.includes(q)) return 3;
+      return ((spec.keywords??"")+" "+(spec.hint??"")).toLowerCase().includes(q)?4:5;
+    };
+    matches = allSearchableCommands(commandTabs(ui.snapshot.docType))
+      .map(item=>({...item,rank:rank(item)})).filter(item=>item.rank<5)
+      .sort((a,b)=>a.rank-b.rank)
+      .slice(0,12)
+      .map(({tab,spec})=>({tab,spec:{...spec,...resolveCommandDisabled(spec,ui)}}));
     activeIdx = Math.min(activeIdx, Math.max(0, matches.length - 1));
     results.replaceChildren();
     if (matches.length === 0) {
@@ -1508,11 +1524,21 @@ function bindCommandSearch(onCommand: (cmd: string) => void) {
     }
     matches.forEach((m, i) => {
       const row = document.createElement("div");
+      if (m.spec.disabled) {
+        row.title=m.spec.reason||"当前不可用";
+        row.setAttribute("aria-disabled","true");
+      }
       row.className = `csr-item ${i === activeIdx ? "active" : ""} ${m.spec.disabled ? "disabled" : ""}`;
       row.innerHTML = `${icon(m.spec.icon)}<span>${escapeHTML(m.spec.label)}</span>${m.spec.hint ? `<span class="csr-key">${escapeHTML(m.spec.hint)}</span>` : ""}<span class="csr-cat">${TAB_LABELS[m.tab]}</span>`;
+      if (m.spec.disabled && i===activeIdx) {
+        const reason=document.createElement("span");
+        reason.className="csr-reason";
+        reason.textContent=row.title;
+        row.appendChild(reason);
+      }
       row.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        if (m.spec.disabled) return;
+        if (m.spec.disabled || resolveCommandDisabled(m.spec,options()).disabled) return;
         results.hidden = true;
         input.value = "";
         input.blur();
@@ -1521,6 +1547,7 @@ function bindCommandSearch(onCommand: (cmd: string) => void) {
       results.appendChild(row);
     });
     results.hidden = false;
+    results.children[activeIdx]?.scrollIntoView({block:"nearest"});
   };
 
   input.addEventListener("input", () => {
@@ -1531,6 +1558,7 @@ function bindCommandSearch(onCommand: (cmd: string) => void) {
     if (input.value.trim()) renderResults();
   });
   input.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       if (matches.length) activeIdx = (activeIdx + 1) % matches.length;
@@ -1542,13 +1570,14 @@ function bindCommandSearch(onCommand: (cmd: string) => void) {
     } else if (e.key === "Enter") {
       e.preventDefault();
       const hit = matches[activeIdx];
-      if (hit && !hit.spec.disabled) {
+      if (hit && !hit.spec.disabled && !resolveCommandDisabled(hit.spec,options()).disabled) {
         results.hidden = true;
         input.value = "";
         input.blur();
         onCommand(hit.spec.id);
       }
     } else if (e.key === "Escape") {
+      e.preventDefault();
       results.hidden = true;
       input.value = "";
       input.blur();
@@ -1573,12 +1602,7 @@ export function renderCommandBar(
 ) {
   const docType = opts.snapshot.docType || "part";
   const sketchOpen = docType === "part" && (!!opts.snapshot.sketch || !!opts.snapshot.sketch3d);
-  const visibleTabs: Tab[] =
-    docType === "assembly"
-      ? ["assembly", "transmission", "evaluate", "view"]
-      : docType === "drawing"
-        ? ["drawingLayout", "annotation", "sheetFormat"]
-        : ["features", "sketch", "sheetMetal", "weldments", "plastics", "evaluate", "dimxpert", "surfaces", "view"]; // port-weldments
+  const visibleTabs=commandTabs(docType);
 
   const preferredTab: Tab = opts.allowTabSwitchInSketch ? opts.tab : sketchOpen ? "sketch" : opts.tab;
   const activeTab: Tab = visibleTabs.includes(preferredTab) ? preferredTab : visibleTabs[0]!;
@@ -5238,61 +5262,116 @@ export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ v
   });
 }
 
+// Reuse the ribbon catalogue, including flyout choices. Only the order and
+// the short labels belong to this palette. The current document decides
+// which commands can be used, even when S is pressed during an edit.
+export function shortcutLayout(ui:UIOptions) {
+  const s=ui.snapshot, tab=ui.tab;
+  const specs=new Map(allSearchableCommands(commandTabs(s.docType)).map(({spec})=>[spec.id,spec]));
+  const layout=(title:string,keys:string[])=>({
+    title:title+"快捷栏",
+    items:keys.flatMap(key=>{
+      const [id,label]=key.split("|");
+      const spec=specs.get(id!);
+      return spec?[{...spec,label:label||spec.label,...resolveCommandDisabled(spec,ui)}]:[];
+    }),
+  });
+  const catalogue=(t:Tab)=>COMMANDS[t].map(c=>c.id);
+  if (s.sketch3d) {
+    for(const [id,label,icon] of [
+      ["3d_line","直线","line"],["3d_centerline","中心线","centerline"],["3d_arc","圆弧","arc"],
+      ["3d_spline","样条","spline"],["3d_point","点","point"],["3d_dimension","尺寸","dimension"],
+    ] as const) specs.set(id,{id,label,icon});
+    return layout("三维草图",["3d_line","3d_centerline","3d_arc","3d_spline",
+      "3d_point","3d_dimension","view:fit","sketch:finish"]);
+  }
+  if (s.sketch) return layout("草图",["sketch:line|直线","sketch:centerline","sketch:rect|边角矩形","sketch:rectCenter",
+    "sketch:circle|圆","sketch:arc|圆弧","sketch:slot|直槽口","sketch:dimension|智能尺寸",
+    "sketch:trim|剪裁","sketch:offset|等距","sketch:construction|构造线","sketch:finish"]);
+  if (s.docType==="assembly") {
+    if (tab==="transmission") return layout(TAB_LABELS[tab],[...catalogue(tab).map(id=>id==="asm:driveExample"?id+"|联动示例":id),
+      "asm:mate","asm:move","view:fit","asm:interference"]);
+    return layout("装配体",["asm:insert","asm:mate","asm:move","asm:toolbox",
+      "asm:linearPattern|线性阵列","asm:mirror|镜像","asm:explode","asm:interference",
+      "asm:motion","evaluate:measure","view:normalTo","view:fit"]);
+  }
+  if (s.docType==="drawing") return layout("工程图",["drw:standard3","drw:modelView","drw:projected","drw:section|剖面视图",
+    "drw:detail","drw:dimension","drw:holeCallout","drw:centermark",
+    "drw:note","drw:balloon","drw:bom","drw:fit|适合窗口"]);
+  if (tab==="sheetMetal" || tab==="features" && s.features?.[0]?.kind==="sheet")
+    return layout("钣金",catalogue("sheetMetal").filter(id=>id.startsWith("sheet:")||id==="feature:sheet"));
+  if (tab==="weldments" || tab==="plastics") return layout(TAB_LABELS[tab],[...catalogue(tab),"view:normalTo","evaluate:measure"]);
+  return layout("零件",["sketch:new|草图绘制","feature:extrude|拉伸凸台","feature:extrudeCut|拉伸切除","feature:revolve|旋转凸台",
+    "feature:hole|异型孔","feature:fillet","feature:chamfer","feature:shell",
+    "feature:pattern|线性阵列","view:normalTo","view:fit","evaluate:measure"]);
+}
+
 export function showShortcutBar(opts: {
-  mode: "part" | "sketch";
+  ui: UIOptions;
   x: number;
   y: number;
-  disabledReasons?: Record<string, string>;
   onCommand: (cmd: string) => void;
 }) {
   hideAllPopups();
-  const items: { id: string; label: string; icon: string }[] = opts.mode === "sketch" ? [
-    { id: "sketch:line", label: "直线", icon: "line" },
-    { id: "sketch:centerline", label: "中心线", icon: "centerline" },
-    { id: "sketch:rect", label: "边角矩形", icon: "rect" },
-    { id: "sketch:rectCenter", label: "中心矩形", icon: "rectCenter" },
-    { id: "sketch:circle", label: "圆", icon: "circle" },
-    { id: "sketch:arc", label: "圆弧", icon: "arc" },
-    { id: "sketch:slot", label: "直槽口", icon: "slot" },
-    { id: "sketch:dimension", label: "智能尺寸", icon: "dimension" },
-    { id: "sketch:trim", label: "剪裁", icon: "trim" },
-    { id: "sketch:offset", label: "等距", icon: "offset" },
-    { id: "sketch:construction", label: "构造线", icon: "construction" },
-    { id: "sketch:finish", label: "退出草图", icon: "exitSketch" },
-  ] : [
-    { id: "sketch:new", label: "草图绘制", icon: "sketch" },
-    { id: "feature:extrude", label: "拉伸凸台", icon: "extrude" },
-    { id: "feature:extrudeCut", label: "拉伸切除", icon: "extrudeCut" },
-    { id: "feature:revolve", label: "旋转凸台", icon: "revolve" },
-    { id: "feature:hole", label: "异型孔", icon: "hole" },
-    { id: "feature:fillet", label: "圆角", icon: "fillet" },
-    { id: "feature:chamfer", label: "倒角", icon: "chamfer" },
-    { id: "feature:shell", label: "抽壳", icon: "shell" },
-    { id: "feature:pattern", label: "线性阵列", icon: "pattern" },
-    { id: "view:normalTo", label: "正视于", icon: "normalTo" },
-    { id: "view:fit", label: "适合窗口", icon: "viewFit" },
-    { id: "evaluate:measure", label: "测量", icon: "measure" },
-  ];
-
-  if(nativeCanvas){void nativeDialog("快捷命令","",items.filter(a=>!opts.disabledReasons?.[a.id])).then(r=>{if(r.id)opts.onCommand(r.id)});return;}
+  const {title,items}=shortcutLayout(opts.ui);
+  const enabled=items.filter(a=>!a.disabled);
+  if (nativeCanvas) {
+    void nativeDialog(title,"",enabled.map(({id,label})=>({id,label}))).then(r=>{
+      if (enabled.some(item=>item.id===r.id)) opts.onCommand(r.id);
+    });
+    return;
+  }
   const bar = document.createElement("div");
   bar.className = "shortcut-bar";
-  bar.innerHTML = `<div class="sb-title"><span>${opts.mode === "sketch" ? "草图快捷栏 (S)" : "零件快捷栏 (S)"}</span><span>Esc 关闭</span></div><div class="sb-grid"></div>`;
+  bar.setAttribute("role","toolbar");
+  bar.setAttribute("aria-label",title);
+  bar.innerHTML = `<div class="sb-title"><span>${title} (S)</span><span>Esc 关闭</span></div><div class="sb-grid"></div>`;
   const grid = bar.querySelector<HTMLElement>(".sb-grid")!;
-  for (const it of items) {
+  const buttons=items.map(it=>{
     const b = document.createElement("button");
     b.type = "button";
     b.className = "sb-btn";
-    const disReason = opts.disabledReasons?.[it.id];
-    if (disReason) { b.disabled = true; b.title = disReason; }
+    b.disabled=!!it.disabled;
+    b.title = it.reason || it.label;
+    b.dataset.cmd=it.id;
     b.innerHTML = `${icon(it.icon)}<span>${escapeHTML(it.label)}</span>`;
     b.addEventListener("click", () => {
       hideAllPopups();
       opts.onCommand(it.id);
     });
     grid.appendChild(b);
+    return b;
+  });
+  // Consume navigation here to protect the underlying sketch, timeline or
+  // pending PropertyManager. A disabled command is never the focus target.
+  const columns=4;
+  function focusFrom(start:number,step:number){
+    for(let i=0;i<buttons.length;i++){
+      const b=buttons[(start+step*i+buttons.length*columns)%buttons.length];
+      if(b && !b.disabled){b.focus({preventScroll:true});return;}
+    }
   }
-  mountPopup(bar, opts.x - 10, opts.y - 10);
+  bar.addEventListener("keydown",e=>{
+    if(e.isComposing || e.ctrlKey || e.metaKey || e.altKey)return;
+    const ix=buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if(e.key==="Escape" || e.key.toLowerCase()==="s"){
+      if (!e.repeat) hideAllPopups();
+    }else if(e.key==="Enter" || e.key===" "){
+      if(!e.repeat)buttons[ix]?.click();
+    }else if(e.key==="Home")focusFrom(0,1);
+    else if(e.key==="End")focusFrom(buttons.length-1,-1);
+    else {
+      const step=e.key==="ArrowDown"?columns:e.key==="ArrowUp"?-columns:
+        e.key==="ArrowLeft"?-1:e.key==="ArrowRight"?1:e.key==="Tab"?(e.shiftKey?-1:1):0;
+      if(!step)return;
+      focusFrom(ix+step,step);
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  mountPopup(bar,opts.x-10,opts.y-10);
+  if(enabled.length)focusFrom(0,1);
+  else {bar.tabIndex=-1;bar.focus({preventScroll:true});}
 }
 
 export function showViewOrientationPopup(opts: {

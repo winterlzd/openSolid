@@ -8,6 +8,9 @@ export const TRANSMISSION_ICONS:Record<string,string>={
   belt:`<path d="M8 5l11 3a4 4 0 0 1 0 8L8 19A7.3 7.3 0 1 1 8 5Z" fill="none" stroke="#24435f" stroke-width="2"/><g fill="#75b7ea" stroke="#275987"><circle cx="8" cy="12" r="6"/><circle cx="18" cy="12" r="3.3"/></g><g fill="#fff"><circle cx="8" cy="12" r="2"/><circle cx="18" cy="12" r="1.2"/></g>`,
   chain:`<path d="M5 7h14a5 5 0 0 1 0 10H5A5 5 0 1 1 5 7Z" fill="none" stroke="#375676" stroke-width="2.5" stroke-dasharray="2.5 1"/><g fill="#f3bb56" stroke="#92580c"><circle cx="6" cy="12" r="3.8"/><circle cx="18" cy="12" r="3.8"/></g><g fill="#fff"><circle cx="6" cy="12" r="1.5"/><circle cx="18" cy="12" r="1.5"/></g>`,
   cam:`<path d="M10 8V2h4v6M6 8h12" fill="#dfebf5" stroke="#34557a" stroke-width="1.6"/><path d="M16 9Q23 9 20 15L14 21A7 7 0 1 1 6 10Z" fill="#7ebdf1" stroke="#215788" stroke-width="1.3"/><circle cx="9" cy="16" r="2.7" fill="#ffe3a2" stroke="#915620"/>`,
+  gearMate:`<g stroke-linejoin="round" stroke-width="1.15"><path fill="#83c0f1" stroke="#225985" d="M6 2h4l.5 2.2 2-.8 2.3 2.4-1.1 2 2 .7V12l-2.2.6.8 1.6-2.2 2.2-2-1L9.5 18H6l-.4-2-1.9.6L1.6 14l1-1.7L1 11.6V8.5l1.9-.6-1-1.8 2.5-2.4 1.4.7Z"/><path fill="#ffca65" stroke="#88591a" d="m18 11 2.6.8-.1 1.8 2 1.1-.4 2-.5.4.5 2.2-2 .8-.5 1.8-2.2-.4-1.6 1-1.3-1.4-2-.2-.2-2 1.9-1.9 1.8.2 1.3-1.4-.2-2.3Z"/><circle cx="8" cy="10" r="3.2" stroke="#225985" fill="#f4faff"/><circle cx="18" cy="17.4" r="1.9" stroke="#88591a" fill="#fff3d9"/></g>`,
+  rackMate:`<path fill="#85c2f3" stroke="#245888" stroke-linejoin="round" d="M10 1h4l.3 2.2 1 .5 2-1 2 2.4-1 1.9.2 1 2 .5v3l-2.2.3-.6 1.3 1 1.9-2.2 1.7-2-1.2-.9.4-.6 2h-2l-.6-2-.9-.4-2 1.2L5.3 15l1-1.9-.6-1.3-2.2-.3v-3l2-.5.2-1-1-1.9 2-2.4 2 1 1-.5Z"/><circle cx="12" cy="9.3" r="3.3" fill="#f4faff" stroke="#245888"/><path d="M1 22v-5h2l1 2h3l1-2h1l1 2h4l1-2h1l1 2h3l1-2h2v5Z" stroke="#88591a" fill="#ffca65"/>`,
+  screwMate:`<rect x="1.5" y="9" width="21" height="6" rx="1" fill="#a4cbef" stroke="#225985"/><path d="m6 9-3 6m6-6-3 6m6-6-3 6m6-6-3 6m6-6-3 6m6-6-3 6" stroke="#225985" stroke-width="1.4"/><rect x="9" y="6" width="6" height="12" rx="1" stroke="#875219" fill="#ffbf54"/><path d="M6 3h13l-2-2m2 2-2 2M5 6C0 1 0 23 5 18m0 0-3 1m3-1-1 3" fill="none" stroke="#3185c6" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`,
   motor:`<path d="M3 8h3v8H3zM16 10h6v4h-6z" fill="#b6c6d9" stroke="#3b5773"/><rect x="5" y="5" width="13" height="14" rx="3" fill="#83bce9" stroke="#2e608d"/><path d="M7 15V9l4.5 4L16 9v6" stroke="#1d4569" fill="none" stroke-width="1.7"/>`,
   study:`<rect x="2" y="3" width="20" height="17" rx="1.5" fill="#d1e6f9" stroke="#34577d"/><path d="M3 8h18M8 8v12" stroke="#42668a"/><path d="M10 12h8M14 16h6" stroke-width="2.5" stroke="#1e79c6"/><path d="M13 2v20" stroke-width="1.8" stroke="#bd630e"/>`,
 };
@@ -19,9 +22,9 @@ export const TRANSMISSION_COMMANDS:CommandGroupSpec[]=[
     {id:"asm:transmission:cam",label:"凸轮",icon:"cam",keywords:"cam follower 从动件 升程"},
   ]},
   {id:"tr-mates",label:"机构联动",items:[
-    {id:"asm:transmission:gear",label:"齿轮",icon:"mate",keywords:"gear 齿轮比"},
-    {id:"asm:transmission:rack",label:"齿轮齿条",icon:"linearPattern",keywords:"rack pinion 齿条"},
-    {id:"asm:transmission:screw",label:"螺旋",icon:"rotateComponent",keywords:"screw lead 丝杠导程"},
+    {id:"asm:transmission:gear",label:"齿轮",icon:"gearMate",keywords:"gear 齿轮比"},
+    {id:"asm:transmission:rack",label:"齿轮齿条",icon:"rackMate",keywords:"rack pinion 齿条"},
+    {id:"asm:transmission:screw",label:"螺旋",icon:"screwMate",keywords:"screw lead 丝杠导程"},
   ]},
   {id:"tr-study",label:"运动学",items:[
     {id:"asm:motion",label:"运动研究",icon:"study",keywords:"motion motor 时间轴 旋转马达 运动曲线 结果导出 CSV"},

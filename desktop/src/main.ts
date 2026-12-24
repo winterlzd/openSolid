@@ -61,7 +61,7 @@ import {
   type StructuralProfileSpec,
 } from "./mygo";
 import { initialPlastic, plasticDefaultFaces, plasticMenuFace, plasticFacePatch, plasticHandle,
-  plasticFields, ruleSummary, wallSummary } from "./ui_plastic";
+  plasticFields, setBossRibs, ruleSummary, wallSummary } from "./ui_plastic";
 import { featureCommand, weldmentInput, weldmentFields, planarOptions, mechanicalConflict } from "./mechanical_input";
 import {
   defaultWeldmentDraft,
@@ -2342,7 +2342,7 @@ function resetTransientWorkspaceState() {
   sectionCfg = { ...sectionCfg, enabled: false, editing: false };
   asmSectionDragPreviewing = false;
   ++asmSectionSeq;
-  vp.clearGhostPreview();
+  vp.finishFeaturePreview();
   vp.setDraftAnalysis(null);
   vp.setEvalShadingMode("none");
   vp.setSectionView(null);
@@ -2617,6 +2617,7 @@ function render() {
       platform: snap.platform,
     },
     (cmd) => void runCommand(cmd),
+    currentUIOptions,
   );
 
   renderDocTabs($("#doc-tabs"), snap.tabs ?? [], {
@@ -4324,13 +4325,18 @@ function renderHeadsUp() {
   );
 }
 
-function renderConfirmCornerOverlay() {
-  if(nativeCanvas){scheduleNative();return}
-  const mode: "none" | "sketch" | "feature" = snap?.sketch || snap?.sketch3d // port-sketch3d
+function confirmationMode() {
+  return snap?.sketch || snap?.sketch3d
     ? "sketch"
     : draft || asmPanel==="mate" || asmPanel==="motion" || (wmDraft && wmDraft.kind !== "cutList") || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi"
       ? "feature"
       : "none";
+}
+
+function renderConfirmCornerOverlay() {
+  const mode=confirmationMode();
+  if (mode==="none") confirmAtCursor=null;
+  if(nativeCanvas){scheduleNative();return}
   renderConfirmationCorner(
     $("#confirm-corner"),
     mode,
@@ -4822,7 +4828,7 @@ async function runLivePreview() {
     if (isSurfaceTool(current.kind) || current.kind === "loft") refreshSurfacePreview(prev.bodies[0], currentUnits(),
       prev.error ? current.kind==="thicken" ? prev.error : "无有效预览" : undefined, prev.normalWall);
     if (current.kind === "pipe") refreshPipePreview(prev.pipe, current, currentUnits());
-    if (current.plastic) showPlasticReport(ruleSummary(prev.plasticRules,currentUnits()),!!prev.plasticRules?.hints?.length);
+    const showRules = () => showPlasticReport(ruleSummary(prev.plasticRules,currentUnits()),!!prev.plasticRules?.hints?.length);
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
     const grid = current.kind==="surfaceNurbs" ? current.net?.points : current.network?.points;
     const controls = grid && !current.hideNet ?
@@ -4830,6 +4836,7 @@ async function runLivePreview() {
     if (prev.bodies.length === 0 && prev.error && !controls && !prev.blendBoundaries?.length) {
       vp.clearGhostPreview();
       if (current.kind === "sheet") refreshSheetPreview(undefined, currentUnits());
+      if (current.plastic) showRules();
     } else {
       const replaced = !!current.plastic || current.kind === "fillet" || current.kind === "chamfer" || current.kind === "shell" || (current.kind==="sheet" && !!current.editingFeatureId);
       const op = replaced ? "detail" : prev.op === "surface" ? "surface" : prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
@@ -4844,8 +4851,10 @@ async function runLivePreview() {
           ? pickableProfiles(snap.sketches, current.sketchId, current.profileSketchIds) : undefined,
         handle: current.sheetForm ? sheetLengthHandle(current.sheetForm,prev.bodies)
           : current.plastic ? plasticHandle(prev.plasticFrame,current.plastic) : buildHandleForDraft(current),
-        onDrawn: current.kind==="sheet" ? () => {
-          if (seq===previewReqSeq && current===draft) refreshSheetPreview(prev.flat, currentUnits());
+        onDrawn: current.kind==="sheet" || current.plastic ? () => {
+          if (seq!==previewReqSeq || current!==draft) return;
+          if (current.kind==="sheet") refreshSheetPreview(prev.flat, currentUnits());
+          else if (!nativeCanvas || !prev.error) showRules();
         } : undefined,
       });
     }
@@ -5007,7 +5016,7 @@ function cancelFeaturePM() {
   weldProfile=undefined;
   editFeatureId = "";
   confirmAtCursor = null;
-  vp.clearGhostPreview();
+  vp.finishFeaturePreview();
   syncSelectionFilterToDraft(null);
   managerTab = snap?.sketch ? "props" : "tree";
   if (restore) {
@@ -5046,7 +5055,7 @@ async function commitFeature() {
     vpSelection = [];
     selectedTreeKeys = [];
     selectedTreePrimary = "";
-    vp.clearGhostPreview();
+    vp.finishFeaturePreview();
     syncSelectionFilterToDraft(null);
     vp.setSelection([]);
     managerTab = "tree";
@@ -6811,6 +6820,8 @@ function onKey(e: KeyboardEvent) {
 
   if (key === "w") {
     e.preventDefault();
+    if (e.repeat || e.isComposing) return;
+    hideAllPopups();
     if(nativeCanvas)void syncNative("search");else focusCommandSearch();
     return;
   }
@@ -6826,19 +6837,25 @@ function onKey(e: KeyboardEvent) {
   }
   if (key === "s") {
     e.preventDefault();
+    if (e.repeat || e.isComposing) return;
+    if (document.querySelector(".shortcut-bar")) { hideAllPopups(); return; }
     const lp = vp.getLastPointer();
     showShortcutBar({
-      mode: snap.sketch ? "sketch" : "part",
+      ui:currentUIOptions(),
       x: lp.clientX || window.innerWidth * 0.5,
       y: lp.clientY || window.innerHeight * 0.45,
-      onCommand: (cmd) => void runCommand(cmd),
+      onCommand(cmd) {
+        if (snap?.sketch3d && cmd.startsWith("3d_")) {
+          sketch3d.setTool(cmd as typeof sketch3d.tool);
+        } else void runCommand(cmd);
+      },
     });
     return;
   }
   if (key === "d") {
-    const hasConfirm = !!(snap.sketch || draft || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi");
-    if (hasConfirm) {
+    if (confirmationMode()!=="none") {
       e.preventDefault();
+      if (e.repeat) return;
       const lp = vp.getLastPointer();
       confirmAtCursor = confirmAtCursor ? null : { x: lp.clientX || window.innerWidth * 0.5, y: lp.clientY || window.innerHeight * 0.4 };
       renderConfirmCornerOverlay();
@@ -9940,6 +9957,7 @@ async function nativeAction({kind,id,value}:NativeAction){
       }
       if (draft && (draft.plastic || draft.wall)) {
         if (key==="plasticSupport") nativeHandlers.update(plasticFacePatch(draft,plasticMenuFace(snap,draft,value)));
+        else if (key==="bossRibs" && draft.plastic) nativeHandlers.update({plastic:setBossRibs(draft.plastic,!!value)});
         else if (key==="wholeBody" && draft.wall) nativeHandlers.update({wall:{...draft.wall,wholeBody:!!value}},true);
         else if (key==="plastic") nativeHandlers.update({plastic:{...draft.plastic,...patch.plastic}},true);
         else if (key==="wall") nativeHandlers.update({wall:{...draft.wall,...patch.wall}},true);

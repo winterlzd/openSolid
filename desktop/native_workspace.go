@@ -116,8 +116,8 @@ func beginFileOpen(w *mygo.Window) func() {
 }
 
 type commandSpec struct {
-	ID, Label, Icon, Hint string
-	Stack, Flyout         []commandSpec
+	ID, Label, Icon, Hint, Keywords string
+	Stack, Flyout                   []commandSpec
 }
 type commandGroup struct {
 	Label string
@@ -478,14 +478,18 @@ func (s *nativeWorkspace) documents() {
 	})
 	line()
 }
-func (s *nativeWorkspace) ribbon(docType string, catalog *commandCatalog) {
-	tabs := []string{"features", "sketch", "sheetMetal", "weldments", "plastics", "evaluate", "dimxpert", "surfaces", "view"}
+func nativeCommandTabs(docType string) []string {
 	switch docType {
 	case "assembly":
-		tabs = []string{"assembly", "transmission", "evaluate", "view"}
+		return []string{"assembly", "transmission", "evaluate", "view"}
 	case "drawing":
-		tabs = []string{"drawingLayout", "annotation", "sheetFormat"}
+		return []string{"drawingLayout", "annotation", "sheetFormat"}
 	}
+	return []string{"features", "sketch", "sheetMetal", "weldments", "plastics", "evaluate", "dimxpert", "surfaces", "view"}
+}
+
+func (s *nativeWorkspace) ribbon(docType string, catalog *commandCatalog) {
+	tabs := nativeCommandTabs(docType)
 	selected := ui.NewSignal(max(0, slices.Index(tabs, s.state.Peek().Tab)))
 	ui.Watch(func() string { return s.state.Get().Tab }, func(key, _ string) { selected.Set(max(0, slices.Index(tabs, key))) })
 	parts := ui.TabsBase(selected)

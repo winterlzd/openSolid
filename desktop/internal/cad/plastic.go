@@ -19,7 +19,10 @@ type PlasticSpec struct {
 	Height       float64 `json:"height"`
 	Length       float64 `json:"length,omitempty"`
 	Width        float64 `json:"width,omitempty"`
-	Bore         float64 `json:"bore,omitempty"` // diameter of the pilot hole in the boss
+	Bore         float64 `json:"bore,omitempty"`      // diameter of the pilot hole in the boss
+	RibCount     int     `json:"ribCount,omitempty"`  // equally spaced on the boss, zero for a plain boss
+	RibLength    float64 `json:"ribLength,omitempty"` // beyond the outside radius, along each rib centreline
+	RibThickness float64 `json:"ribThickness,omitempty"`
 	Draft        float64 `json:"draft,omitempty"`
 	HookDepth    float64 `json:"hookDepth,omitempty"`
 	HookHeight   float64 `json:"hookHeight,omitempty"` // flat portion at the tip
@@ -34,6 +37,8 @@ type PlasticRules struct {
 	Ratio         float64  `json:"ratio,omitempty"`
 	TipThickness  float64  `json:"tipThickness,omitempty"`
 	OuterDiameter float64  `json:"outerDiameter,omitempty"`
+	RibRatio      float64  `json:"ribRatio,omitempty"`
+	RibReach      float64  `json:"ribReach,omitempty"` // axis to centre of the flat rib end
 	StrainPercent float64  `json:"strainPercent,omitempty"`
 	Hints         []string `json:"hints"`
 }
@@ -68,7 +73,7 @@ func (p *PlasticSpec) Rules() (*PlasticRules, error) {
 	if p == nil {
 		return nil, fmt.Errorf("缺少塑料件参数")
 	}
-	for _, v := range []float64{p.X, p.Y, p.Rotation, p.NominalWall, p.Thickness, p.Height, p.Length, p.Width, p.Bore, p.Draft, p.HookDepth, p.HookHeight, p.LeadAngle, p.CornerRadius, p.Clearance} {
+	for _, v := range []float64{p.X, p.Y, p.Rotation, p.NominalWall, p.Thickness, p.Height, p.Length, p.Width, p.Bore, p.Draft, p.HookDepth, p.HookHeight, p.LeadAngle, p.CornerRadius, p.Clearance, p.RibThickness, p.RibLength} {
 		if !isFinite(v) || math.Abs(v) > 1e5 {
 			return nil, fmt.Errorf("塑料件尺寸或位置无效")
 		}
@@ -77,6 +82,7 @@ func (p *PlasticSpec) Rules() (*PlasticRules, error) {
 		return nil, fmt.Errorf("名义壁厚、特征厚度和高度不得小于 0.01 mm")
 	}
 	if p.Kind != "boss" && p.Bore != 0 || p.Kind != "rib" && p.Draft != 0 ||
+		p.Kind != "boss" && p.RibCount != 0 || p.RibCount == 0 && (p.RibLength != 0 || p.RibThickness != 0) ||
 		p.Kind != "snapHook" && (p.HookDepth != 0 || p.HookHeight != 0 || p.LeadAngle != 0) ||
 		p.Kind != "lip" && p.Kind != "groove" && p.CornerRadius != 0 || p.Kind != "groove" && p.Clearance != 0 ||
 		(p.Kind == "boss" || p.Kind == "snapHook") && p.Length != 0 ||
@@ -92,7 +98,25 @@ func (p *PlasticSpec) Rules() (*PlasticRules, error) {
 			return nil, fmt.Errorf("螺丝柱底孔直径不能小于 0.05 mm")
 		}
 		rule.OuterDiameter = p.Bore + 2*p.Thickness
-		if p.Height > 3*rule.OuterDiameter {
+		if p.RibCount != 0 {
+			if p.RibCount < 1 || p.RibCount > 12 || p.RibLength < .05 || p.RibThickness < .01 {
+				return nil, fmt.Errorf("径向支撑筋需要 1 至 12 条，伸出长度至少 0.05 mm，筋厚至少 0.01 mm")
+			}
+			r := rule.OuterDiameter / 2
+			// The two sides meet the round wall on a chord. Require usable
+			// wall between neighbouring roots, including on a two-rib boss.
+			if p.RibThickness >= 2*r || 2*r*(math.Pi/float64(p.RibCount)-math.Asin(p.RibThickness/(2*r))) < .01 {
+				return nil, fmt.Errorf("支撑筋根部重叠或间隔不足 0.01 mm，请减少筋数或筋厚")
+			}
+			rule.RibRatio = p.RibThickness / p.NominalWall
+			rule.RibReach = r + p.RibLength
+			if rule.RibRatio < .4-1e-10 || rule.RibRatio > .6+1e-10 {
+				hint(fmt.Sprintf("支撑筋厚为名义壁厚的 %.1f%%，建议从 40%% 至 60%% 起设计", 100*rule.RibRatio))
+			}
+			if p.Height > 3*p.NominalWall {
+				hint("等高支撑筋超过名义壁厚的 3 倍，请检查充填与脱模")
+			}
+		} else if p.Height > 3*rule.OuterDiameter {
 			hint("柱高超过外径的 3 倍，建议增加支撑筋或降低柱高")
 		}
 	case "rib":
@@ -171,17 +195,17 @@ func (f *Feature) ValidatePlastic() error {
 
 // Support axes use the same right-handed basis as face sketches. Centre the
 // in-plane bounding box, never the tessellation-weighted vertex average.
-func plasticSupport(b *BuildResult, f *Feature) (Plane, int, error) {
+func plasticSupport(b *BuildResult, f *Feature) (Plane, int, TopoID, error) {
 	if len(f.Faces) == 0 {
-		return PlaneXY(), -1, nil
+		return PlaneXY(), -1, "", nil
 	}
 	id, err := b.liveFace(f.Faces[0].TopoID)
 	if err != nil {
-		return Plane{}, -1, err
+		return Plane{}, -1, "", err
 	}
 	sf, err := ResolvePlanarFace(b.Bodies, id)
 	if err != nil {
-		return Plane{}, -1, fmt.Errorf("无法定位塑料件支撑面，%w", err)
+		return Plane{}, -1, "", fmt.Errorf("无法定位塑料件支撑面，%w", err)
 	}
 	pl := AxisAlignedPlane(sf.Origin, sf.Normal)
 	var lo, hi Vec2
@@ -192,7 +216,7 @@ func plasticSupport(b *BuildResult, f *Feature) (Plane, int, error) {
 				continue
 			}
 			if hit != -1 && hit != index {
-				return Plane{}, -1, fmt.Errorf("塑料件支撑面匹配多个实体")
+				return Plane{}, -1, "", fmt.Errorf("塑料件支撑面匹配多个实体")
 			}
 			for _, j := range m.Tris[i] {
 				pt := pl.ToLocal(m.Verts[j])
@@ -205,10 +229,10 @@ func plasticSupport(b *BuildResult, f *Feature) (Plane, int, error) {
 		}
 	}
 	if hit == -1 {
-		return Plane{}, -1, fmt.Errorf("找不到塑料件支撑面")
+		return Plane{}, -1, "", fmt.Errorf("找不到塑料件支撑面")
 	}
 	pl.Origin = pl.ToWorld(lo.Add(hi).Scale(.5))
-	return pl, hit, nil
+	return pl, hit, id, nil
 }
 
 func plasticRectangle(length, width, r float64) []exactSeg {
@@ -241,6 +265,9 @@ func (p *PlasticSpec) profile(id string, support Plane) (*Sketch, ExtrudeOptions
 	var loops [][]exactSeg
 	switch p.Kind {
 	case "boss":
+		if p.RibCount > 0 {
+			return p.ribbedBoss(id, pl)
+		}
 		s := &Sketch{ID: id, Plane: pl}
 		for i, r := range []float64{p.Bore/2 + t, p.Bore / 2} {
 			s.Entities = append(s.Entities, &Entity{ID: fmt.Sprintf("%s/bore%d", id, i), Kind: EntityCircle, Pts: []Vec2{{}}, Radius: r})
@@ -283,7 +310,7 @@ func (p *PlasticSpec) profile(id string, support Plane) (*Sketch, ExtrudeOptions
 // same identity for the difference, as the mouth replaces its floor.
 // Check the volume as well so a coincidental intersection cannot hide
 // overlap, or an opening on the far side masquerade as a blind groove.
-func plasticJoin(base, tool *Mesh, pl Plane, cut bool) (*Mesh, error) {
+func plasticJoin(base, tool *Mesh, pl Plane, support TopoID, cut bool) (*Mesh, error) {
 	n := pl.Normal()
 	area := 0.
 	for _, tr := range tool.Tris {
@@ -309,7 +336,22 @@ func plasticJoin(base, tool *Mesh, pl Plane, cut bool) (*Mesh, error) {
 	}
 	volume := tool.Volume()
 	contactArea := (base.Area() + tool.Area() - info.Area) * .5
-	if math.Abs(info.Volume-base.Volume()-sign*volume) > max(1e-6, volume*2e-6) || math.Abs(contactArea-area) > max(1e-6, area*2e-6) {
+	// The rest of the same body may include a disjoint coplanar island.
+	// Check the selected land before its remaining pieces are renamed.
+	landArea := func(m *Mesh) float64 {
+		total := 0.
+		for i, id := range m.FaceIDs {
+			if id != support {
+				continue
+			}
+			t := m.Tris[i]
+			a, b, c := m.Verts[t[0]], m.Verts[t[1]], m.Verts[t[2]]
+			total += b.Sub(a).Cross(c.Sub(a)).Len() * .5
+		}
+		return total
+	}
+	if math.Abs(info.Volume-base.Volume()-sign*volume) > max(1e-6, volume*2e-6) || math.Abs(contactArea-area) > max(1e-6, area*2e-6) ||
+		math.Abs(landArea(base)-landArea(result)-area) > max(1e-6, area*2e-6) {
 		if cut {
 			return nil, fmt.Errorf("凹槽穿透或超出支撑面，请减小深度或调整位置")
 		}
@@ -322,7 +364,7 @@ func buildPlastic(f *Feature, res *BuildResult) (*Mesh, []*Mesh, error) {
 	if err := f.ValidatePlastic(); err != nil {
 		return nil, nil, err
 	}
-	pl, owner, err := plasticSupport(res, f)
+	pl, owner, support, err := plasticSupport(res, f)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -337,7 +379,10 @@ func buildPlastic(f *Feature, res *BuildResult) (*Mesh, []*Mesh, error) {
 	}
 	bodies := slices.Clone(res.Bodies)
 	if owner >= 0 {
-		joined, err := plasticJoin(bodies[owner], tool, pl, f.Op == "cut")
+		if f.Plastic.RibCount > 0 && f.Merge {
+			tool.markBossFootprint(f.ID, support, f.Plastic.Bore/2)
+		}
+		joined, err := plasticJoin(bodies[owner], tool, pl, support, f.Op == "cut")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -380,7 +425,7 @@ func (b *BuildResult) PlasticPoint(ref FaceRef) (Vec2, error) {
 	if b == nil || ref.TopoID == "" || !isFiniteVec3(ref.Point) {
 		return Vec2{}, fmt.Errorf("请选择有效的平面位置")
 	}
-	p, _, err := plasticSupport(b, &Feature{Faces: []FaceRef{ref}})
+	p, _, _, err := plasticSupport(b, &Feature{Faces: []FaceRef{ref}})
 	if err != nil {
 		return Vec2{}, err
 	}

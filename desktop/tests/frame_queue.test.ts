@@ -209,6 +209,27 @@ test("a held middle button keeps resolution stable across a slow frame", () => {
   expect(restored).toBe(1);
 });
 
+test("dimension drag settles once after release and a new grab supersedes it", () => {
+  let restored=0;
+  const motion=new NavigationMotion(()=>restored++);
+  motion.settleDrag(0);
+  expect(motion.moving).toBe(false);
+  motion.drag();
+  motion.settleDrag(40);
+  expect(motion.moving).toBe(true);
+  expect(timers.size).toBe(1);
+  [...timers.values()][0]!();
+  motion.drag();
+  frame();
+  expect(restored).toBe(0);
+  expect(timers.size+frames.size).toBe(0);
+  motion.settleDrag(280);
+  [...timers.values()][0]!();
+  frame();
+  expect(restored).toBe(1);
+  expect(motion.moving).toBe(false);
+});
+
 test("slow trackpad input cancels a pending full-size restoration before the next draw", () => {
   let restored = 0;
   const motion = new NavigationMotion(() => restored++);

@@ -33,6 +33,9 @@ type FaceSurface struct {
 	// A sampled spline is never proven circular by a chord fit alone.
 	profileSource string
 	replaces      TopoID
+	// Only for a generated boss meeting its own support. The individual
+	// walls keep their exact IDs for picks, mates, and later machining.
+	footprint *supportBoundary
 
 	splineWall  bool
 	profileCap  bool

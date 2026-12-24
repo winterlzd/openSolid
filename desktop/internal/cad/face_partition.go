@@ -6,7 +6,23 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 )
+
+// A connected boss footprint has two distinct boundaries. Adding radial
+// webs changes the exterior walls but not the identity of the land around
+// the outside or the island under the pilot. Do not extend this alias to
+// a different support, or use area/coordinates to guess a successor.
+type supportBoundary struct {
+	support, loop TopoID
+}
+
+func (m *Mesh) boundaryNeighbour(land, wall TopoID) TopoID {
+	if b := m.Faces[wall].footprint; b != nil && (land == b.support || strings.HasPrefix(string(land), string(b.support)+"#")) {
+		return b.loop
+	}
+	return wall
+}
 
 // Assign branches immediately after the operation which separated them. A later
 // hole or round must not participate in the names of an earlier pair of lands.
@@ -83,10 +99,10 @@ func (m *Mesh) partitionPlanes(tool string) *Mesh {
 			continue
 		}
 		if c := byRoot[root(e.first)]; c != nil {
-			c.neighbours[b] = true
+			c.neighbours[m.boundaryNeighbour(a, b)] = true
 		}
 		if c := byRoot[root(e.second)]; c != nil {
-			c.neighbours[a] = true
+			c.neighbours[m.boundaryNeighbour(b, a)] = true
 		}
 	}
 	// Reject a provenance label reused for unrelated parallel or opposed faces.

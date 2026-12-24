@@ -7,7 +7,10 @@ import (
 
 // ExtrudeOptions are a boss or cut extrusion's parameters.
 type ExtrudeOptions struct {
-	selected     []LoopSet
+	selected []LoopSet
+	// Generated profiles may use matched angular samples on opposed
+	// walls. Retain the generating entity for each such display chord.
+	sampledSpans spanIndex
 	Depth        float64 `json:"depth"`
 	Depth2       float64 `json:"depth2,omitempty"`
 	Reverse      bool    `json:"reverse"`
@@ -78,11 +81,14 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 
 	var spans spanIndex
 	if !opts.Thin {
-		spans = s.cornerSpans()
+		spans = opts.sampledSpans
+		if spans == nil {
+			spans = s.cornerSpans()
+		}
 	} else if profile, err := analyticThin(s, opts.Thickness, opts.Thickness2, opts.ThinType); err == nil {
 		spans = profile.cornerSpans()
 	}
-	byEntity := !opts.Thin && !drafted && (len(s.Corners) > 0 || s.hasProfileEntity(EntitySpline))
+	byEntity := !opts.Thin && !drafted && (opts.sampledSpans != nil || len(s.Corners) > 0 || s.hasProfileEntity(EntitySpline))
 	traceArcs := !opts.Thin && !drafted && s.hasProfileEntity(EntityArc)
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)

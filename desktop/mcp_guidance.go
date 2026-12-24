@@ -976,8 +976,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"plastic": {
 		Tool: "create_feature", Kind: "plastic", Summary: "Parametric moulded part details on a planar face or as an independent front-plane solid.",
 		Required: []string{"kind", "plastic.kind", "plastic.nominalWall", "plastic.thickness", "plastic.height"},
-		Optional: map[string]any{"faceTopoId": "one planar face, required for groove", "plastic.x|y|rotation": "offset from support bounds centre (mm), then rotate (degrees)", "merge": "default true with support, false without", "boss": "plastic.bore diameter", "rib": "length, draft per side", "snapHook": "width, hookDepth, hookHeight, leadAngle", "lip|groove": "length, width, optional outer cornerRadius. Groove also accepts per-side clearance."},
-		Example:  `{"kind":"plastic","params":{"plastic":{"kind":"boss","bore":3,"height":8,"thickness":1.2,"nominalWall":2.4}}}`,
+		Optional: map[string]any{"faceTopoId": "one planar face, required for groove", "plastic.x|y|rotation": "offset from support bounds centre (mm), then rotate (degrees)", "merge": "default true with support, false without", "boss": "plastic.bore diameter. Optional ribCount (1..12) requires ribThickness and ribLength beyond the outside radius, in mm. rotation sets first rib, others equally spaced. All ribs rise to full height. Update ribCount to 0 to remove ribs.", "rib": "length, draft per side", "snapHook": "width, hookDepth, hookHeight, leadAngle", "lip|groove": "length, width, optional outer cornerRadius. Groove also accepts per-side clearance."},
+		Example:  `{"kind":"plastic","params":{"plastic":{"kind":"boss","bore":3,"height":8,"thickness":1.2,"nominalWall":2.4,"ribCount":4,"ribThickness":1.1,"ribLength":5}}}`,
 		Notes:    "Use manage_feature update params.plastic for edits. Inspect features for section rules, inspect wall for directional thickness sampling. Guidance is not material or fatigue certification.",
 	},
 	"wall": {

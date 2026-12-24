@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -133,4 +134,103 @@ func TestMechanicalReadExamples(t *testing.T) {
 	if output == nil || output.Travel < 9.99999 || output.Travel > 10.00001 {
 		t.Fatalf("cam %+v", output)
 	}
+}
+
+func ribbedCover(t *testing.T) *Solid {
+	t.Helper()
+	s := newSolid()
+	face := moldedBase(t, s)
+	var next Snapshot
+	add := func(p cad.PlasticSpec) {
+		t.Helper()
+		if len(next.Bodies) > 0 {
+			face = housingSupport(t, next)
+		}
+		var err error
+		next, err = s.AddFeature(moldedInput(face, p))
+		if err != nil || len(next.Bodies) != 1 {
+			t.Fatalf("cover %s at %g,%g: %v", p.Kind, p.X, p.Y, err)
+		}
+	}
+	for _, x := range []float64{-28, 28} {
+		for _, y := range []float64{-18, 18} {
+			p := reinforcedBoss()
+			p.X, p.Y, p.Height, p.RibLength, p.Rotation = x, y, 7.5, 4, 45
+			add(p)
+		}
+	}
+	for _, sign := range []float64{-1, 1} {
+		p := moldedParts()[1]
+		p.X, p.Y = sign*34, 0
+		if sign < 0 {
+			p.Rotation = 180
+		}
+		add(p)
+	}
+	rib := moldedParts()[2]
+	rib.Y, rib.Length = 0, 40
+	add(rib)
+	add(moldedParts()[3])
+	return s
+}
+
+func TestRibbedCoverExample(t *testing.T) {
+	path := filepath.Join("testdata", "mechanical", "ribbed-cover.osd")
+	if os.Getenv("OPEN_SOLID_WRITE_MECHANICAL") == "1" {
+		if err := ribbedCover(t).SavePath(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := newSolid()
+	out, err := s.OpenPath(path)
+	if err != nil || len(out.Features) != 9 || len(out.Bodies) != 1 || !s.CheckGeometry().Valid {
+		t.Fatal("ribbed cover", err)
+	}
+	for i := 1; i <= 4; i++ {
+		f, err := s.GetFeature(out.Features[i].ID)
+		if err != nil || f.Plastic == nil || f.Plastic.RibCount != 4 || f.Plastic.RibLength != 4 || f.Plastic.Rotation != 45 {
+			t.Fatal(i, err)
+		}
+	}
+	// Check that the downstream face references survive a change of
+	// topology in the very first boss, including its contact footprint.
+	first := out.Features[1].ID
+	f, err := s.GetFeature(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Plastic.RibCount = 3
+	f.Plastic.RibLength = 3.5
+	after, err := s.UpdateFeature(first, f)
+	if err != nil || len(after.Features) != 9 || len(after.Bodies) != 1 || after.Volume >= out.Volume || !s.CheckGeometry().Valid {
+		t.Fatal("cover edit", err)
+	}
+	for _, f := range after.Features {
+		if f.Error != "" {
+			t.Fatal("lost feature after editing first boss", f.Name, f.Error)
+		}
+	}
+}
+
+func TestRibbedCoverOCCT(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	if _, err := s.OpenPath(filepath.Join("testdata", "mechanical", "ribbed-cover.osd")); err != nil {
+		t.Fatal(err)
+	}
+	// Four annuli, each with four radial fins. The part of each fin inside
+	// the outer circle has area 2 integral_0^q sqrt(r²-y²) dy.
+	const r, q = 2.75, .625
+	fin := 2*q*(r+4) - q*math.Sqrt(r*r-q*q) - r*r*math.Asin(q/r)
+	want := 90.*68*3 +
+		4*7.5*(math.Pi*1.25*(3+1.25)+4*fin) +
+		2*7*(1.5*16+1.5*(.6+.75)) +
+		40*6*(1.4-6*math.Tan(math.Pi/180)) +
+		2*(84*62-81.2*59.2-(4-math.Pi)*(4*4-2.6*2.6))
+	report, err := s.exportExact("step-exact", filepath.Join(t.TempDir(), "cover.step"))
+	if err != nil || report.Readback == nil {
+		t.Fatal(err)
+	}
+	checkExactVolume(t, report.Model, want)
+	checkExactVolume(t, *report.Readback, want)
 }

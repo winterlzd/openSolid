@@ -56,6 +56,7 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
         if (method === "Solid.WorkspaceSync" && location.pathname === "/canvas.html") {
           if (args[0] === "state") window.nativeState = JSON.parse(args[1]);
           if (args[0] === "catalog") window.nativeCatalog = JSON.parse(args[1]);
+          if (args[0] === "dialog") window.nativeDialog = JSON.parse(args[1]);
           if (args[0] === "restartSoftwareRendering") window.softwareRestartRequested = true;
           return;
         }
@@ -120,6 +121,119 @@ async function linuxPreview() {
   assert.ok(!await page.locator(".viewport-failure").isVisible());
   await page.close();
   console.log("PASS Linux no-WebGL CPU draw, numeric Esc/Enter, validation, undo/redo", filled);
+}
+
+async function mechanicalShortcuts() {
+  await reset();
+  await rpc("BeginSketch","Front");
+  await rpc("AddEntity",{kind:"line",pts:[{x:0,y:0},{x:120,y:0}]});
+  const initial=await rpc("FinishSketch");
+  const page=await open("linux",1,"","all");
+  const tab=title=>page.getByRole("button",{name:title,exact:true}).click();
+  const bar=page.locator(".shortcut-bar");
+  async function shortcut(title,count){
+    await page.keyboard.press("s");
+    await bar.waitFor();
+    assert.equal(await bar.getAttribute("aria-label"),title+"快捷栏");
+    assert.equal(await bar.locator(".sb-btn").count(),count);
+    const box=await bar.boundingBox(), size=page.viewportSize();
+    assert.ok(box.x>=0 && box.y>=0 && box.x+box.width<=size.width && box.y+box.height<=size.height);
+    assert.equal(await bar.locator("button:focus:enabled").count(),1);
+  }
+  const focused=()=>bar.locator("button:focus").getAttribute("data-cmd");
+  try {
+    await page.setViewportSize({width:1080,height:720});
+    // Deliver S before the queued pick frame. The bar must follow the
+    // latest pointer, including when the renderer is occupied.
+    await page.evaluate(()=>{
+      document.querySelector("#canvas").dispatchEvent(new PointerEvent("pointermove",{
+        isPrimary:true,pointerId:1,clientX:580,clientY:346,bubbles:true,
+      }));
+      window.dispatchEvent(new KeyboardEvent("keydown",{key:"s",bubbles:true,cancelable:true}));
+    });
+    await bar.waitFor();
+    const pos=await bar.boundingBox();
+    assert.ok(Math.abs(pos.x-570)<2 && Math.abs(pos.y-336)<2,"S used a stale hover position");
+    await page.keyboard.press("Escape");
+    await page.mouse.move(1020,670);
+    await shortcut("零件",12);
+    await page.keyboard.press("s");
+    await bar.waitFor({state:"detached"});
+    await tab("钣金");
+    await shortcut("钣金",12);
+    assert.equal(await focused(),"feature:sheet");
+    assert.equal(await bar.locator('[data-cmd="sheet:form:flange"]').getAttribute("title"),"请先创建钣金基体");
+    await page.keyboard.press("w");
+    const search=page.locator("#cmd-search"), option=page.locator(".csr-item").filter({hasText:"边线法兰"});
+    await search.fill("边线法兰");
+    assert.equal(await option.getAttribute("aria-disabled"),"true");
+    assert.ok((await option.innerText()).includes("请先创建钣金基体"));
+    await search.press("Enter");
+    assert.ok(await option.isVisible());
+    await search.press("Escape");
+    await tab("焊件");
+    await shortcut("焊件",8);
+    assert.equal(await focused(),"weld:structuralMember");
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await focused(),"view:normalTo");
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Enter");
+    await page.locator("#wm-size").waitFor();
+    await shortcut("焊件",8);
+    assert.ok(await bar.locator('[data-cmd="weld:structuralMember"]').isDisabled());
+    await page.keyboard.press("Escape");
+    assert.ok(await page.locator("#wm-size").isVisible());
+    await page.keyboard.press("d");
+    await page.locator("#confirm-corner.teleported").waitFor();
+    await page.locator("#cc-cancel").click();
+    await page.locator("#wm-size").waitFor({state:"detached"});
+    await tab("塑料件");
+    await shortcut("塑料件",8);
+    await page.keyboard.press("Enter");
+    await page.locator("#pl-ribs").waitFor();
+    await page.keyboard.press("Escape");
+    await page.locator("#pl-ribs").waitFor({state:"detached"});
+    assert.equal((await state()).revision,initial.revision);
+    console.log("PASS part, sheet, weld, plastics S palettes, W availability, keyboard selection, Esc nesting and D corner");
+  } catch(e) {
+    console.error("shortcut",await bar.allTextContents(),await page.evaluate(()=>document.activeElement?.outerHTML.slice(0,200)),errors);
+    throw e;
+  } finally{await page.close()}
+  const doc=await rpc("NewDoc","driveTrain");
+  const asm=await open("linux",1,"","all");
+  try{
+    await asm.setViewportSize({width:1120,height:730});
+    await asm.keyboard.press("s");
+    const palette=asm.locator(".shortcut-bar");
+    await palette.waitFor();
+    assert.equal(await palette.getAttribute("aria-label"),"装配体快捷栏");
+    assert.equal(await palette.locator(".sb-btn").count(),12);
+    assert.equal(await palette.locator('[data-cmd^="feature:"]').count(),0);
+    await asm.keyboard.press("Escape");
+    await asm.getByRole("button",{name:"传动与运动",exact:true}).click();
+    await asm.mouse.move(916,420);
+    await asm.keyboard.press("s");
+    await palette.waitFor();
+    assert.equal(await palette.getAttribute("aria-label"),"传动与运动快捷栏");
+    assert.equal(await palette.locator(".sb-btn").count(),12);
+    if(process.env.OPEN_SOLID_SHORTCUT_SCREENSHOT)await asm.screenshot({path:process.env.OPEN_SOLID_SHORTCUT_SCREENSHOT});
+    await palette.locator('[data-cmd="asm:motion"]').click();
+    await asm.locator("#ms-summary").filter({hasText:"61 帧"}).waitFor();
+    await asm.keyboard.press("Escape");
+    await asm.locator("#ms-summary").waitFor({state:"detached"});
+    assert.equal((await state()).revision,doc.revision);
+  }finally{await asm.close()}
+  const native=await open("linux",1,"/canvas.html","all");
+  try {
+    await native.keyboard.press("s");
+    await native.waitForFunction(()=>window.nativeDialog?.title==="装配体快捷栏");
+    const dialog=await native.evaluate(()=>window.nativeDialog);
+    assert.ok(dialog.choices.some(c=>c.id==="asm:motion"));
+    assert.ok(!dialog.choices.some(c=>c.id.startsWith("feature:")));
+    await native.evaluate(id=>window.trigger("workspace:input",JSON.stringify({kind:"reply",id:"asm:motion",value:{ID:id}})),dialog.id);
+    await native.waitForFunction(()=>window.nativeState?.preview?.includes("61 帧"));
+    console.log("PASS assembly and transmission shortcut palettes open studies from web and native dialogs");
+  } finally{await native.close()}
 }
 
 async function mechanicalMotion() {
@@ -566,10 +680,44 @@ async function mechanicalPlastics() {
     await error(/没有有效接触|未完全贴合/);
     assert.equal((await state()).revision,base.revision);
     await fill({x:-25});
+    await pl("ribs").check();
+    assert.equal(await pl("x").inputValue(),"-25");
+    assert.equal(await pl("ribCount").inputValue(),"4");
+    assert.equal(await pl("ribThickness").inputValue(),"1.25");
+    await fill({ribCount:4.5});
+    await report("请检查尺寸");
+    await pl("ribCount").press("Enter");
+    assert.equal((await state()).revision,base.revision);
+    await fill({ribCount:12,ribThickness:1.8});
+    await error("支撑筋根部重叠");
+    await fill({ribCount:5,ribThickness:1.1,ribLength:4.5,rotation:25});
+    await report("轴心至筋端 7.25 mm");
+    await report("44.0%");
+    const reinforced=await accept("rotation");
+    const checked=await rpc("GetFeature",reinforced.features.at(-1).id);
+    assert.deepEqual([checked.plastic.ribCount,checked.plastic.ribLength,checked.plastic.ribThickness,checked.plastic.rotation],[5,4.5,1.1,25]);
+    assert.equal(reinforced.features.length,2);
+    const editBoss=()=>page.locator('.node[data-kind="feature"]').filter({hasText:"螺丝柱"}).first().dblclick();
+    await editBoss();
+    await pl("ribCount").waitFor();
+    assert.equal(await pl("ribCount").inputValue(),"5");
+    await pl("ribs").uncheck();
+    await pl("ribLength").waitFor({state:"detached"});
+    assert.equal(await pl("rotation").inputValue(),"25");
+    await pl("bore").press("Escape");
+    await pl("bore").waitFor({state:"detached"});
+    assert.equal((await state()).revision,reinforced.revision);
+    await editBoss();
+    await pl("ribs").uncheck();
+    await fill({rotation:0});
     const boss=await accept("x");
+    assert.ok(boss.volume<reinforced.volume);
+    assert.equal(boss.features.length,2);
     const p=await rpc("GetFeature",boss.features.at(-1).id);
     assert.equal(p.merge,true);
+    assert.ok(!p.plastic.ribCount && !p.plastic.ribThickness && !p.plastic.ribLength);
     assert.deepEqual([p.plastic.kind,p.plastic.x,p.plastic.y],["boss",-25,10]);
+    console.log("PASS radial boss ribs, placement, invalid count and overlap, dimension rules, edit, Esc and plain boss");
 
     await button("卡扣").click();
     const support=boss.bodies[0].faceGroups.find(f=>f.normal.z>.999&&f.area>4000);
@@ -659,6 +807,13 @@ async function mechanicalPlastics() {
     await native.waitForFunction(()=>window.nativeState?.fields?.plastic?.height===9);
     await input("field","plastic.height",12.5);
     await native.waitForFunction(()=>window.nativeState?.fields?.plastic?.height===12.5);
+    await input("field","bossRibs",true);
+    await native.waitForFunction(()=>window.nativeState?.fields?.plastic?.ribCount===4);
+    await input("field","plastic.ribCount",3);
+    await native.waitForFunction(()=>window.nativeState?.fields?.plastic?.ribCount===3);
+    await input("field","bossRibs",false);
+    await native.waitForFunction(()=>window.nativeState?.fields?.bossRibs===false && !("ribLength" in window.nativeState.fields.plastic));
+    assert.equal(await native.evaluate(()=>window.nativeState.fields.plastic.height),12.5);
     assert.ok(await native.evaluate(()=>window.nativeState.choices.plasticSupport.length>4));
     await input("action","cancel");
     await input("command","plastic:wall");
@@ -1138,6 +1293,94 @@ async function mechanicalSheet() {
 // A first physical wheel detent must reach the software preview even
 // when detents are separated by much more than the burst threshold.
 // Record input to readable backing pixels, not the monitor scanout.
+// Hold an actual kernel response in flight. Verify that the same point on
+// the visible arrow moves on the CPU surface, then release or cancel without
+// letting a late response recreate the handle.
+async function linuxHandle() {
+  await reset();
+  const initial=await rpc("AddFeature",{kind:"sheet",sheet:{width:60,thickness:2,
+    insideRadius:3,kFactor:.4,lengths:[80],angles:[]}});
+  const page=await open("linux",1);
+  const canvas=page.locator("#canvas"), pm=page.locator("#form-length");
+  const sharp=()=>page.waitForSelector('#canvas[data-renderer="webgl2"]:not([data-motion-backend])');
+  let release;
+  try {
+    await page.setViewportSize({width:1120,height:730});
+    await page.getByRole("button",{name:"钣金",exact:true}).click();
+    for (const c of ["vis:origin","view:front","view:fit"]) await page.evaluate(k=>window.triggerAsync("command",k),c);
+    await page.getByRole("button",{name:"斜接法兰",exact:true}).click();
+    const summary=page.locator("#sheet-flat-summary polygon");
+    await summary.waitFor();
+    for (const cancel of [false,true]) {
+      await page.mouse.move(10,10);
+      await sharp();
+      const arrow=await canvas.evaluate(async(c,png)=>{
+        const img=new Image();
+        img.src="data:image/png;base64,"+png;
+        await img.decode();
+        const w=img.width,h=img.height,box=c.getBoundingClientRect();
+        const ctx=new OffscreenCanvas(w,h).getContext("2d");
+        ctx.drawImage(img,0,0);
+        const p=ctx.getImageData(0,0,w,h).data;
+        for(let y=1;y<h*.47;y++)for(let x=Math.floor(w*.65);x<w;x++){
+          const i=(y*w+x)*4;
+          if(p[i]<60 && p[i+2]>135 && p[i+2]>p[i+1]*1.5 && p[i+3]) {
+            return [box.x+(x+.5)*box.width/w,box.y+(y+3)*box.height/h];
+          }
+        }
+      },(await canvas.screenshot()).toString("base64"));
+      if (!arrow && process.env.OPEN_SOLID_HANDLE_SCREENSHOT) await page.screenshot({path:process.env.OPEN_SOLID_HANDLE_SCREENSHOT});
+      assert.ok(arrow,"no blue flange arrow on WebGL before "+(cancel?"cancel":"release"));
+      assert.equal(await page.evaluate(([x,y])=>document.elementFromPoint(x,y)?.id,arrow),"canvas",
+        "confirmation corner blocks the flange tip");
+      const [x,y]=arrow, target="**/rpc/Solid.PreviewFeature";
+      const before=Number(await pm.inputValue());
+      const held=new Promise(r=>{release=r});
+      await page.route(target,async route=>{await held;await route.continue()},{times:1});
+      const request=page.waitForRequest(target);
+      await page.mouse.move(x,y+84);
+      await page.mouse.down();
+      await page.locator(".vp-handle-value").waitFor();
+      await page.mouse.move(x,y+60);
+      await request;
+      const cpu=page.locator(".cpu-navigation:not([hidden])");
+      await cpu.waitFor();
+      assert.equal(await canvas.getAttribute("data-motion-backend"),"canvas2d");
+      const tip=await cpu.evaluate((c,[x,y])=>{
+        const box=c.getBoundingClientRect(),w=c.width,h=c.height;
+        const p=c.getContext("2d").getImageData(0,0,w,h).data;
+        for(let j=0;j<h;j++){
+          const dy=box.y+(j+.5)*box.height/h-y;
+          if (dy < -42 || dy > 4) continue;
+          for(let i=0;i<w;i++){
+            if(Math.abs(box.x+(i+.5)*box.width/w-x)>8)continue;
+            const k=4*(w*j+i);
+            if ((p[k]>125 && p[k+1]>65 && p[k+2]<68) ||
+                (p[k]<60 && p[k+2]>110 && p[k+2]>p[k+1]*1.5))return dy;
+          }
+        }
+      },arrow);
+      assert.ok(tip < -16 && tip > -36,"stale handle while waiting for preview, tip Δy="+tip);
+      assert.ok(Number(await pm.inputValue())>before);
+      const reply=page.waitForResponse(target);
+      if (cancel) {
+        await page.keyboard.press("Escape");
+        await pm.waitFor({state:"detached"});
+        await page.mouse.move(x,y+38);
+        assert.ok(!await page.locator(".vp-handle-value").isVisible(),"cancelled drag reappeared");
+      }
+      await page.mouse.up();
+      release();
+      await reply;
+      if (!cancel) await summary.waitFor();
+      await sharp();
+      assert.ok(!await page.locator(".vp-handle-value").isVisible());
+      assert.equal((await state()).revision,initial.revision);
+    }
+    console.log("PASS Linux dimension drag follows pointer before RPC, restores WebGL, Esc cancels capture and late preview");
+  } finally {release?.();await page.close()}
+}
+
 async function linuxRing() {
   await reset();
   const { sketchId } = await rpc("BeginSketch","Front");
@@ -3381,6 +3624,10 @@ async function coreInteractions() {
 try {
   if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {
     await windowsGraphicsStartup();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "shortcuts") {
+    await mechanicalShortcuts();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-handle") {
+    await linuxHandle();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-wheel") {
     await linuxWheel();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-hover") {
@@ -3398,6 +3645,7 @@ try {
     await trayInteractions();
     await multipleFlanges();
     if (process.env.OPEN_SOLID_E2E_FOCUS === "mechanical") {
+      await mechanicalShortcuts();
       await mechanicalWeld();
       await mechanicalPlastics();
       await quickMates();
@@ -3407,6 +3655,7 @@ try {
       if (process.env.OPEN_SOLID_E2E_GPU!=="1") {
         await linuxProjection();
         await linuxContextRecovery();
+        await linuxHandle();
         await linuxWheel();
         await linuxHover();
       }

@@ -144,38 +144,13 @@ func (s *nativeWorkspace) modals() {
 	height := func() style.Length { return style.Px(min(c.Size().Get().Height-100, 480)) }
 	s.fallback.draw(s)
 
+	ui.Watch(s.searchOpen.Get, func(open, _ bool) {
+		if !open {
+			s.query.Set("")
+		}
+	})
 	ui.Dialog(s.searchOpen, func(panel ui.Element) {
-		ui.Column().Style(style.Width(430), style.Height(height), style.Gap(10)).Children(func() {
-			ui.TextInput(s.query).Placeholder("搜索命令…").AutoFocus()
-			ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
-				ui.Dynamic(func() {
-					catalog := s.catalog.Get()
-					query := strings.ToLower(s.query.Get())
-					seen := map[string]bool{}
-					for _, tab := range []string{"features", "sketch", "sheetMetal", "weldments", "evaluate", "dimxpert", "surfaces", "assembly", "drawingLayout", "annotation", "sheetFormat", "view"} {
-						for _, group := range catalog.Groups[tab] {
-							for _, item := range group.Items {
-								list := item.Stack
-								if len(list) == 0 {
-									list = []commandSpec{item}
-								}
-								for _, a := range list {
-									if seen[a.ID] || !strings.Contains(strings.ToLower(a.Label+" "+a.ID), query) {
-										continue
-									}
-									seen[a.ID] = true
-									reason := s.state.Get().Disabled[a.ID]
-									ui.Button(catalog.Labels[tab] + "  ·  " + a.Label).Disabled(reason != "").Tooltip(reason).OnClick(func() {
-										s.searchOpen.Set(false)
-										s.run(a.ID)
-									})
-								}
-							}
-						}
-					}
-				})
-			})
-		})
+		ui.Column().Style(style.Width(430), style.Height(height), style.Gap(10)).Children(s.searchCommands)
 	})
 	ui.Dialog(s.newOpen, func(panel ui.Element) {
 		ui.Column().Style(style.Width(340), style.Padding(16), style.Gap(10)).Children(func() {

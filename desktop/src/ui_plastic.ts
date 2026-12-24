@@ -19,7 +19,7 @@ export const PLASTIC_ICONS:Record<string,string>={
 
 export const PLASTIC_COMMANDS:CommandGroupSpec[]=[
   {id:"pl-fastening",label:"安装与支撑",items:[
-    {id:"plastic:boss",label:"螺丝柱",icon:"plasticBoss",keywords:"mounting boss screw pilot 安装凸台 塑料件"},
+    {id:"plastic:boss",label:"螺丝柱",icon:"plasticBoss",keywords:"mounting boss screw pilot radial ribs 安装凸台 塑料件 径向支撑筋 带筋柱"},
     {id:"plastic:snapHook",label:"卡扣",icon:"plasticSnap",keywords:"snap hook snap fit 搭扣 卡钩"},
     {id:"plastic:rib",label:"加强筋",icon:"plasticRib",keywords:"drafted rib 拔模 筋板"},
   ]},
@@ -44,6 +44,21 @@ export function initialPlastic(kind:string):PlasticSpec {
   }
 }
 
+export function setBossRibs(p:PlasticSpec, enabled:boolean):PlasticSpec {
+  if(p.kind!=="boss" || Boolean(p.ribCount)===enabled)return p;
+  const next={...p};
+  if(enabled) {
+    next.ribCount=4;
+    next.ribLength=Math.max(.05,Math.min(100000,2*p.nominalWall));
+    next.ribThickness=Math.max(.01,Math.min(p.nominalWall*.5,(p.bore??0)/2+p.thickness));
+  } else {
+    delete next.ribCount;
+    delete next.ribLength;
+    delete next.ribThickness;
+  }
+  return next;
+}
+
 // Only auto-pick an unambiguous support on a single visible solid. Prefer
 // front-facing broad caps, leaving the list and canvas available for edits.
 export function plasticDefaultFaces(snap:Snapshot, picked:FaceRef[]):FaceRef[] {
@@ -58,10 +73,12 @@ export function plasticDefaultFaces(snap:Snapshot, picked:FaceRef[]):FaceRef[] {
 
 type Key = Exclude<keyof PlasticSpec,"kind"> | "minimum"|"maximum"|"samples";
 const names:Record<Key,string>={
+  ribCount:"支撑筋数",ribLength:"筋伸出长度",ribThickness:"支撑筋厚",
   x:"偏移 X",y:"偏移 Y",rotation:"旋转角",nominalWall:"名义壁厚",height:"高度",thickness:"壁厚",
   bore:"底孔直径",width:"宽度",length:"长度",hookDepth:"扣合量",hookHeight:"钩端高度",leadAngle:"导入角",
   draft:"单侧拔模角",cornerRadius:"外圆角",clearance:"单侧间隙",minimum:"厚度下限",maximum:"厚度上限",samples:"采样点数"
 };
+const ribFields:Key[]=["ribCount","ribThickness","ribLength"];
 const sections:Record<string,Key[]>={
   boss:["bore","thickness","height"],snapHook:["width","thickness","height","hookDepth","hookHeight","leadAngle"],
   rib:["length","thickness","height","draft"],lip:["length","width","cornerRadius","thickness","height"],
@@ -111,6 +128,10 @@ export function plasticFields(d:FeatureDraft,snap:Snapshot) {
     if(d.faces.length&&d.op!=="cut")fields.merge=d.merge;
     const params:Record<string,number>={};
     for(const key of ["x","y","rotation",...sections[kind]!,"nominalWall"])params[key]=Number(p[key as keyof PlasticSpec]??0);
+    if (kind==="boss") {
+      fields.bossRibs=!!p.ribCount;
+      if(p.ribCount) for(const k of ribFields)params[k]=Number(p[k as keyof PlasticSpec]??0);
+    }
     fields.plastic=params;
   } else if(d.wall) {
     const {faceTopoId:_,wholeBody,...opts}=d.wall;
@@ -131,15 +152,16 @@ export function renderPlastic(host:HTMLElement,snap:Snapshot,d:FeatureDraft,h:Fe
   const sub=p?.kind==="groove";
   const dimensions={...(p??d.wall)} as Partial<Record<Key,number>>;
   const dim=(key:Key)=>{
-    const linear=!["rotation","draft","leadAngle","samples"].includes(key);
-    const unit=linear?unitLabel(units):key==="samples"?"":"°";
+    const maxCount=key==="samples"?512:key==="ribCount"?12:0;
+    const linear=!maxCount && !["rotation","draft","leadAngle"].includes(key);
+    const unit=linear?unitLabel(units):maxCount?"":"°";
     const label=key==="height"&&sub?"槽深":sub&&key==="thickness"?"凸缘壁厚":names[key];
     const show=(num:number)=>Number((linear?num/fromUserUnit(1,units):num).toPrecision(12));
-    const min=["rotation","x","y"].includes(key)?undefined:key==="samples"?1:
+    const min=["rotation","x","y"].includes(key)?undefined:maxCount?1:key==="ribLength" ? .05 :
       ["draft","cornerRadius","clearance"].includes(key)?0:.01;
     return `<label class="pm-row"><span>${label}</span>
       <input type="number" data-param="${key}" aria-label="${label}" id="pl-${key}" required
-        ${min===undefined?"":`min="${show(min)}"`} ${key==="samples"?'max="512" step="1"':'step="any"'}
+        ${min===undefined?"":`min="${show(min)}"`} ${maxCount?`max="${maxCount}" step="1"`:'step="any"'}
         data-linear="${linear}" value="${show(dimensions[key]??0)}"><span class="unit">${unit}</span></label>`;
   };
   const select=`<select id="pl-support" aria-label="${p?"支撑面":"待测面"}">
@@ -173,6 +195,10 @@ export function renderPlastic(host:HTMLElement,snap:Snapshot,d:FeatureDraft,h:Fe
         <div class="pm-hint">${help[kind]}</div>
         ${d.faces.length&&!sub&&p?`<label class="pm-check"><input id="pl-merge" type="checkbox" ${d.merge?"checked":""}>合并结果</label>`:""}
       </div>
+      ${p?.kind==="boss"?`<div class="pm-group">
+        <label class="pm-check"><input id="pl-ribs" type="checkbox" ${p.ribCount?"checked":""}>径向支撑筋</label>
+        ${p.ribCount?ribFields.map(dim).join("")+`<div class="pm-hint">1 至 12 条等高筋，第一条沿局部 +X，随旋转角转动。长度从外圆量到筋端面中心。</div>`:""}
+      </div>`:""}
       <div class="pm-group">
         <div class="pm-group-title">${p?"设计检查":"采样结果"}</div>
         ${p?dim("nominalWall"):""}
@@ -187,6 +213,16 @@ export function renderPlastic(host:HTMLElement,snap:Snapshot,d:FeatureDraft,h:Fe
   const picker=host.querySelector<HTMLSelectElement>("#pl-support")!;
   const whole=host.querySelector<HTMLInputElement>("#pl-whole");
   const values:Record<string,number>={};
+  host.querySelector<HTMLInputElement>("#pl-ribs")?.addEventListener("change",e=>{
+    const box=e.currentTarget as HTMLInputElement;
+    const invalid=host.querySelector<HTMLInputElement>("[data-param]:invalid");
+    if(invalid && (box.checked || !ribFields.includes(invalid.dataset.param as Key))) {
+      box.checked=!box.checked;
+      invalid.reportValidity();
+      return;
+    }
+    h.update({plastic:setBossRibs({...p!,...values},box.checked)});
+  });
   const wall=()=>({...d.wall!,...values,wholeBody:!!whole?.checked});
   picker.addEventListener("change",()=>{
     // Changing the target must preserve the latest entered limits and scope.
@@ -212,6 +248,8 @@ export function ruleSummary(r:PlasticRules|undefined,units:UnitSystem) {
   if (!r) return "";
   const summary:string[]=[];
   if (r.outerDiameter) summary.push("外径 "+mm(r.outerDiameter,units));
+  if (r.ribReach) summary.push("轴心至筋端 "+mm(r.ribReach,units));
+  if (r.ribRatio) summary.push("筋厚 / 名义壁厚 "+(r.ribRatio*100).toFixed(1)+"%");
   if (r.tipThickness) summary.push("筋顶厚度 "+mm(r.tipThickness,units));
   if (r.strainPercent) summary.push("悬臂应变估算 "+r.strainPercent.toFixed(2)+"%");
   if (r.ratio) summary.push("根部 / 名义壁厚 "+(r.ratio*100).toFixed(1)+"%");

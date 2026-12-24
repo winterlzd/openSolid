@@ -69,6 +69,12 @@ func (p parameterBinding) validate(v float64) error {
 	}
 	switch p.Unit {
 	case "个":
+		if suffix == "ribCount" {
+			if math.Trunc(v) != v || v < 1 || v > 12 {
+				return fmt.Errorf("%s 必须是 1 到 12 之间的整数", p.Label)
+			}
+			return nil
+		}
 		if math.Trunc(v) != v || v < 2 || v > 10000 {
 			return fmt.Errorf("%s 必须是 2 到 10000 之间的整数", p.Label)
 		}
@@ -138,6 +144,11 @@ func (d *Document) designBindings() []parameterBinding {
 				length("width", "宽度", &p.Width)
 				length("length", "长度", &p.Length)
 				length("bore", "底孔直径", &p.Bore)
+				if p.RibCount > 0 {
+					add(f.ID+".ribCount", prefix+" · 支撑筋数", "个", float64(p.RibCount), func(x float64) { p.RibCount = int(x) }, nil)
+					length("ribLength", "筋伸出长度", &p.RibLength)
+					length("ribThickness", "支撑筋厚", &p.RibThickness)
+				}
 				length("hookDepth", "扣合量", &p.HookDepth)
 				length("hookHeight", "钩端高度", &p.HookHeight)
 				field("leadAngle", "导入角", "°", &p.LeadAngle)

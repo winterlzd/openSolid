@@ -9597,3 +9597,46 @@ func TestMCPWeldBeadSection(t *testing.T) {
 		"weldLeg": 0, "weldLeg2": 0, "weldThroat": 3, "weldOffset": 3, "weldEndOffset": 6, "weldLength": 10, "weldPitch": 18}}})
 	check(20, 9, 3)
 }
+
+func TestMCPPlasticRibbedBoss(t *testing.T) {
+	s := newSolid()
+	ref := moldedBase(t, s)
+	c := referenceClient(t, s)
+	help := c.mustTool("inspect", objMap{"what": "schema", "kind": "plastic"})
+	if !strings.Contains(fmt.Sprint(help), "ribCount") {
+		t.Fatal(help)
+	}
+	f := objMap{"kind": "plastic", "faceTopoId": ref.TopoID, "plastic": reinforcedBoss()}
+	c.mustTool("build_part", objMap{"ops": []any{objMap{"type": "feature", "params": f}}})
+	id := s.State().Features[1].ID
+	read := func() objMap {
+		return c.mustTool("inspect", objMap{"what": "features", "featureId": id})["features"].([]any)[0].(objMap)
+	}
+	info := read()
+	if num(info, "ribSpacingDeg") != 90 || num(info["plasticRules"].(objMap), "ribRatio") != .5 || num(info["plasticRules"].(objMap), "ribReach") != 7.75 {
+		t.Fatal(info)
+	}
+	update := func(fields objMap) objMap {
+		return objMap{"action": "update", "featureId": id, "params": objMap{"plastic": fields}}
+	}
+	c.mustTool("manage_feature", update(objMap{"ribCount": 6, "ribLength": 4}))
+	info = read()
+	if num(info, "ribSpacingDeg") != 60 || num(info["plastic"].(objMap), "ribThickness") != 1.25 || num(info["plasticRules"].(objMap), "ribReach") != 6.75 {
+		t.Fatal(info)
+	}
+	before := s.State().Revision
+	if reply := c.rpc("tools/call", objMap{"name": "manage_feature", "arguments": update(objMap{"ribCount": 2.5})}); reply.Error == nil || reply.Error.Code != -32602 || before != s.State().Revision {
+		t.Fatal("fractional count should be rejected before modelling", reply.Error)
+	}
+	for _, invalid := range []objMap{{"ribThickness": 3.5}, {"ribCount": 0, "ribLength": 1}} {
+		if _, failed, _ := c.callTool("manage_feature", update(invalid)); !failed || before != s.State().Revision {
+			t.Fatal("invalid patch committed", invalid)
+		}
+	}
+	c.mustTool("manage_feature", update(objMap{"ribCount": 0}))
+	info = read()
+	boss := info["plastic"].(objMap)
+	if info["ribSpacingDeg"] != nil || boss["ribCount"] != nil || boss["ribLength"] != nil || boss["ribThickness"] != nil || num(boss, "bore") != 3 {
+		t.Fatal(info)
+	}
+}

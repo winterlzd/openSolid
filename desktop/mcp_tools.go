@@ -1636,6 +1636,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		}
 		if rules, err := f.Plastic.Rules(); err == nil {
 			item["plasticRules"] = rules
+			if f.Plastic.RibCount > 1 {
+				item["ribSpacingDeg"] = 360 / float64(f.Plastic.RibCount)
+			}
 		}
 	}
 	if f.Kind == cad.FeatSheet && f.Sheet != nil {

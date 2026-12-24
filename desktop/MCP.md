@@ -1762,20 +1762,20 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 #### 塑料件与壁厚
 
-下例为 `build_part` 的单步操作，创建独立的中空螺丝柱。若要合并到已有实体，在特征参数中加上平面 `faceTopoId`。使用 `create_feature` 时可将 `plastic` 放在 `params` 内。位置 `x,y` 相对支撑面局部包围框中心，未选择面时相对前视基准面原点。`rotation` 为平面内旋转角。
+下例为 `build_part` 的单步操作，创建带四条径向支撑筋的中空螺丝柱。若要合并到已有实体，在特征参数中加上平面 `faceTopoId`。使用 `create_feature` 时可将 `plastic` 放在 `params` 内。位置 `x,y` 相对支撑面局部包围框中心，未选择面时相对前视基准面原点。`rotation` 为平面内旋转角。
 
 ```json
-{"ops":[{"type":"feature","params":{"kind":"plastic","plastic":{"kind":"boss","bore":3,"height":9,"thickness":1.25,"nominalWall":2.5}}}]}
+{"ops":[{"type":"feature","params":{"kind":"plastic","plastic":{"kind":"boss","bore":3,"height":7.5,"thickness":1.25,"nominalWall":2.5,"ribCount":4,"ribLength":4,"ribThickness":1.25,"rotation":45}}}]}
 ```
 
 | `plastic.kind` | 除 `thickness`、`nominalWall`、`height` 外的尺寸 |
 | --- | --- |
-| `boss` | `bore` 为底孔直径，外径等于孔径加两倍柱壁厚 |
+| `boss` | `bore` 为底孔直径，外径等于孔径加两倍柱壁厚。可设 `ribCount` 为 1 到 12 的整数，需同时给出筋厚 `ribThickness` 和从外圆量到筋端中心的长度 `ribLength` |
 | `rib` | `length` 为筋长，`draft` 为单侧拔模角，范围 0° 到 20° |
 | `snapHook` | `width`、`hookDepth`、`hookHeight`、`leadAngle` 分别为宽度、扣合量、钩端高度和导入角 |
 | `lip`、`groove` | `length`、`width` 和可选的外圆角 `cornerRadius`。凹槽必须有支撑面，`clearance` 是单侧间隙 |
 
-用 `manage_feature` 的 `params.plastic` 局部更新尺寸。`inspect` 的 `what:"features"` 返回 `plastic` 和 `plasticRules`。下例在 `inspect` 中测量指定实体面，请将 ID 替换为当前面的拓扑 ID。
+带筋柱的筋与柱等高，首条取 `rotation` 指定的局部方向。多条均布时 `inspect` 的 `features` 结果含 `ribSpacingDeg`，`plasticRules` 中的 `ribRatio` 是筋厚除以名义壁厚，`ribReach` 是轴心至筋端中心的距离。用 `manage_feature` 的 `params.plastic` 局部更新尺寸。传入 `{"ribCount":0}` 会同时移除支撑筋及其尺寸。`inspect` 的 `what:"features"` 返回 `plastic` 和 `plasticRules`。下例在 `inspect` 中测量指定实体面，请将 ID 替换为当前面的拓扑 ID。
 
 ```json
 {"what":"wall","params":{"faceTopoId":"f15:cap_top","minimum":2,"maximum":4,"samples":128}}

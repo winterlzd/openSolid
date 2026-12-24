@@ -52,6 +52,14 @@ export class NavigationMotion {
     this.dragging = true;
   }
 
+  // Dimension previews can arrive shortly after pointerup. Keep the last
+  // inexpensive frame until then, avoiding a full draw of the old geometry.
+  settleDrag(now: number) {
+    if (!this.dragging) return;
+    this.dragging = false;
+    this.moved(now, true);
+  }
+
   moved(now: number, continuousInput = false) {
     if (this.dragging) return;
     const continuous = continuousInput || this.moving || now - this.last <= 140;

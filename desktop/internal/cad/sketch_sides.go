@@ -46,12 +46,14 @@ func (index spanIndex) extrusionGroups(loop []Vec2, byEntity, traceArcs bool) ([
 	return groupSmoothLoopSegments(loop), nil, false
 }
 
+func (index spanIndex) addChord(a, b Vec2, e *Entity) {
+	from, to := spanCell(a), spanCell(b)
+	index[from] = append(index[from], profileSpan{a, b, e})
+	index[to] = append(index[to], profileSpan{b, a, e})
+}
+
 func (s *Sketch) cornerSpans() spanIndex {
 	index := spanIndex{}
-	add := func(a, b Vec2, e *Entity) {
-		bucket := spanCell(a)
-		index[bucket] = append(index[bucket], profileSpan{a, b, e})
-	}
 	for _, e := range s.Entities {
 		if e == nil || e.Construction || e.Kind != EntityLine && e.Kind != EntityArc && e.Kind != EntityCircle && e.Kind != EntitySpline {
 			continue
@@ -61,8 +63,7 @@ func (s *Sketch) cornerSpans() spanIndex {
 			p = append(p, p[0])
 		}
 		for i := 1; i < len(p); i++ {
-			add(p[i-1], p[i], e)
-			add(p[i], p[i-1], e)
+			index.addChord(p[i-1], p[i], e)
 		}
 	}
 	return index

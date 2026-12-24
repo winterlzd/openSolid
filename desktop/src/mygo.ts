@@ -2951,6 +2951,9 @@ export interface PlasticRules {
   ratio?: number;
   tipThickness?: number;
   outerDiameter?: number;
+  ribRatio?: number;
+  /** axis to centre of the flat rib end */
+  ribReach?: number;
   strainPercent?: number;
   hints: string[];
 }
@@ -2973,6 +2976,11 @@ export interface PlasticSpec {
   width?: number;
   /** diameter of the pilot hole in the boss */
   bore?: number;
+  /** equally spaced on the boss, zero for a plain boss */
+  ribCount?: number;
+  /** beyond the outside radius, along each rib centreline */
+  ribLength?: number;
+  ribThickness?: number;
   draft?: number;
   hookDepth?: number;
   /** flat portion at the tip */

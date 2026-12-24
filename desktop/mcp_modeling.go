@@ -2342,6 +2342,20 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
 	}
+	// Explicitly switching a reinforced boss back to a plain one clears
+	// the hidden dimensions. An omitted count still means a partial edit.
+	if cur.Kind == string(cad.FeatPlastic) && cur.Plastic != nil && fields["plastic"] != nil {
+		var patch struct {
+			RibCount *int `json:"ribCount"`
+		}
+		if err := json.Unmarshal(fields["plastic"], &patch); err != nil {
+			return err
+		}
+		if patch.RibCount != nil && *patch.RibCount == 0 {
+			cur.Plastic = cur.Plastic.Copy()
+			cur.Plastic.RibLength, cur.Plastic.RibThickness = 0, 0
+		}
+	}
 	if cur.Kind == string(cad.FeatReplaceFace) {
 		if fields["faceFilter"] != nil {
 			return fmt.Errorf("修改替换面时请用 faceTopoId 指定原端面")
