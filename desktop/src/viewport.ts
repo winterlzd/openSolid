@@ -28,6 +28,7 @@ import type {
   Snapshot,
   SketchView,
   BodyView,
+  ComponentDragFrame,
   AssemblySectionViewResult,
   FaceGroupView as MygoFaceGroupView,
   EdgeGroupView as MygoEdgeGroupView,
@@ -428,6 +429,7 @@ export class Viewport {
   scene = new THREE.Scene();
   camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
   private readonly depthBounds = new THREE.Sphere();
+  private hasDragPreview = false;
   private readonly parallelEye = new THREE.Vector3();
   private readonly renderer: THREE.WebGLRenderer | null;
   host: ViewportHost;
@@ -1249,12 +1251,13 @@ export class Viewport {
 
   setAssemblyDragEnabled(enabled: boolean): void {
     this.assemblyDragEnabled = enabled;
-    if (!enabled && this.compDrag) {
-      if (this.compDrag.active) {
-        this.host.onComponentDragEnd?.(this.compDrag.compId, false);
-      }
-      this.compDrag = null;
-    }
+    if (!enabled) this.cancelComponentDrag();
+  }
+
+  cancelComponentDrag(): boolean {
+    if (!this.compDrag) return false;
+    this.cancelInteraction();
+    return true;
   }
 
   highlightComponents(compIds: string[]): void {
@@ -1265,6 +1268,18 @@ export class Viewport {
   highlightInterferencePair(pairIndex: number | null): void {
     this.assemblyLayer.highlightInterferencePair(pairIndex);
     this.invalidate();
+  }
+
+  previewComponentDrag(frame: ComponentDragFrame): boolean {
+    if (!frame.placements || !this.snap?.assembly || this.snap.docId !== frame.docId ||
+        this.snap.bodyRev !== frame.bodyRev || this.snap.revision !== frame.revision ||
+        !this.pendingBounds.bounds.isEmpty()) return false;
+    const radius = this.depthBounds.radius;
+    if (!this.assemblyLayer.previewPlacements(frame.placements, this.depthBounds)) return false;
+    this.hasDragPreview = true;
+    if (radius !== this.depthBounds.radius) this.lastCamDist = NaN;
+    this.frames.request(true);
+    return true;
   }
 
   previewTranslation(id: string, pos: Vec3) {
@@ -1980,6 +1995,10 @@ export class Viewport {
       if (this.compDrag) {
         const dPx = Math.hypot(x - this.compDrag.startX, y - this.compDrag.startY);
         if (!this.compDrag.active && dPx >= 5) {
+          // Hover faces and edges are in world coordinates. Keeping them here
+          // leaves an orange copy at the start of the drag.
+          this.clearHover();
+          this.host.onHoverChange?.(null);
           this.compDrag.active = true;
           this.canvas.style.cursor = "grabbing";
           this.host.onComponentDragStart?.(this.compDrag.compId);
@@ -3697,6 +3716,8 @@ export class Viewport {
 
   releaseDisplay() {
     if (!this.snap) return;
+    this.cancelComponentDrag();
+    this.hasDragPreview = false;
     this.clearBodies();
     this.assemblyLayer.clearComponents();
     this.pendingBounds.clear();
@@ -3725,6 +3746,9 @@ export class Viewport {
 
   setSnapshot(snap: SnapshotEx, colors?: Record<string, string>) {
     this.otherFaces.restore();
+    if (this.compDrag && (this.snap?.docId !== snap.docId || this.snap?.revision !== snap.revision)) {
+      this.cancelInteraction();
+    }
     if (this.snap?.docId !== snap.docId) {
       this.bodyAppearances.clear();
       this.viewHistory.length = 0;
@@ -3762,7 +3786,8 @@ export class Viewport {
       const asm = snap.assembly;
       if (asm) {
         this.assemblyLayer.update(asm, !!snap.bodiesOmitted, this.style, theme.hlvFill, clipPlanes);
-        if (asm !== prevAsm) this.refreshDepthBounds();
+        if (asm !== prevAsm || this.hasDragPreview) this.refreshDepthBounds();
+        this.hasDragPreview = false;
       }
 
       const compCount = asm?.components?.length ?? 0;
@@ -6039,6 +6064,9 @@ export class Viewport {
       const projection = this.camera instanceof THREE.OrthographicCamera ? "orthographic" : "perspective";
       const copies = String(this.isAssemblyMode() ? this.assemblyLayer.instancedCopies() : 0);
       if (info.instancedCopies !== copies) info.instancedCopies = copies;
+      // Pages can finish or be evicted without changing the document revision.
+      const leaves = String(this.isAssemblyMode() ? this.assemblyLayer.visibleLeafCount() : 0);
+      if (info.assemblyLeaves !== leaves) info.assemblyLeaves = leaves;
       const rev = String(this.snap.revision);
       if (info.revision !== rev || info.doc !== this.snap.docId || info.renderer !== "webgl2" || info.projection !== projection) {
         info.projection = projection;
@@ -6050,7 +6078,6 @@ export class Viewport {
         info.renderer = "webgl2";
         info.doc = this.snap.docId;
         info.kind = this.snap.docType || "part";
-        info.assemblyLeaves = String(info.kind === "assembly" ? this.assemblyLayer.visibleLeafCount() : 0);
         info.surfaces = String(info.kind === "part" ? this.bodyCache.filter(b => b.surfaceId &&
           (b.mesh.visible || b.sharpEdges?.visible)).length : 0);
         info.revision = rev;

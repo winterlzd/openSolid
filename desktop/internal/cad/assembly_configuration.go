@@ -1,9 +1,11 @@
 package cad
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"reflect"
 )
 
 // ConfigurationChoice is a compact source row for a component or view picker.
@@ -38,9 +40,67 @@ type configuredPart struct {
 
 // A cache lives for one rebuild. An embedded fallback with stale bytes must
 // never substitute for a missing row in a successfully resolved live source.
-type configurationCache map[selectionKey]configuredPart
+type assemblyParts struct {
+	configurations map[selectionKey]configuredPart
+	imports        map[*byte]*Document
+	initial        map[*ImportedBody]*decodedImport
+}
 
-func (cache configurationCache) resolve(doc *Document, build *BuildResult, pin string) (*Document, *BuildResult, error) {
+// AssemblyLoad transfers validated meshes to the first rebuild. Neither the
+// document nor the workspace cache owns decoded meshes. Use one per open.
+type AssemblyLoad struct {
+	initial map[*ImportedBody]*decodedImport
+	bytes   int
+}
+
+func (load *AssemblyLoad) remember(body *ImportedBody, display *decodedImport) {
+	if load == nil || body == nil || display == nil || len(display.parts) == 0 || len(body.Archive) > maxImportedAssemblyArchiveBytes-load.bytes {
+		return
+	}
+	if load.initial == nil {
+		load.initial = make(map[*ImportedBody]*decodedImport)
+	}
+	load.initial[body] = display
+	load.bytes += len(body.Archive)
+}
+
+// Reopened instances have independent editable documents. Use the shared
+// archive address only to find a candidate. If variants have the same stock,
+// fingerprint just their editable parameters (including the archive digest).
+func (p assemblyParts) resolveEmbedded(doc *Document, pin string) (*Document, *BuildResult, error) {
+	if imp := doc.Imported; imp != nil {
+		if len(imp.Archive) == 0 {
+			return nil, nil, fmt.Errorf("零件 %s 缺少导入几何归档", doc.Title)
+		}
+		key := &imp.Archive[0]
+		if prior := p.imports[key]; prior == nil {
+			p.imports[key] = doc
+			return p.resolve(doc, nil, pin)
+		} else if prior == doc || reflect.DeepEqual(prior, doc) {
+			return p.resolve(prior, nil, pin)
+		}
+	}
+	params := *doc
+	if imp := doc.Imported; imp != nil {
+		metadata := *imp
+		metadata.Archive = nil
+		params.Imported = &metadata
+	}
+	data, err := json.Marshal(&params)
+	if err != nil {
+		return nil, nil, err
+	}
+	key := selectionKey{embedded: sha256.Sum256(data), id: pin}
+	if hit, ok := p.configurations[key]; ok {
+		return hit.doc, hit.build, hit.err
+	}
+	resolved, build, err := p.resolve(doc, nil, pin)
+	p.configurations[key] = configuredPart{resolved, build, err}
+	return resolved, build, err
+}
+
+func (p assemblyParts) resolve(doc *Document, build *BuildResult, pin string) (*Document, *BuildResult, error) {
+	cache := p.configurations
 	if doc == nil {
 		return nil, nil, fmt.Errorf("未找到引用的零件")
 	}
@@ -51,10 +111,15 @@ func (cache configurationCache) resolve(doc *Document, build *BuildResult, pin s
 	if pin == "" {
 		if build == nil {
 			var err error
-			doc, build, err = doc.RebuildCopy(nil)
+			initial := p.initial[doc.Imported]
+			delete(p.initial, doc.Imported)
+			// These private builds live for one assembly revision. Keeping an
+			// incremental cache would duplicate every source's display buffers.
+			doc, err = doc.trialCopy()
 			if err != nil {
 				return nil, nil, err
 			}
+			build = doc.rebuild(nil, false, initial, context.Background(), nil)
 			cache[key] = configuredPart{doc, build, nil}
 		}
 		return doc, build, nil
@@ -79,7 +144,7 @@ func (cache configurationCache) resolve(doc *Document, build *BuildResult, pin s
 	return doc, build, err
 }
 
-func (r *ResolvedComponent) resolvePart(resolver PartResolver, cache configurationCache) error {
+func (r *ResolvedComponent) resolvePart(resolver PartResolver, parts assemblyParts) error {
 	c := r.Comp
 	var doc *Document
 	var build *BuildResult
@@ -97,23 +162,10 @@ func (r *ResolvedComponent) resolvePart(resolver PartResolver, cache configurati
 		}
 	}
 	r.SourcePart = doc
-	// Repeated embedded Toolbox parts survive a save/reopen as distinct
-	// pointers. Share only identical serialized definitions for this rebuild,
-	// not just matching sizes, as an individual occurrence may have been edited.
-	if doc != nil && doc == c.EmbeddedPart && c.ToolboxSpec != nil && build == nil {
-		data, e := json.Marshal(doc)
-		if e != nil {
-			return e
-		}
-		key := selectionKey{embedded: sha256.Sum256(data), id: c.ConfigurationID}
-		if hit, ok := cache[key]; ok {
-			doc, build, err = hit.doc, hit.build, hit.err
-		} else {
-			doc, build, err = cache.resolve(doc, build, c.ConfigurationID)
-			cache[key] = configuredPart{doc, build, err}
-		}
+	if doc != nil && doc == c.EmbeddedPart && (doc.Imported != nil || c.ToolboxSpec != nil) && build == nil {
+		doc, build, err = parts.resolveEmbedded(doc, c.ConfigurationID)
 	} else {
-		doc, build, err = cache.resolve(doc, build, c.ConfigurationID)
+		doc, build, err = parts.resolve(doc, build, c.ConfigurationID)
 	}
 	if err != nil {
 		if c.ConfigurationID != "" {

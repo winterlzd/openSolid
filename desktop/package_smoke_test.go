@@ -415,6 +415,19 @@ func testPackagedDesktop(t *testing.T, progressSource string) {
 		checkPackagedProgress(t, c, newMCPTestClient(t, addr), progressSource, work, awaitDisplay)
 		return
 	}
+	if source := os.Getenv("OPEN_SOLID_TEST_CANCEL_ASSEMBLY"); source != "" {
+		checkPackagedSTEPAbort(t, c, newMCPTestClient(t, addr), source)
+		awaitFrame(0)
+		c.mustTool("create_primitive", map[string]any{"kind": "box", "width": 30, "height": 20, "depth": 10})
+		awaitFrame(1)
+		c.mustTool("workspace", map[string]any{"action": "undo"})
+		awaitFrame(0)
+		return
+	}
+	if os.Getenv("OPEN_SOLID_NAV_MODEL") == "as1-array" {
+		checkPackagedSTEPArray(t, c, work, awaitDisplay)
+		return
+	}
 	if projection := c.mustTool("inspect", map[string]any{"what": "runtime"})["projection"]; projection != "orthographic" && projection != "perspective" {
 		t.Fatalf("missing viewport projection: %v", projection)
 	}

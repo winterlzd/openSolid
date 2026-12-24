@@ -3652,6 +3652,106 @@ func TestMCPStepPartColors(t *testing.T) {
 	t.Fatal("individual STEP face color lost or applied to the entire body")
 }
 
+func TestMCPAssemblyInspectPages(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	if _, err := s.OpenPath("testdata/r5/rigid-guide.osa"); err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	all := c.mustTool("assembly", obj{"action": "inspect"})
+	for _, id := range []string{"", "c3"} {
+		field, total := "components", "componentCount"
+		if id != "" {
+			field, total = "leaves", "leafCount"
+		}
+		full := c.mustTool("assembly", obj{"action": "inspect", "componentId": id})
+		rows := full[field].([]any)
+		if len(rows) < 2 || num(full, total) != float64(len(rows)) {
+			t.Fatal(full)
+		}
+		for i := 0; i <= len(rows); i++ {
+			page := c.mustTool("assembly", obj{"action": "inspect", "componentId": id, "docId": all["docId"], "revision": all["revision"], "params": obj{"start": i, "limit": 1}})
+			if num(page, "start") != float64(i) || !reflect.DeepEqual(page[field], rows[i:min(i+1, len(rows))]) || i+1 < len(rows) && num(page, "nextStart") != float64(i+1) {
+				t.Fatal(i, page)
+			}
+		}
+	}
+	if num(all, "activeInstances") != 6 || num(all, "geometrySources") < 1 || num(all, "sourceTriangles") < 1 {
+		t.Fatal(all)
+	}
+	for _, params := range []obj{{"start": -1}, {"limit": -1}} {
+		args := obj{"action": "inspect", "params": params}
+		if r := c.rpc("tools/call", obj{"name": "assembly", "arguments": args}); r.Error == nil || r.Error.Code != mcp.ErrCodeInvalidParams {
+			t.Fatal("invalid page accepted", params)
+		}
+	}
+}
+
+func TestMCPAssemblyLargePages(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	if _, err := s.NewDoc("assembly"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertComponent(InsertComponentInput{PresetKind: "block", Fixed: true}); err != nil {
+		t.Fatal(err)
+	}
+	tab := s.ws.activeTab()
+	a := tab.asmDoc
+	seed := a.Components[0]
+	for i := 1; i < 130; i++ {
+		c := *seed
+		c.ID = a.NewID("c")
+		c.Pose.Pos.X = float64(i) * 100
+		a.Components = append(a.Components, &c)
+	}
+	for range 66 {
+		a.Mates = append(a.Mates, &cad.Mate{ID: a.NewID("m"), Suppressed: true})
+	}
+	for range 133 {
+		a.Features = append(a.Features, &cad.AssemblyFeature{ID: a.NewID("f"), Kind: cad.AsmFeatExtrudeCut, Suppressed: true})
+	}
+	s.rebuildTabLocked(tab)
+	c := referenceClient(t, s)
+	first := c.mustTool("assembly", obj{"action": "inspect"})
+	if num(first, "componentCount") != 130 || num(first, "activeInstances") != 130 || num(first, "mateCount") != 66 || num(first, "featureCount") != 133 || num(first, "nextStart") != 64 {
+		t.Fatal("incorrect assembly totals")
+	}
+	for _, start := range []int{0, 64, 128, 132, 133, 1 << 51} {
+		page := c.mustTool("assembly", obj{"action": "inspect", "docId": first["docId"], "ifRevision": first["revision"], "params": obj{"start": start, "limit": 512}})
+		if (start < 69 && num(page, "nextStart") != float64(start+64)) || (start >= 69 && page["nextStart"] != nil) {
+			t.Fatal("wrong continuation", start)
+		}
+		for field, count := range map[string]int{"components": 130, "mates": 66, "features": 133} {
+			rows := page[field].([]any)
+			if len(rows) != min(64, max(count-start, 0)) {
+				t.Fatal(field, start, len(rows))
+			}
+			for j, row := range rows {
+				var id string
+				switch field {
+				case "components":
+					id = a.Components[start+j].ID
+				case "mates":
+					id = a.Mates[start+j].ID
+				case "features":
+					id = a.Features[start+j].ID
+				}
+				if row.(obj)["id"] != id {
+					t.Fatal("skipped or reordered item", field, start+j)
+				}
+			}
+		}
+	}
+	if _, err := s.ToggleComponentFixed(seed.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, failed, _ := c.callTool("assembly", obj{"action": "inspect", "docId": first["docId"], "revision": first["revision"], "params": obj{"start": 64}}); !failed {
+		t.Fatal("accepted page from an obsolete revision")
+	}
+}
+
 func TestMCPStepAssemblyImport(t *testing.T) {
 	requireOCCT(t)
 	type obj = map[string]any
@@ -3684,8 +3784,12 @@ func TestMCPStepAssemblyImport(t *testing.T) {
 		}
 	}
 	info := c.mustTool("workspace", obj{"action": "open", "path": dst, "docKind": "assembly"})
-	if num(info, "rootCount") != 4 || num(info, "bodyCount") != 6 || info["fixed"] != true || info["docType"] != "assembly" {
+	if num(info, "rootCount") != 4 || num(info, "bodyCount") != 6 || info["fixed"] != true || info["docType"] != "assembly" || info["importCacheHit"] != nil {
 		t.Fatal(info)
+	}
+	info2 := c.mustTool("workspace", obj{"action": "open", "path": dst, "docKind": "assembly"})
+	if info2["importCacheHit"] != true || info2["docId"] == info["docId"] || info2["volume"] != info["volume"] {
+		t.Fatal("repeat STEP did not create an independent tab from cache", info2)
 	}
 	verifyStyle := func(summary obj, material, color string, density float64) {
 		t.Helper()
@@ -3694,6 +3798,9 @@ func TestMCPStepAssemblyImport(t *testing.T) {
 		}
 	}
 	overview := c.mustTool("assembly", obj{"action": "inspect"})
+	if num(overview, "activeInstances") != 6 || num(overview, "geometrySources") != 3 {
+		t.Fatal("repeated subassemblies must share unmodified geometry", overview)
+	}
 	verifyStyle(overview["components"].([]any)[0].(obj), "合金钢", "#829ab0", 7850)
 	subgroup := c.mustTool("assembly", obj{"action": "inspect", "componentId": "c3"})
 	verifyStyle(subgroup["leaves"].([]any)[1].(obj), "黄铜", "#d4a45f", 8500)
@@ -3708,11 +3815,24 @@ func TestMCPStepAssemblyImport(t *testing.T) {
 		t.Fatal("source modified", err)
 	}
 	var refs []obj
+	sources := make(map[string][]BodyView)
+	for _, comp := range slices.Concat(opened.Assembly.Components, opened.Assembly.Leaves) {
+		if comp.GeometryOf == "" {
+			sources[comp.ID] = comp.Bodies
+		}
+	}
 	for _, leaf := range opened.Assembly.Leaves {
 		if leaf.PartName != "销轴" {
 			continue
 		}
-		for _, f := range leaf.Bodies[0].FaceGroups {
+		bodies := leaf.Bodies
+		if leaf.GeometryOf != "" {
+			bodies = sources[leaf.GeometryOf]
+		}
+		if len(bodies) != 1 {
+			t.Fatal("missing shaft geometry", leaf.ID, leaf.GeometryOf)
+		}
+		for _, f := range bodies[0].FaceGroups {
 			if f.SurfaceKind == string(cad.SurfaceCylinder) {
 				refs = append(refs, obj{"componentId": leaf.ID, "faceTopoId": f.TopoID, "mode": "axis"})
 				break

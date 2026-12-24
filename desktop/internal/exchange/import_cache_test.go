@@ -1,10 +1,51 @@
 package exchange
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestAssemblyCacheCompressedEntry(t *testing.T) {
+	worker, err := os.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cache ImportCache
+	key := importKey{worker: worker, mode: "import-assembly"}
+	data := bytes.Repeat([]byte("OSI1-assembly"), 10000)
+	const limit = 1024
+	cache.storeWithin(key, cachedImport{archive: data}, limit)
+	if cache.entry.rawSize != len(data) || len(cache.entry.archive) > limit {
+		t.Fatal("assembly cache budget")
+	}
+	part := key
+	part.mode = "import-step"
+	if _, hit := cache.lookup(part); hit {
+		t.Fatal("reused assembly as part")
+	}
+	cache.storeWithin(part, cachedImport{archive: data}, limit)
+	other := key
+	other.sum[0]++
+	cache.storeWithin(other, cachedImport{archive: data}, 8)
+	for range 2 {
+		entry, ok := cache.lookup(key)
+		if !ok || !bytes.Equal(entry.archive, data) {
+			t.Fatal("cache lost or shared mutable data")
+		}
+		entry.archive[0]++
+	}
+	cache.entry.rawSize--
+	if _, hit := cache.lookup(key); hit {
+		t.Fatal("accepted incorrect length")
+	}
+	cache.entry.rawSize++
+	cache.entry.archive[len(cache.entry.archive)-1]++
+	if _, hit := cache.lookup(key); hit {
+		t.Fatal("accepted damaged archive")
+	}
+}
 
 func TestImportCacheComponentsAndIsolation(t *testing.T) {
 	dir := t.TempDir()

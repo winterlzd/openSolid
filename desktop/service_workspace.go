@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,9 +38,9 @@ type DocTabSummary struct {
 }
 
 type asmDragSession struct {
-	compID     string
-	beforeJSON string
-	moved      bool
+	compID string
+	before *cad.AssemblyCheckpoint
+	moved  bool
 }
 
 type docTab struct {
@@ -74,6 +75,7 @@ type docTab struct {
 	solve3D         cad.SolveResult
 
 	// Assembly state (kind == DocKindAssembly)
+	savedAssembly    *cad.AssemblyCheckpoint
 	asmDoc           *cad.AssemblyDoc
 	asmBuild         *cad.AssemblyBuildResult
 	asmDrag          *asmDragSession
@@ -199,6 +201,13 @@ func (t *docTab) markPartBaseline() {
 
 func (t *docTab) markImportedBaseline() bool {
 	t.savedPart = nil
+	t.savedAssembly = nil
+	if t.kind == DocKindAssembly && t.asmDoc != nil {
+		if cp, err := t.asmDoc.Checkpoint(); err == nil {
+			t.savedJSON, t.savedAssembly = "", cp
+			return true
+		}
+	}
 	if t.kind == DocKindPart && t.partDoc != nil && t.partDoc.Imported != nil {
 		if cp, err := t.partDoc.Checkpoint(); err == nil {
 			t.savedJSON, t.savedPart = "", cp
@@ -214,32 +223,32 @@ func (wm *WorkspaceManager) attachPartIdentity(t *docTab) *docTab {
 	return t
 }
 
-func (wm *WorkspaceManager) createAssemblyTab(doc *cad.AssemblyDoc, path string) *docTab {
+func (wm *WorkspaceManager) createAssemblyTab(doc *cad.AssemblyDoc, path string, load *cad.AssemblyLoad) *docTab {
 	wm.asmSeq++
 	if doc == nil {
 		doc = cad.NewAssemblyDoc(fmt.Sprintf("装配体%d", wm.asmSeq))
 	} else if strings.TrimSpace(doc.Title) == "" {
 		doc.Title = fmt.Sprintf("装配体%d", wm.asmSeq)
 	}
-	raw, _ := doc.Marshal()
-	return wm.assemblyTab(doc, path, string(raw), doc.Rebuild(wm))
+	baseline, _ := doc.Checkpoint()
+	return wm.assemblyTab(doc, path, baseline, load.Rebuild(doc, wm))
 }
 
 // Imported STEP trees are checked off the workspace lock. They have no
 // native file or saved baseline, and need not be serialized on arrival.
-func (wm *WorkspaceManager) assemblyTab(doc *cad.AssemblyDoc, path, saved string, build *cad.AssemblyBuildResult) *docTab {
+func (wm *WorkspaceManager) assemblyTab(doc *cad.AssemblyDoc, path string, saved *cad.AssemblyCheckpoint, build *cad.AssemblyBuildResult) *docTab {
 	id := wm.nextTabID()
 	return &docTab{
-		id:        id,
-		kind:      DocKindAssembly,
-		path:      path,
-		savedJSON: saved,
-		rev:       1,
-		bodyRev:   wm.initBodyRev(),
-		sketchRev: 1,
-		hiddenIDs: map[string]bool{},
-		asmDoc:    doc,
-		asmBuild:  build,
+		id:            id,
+		kind:          DocKindAssembly,
+		path:          path,
+		savedAssembly: saved,
+		rev:           1,
+		bodyRev:       wm.initBodyRev(),
+		sketchRev:     1,
+		hiddenIDs:     map[string]bool{},
+		asmDoc:        doc,
+		asmBuild:      build,
 	}
 }
 
@@ -472,6 +481,17 @@ func (t *docTab) markDrawingBaseline() {
 }
 
 func (t *docTab) syncDirty() {
+	if t.kind == DocKindAssembly && t.asmDoc != nil {
+		if t.savedAssembly != nil {
+			cp, err := t.asmDoc.Checkpoint()
+			t.dirty = err != nil || cp.JSON != t.savedAssembly.JSON
+			return
+		}
+		if t.savedJSON == "" {
+			t.dirty = true
+			return
+		}
+	}
 	if t.kind == DocKindDrawing && t.drwDoc != nil {
 		if cp, err := t.drwDoc.Checkpoint(); err != nil || cp != nil {
 			t.dirty = err != nil || t.savedJSON == "" || cp.JSON != t.savedDrawingState
@@ -499,6 +519,11 @@ func (t *docTab) syncDirty() {
 }
 
 func (t *docTab) captureFrame(label string) undoFrame {
+	if t.kind == DocKindAssembly && t.asmDoc != nil {
+		frame := t.frameWithDocument("", label)
+		frame.assembly, _ = t.asmDoc.Checkpoint()
+		return frame
+	}
 	if t.kind == DocKindPart && t.partDoc != nil {
 		cp, _ := t.partDoc.Checkpoint()
 		return t.frameWithPart(cp, label)
@@ -538,13 +563,13 @@ func (t *docTab) frameWithDocument(docJSON, label string) undoFrame {
 }
 
 func (t *docTab) pushUndo(label string) {
-	if frame := t.captureFrame(label); frame.part != nil || frame.drawing != nil || frame.docJSON != "" {
+	if frame := t.captureFrame(label); frame.valid() {
 		t.pushFrame(frame)
 	}
 }
 
-func (t *docTab) pushUndoRaw(docJSON, label string) {
-	t.pushFrame(t.frameWithDocument(docJSON, label))
+func (f undoFrame) valid() bool {
+	return f.part != nil || f.assembly != nil || f.drawing != nil || f.docJSON != ""
 }
 
 func (t *docTab) pushFrame(frame undoFrame) {
@@ -637,7 +662,8 @@ func (wm *WorkspaceManager) ResolveAssembly(docID, path string) (*cad.AssemblyDo
 			if err != nil {
 				return nil, nil, err
 			}
-			asm, err := cad.UnmarshalAssembly(data)
+			var load cad.AssemblyLoad
+			asm, err := load.Unmarshal(data)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -646,7 +672,7 @@ func (wm *WorkspaceManager) ResolveAssembly(docID, path string) (*cad.AssemblyDo
 			if strings.TrimSpace(asm.Title) == "" {
 				asm.Title = titleFromPath(clean)
 			}
-			build := asm.Rebuild(wm)
+			build := load.Rebuild(asm, wm)
 			wm.diskAsmCache[clean] = &cachedDiskAsm{
 				modTime: st.ModTime(),
 				size:    st.Size(),
@@ -675,16 +701,16 @@ func clonePartDoc(d *cad.Document) *cad.Document {
 	return cp
 }
 
-// cloneAssemblyDoc makes an independent deep copy of an Assembly document via JSON round-trip.
+// cloneAssemblyDoc isolates editable records and shares only immutable archives.
 func cloneAssemblyDoc(a *cad.AssemblyDoc) *cad.AssemblyDoc {
 	if a == nil {
 		return nil
 	}
-	raw, err := a.Marshal()
+	state, err := a.Checkpoint()
 	if err != nil {
 		return nil
 	}
-	cp, err := cad.UnmarshalAssembly(raw)
+	cp, err := state.Restore()
 	if err != nil {
 		return nil
 	}
@@ -853,14 +879,18 @@ func (s *Solid) rebuildTabLocked(t *docTab) {
 			s.propagatePartUpdateLocked(t.id, t.path)
 		}
 	case DocKindAssembly:
-		if t.asmDoc == nil {
-			return
-		}
-		t.asmBuild = t.asmDoc.Rebuild(s.ws)
-		s.propagateAssemblyUpdateLocked(t.id, t.path)
+		s.rebuildAssemblyLocked(t, nil)
 	case DocKindDrawing:
 		s.rebuildDrawingLocked(t, nil)
 	}
+}
+
+func (s *Solid) rebuildAssemblyLocked(t *docTab, load *cad.AssemblyLoad) {
+	if t.asmDoc == nil {
+		return
+	}
+	t.asmBuild = load.Rebuild(t.asmDoc, s.ws)
+	s.propagateAssemblyUpdateLocked(t.id, t.path)
 }
 
 func (s *Solid) rebuildDrawingLocked(t *docTab, progress *progressJob) {
@@ -875,6 +905,7 @@ func (s *Solid) rebuildDrawingLocked(t *docTab, progress *progressJob) {
 }
 
 func (s *Solid) applyFrameLocked(ctx context.Context, t *docTab, f undoFrame, progress *progressJob) error {
+	var load cad.AssemblyLoad
 	if t.kind == DocKindPart {
 		path, previous := t.path, t.partBuild
 		var tmp docTab
@@ -913,6 +944,12 @@ func (s *Solid) applyFrameLocked(ctx context.Context, t *docTab, f undoFrame, pr
 		t.editID, t.solve, t.sketchSession = tmp.editID, tmp.solve, tmp.sketchSession
 		t.edit3DID, t.solve3D, t.sketch3DSession = tmp.edit3DID, tmp.solve3D, tmp.sketch3DSession
 		t.dragSession = nil
+	} else if f.assembly != nil {
+		a, err := load.Restore(f.assembly)
+		if err != nil {
+			return err
+		}
+		t.asmDoc = a
 	} else if f.drawing != nil {
 		d, err := f.drawing.Restore()
 		if err != nil {
@@ -942,6 +979,8 @@ func (s *Solid) applyFrameLocked(ctx context.Context, t *docTab, f undoFrame, pr
 		if t.partBuild.Error == "" {
 			s.propagatePartUpdateLocked(t.id, t.path)
 		}
+	} else if t.kind == DocKindAssembly {
+		s.rebuildAssemblyLocked(t, &load)
 	} else {
 		s.rebuildTabLocked(t)
 	}
@@ -992,7 +1031,7 @@ func (s *Solid) NewDoc(kind string) (Snapshot, error) {
 		t = s.ws.createPartTab(cad.NewDocument(), "")
 		t.last = "已新建零件"
 	case DocKindAssembly:
-		t = s.ws.createAssemblyTab(nil, "")
+		t = s.ws.createAssemblyTab(nil, "", nil)
 		t.last = "已新建装配体"
 	case DocKindDrawing:
 		t = s.ws.createDrawingTab(nil, "")
@@ -1043,7 +1082,9 @@ func (s *Solid) CloseTab(docID string) (Snapshot, error) {
 		return snap, fmt.Errorf("未找到文档标签：%s", docID)
 	}
 	s.clearCheckpoint(s.ws.tabs[idx])
-	s.ws.tabs = append(s.ws.tabs[:idx], s.ws.tabs[idx+1:]...)
+	// Clear the vacated slot so a closed assembly's meshes and undo history
+	// can be collected even when the remaining tabs stay open indefinitely.
+	s.ws.tabs = slices.Delete(s.ws.tabs, idx, idx+1)
 	if len(s.ws.tabs) == 0 {
 		fresh := s.ws.createPartTab(cad.NewDocument(), "")
 		fresh.last = "已新建零件"
@@ -1156,7 +1197,7 @@ func (s *Solid) CreateAssemblyFromOpenParts(partDocIDs []string) (out Snapshot, 
 			return snap, fmt.Errorf("零件 %q 仅含开放曲面，装配需要封闭实体", pt.title())
 		}
 	}
-	asmTab := s.ws.createAssemblyTab(nil, "")
+	asmTab := s.ws.createAssemblyTab(nil, "", nil)
 	s.ws.tabs = append(s.ws.tabs, asmTab)
 	s.ws.activeID = asmTab.id
 
@@ -1282,7 +1323,8 @@ func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob
 	var newTab *docTab
 	switch kind {
 	case DocKindAssembly:
-		asm, err := cad.UnmarshalAssembly(data)
+		var load cad.AssemblyLoad
+		asm, err := load.Unmarshal(data)
 		if err != nil {
 			return Snapshot{}, err
 		}
@@ -1291,7 +1333,7 @@ func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob
 		}
 		s.mu.Lock()
 		progress.stage("正在装入装配体…")
-		newTab = s.ws.createAssemblyTab(links.assembly(asm), path)
+		newTab = s.ws.createAssemblyTab(links.assembly(asm), path, &load)
 	case DocKindDrawing:
 		drw, err := cad.UnmarshalDrawing(data)
 		if err != nil {
@@ -1324,6 +1366,7 @@ func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob
 	if path == "" {
 		newTab.setTitle(newTab.title() + "（恢复）")
 		newTab.savedJSON = ""
+		newTab.savedAssembly = nil
 		newTab.dirty = true
 		newTab.last = "已恢复为独立副本，请另存为"
 	} else {

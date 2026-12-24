@@ -30,7 +30,7 @@ uintptr_t openSolidProgress(uintptr_t owner) {
     panel->heading.frame = NSMakeRect(24,70,328,20);
     panel->heading.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
     [panel.contentView addSubview:panel->heading];
-    panel->cancelButton = [NSButton buttonWithTitle:@"取消重建" target:panel action:@selector(cancelOperation:)];
+    panel->cancelButton = [NSButton buttonWithTitle:@"取消" target:panel action:@selector(cancelOperation:)];
     panel->cancelButton.frame = NSMakeRect(260,65,98,28);
     panel->cancelButton.keyEquivalent = @"\033";
     panel->cancelButton.hidden = YES;

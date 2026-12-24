@@ -63,7 +63,7 @@ func systemProgress(owner uintptr) progressPanel {
 	gtkFunc[func(uintptr, int32, int32)]("widget_set_size_request")(bar, 320, -1)
 	appendChild(box, bar)
 	p.stage = label("dim-label")
-	p.button = gtkFunc[func(string) uintptr]("button_new_with_label")("取消重建")
+	p.button = gtkFunc[func(string) uintptr]("button_new_with_label")("取消")
 	gtkFunc[func(uintptr, bool)]("widget_set_visible")(p.button, false)
 	appendChild(box, p.button)
 	var connect func(uintptr, string, uintptr, uintptr, uintptr, uint32) uintptr

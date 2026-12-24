@@ -5376,7 +5376,7 @@ func compactAssemblyFeature(t *docTab, f *cad.AssemblyFeature, detail bool) map[
 	return out
 }
 
-func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, error) {
+func compactAssemblyTarget(t *docTab, id string, start, limit int) (map[string]any, error) {
 	if t.asmBuild == nil || t.asmBuild.TreeError != "" || t.asmDrag != nil {
 		return nil, fmt.Errorf("请先结束拖动并重建装配体")
 	}
@@ -5403,7 +5403,7 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 				continue
 			}
 			count++
-			if len(leaves) >= limit {
+			if count <= start || len(leaves) >= limit {
 				continue
 			}
 			c := l.Comp
@@ -5427,6 +5427,7 @@ func compactAssemblyTarget(t *docTab, id string, limit int) (map[string]any, err
 			leaves = append(leaves, item)
 		}
 		out["rigid"], out["leafCount"], out["leaves"] = !rc.Comp.Flexible, count, leaves
+		assemblyPageInfo(out, start, limit, count)
 		if rc.Comp.Flexible {
 			out["flexible"] = true
 			if !rc.IsPattern {
@@ -5636,7 +5637,7 @@ func compactStepAssembly(s Snapshot) any {
 		Fixed     bool `json:"fixed"`
 	}{
 		mcpMutationSummary{DocID: s.DocID, DocType: s.DocType, Title: s.Title, Units: s.Units,
-			Revision: s.Revision, BodyCount: instances, Volume: round4(s.Volume), Message: s.Message},
+			Revision: s.Revision, BodyCount: instances, Volume: round4(s.Volume), Message: s.Message, ImportCacheHit: s.ImportCacheHit},
 		len(a.Components), true,
 	}
 }

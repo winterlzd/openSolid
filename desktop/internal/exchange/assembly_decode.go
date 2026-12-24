@@ -99,6 +99,10 @@ type osiNode struct {
 }
 
 func decodeAssembly(data []byte) (*cad.AssemblyDoc, error) {
+	return decodeAssemblyForLoad(data, nil)
+}
+
+func decodeAssemblyForLoad(data []byte, load *cad.AssemblyLoad) (*cad.AssemblyDoc, error) {
 	r := osiReader{data: data}
 	magic, err := r.readUint32()
 	if err != nil {
@@ -279,5 +283,5 @@ func decodeAssembly(data []byte) (*cad.AssemblyDoc, error) {
 		}
 	}
 
-	return cad.NewImportedAssembly(title, parts, roots)
+	return load.NewImportedAssembly(title, parts, roots)
 }

@@ -1,5 +1,5 @@
 import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction } from "./native_workspace";
-import { blendEnd, expandViewportTriangles } from "./cad_transport";
+import { blendEnd, expandDragFrame, expandViewportTriangles } from "./cad_transport";
 import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive } from "./ui";
 import { applySettingsEdits, settingsPages } from "./settings";
 import { ViewportPages } from "./viewport_pages";
@@ -522,11 +522,18 @@ let interferenceRunning = false;
 let quickMateRefs: { ref: MateRef; label: string }[] = [];
 let selectedAsmCompIds: string[] = [];
 let explodeAnimTimer: number | null = null;
-let asmDragStarted = false;
+interface AssemblyDrag {
+  docId: string;
+  revision: number;
+  compId: string;
+  ready: Promise<number>;
+  next?: Vec3;
+  running?: Promise<void>;
+  ending?: boolean;
+}
+let asmDragStarted: AssemblyDrag | null = null;
 let positionRequest = 0;
 let pendingPosition: Promise<Snapshot> | null = null;
-let asmDragInFlight = false;
-let asmDragNextPos: { compId: string; pos: Vec3 } | null = null;
 let asmMatePreviewSeq = 0;
 
 // Drawing Workspace State
@@ -1050,27 +1057,33 @@ const vp = new Viewport(canvas, overlay, {
   },
 
   onComponentDragStart(compId: string) {
-    if (!snap?.assembly) return;
+    if (!snap?.assembly || asmDragStarted) return;
     const comp = snap.assembly.components.find((c) => c.id === compId) ?? snap.assembly.leaves?.find((c) => c.id === compId);
     if (comp?.fixed) {
       showToast("所选零部件已固定 (f)，无法移动。", true);
       return;
     }
     ++positionRequest;
-    asmDragStarted = true;
-    void Solid.beginComponentDrag(compId).catch((err) => showToast(err, true));
+    const { docId, revision } = snap;
+    const ready = Solid.startComponentDrag(docId, revision, compId);
+    const session = asmDragStarted = { docId, revision, compId, ready };
+    void ready.catch(err => {
+      if (asmDragStarted === session) {
+        asmDragStarted = null;
+        if (isCurrentDragDocument(session)) showToast(err, true);
+      }
+    });
   },
 
   onComponentDragMove(compId: string, targetPos: Vec3) {
-    if (!asmDragStarted) return;
-    asmDragNextPos = { compId, pos: targetPos };
-    if (!asmDragInFlight) {
-      void drainAsmDragQueue();
-    }
+    const session = asmDragStarted;
+    if (!session || session.ending || session.compId !== compId) return;
+    session.next = targetPos;
+    session.running ??= drainAsmDragQueue(session);
   },
 
-  onComponentDragEnd(_compId: string, commit: boolean) {
-    void flushAndEndAsmDrag(commit);
+  onComponentDragEnd(compId: string, commit: boolean) {
+    if (asmDragStarted?.compId === compId) void flushAndEndAsmDrag(asmDragStarted, commit);
   },
 
   onExplodeTriadDrag(compIds: string[], direction: Vec3, distance: number) {
@@ -2049,7 +2062,7 @@ async function boot() {
   render();
   dismissLaunchSplash();
 
-  events.command.on((cmd) => void runCommand(cmd));
+  events.command.on(runCommand);
 
   // Single-flight serialized sync for real-time MCP / external document updates.
   // Never drop events when rev <= snap.revision (a document switch or undo can
@@ -2121,6 +2134,8 @@ async function boot() {
     if (docSyncPromise) await docSyncPromise;
     if (!isSynced()) await syncDocumentFromBackend();
     if (!isSynced()) return { error: "stale" };
+    // A live capture tagged with a committed revision cannot include trial poses.
+    if (asmDragStarted && isCurrentDragDocument(asmDragStarted)) return { error: "正在拖动零部件" };
 
     const stage = document.getElementById("drawing-stage");
     const svg = stage && !stage.hidden ? stage.querySelector<SVGSVGElement>("svg") : null;
@@ -6261,6 +6276,7 @@ function onKey(e: KeyboardEvent) {
   }
 
   if (e.key === "Escape") {
+    if (vp.cancelComponentDrag()) { e.preventDefault(); return; }
     if (pages.pause()) { e.preventDefault(); return; }
     if (isNewDocDialogOpen()) {
       hideNewDocDialog();
@@ -6671,35 +6687,51 @@ function applyFastAssemblyPose(previewSnap: Snapshot) {
   if (!nativeCanvas && asmPanel === "move") refreshMoveLimits($("#panel-props"), [...previewSnap.assembly.mates, ...previewSnap.assembly.joints ?? []], currentUnits());
 }
 
-async function drainAsmDragQueue() {
-  if (asmDragInFlight) return;
-  asmDragInFlight = true;
+function isCurrentDragDocument(session: AssemblyDrag) {
+  return session.docId === snap?.docId && session.revision === snap.revision;
+}
+
+async function drainAsmDragQueue(session: AssemblyDrag) {
   try {
-    while (asmDragNextPos) {
-      const task = asmDragNextPos;
-      asmDragNextPos = null;
+    const serial = await session.ready;
+    while (session.next && session === asmDragStarted && isCurrentDragDocument(session)) {
+      const target = session.next;
+      session.next = undefined;
       try {
-        const res = await Solid.dragComponent(task.compId, task.pos, null);
-        applyFastAssemblyPose(res);
+        const frame = await Solid.dragComponentFrame(serial, target);
+        if (session !== asmDragStarted || !isCurrentDragDocument(session)) return;
+        if (vp.previewComponentDrag(frame)) continue;
+        const preview = expandDragFrame(snap, frame);
+        if (preview) applyFastAssemblyPose(preview);
       } catch {
-        // Ignore transient drag error ticks
+        // An unsatisfiable target leaves the last successful placement intact.
       }
     }
+  } catch {
+    // The start handler reports a failed transaction once.
   } finally {
-    asmDragInFlight = false;
+    session.running = undefined;
   }
 }
 
-async function flushAndEndAsmDrag(commit: boolean) {
-  while (asmDragInFlight || asmDragNextPos) {
-    await new Promise((r) => setTimeout(r, 8));
-  }
-  if (!asmDragStarted) return;
-  asmDragStarted = false;
+async function flushAndEndAsmDrag(session: AssemblyDrag, commit: boolean) {
+  if (session.ending) return;
+  session.ending = true;
+  if (!commit) session.next = undefined;
   try {
-    apply(await Solid.endComponentDrag(commit));
+    const serial = await session.ready;
+    await session.running;
+    const result = await Solid.finishComponentDrag(serial, commit && isCurrentDragDocument(session));
+    if (session !== asmDragStarted || !isCurrentDragDocument(session)) return;
+    if (result) apply(result);
+    else if (snap) applyFastAssemblyPose(snap);
   } catch (err) {
-    showToast(err, true);
+    if (session === asmDragStarted && isCurrentDragDocument(session)) {
+      if (snap) applyFastAssemblyPose(snap);
+      showToast(err, true);
+    }
+  } finally {
+    if (session === asmDragStarted) asmDragStarted = null;
   }
 }
 

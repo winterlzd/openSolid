@@ -457,18 +457,31 @@ func (s *Solid) PickStepAssemblyPath() (string, error) {
 // OpenStepAssemblyPath imports the product tree as a new unsaved assembly.
 // External references, placements and part data are checked before the tab
 // is visible. No link to the neutral source is retained.
-func (s *Solid) OpenStepAssemblyPath(path string) (out Snapshot, resultErr error) {
+func (s *Solid) OpenStepAssemblyPath(path string) (Snapshot, error) {
+	return s.openStepAssembly(context.Background(), path)
+}
+
+func (s *Solid) openStepAssembly(parent context.Context, path string) (out Snapshot, resultErr error) {
 	progress := s.startProgress("导入 STEP 装配体", "正在解析装配结构…")
 	defer progress.finishFrame(&out, &resultErr)
 	if exchangeFormat(path) != "step" {
 		return Snapshot{}, fmt.Errorf("按装配体打开仅支持 STEP 或 STP 文件")
 	}
-	doc, err := exchange.ImportAssembly(path)
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	progress.allowCancel(cancel)
+	var load cad.AssemblyLoad
+	doc, hit, err := exchange.ImportAssemblyWithCache(ctx, path, &s.importCache, &load)
+	if ctx.Err() != nil {
+		return Snapshot{}, fmt.Errorf("装配体导入已取消：%w", ctx.Err())
+	}
 	if err != nil {
 		return Snapshot{}, err
 	}
 	progress.stage("正在装入零件…")
-	return s.attachImportedAssembly(path, doc, nil)
+	out, resultErr = s.attachImportedAssembly(ctx, path, doc, nil, &load)
+	out.ImportCacheHit = hit && resultErr == nil
+	return out, resultErr
 }
 
 func (s *Solid) openSolidWorksDrawing(path string, reportOnly bool) (out Snapshot, result *exchange.SolidWorksDrawingReport, resultErr error) {
@@ -495,18 +508,22 @@ func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options
 	if err = ctx.Err(); err != nil {
 		return Snapshot{}, report, err
 	}
-	state, err := s.attachImportedAssembly(path, doc, report)
+	state, err := s.attachImportedAssembly(ctx, path, doc, report, nil)
 	return state, report, err
 }
 
-func (s *Solid) attachImportedAssembly(path string, doc *cad.AssemblyDoc, report *exchange.SolidWorksAssemblyReport) (Snapshot, error) {
-	build := doc.Rebuild(nil)
+func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *cad.AssemblyDoc, report *exchange.SolidWorksAssemblyReport, load *cad.AssemblyLoad) (Snapshot, error) {
+	build := load.Rebuild(doc, nil)
 	if err := doc.CheckModel(build); err != nil {
 		return Snapshot{}, fmt.Errorf("导入的装配体无效：%w", err)
 	}
 	s.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("装配体导入已取消：%w", err)
+	}
 	s.ws.asmSeq++
-	t := s.ws.assemblyTab(doc, "", "", build)
+	t := s.ws.assemblyTab(doc, "", nil, build)
 	t.dirty = true
 	count := len(build.Components)
 	if report != nil {

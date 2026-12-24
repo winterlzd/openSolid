@@ -521,6 +521,7 @@ type Snapshot struct {
 
 type undoFrame struct {
 	part            *cad.PartCheckpoint
+	assembly        *cad.AssemblyCheckpoint
 	drawing         *cad.DrawingCheckpoint
 	sketchSession   *sketchSession
 	sketch3DSession *sketchSession // port-sketch3d
@@ -555,6 +556,8 @@ var saveDialogFunc = mygo.Dialog.Save
 type Solid struct {
 	viewport        ViewportPolicy
 	lastPacked      packedViewport
+	dragPreview     *componentDragPreview
+	dragSerial      int
 	rebuilds        map[*docTab]rebuildJob
 	importCache     exchange.ImportCache
 	activatePart    partActivator
@@ -607,6 +610,8 @@ func (s *Solid) setChangeObserver(fn func(Snapshot)) {
 }
 
 func (s *Solid) unlockAndNotify(omitBodies bool) Snapshot {
+	// A published edit or tab change invalidates the canvas's private motion trial.
+	s.dragPreview = nil
 	if t := s.ws.activeTab(); t != nil {
 		t.rev = s.ws.bumpGlobalRev(t.rev)
 	}
@@ -707,7 +712,7 @@ func (s *Solid) New() Snapshot {
 	t.activeSheetID = ""
 	t.path = ""
 	t.savedJSON = string(raw)
-	t.savedPart, t.savedDrawingState = nil, ""
+	t.savedPart, t.savedAssembly, t.savedDrawingState = nil, nil, ""
 	t.dirty = false
 	t.modified = false
 	t.undo = nil
@@ -1573,7 +1578,7 @@ func (s *Solid) moveHistoryLocked(ctx context.Context, redo bool, progress *prog
 	}
 	top := (*from)[len(*from)-1]
 	cur := t.captureFrame(top.label)
-	if cur.part == nil && cur.drawing == nil && cur.docJSON == "" {
+	if !cur.valid() {
 		return false, fmt.Errorf("无法记录当前文档，历史保持不变")
 	}
 	if err := s.applyFrameLocked(ctx, t, top, progress); err != nil {

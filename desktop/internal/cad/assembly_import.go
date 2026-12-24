@@ -39,6 +39,10 @@ type ImportedNode struct {
 // NewImportedAssembly builds a self-contained AssemblyDoc from untrusted
 // imported exact solid parts and a hierarchy of rigid placements.
 func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNode) (*AssemblyDoc, error) {
+	return (*AssemblyLoad)(nil).NewImportedAssembly(title, parts, roots)
+}
+
+func (load *AssemblyLoad) NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNode) (*AssemblyDoc, error) {
 	if len(roots) == 0 {
 		return nil, fmt.Errorf("导入的装配体不能为空")
 	}
@@ -122,14 +126,18 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 		}
 		part := parts[idx]
 		partName := cleanImportName(part.Name, fmt.Sprintf("零件%d", idx+1))
-		metrics, solid, sheet, _, err := part.decode(true)
+		display, err := part.decodeDisplay()
 		if err != nil {
 			return nil, fmt.Errorf("零件 %d（%s）：%w", idx, partName, err)
 		}
-		if part.hasSurfaces() || metrics.Solids == 0 || metrics.SurfaceFaces > 0 || solid == nil || sheet != nil {
+		if part.hasSurfaces() || display.metrics.Solids == 0 || display.metrics.SurfaceFaces > 0 || len(display.parts) == 0 || display.sheet != nil {
 			return nil, fmt.Errorf("零件 %d（%s）仅支持封闭实体，不能包含开放曲面或非实体几何", idx, partName)
 		}
-		triCount := max(int(binary.LittleEndian.Uint32(part.Archive[48:52])), len(solid.Tris))
+		var triangles int
+		for _, solid := range display.parts {
+			triangles += len(solid.mesh.Tris)
+		}
+		triCount := max(int(binary.LittleEndian.Uint32(part.Archive[48:52])), triangles)
 		if triCount <= 0 {
 			return nil, fmt.Errorf("零件 %d（%s）缺少有效的实体显示网格", idx, partName)
 		}
@@ -155,6 +163,7 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 		doc.Sketches = []*Sketch{}
 		doc.Features = []*Feature{}
 		doc.Imported = sharedBody
+		load.remember(sharedBody, display)
 		if format == "sldprt" {
 			doc.ApplySourceMaterial(part.Parasolid)
 		}
@@ -166,6 +175,10 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 	root := NewAssemblyDoc(cleanImportName(title, "装配体1"))
 	var buildLevel func(doc *AssemblyDoc, nodes []ImportedNode) error
 	buildLevel = func(doc *AssemblyDoc, nodes []ImportedNode) error {
+		// Each level is new. Number names in document order without searching
+		// an ever growing list of siblings for each occurrence.
+		numbers := make(map[string]int)
+		doc.Components = make([]*AssemblyComponent, 0, len(nodes))
 		for i := range nodes {
 			node := &nodes[i]
 			pose, err := validateImportedPose(node.Pose)
@@ -184,8 +197,12 @@ func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNo
 					baseName = cleanImportName(node.Name, "子装配")
 				}
 			}
-			defaultName, instNum := doc.NextInstanceName(baseName)
-			instName := cleanImportName(node.Name, defaultName)
+			numbers[baseName]++
+			instNum := numbers[baseName]
+			instName := cleanImportName(node.Name, "")
+			if instName == "" {
+				instName = fmt.Sprintf("%s<%d>", baseName, instNum)
+			}
 			comp := &AssemblyComponent{
 				ID: doc.NewID("c"), Name: instName, PartName: baseName, InstanceNum: instNum,
 				Pose: pose, Fixed: true, Color: style.Color, Material: style.Material,

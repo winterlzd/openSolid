@@ -24,11 +24,12 @@ const (
 )
 
 type loadedDoc struct {
-	kind     docKind
-	path     string
-	part     *cad.Document
-	assembly *cad.AssemblyDoc
-	drawing  *cad.DrawingDoc
+	assemblyLoad cad.AssemblyLoad
+	kind         docKind
+	path         string
+	part         *cad.Document
+	assembly     *cad.AssemblyDoc
+	drawing      *cad.DrawingDoc
 }
 
 // diskPartResolver implements cad.PartResolver for headless CLI builds/exports.
@@ -111,7 +112,8 @@ func (r *diskPartResolver) ResolveAssembly(_ string, path string) (*cad.Assembly
 	if err != nil {
 		return nil, nil, err
 	}
-	asm, err := cad.UnmarshalAssembly(data)
+	var load cad.AssemblyLoad
+	asm, err := load.Unmarshal(data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -120,7 +122,7 @@ func (r *diskPartResolver) ResolveAssembly(_ string, path string) (*cad.Assembly
 	}
 	child := *r
 	child.baseDir = filepath.Dir(resolved)
-	build := asm.Rebuild(&child)
+	build := load.Rebuild(asm, &child)
 	r.asms[resolved] = cachedAsm{doc: asm, build: build}
 	return asm, build, nil
 }
@@ -168,7 +170,7 @@ func loadDocument(path string) (*loadedDoc, error) {
 	title := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	switch k {
 	case kindAssembly:
-		asm, err := cad.UnmarshalAssembly(data)
+		asm, err := out.assemblyLoad.Unmarshal(data)
 		if err != nil {
 			return nil, err
 		}
@@ -472,7 +474,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "--set and --config are only supported on part (.osd) files")
 			return 2
 		}
-		build := loaded.assembly.Rebuild(resolver)
+		build := loaded.assemblyLoad.Rebuild(loaded.assembly, resolver)
 		if err := loaded.assembly.CheckModel(build); err != nil {
 			fmt.Fprintf(stderr, "assembly build error: %v\n", err)
 			return 1
@@ -675,7 +677,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 		return 0
 
 	case kindAssembly:
-		build := loaded.assembly.Rebuild(resolver)
+		build := loaded.assemblyLoad.Rebuild(loaded.assembly, resolver)
 		summary, caps := loaded.assembly.ExactReadiness(build)
 		mp := cad.ComputeAssemblyMassProperties(loaded.assembly, build)
 
@@ -870,7 +872,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "--config is only supported on part (.osd) files")
 			return 2
 		}
-		build := loaded.assembly.Rebuild(resolver)
+		build := loaded.assemblyLoad.Rebuild(loaded.assembly, resolver)
 		mode, bytesWritten, err := exportAssemblySingle(loaded.assembly, build, format, outPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "assembly export failed: %v\n", err)
@@ -1409,7 +1411,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 		}
 
 	case kindAssembly:
-		build := loaded.assembly.Rebuild(resolver)
+		build := loaded.assemblyLoad.Rebuild(loaded.assembly, resolver)
 		if err := loaded.assembly.CheckModel(build); err != nil {
 			failures = append(failures, err.Error())
 		}

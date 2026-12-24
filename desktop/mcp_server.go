@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "2.9.0"
+	mcpServerVersion = "3.0.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -385,7 +385,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Place, mate, check fits and BOM.",
+		Description: "Mate/BOM. inspect params.start,limit",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -904,7 +904,7 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 			}
 		}
 	case DocKindAssembly:
-		out["assembly"] = a.compactAssemblyLocked(t)
+		out["assembly"] = a.compactAssemblyLocked(t, 0, 0)
 	case DocKindDrawing:
 		out["drawing"] = a.compactDrawingLocked(t)
 	}

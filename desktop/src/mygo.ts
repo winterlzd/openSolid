@@ -455,6 +455,18 @@ export interface ClearanceResult {
   summary: string;
 }
 
+/**
+ * A rigid drag sends absolute placements so the canvas can skip pointer
+ * events. Dependent motion still needs the full preview and mate readings.
+ */
+export interface ComponentDragFrame {
+  docId: string;
+  bodyRev: number;
+  revision: number;
+  placements?: ComponentPlacement[];
+  snapshot?: Snapshot;
+}
+
 /** ComponentMassItem holds per-component mass properties inside an AssemblyMassResult. */
 export interface ComponentMassItem {
   componentId: string;
@@ -490,6 +502,13 @@ export interface ComponentPattern {
   /** pattern_driven: host hole/pattern feature ID */
   hostFeatureId?: string;
   suppressed?: boolean;
+}
+
+export interface ComponentPlacement {
+  id: string;
+  pose: Pose;
+  displayPose: Pose;
+  worldMat4: number[];
 }
 
 /**
@@ -4491,6 +4510,7 @@ export const Solid = {
    * a lightweight Snapshot (BodiesOmitted: true) with only updated component poses.
    */
   dragComponent: bind<[string, Vec3, Quat | null], Snapshot>("Solid.DragComponent", (compID: string, targetPos: Vec3, targetRot: Quat | null) => [compID, targetPos, targetRot]),
+  dragComponentFrame: bind<[number, Vec3], ComponentDragFrame>("Solid.DragComponentFrame", (serial: number, targetPos: Vec3) => [serial, targetPos]),
   /** DragEntity pulls every movable point, using the original coordinate system. */
   dragEntity: bind<[string, Vec2], Snapshot>("Solid.DragEntity", (entity: string, delta: Vec2) => [entity, delta]),
   /** DragPoint moves one handle toward a target without altering a frozen point. */
@@ -4547,6 +4567,7 @@ export const Solid = {
   exportSketchDXFPath: bind<[string, string], void>("Solid.ExportSketchDXFPath", (sketchID: string, path: string) => [sketchID, path]),
   /** ExtendEntity extends one endpoint of a line or arc to the nearest sketch intersection. */
   extendEntity: bind<[string, number], Snapshot>("Solid.ExtendEntity", (id: string, endIdx: number) => [id, endIdx]),
+  finishComponentDrag: bind<[number, boolean], Snapshot | null>("Solid.FinishComponentDrag", (serial: number, commit: boolean) => [serial, commit]),
   /**
    * FinishSketch publishes a solved sketch only after checking downstream
    * features. Failed edits stay open for repair or cancellation.
@@ -4875,6 +4896,7 @@ export const Solid = {
   sketchFillet: bind<[string, string, number], Snapshot>("Solid.SketchFillet", (idA: string, idB: string, radius: number) => [idA, idB, radius]),
   /** SplitSketchEntity splits a line, arc, circle, spline, or partial ellipse at pt. */
   splitSketchEntity: bind<[string, Vec2], Snapshot>("Solid.SplitSketchEntity", (entityID: string, pt: Vec2) => [entityID, pt]),
+  startComponentDrag: bind<[string, number, string], number>("Solid.StartComponentDrag", (docID: string, revision: number, compID: string) => [docID, revision, compID]),
   /** State returns the current snapshot. */
   state: bind<[], Snapshot>("Solid.State", () => []),
   /**

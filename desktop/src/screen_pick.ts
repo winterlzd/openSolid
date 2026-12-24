@@ -23,6 +23,7 @@ export function pickFrame(previous: PickFrame | undefined, camera: Camera, w: nu
 interface Geometry {
   vertices: Vec3[];
   edgeSegments: { a: Vec3; b: Vec3 }[];
+  pickBounds?: Box3;
   pickCache?: PickCache;
 }
 
@@ -42,7 +43,7 @@ export interface PickCache {
   edges?: Packed;
 }
 
-function makeCache(body: Geometry): PickCache {
+export function geometryPickBounds(body: Geometry): Box3 {
   // A kernel edge may be more accurate than the triangulation. Include its
   // exact samples, not just the mesh's float32 bounding box.
   const local = new Box3();
@@ -53,6 +54,10 @@ function makeCache(body: Geometry): PickCache {
     include(seg.a);
     include(seg.b);
   }
+  return local;
+}
+
+function makeCache(local: Box3): PickCache {
   return { local, minX: 0, minY: 0, maxX: 0, maxY: 0 };
 }
 
@@ -84,6 +89,49 @@ function updateBounds(cache: PickCache, frame: PickFrame, world?: Matrix4) {
   cache.minY = minY; cache.maxY = maxY;
 }
 
+function nearBox(cache: PickCache, frame: PickFrame, world: Matrix4 | undefined, x: number, y: number, tol: number) {
+  if (cache.frame !== frame || (world ? !cache.world?.equals(world) : !!cache.world)) {
+    updateBounds(cache, frame, world);
+  }
+  return !(cache.maxX < x - tol || cache.minX > x + tol || cache.maxY < y - tol || cache.minY > y + tol);
+}
+
+interface PickItem<T> { value: T; box: Box3; order: number }
+type PickNode<T> = { cache: PickCache } & ({ items: PickItem<T>[] } | { left: PickNode<T>; right: PickNode<T> });
+
+// Split world-space boxes once per placement change. Camera motion only
+// reprojects nodes reached by this pointer, including potential occluders.
+export function indexPickBoxes<T>(values: Iterable<T>, bounds: (value: T) => Box3) {
+  const items: PickItem<T>[] = [];
+  for (const value of values) {
+    const box = bounds(value);
+    if (!box.isEmpty()) items.push({ value, box, order: items.length });
+  }
+  function split(entries: PickItem<T>[]): PickNode<T> {
+    const box = new Box3();
+    for (const item of entries) box.union(item.box);
+    const cache = makeCache(box);
+    if (entries.length <= 6) return { cache, items: entries };
+    const size = box.getSize(new Vector3());
+    const axis = size.x >= size.y && size.x >= size.z ? "x" : size.y >= size.z ? "y" : "z";
+    entries.sort((a,b) => (a.box.min[axis]+a.box.max[axis]) - (b.box.min[axis]+b.box.max[axis]));
+    const mid = entries.length >> 1;
+    return { cache, left: split(entries.slice(0,mid)), right: split(entries.slice(mid)) };
+  }
+  const root = split(items);
+  return (frame: PickFrame, x: number, y: number, tol: number) => {
+    const found: PickItem<T>[] = [];
+    function visit(node: PickNode<T>) {
+      if (!nearBox(node.cache, frame, undefined, x, y, tol)) return;
+      if ("items" in node) found.push(...node.items);
+      else { visit(node.left); visit(node.right); }
+    }
+    if (items.length) visit(root);
+    // Stable ties matter for coincident vertices, faces and Select Other.
+    return found.sort((a,b) => a.order-b.order).map(item => item.value);
+  };
+}
+
 // Keep spatially adjacent curve segments together, preserving the original
 // iteration order (the tie-breaker for coincident geometry).
 const blockSize = 32;
@@ -93,11 +141,8 @@ function projected(body: Geometry, frame: PickFrame, world: Matrix4 | undefined,
   const edges = kind === "edges";
   const count = edges ? body.edgeSegments?.length : body.vertices?.length;
   if (!count) return null;
-  const cache = body.pickCache ??= makeCache(body);
-  if (cache.frame !== frame || (world ? !cache.world?.equals(world) : !!cache.world)) {
-    updateBounds(cache, frame, world);
-  }
-  if (cache.maxX < x - tol || cache.minX > x + tol || cache.maxY < y - tol || cache.minY > y + tol) return null;
+  const cache = body.pickCache ??= makeCache(body.pickBounds ?? geometryPickBounds(body));
+  if (!nearBox(cache, frame, world, x, y, tol)) return null;
 
   const packed = cache[kind] ??= {
     points: new Float64Array(count * (edges ? 6 : 3)),

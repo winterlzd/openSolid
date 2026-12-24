@@ -108,6 +108,22 @@ jobs:
       - name: 构建并暂存本平台 OCCT 交换组件
         run: bun run build:occt
 
+      - name: 验证 1,152 件 STEP 装配的重复导入及保存重开
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          samples=$(mktemp -d)
+          trap 'rm -f "$samples/as1.stp" "$samples/array.step"; rmdir "$samples"' EXIT
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/kovacsv/occt-import-js/41e470890ae0f9dc69ac50ffd5fc73e03576f4eb/test/testfiles/cax-if/as1-oc-214.stp \
+            --output "$samples/as1.stp"
+          bun scripts/bench-step-array.ts "$samples/as1.stp" "$samples/array.step"
+          OPEN_SOLID_OCCT_WORKER="$PWD/resources/linux-amd64/occt/opensolid-occt" \
+            OPEN_SOLID_BENCH_ASSEMBLY="$samples/array.step" \
+            go test -count=1 -timeout=180s -v -run '^TestLargeSTEPAssemblyRoundTrip$' .
+
       # Small standalone kit for replaying private models locally against the
       # CI-built workers. Keep executability, licenses and the matching OCCT ABI.
       - name: 归档供本地回归使用的 Linux 交换组件

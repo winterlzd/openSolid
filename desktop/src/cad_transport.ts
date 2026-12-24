@@ -1,4 +1,27 @@
-import type { BodyView } from './mygo';
+import type { BodyView, ComponentDragFrame, ComponentView, Snapshot } from './mygo';
+
+// Every placement is absolute, relative to the same document geometry.
+// Keep the page lists shared and the committed snapshot unchanged on cancel.
+export function expandDragFrame(base: Snapshot | null, frame: ComponentDragFrame): Snapshot | undefined {
+  if (!base?.assembly || frame.docId !== base.docId || frame.bodyRev !== base.bodyRev || frame.revision !== base.revision) return;
+  if (frame.snapshot) {
+    const s = frame.snapshot;
+    return s.docId === base.docId && s.bodyRev === base.bodyRev && s.revision === base.revision ? s : undefined;
+  }
+  if (!frame.placements?.length) return;
+  const pending = new Map(frame.placements.map(p => [p.id, p]));
+  if (pending.size !== frame.placements.length) return;
+  const place = (c: ComponentView) => {
+    const p = pending.get(c.id);
+    if (!p) return c;
+    pending.delete(c.id);
+    return { ...c, ...p };
+  };
+  const { components, leaves } = base.assembly;
+  const assembly = { ...base.assembly, components: components.map(place), leaves: leaves?.map(place) };
+  if (pending.size) return;
+  return { ...base, assembly, bodiesOmitted: true };
+}
 
 // The Go bridge encodes []byte as base64. Expand in original triangle order
 // before publishing the snapshot so face spans and picking stay unchanged.

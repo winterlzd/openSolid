@@ -4,6 +4,7 @@ import { OtherFaces } from "../src/other_faces";
 import { defaultStandardPlanesVisible } from "../src/doc";
 import { AssemblyViewportLayer, type AssemblyPickResult } from "../src/viewport_assembly";
 import { pickFrame, type PickFrame } from "../src/screen_pick";
+import { expandDragFrame } from "../src/cad_transport";
 import type { AssemblyView, BodyView, ComponentView, Snapshot } from "../src/mygo";
 
 function box(n = 1, width = 2): BodyView {
@@ -48,6 +49,78 @@ test("standard planes do not tint populated assemblies or reappear on pose-only 
   expect(planes([part("c2", 0, [box()])])).toBeFalse();
   expect(planes([part("c2", 5, [])], [], true)).toBeFalse();
   expect(planes([], [part("c2/c3", 0, [])], true)).toBeFalse();
+});
+
+test("rigid drag frames preserve page ownership, move picks and reject stale or unknown placements", () => {
+  const source = part("src", -10, [box()]);
+  const root = part("root", 0, []);
+  const leaf = { ...part("root/a", 0, [], "src"), ownerId: root.id };
+  const base = { docId: "asm", revision: 5, bodyRev: 3, assembly: { components: [root, source], leaves: [leaf] } } as Snapshot;
+  const pose = part("a", 5, []).pose;
+  const displayPose = part("a", 8, []).pose;
+  const frame = { docId: "asm", bodyRev: 3, revision: 5, placements: [root, leaf].map(c => ({
+    id: c.id, pose, displayPose, worldMat4: new THREE.Matrix4().makeTranslation(8,0,0).toArray(),
+  })) };
+  const next = expandDragFrame(base, frame)!;
+  expect(next.bodiesOmitted).toBeTrue();
+  expect(next.assembly!.components[1]).toBe(source);
+  expect(next.assembly!.leaves![0]!.geometryOf).toBe("src");
+  expect(next.assembly!.leaves![0]!.pose.pos.x).toBe(5);
+  expect(leaf.pose.pos.x).toBe(0);
+  const { layer, pick } = model([root, source, leaf]);
+  layer.update(next.assembly!, true, "shadedEdges", "#fff", null);
+  expect(pick(0,0)).toBeNull();
+  expect(pick(8,0)?.componentId).toBe(leaf.id);
+  layer.update(base.assembly!, false, "shadedEdges", "#fff", null);
+  expect(pick(0,0)?.componentId).toBe(leaf.id);
+  layer.dispose();
+  for (const update of [{docId:"old"}, {bodyRev:2}, {revision:4}, {revision:6}, {snapshot:{...next, docId:"old"}}, {placements:[{...frame.placements[0]!, id:"gone"}]}]) {
+    expect(expandDragFrame(base, {...frame, ...update})).toBeUndefined();
+  }
+  expect(expandDragFrame(base, {...frame, snapshot:next, placements:undefined})).toBe(next);
+});
+
+test("selected rigid child moves without rewriting stationary instance buffers", () => {
+  const parts = Array.from({length: 70}, (_, i) => part(`p${i}`, i ? 10 + i * 3 : 0, i ? [] : [box()], i ? "p0" : undefined));
+  const root = part("root", 0, []);
+  parts[0]!.ownerId = root.id;
+  const { layer, pick, update } = model([root, ...parts]);
+  const pose = part("a", 6, []).pose;
+  const placements = [root, parts[0]!].map(c => ({id:c.id, pose, displayPose:pose, worldMat4:new THREE.Matrix4().makeTranslation(6,0,0).toArray()}));
+  const bounds = new THREE.Sphere();
+  expect(layer.previewPlacements(placements, bounds)).toBeFalse();
+  expect(layer.getComponentWorldPosition(root.id)?.x).toBe(0);
+  layer.highlightComponents([root.id]);
+  const batch = layer.root.getObjectByName("assembly-instances") as THREE.InstancedMesh;
+  const version = batch.instanceMatrix.version;
+  expect(pick(0,0)?.componentId).toBe("p0");
+  expect(layer.previewPlacements(placements, bounds)).toBeTrue();
+  expect(bounds.distanceToPoint(new THREE.Vector3(7,1,1))).toBeLessThan(1e-9);
+  expect(batch.instanceMatrix.version).toBe(version);
+  expect(pick(0,0)).toBeNull();
+  expect(pick(6,0)?.componentId).toBe("p0");
+  expect(parts[0]!.pose.pos.x).toBe(0);
+  update([root, ...parts]);
+  expect(pick(0,0)?.componentId).toBe("p0");
+  layer.dispose();
+});
+
+test("visible leaves follow shared geometry loading and eviction within one revision", () => {
+  const source = part("a", -4, []);
+  const leaf = {...part("b/c", 0, [], "a"), ownerId:"b"};
+  const { layer, update } = model([source, leaf]);
+  expect(layer.visibleLeafCount()).toBe(0);
+  source.bodies = [box()];
+  update([source, leaf]);
+  expect(layer.visibleLeafCount()).toBe(1);
+  update([source, {...leaf, hidden:true}], true);
+  expect(layer.visibleLeafCount()).toBe(0);
+  update([source, leaf], true);
+  expect(layer.visibleLeafCount()).toBe(1);
+  source.bodies = [];
+  update([source, leaf]);
+  expect(layer.visibleLeafCount()).toBe(0);
+  layer.dispose();
 });
 
 test("assembly instances share geometry but only batch matching opaque finishes", () => {
@@ -166,6 +239,63 @@ test("clip planes remove the front face, vertex and edge from selection and occl
   layer.setStyle("shadedEdges", "#fff", null);
   expect(pick(0, 0, "face")?.point.z).toBeCloseTo(1);
   layer.dispose();
+});
+
+test("large assembly picks preserve snap margins, occlusion, ties and changing placements", () => {
+  const source = part("source", 0, [box()]);
+  const behind = part("behind", 0, [], "source");
+  behind.pose.pos.z = -5;
+  const twin = part("twin", 0, [], "source");
+  const near = [source, behind, twin];
+  const far = Array.from({length: 1021}, (_, i) => part(`far${i}`, (i%2 ? -1 : 1)*(100+i), [], "source"));
+  const direct = model(near);
+  const indexed = model([...near, ...far]);
+  function compare() {
+    for (const filter of ["all", "vertex", "edge", "face", "body"] as const) {
+      for (const [x,y] of [[1.39,1],[1.4,0],[0.1,-0.33],[1,1],[0,0],[5,0],[-8,0]] as const) {
+        expect(indexed.pick(x,y,filter)).toEqual(direct.pick(x,y,filter));
+        const a: AssemblyPickResult[] = [], b: AssemblyPickResult[] = [];
+        indexed.pick(x,y,filter,a);
+        direct.pick(x,y,filter,b);
+        expect(a).toEqual(b);
+      }
+    }
+  }
+  // Each test uses its own layer so this also checks shared batched geometry.
+  compare();
+  expect(indexed.pick(1.39,1,"vertex")?.componentId).toBe("source");
+  expect(indexed.pick(1.4,0,"edge")?.componentId).toBe("source");
+  let farTests = 0;
+  for (const comp of far) indexed.mesh(comp.id).raycast = () => { farTests++; };
+  indexed.pick(0,0,"face");
+  expect(farTests).toBeLessThan(20);
+  for (const view of [direct, indexed]) {
+    view.layer.previewTranslation("source", {x:5,y:0,z:1}, new THREE.Sphere());
+  }
+  compare();
+  expect(indexed.pick(5,0,"face")?.componentId).toBe("source");
+  for (const view of [direct, indexed]) view.layer.endTranslation();
+  compare();
+  const exploded = {...twin, displayPose: {...twin.pose, pos:{x:-8,y:0,z:1}}};
+  const moved = [{...source, hidden:true}, {...behind, suppressed:true}, exploded];
+  direct.update(moved,true);
+  indexed.update([...moved,...far],true);
+  compare();
+  expect(indexed.pick(-8,0,"body")?.componentId).toBe("twin");
+  for (const view of [direct, indexed]) {
+    view.camera.zoom = 0.625;
+    view.camera.updateProjectionMatrix();
+    view.layer.setStyle("shadedEdges", "#fff", [new THREE.Plane(new THREE.Vector3(0,0,-1),1)]);
+  }
+  compare();
+  expect(indexed.pick(-5,0,"face")?.point.z).toBeCloseTo(0);
+  const replaced = [part("source",-2,[box(1,8)]), {...behind, suppressed:true}, {...exploded, hidden:true}];
+  direct.update(replaced);
+  indexed.update([...replaced,...far]);
+  expect(indexed.pick(1.2,0,"face")?.componentId).toBe("source");
+  compare();
+  direct.layer.dispose();
+  indexed.layer.dispose();
 });
 
 test("shared buffers keep the BVH until the last instance leaves and rebuild on a new full snapshot", () => {

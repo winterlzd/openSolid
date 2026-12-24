@@ -652,7 +652,7 @@ func (s *Solid) RemoveComponent(compID string) (Snapshot, error) {
 		return snap, fmt.Errorf("未找到零部件：%s", compID)
 	}
 	t.pushUndo("删除零部件 " + removedName)
-	t.asmDoc.Components = append(t.asmDoc.Components[:idx], t.asmDoc.Components[idx+1:]...)
+	t.asmDoc.Components = slices.Delete(t.asmDoc.Components, idx, idx+1)
 
 	// Remove mates referencing compID.
 	keptMates := make([]*cad.Mate, 0, len(t.asmDoc.Mates))
@@ -927,7 +927,7 @@ func (s *Solid) patchComponent(compID string, patch cad.ComponentPropertyPatch, 
 	if t.asmDrag != nil {
 		return fail(fmt.Errorf("请先结束拖动"))
 	}
-	raw, err := t.marshalDoc()
+	before, err := t.asmDoc.Checkpoint()
 	if err != nil {
 		return fail(err)
 	}
@@ -942,7 +942,9 @@ func (s *Solid) patchComponent(compID string, patch cad.ComponentPropertyPatch, 
 	}
 
 	c := t.asmDoc.Component(compID)
-	t.pushUndoRaw(string(raw), "零部件属性 "+c.Name)
+	frame := t.frameWithDocument("", "零部件属性 "+c.Name)
+	frame.assembly = before
+	t.pushFrame(frame)
 	s.rebuildTabLocked(t)
 	t.syncDirty()
 	t.rev++
@@ -1234,10 +1236,9 @@ func (s *Solid) BeginComponentDrag(compID string) {
 	if t.asmDoc.MotionComponent(compID) == nil {
 		return
 	}
-	raw, _ := t.asmDoc.Marshal()
-	t.asmDrag = &asmDragSession{
-		compID:     compID,
-		beforeJSON: string(raw),
+	before, err := t.asmDoc.Checkpoint()
+	if err == nil {
+		t.asmDrag = &asmDragSession{compID: compID, before: before}
 	}
 }
 
@@ -1245,31 +1246,162 @@ func (s *Solid) BeginComponentDrag(compID string) {
 // a lightweight Snapshot (BodiesOmitted: true) with only updated component poses.
 func (s *Solid) DragComponent(compID string, targetPos cad.Vec3, targetRot *cad.Quat) (Snapshot, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	t, err := s.requireAssemblyTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
+	if err == nil {
+		err = t.dragComponent(compID, targetPos, targetRot)
 	}
-	c := t.asmDoc.MotionComponent(compID)
-	if c == nil {
-		snap := s.snapshot(true)
+	return s.snapshot(true), err
+}
+
+type ComponentPlacement struct {
+	ID          string      `json:"id"`
+	Pose        cad.Pose    `json:"pose"`
+	DisplayPose cad.Pose    `json:"displayPose"`
+	WorldMat4   [16]float64 `json:"worldMat4"`
+}
+
+// A rigid drag sends absolute placements so the canvas can skip pointer
+// events. Dependent motion still needs the full preview and mate readings.
+type ComponentDragFrame struct {
+	DocID      string               `json:"docId"`
+	BodyRev    int                  `json:"bodyRev"`
+	Revision   int                  `json:"revision"`
+	Placements []ComponentPlacement `json:"placements,omitempty"`
+	Snapshot   *Snapshot            `json:"snapshot,omitempty"`
+}
+
+// Pointer events cross an asynchronous bridge. Keep their motion separate
+// from the committed document so a tab switch, save or edit can never capture
+// a half-finished drag. A serial also distinguishes successive gestures on the
+// same component when a canceled gesture leaves the revision unchanged.
+type componentDragPreview struct {
+	docID    string
+	revision int
+	compID   string
+	motion   *cad.AssemblyDoc
+	moved    bool
+}
+
+func (s *Solid) StartComponentDrag(docID string, revision int, compID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, err := s.requireAssemblyTab()
+	if err != nil || t.id != docID || t.rev != revision || t.asmDrag != nil || t.asmBuild == nil {
+		return 0, fmt.Errorf("装配体已更改，请重新拖动")
+	}
+	if c := t.asmDoc.MotionComponent(compID); c == nil || c.Fixed || c.Suppressed {
+		return 0, fmt.Errorf("所选零部件无法移动")
+	}
+	s.dragSerial++
+	s.dragPreview = &componentDragPreview{docID: docID, revision: revision, compID: compID, motion: t.asmDoc.MotionCopy()}
+	return s.dragSerial, nil
+}
+
+func (s *Solid) currentDrag(serial int) (*docTab, *componentDragPreview) {
+	t, p := s.ws.activeTab(), s.dragPreview
+	if p == nil || serial != s.dragSerial || t.id != p.docID || t.rev != p.revision || t.asmDrag != nil {
+		return nil, nil
+	}
+	return t, p
+}
+
+func (s *Solid) DragComponentFrame(serial int, targetPos cad.Vec3) (ComponentDragFrame, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, p := s.currentDrag(serial)
+	if p == nil {
+		return ComponentDragFrame{}, fmt.Errorf("拖动会话或装配体已更改")
+	}
+	compID := p.compID
+	moving, solve, err := solveComponentDrag(p.motion, compID, targetPos, nil)
+	if err != nil {
+		return ComponentDragFrame{}, err
+	}
+	p.moved = true
+	frame := ComponentDragFrame{DocID: t.id, BodyRev: t.bodyRev, Revision: t.rev}
+	if moving == nil || len(t.asmDoc.Patterns) != 0 || t.asmBuild.ByID[compID] == nil {
+		solve.CompDOF, solve.TotalDOF = t.asmBuild.Solve.CompDOF, t.asmBuild.Solve.TotalDOF
+		snap := s.buildAssemblySnapshotWithOverrides(t, p.motion, solve, true)
+		frame.Snapshot = &snap
+		return frame, nil
+	}
+	frame.Placements = append(frame.Placements, componentPlacement(p.motion, t.asmBuild.ByID[compID], moving, t.explodeFactor))
+	if moving.EmbeddedAssembly != nil {
+		for _, rc := range t.asmBuild.Components {
+			if rc.OwnerID == compID {
+				leaf := *rc.Comp
+				leaf.Pose = moving.Pose.Mul(rc.RelativePose)
+				frame.Placements = append(frame.Placements, componentPlacement(p.motion, rc, &leaf, t.explodeFactor))
+			}
+		}
+	}
+	return frame, nil
+}
+
+func (s *Solid) FinishComponentDrag(serial int, commit bool) (*Snapshot, error) {
+	s.mu.Lock()
+	t, p := s.currentDrag(serial)
+	if p == nil || !commit || !p.moved {
+		if serial == s.dragSerial {
+			s.dragPreview = nil
+		}
 		s.mu.Unlock()
-		return snap, fmt.Errorf("未找到零部件：%s", compID)
+		return nil, nil
+	}
+	s.dragPreview = nil
+	before, err := t.asmDoc.Checkpoint()
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	t.asmDoc.ApplyMotion(p.motion)
+	t.recordComponentDrag(before)
+	s.rebuildAssemblyLocked(t, nil)
+	t.syncDirty()
+	t.rev++
+	t.bodyRev++
+	snap := s.unlockAndNotify(false)
+	return &snap, nil
+}
+
+func (t *docTab) recordComponentDrag(before *cad.AssemblyCheckpoint) {
+	frame := t.frameWithDocument("", "拖动零部件")
+	frame.assembly = before
+	t.pushFrame(frame)
+	t.lastInterference = nil
+	t.last = "已移动零部件"
+}
+
+func componentPlacement(doc *cad.AssemblyDoc, rc *cad.ResolvedComponent, c *cad.AssemblyComponent, factor float64) ComponentPlacement {
+	proxy := *rc
+	proxy.Comp = c
+	display := doc.ExplodedPoseWithView(&proxy, doc.ActiveExplodeID, factor)
+	return ComponentPlacement{c.ID, c.Pose.Normalized(), display, display.ToMat4().M}
+}
+
+// Return a component only when no other root participated in the solve.
+func solveComponentDrag(doc *cad.AssemblyDoc, compID string, targetPos cad.Vec3, targetRot *cad.Quat) (*cad.AssemblyComponent, cad.AssemblySolveResult, error) {
+	c := doc.MotionComponent(compID)
+	if c == nil {
+		return nil, cad.AssemblySolveResult{}, fmt.Errorf("未找到零部件：%s", compID)
 	}
 	if c.Fixed {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, fmt.Errorf("所选零部件已固定，无法移动")
+		return nil, cad.AssemblySolveResult{}, fmt.Errorf("所选零部件已固定，无法移动")
 	}
 
-	if t.asmDrag != nil && t.asmDrag.compID != compID {
-		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("拖动对象已更改")
-	}
 	// Even ordinary concentric/plane mates can become inconsistent after a
 	// topology change. Keep the last valid pose and undo frame on any failure.
-	trial := t.asmDoc.MotionCopy()
+	// A rigid STEP import has no mates. Solve the same soft target on the
+	// moving occurrence alone, without cloning or classifying its siblings.
+	var trial *cad.AssemblyDoc
+	isolated := len(doc.Mates) == 0 && !doc.HasFlexible() && !c.Suppressed
+	if isolated {
+		moving := *c
+		trial = &cad.AssemblyDoc{Components: []*cad.AssemblyComponent{&moving}}
+	} else {
+		trial = doc.MotionCopy()
+	}
 	solveRes := cad.SolveAssembly(trial, cad.AssemblySolveOptions{
 		DragCompID:    compID,
 		DragTargetPos: &targetPos,
@@ -1277,23 +1409,38 @@ func (s *Solid) DragComponent(compID string, targetPos cad.Vec3, targetRot *cad.
 		SkipDOF:       true,
 	})
 	if !solveRes.Converged || !(solveRes.MaxResid <= 1e-5) {
-		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("拖动无法满足配合，已保留原位置")
+		return nil, solveRes, fmt.Errorf("拖动无法满足配合，已保留原位置")
 	}
-	t.asmDoc.ApplyMotion(trial)
+	if isolated {
+		c.Pose = trial.Components[0].Pose
+		return c, solveRes, nil
+	}
+	doc.ApplyMotion(trial)
+	return nil, solveRes, nil
+}
+
+func (t *docTab) dragComponent(compID string, targetPos cad.Vec3, targetRot *cad.Quat) error {
+	if t.asmDrag != nil && t.asmDrag.compID != compID {
+		return fmt.Errorf("拖动对象已更改")
+	}
+	_, solveRes, err := solveComponentDrag(t.asmDoc, compID, targetPos, targetRot)
+	if err != nil {
+		return err
+	}
 	if t.asmBuild != nil {
 		t.asmBuild.Solve.Converged = solveRes.Converged
 		t.asmBuild.Solve.MaxResid = solveRes.MaxResid
 		t.asmBuild.Solve.Iterations = solveRes.Iterations
 	}
-	if t.asmDrag != nil && t.asmDrag.compID == compID {
+	if t.asmDrag != nil {
 		t.asmDrag.moved = true
+		// Compare the committed pose with the saved baseline on mouse-up.
+		t.dirty = true
+	} else {
+		t.syncDirty()
 	}
-	t.syncDirty()
 	t.rev++
-	snap := s.snapshot(true)
-	s.mu.Unlock()
-	return snap, nil
+	return nil
 }
 
 // EndComponentDrag finishes an interactive drag transaction, committing one undo frame
@@ -1308,18 +1455,22 @@ func (s *Solid) EndComponentDrag(commit bool) Snapshot {
 	}
 	ds := t.asmDrag
 	t.asmDrag = nil
-	if ds != nil {
-		if !commit && ds.beforeJSON != "" {
-			t.loadDocJSON(ds.beforeJSON)
-			t.last = "已取消拖动"
-		} else if commit && ds.moved && ds.beforeJSON != "" {
-			t.pushUndoRaw(ds.beforeJSON, "拖动零部件")
-			t.last = "已移动零部件"
+	var load cad.AssemblyLoad
+	if ds != nil && ds.before != nil {
+		if !commit {
+			if restored, err := load.Restore(ds.before); err == nil {
+				t.asmDoc = restored
+				t.last = "已取消拖动"
+			} else {
+				t.last = "恢复拖动前的装配体失败：" + err.Error()
+			}
+		} else if ds.moved {
+			t.recordComponentDrag(ds.before)
 		}
 	}
 	t.lastInterference = nil
 	t.syncDirty()
-	s.rebuildTabLocked(t)
+	s.rebuildAssemblyLocked(t, &load)
 	t.rev++
 	t.bodyRev++
 	return s.unlockAndNotify(false)
@@ -1845,11 +1996,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			}
 			comp = &leaf
 		}
-		// Compute display pose using active explodeFactor.
-		rcProxy := *rc
-		rcProxy.Comp = comp
-		dispPose := doc.ExplodedPoseWithView(&rcProxy, doc.ActiveExplodeID, t.explodeFactor)
-		mat := dispPose.ToMat4().M
+		placement := componentPlacement(doc, rc, comp, t.explodeFactor)
 
 		dofInfo, hasDof := solve.CompDOF[dofID]
 		if !hasDof {
@@ -1917,9 +2064,9 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 			InstanceNum:        comp.InstanceNum,
 			SourceDocID:        comp.SourceDocID,
 			SourcePath:         comp.SourcePath,
-			Pose:               comp.Pose.Normalized(),
-			DisplayPose:        dispPose,
-			WorldMat4:          mat,
+			Pose:               placement.Pose,
+			DisplayPose:        placement.DisplayPose,
+			WorldMat4:          placement.WorldMat4,
 			Fixed:              comp.Fixed,
 			Suppressed:         comp.Suppressed,
 			Hidden:             comp.Hidden,

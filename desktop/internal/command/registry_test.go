@@ -312,6 +312,39 @@ func TestPreviewAndUndoRedoLifecycle(t *testing.T) {
 	}
 }
 
+func TestAssemblyCheckpointHistory(t *testing.T) {
+	asm := cad.NewAssemblyDoc("fixture")
+	asm.Components = []*cad.AssemblyComponent{{ID: "c1", Name: "Block", PartName: "Block", EmbeddedPart: cad.NewPresetPart("block"), Pose: cad.IdentityPose()}}
+	s := NewAssemblyState("a", asm, nil)
+	before, err := s.captureSnapshot()
+	if err != nil || before.Assembly == nil {
+		t.Fatal("missing checkpoint", err)
+	}
+	s.UndoStack = []UndoEntry{{snapshot: before}}
+	asm.Components[0].Pose.Pos.X = 80
+	s.AssemblyBuild = asm.Rebuild(nil)
+	for _, step := range []struct {
+		apply func() (UndoEntry, error)
+		x     float64
+	}{{s.Undo, 0}, {s.Redo, 80}} {
+		if _, err := step.apply(); err != nil || s.Assembly.Components[0].Pose.Pos.X != step.x || s.AssemblyBuild.ByID["c1"].Comp != s.Assembly.Components[0] {
+			t.Fatal("history did not rebuild at the saved placement", err)
+		}
+		for _, stack := range [][]UndoEntry{s.UndoStack, s.RedoStack} {
+			for _, unused := range stack[len(stack):cap(stack)] {
+				if unused.snapshot.Assembly != nil {
+					t.Fatal("discarded history retained assembly archives")
+				}
+			}
+		}
+	}
+	s.UndoStack[0].snapshot.Assembly.JSON = "{"
+	current, rev := s.Assembly, s.Revision
+	if _, err := s.Undo(); err == nil || s.Assembly != current || s.Revision != rev || len(s.UndoStack) != 1 {
+		t.Fatal("failed restore changed current document or history")
+	}
+}
+
 func TestBuiltinAssemblyAndDrawingCommands(t *testing.T) {
 	reg := NewBuiltinRegistry()
 

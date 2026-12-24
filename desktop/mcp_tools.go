@@ -137,7 +137,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 				if format != "step" {
 					return mcp.ErrorResult("Assembly import requires SLDASM or self-contained STEP. Use docKind=part for " + format), nil
 				}
-				opened, err := a.svc.OpenStepAssemblyPath(args.Path)
+				opened, err := a.svc.openStepAssembly(ctx, args.Path)
 				if err != nil {
 					return mcp.ErrorResult(err.Error()), nil
 				}
@@ -3981,17 +3981,20 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 
 	case "inspect":
+		if args.Start < 0 || args.Limit < 0 {
+			return nil, mcp.InvalidParamsError("assembly inspect requires nonnegative start and limit")
+		}
 		a.svc.mu.Lock()
 		t, rerr := a.svc.requireAssemblyTab()
 		if rerr != nil {
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult(rerr.Error()), nil
 		}
+		if args.DocID != "" && args.DocID != t.id || args.Revision != 0 && args.Revision != t.rev {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult("revision conflict: inspect assembly again"), nil
+		}
 		if args.FeatureID != "" {
-			if args.DocID != "" && args.DocID != t.id || args.Revision != 0 && args.Revision != t.rev {
-				a.svc.mu.Unlock()
-				return mcp.ErrorResult("revision conflict: inspect assembly again"), nil
-			}
 			f := t.asmDoc.AssemblyFeatureByID(args.FeatureID)
 			if f == nil {
 				a.svc.mu.Unlock()
@@ -4002,14 +4005,14 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 			return mcp.JSONResult(out), nil
 		}
 		if args.ComponentID != "" {
-			out, err := compactAssemblyTarget(t, args.ComponentID, args.Limit)
+			out, err := compactAssemblyTarget(t, args.ComponentID, args.Start, args.Limit)
 			a.svc.mu.Unlock()
 			if err != nil {
 				return mcp.ErrorResult(err.Error()), nil
 			}
 			return mcp.JSONResult(out), nil
 		}
-		out := a.compactAssemblyLocked(t)
+		out := a.compactAssemblyLocked(t, args.Start, args.Limit)
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(out), nil
 
@@ -4018,9 +4021,26 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 	}
 }
 
-func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
+// A shared offset pages the three ordered collections independently. Clamp
+// before adding the page length so a very large client offset cannot overflow.
+func assemblyPage[T any](items []T, start, limit int) []T {
+	start = min(start, len(items))
+	return items[start : start+min(limit, len(items)-start)]
+}
+
+func assemblyPageInfo(out map[string]any, start, limit, total int) {
+	out["start"] = start
+	if total-start > limit {
+		out["nextStart"] = start + limit
+	}
+}
+
+func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[string]any {
 	if t == nil || t.asmDoc == nil {
 		return map[string]any{}
+	}
+	if limit <= 0 || limit > 64 {
+		limit = 64
 	}
 	counts := map[string]int{}
 	var instances []string
@@ -4036,8 +4056,9 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 			}
 		}
 	}
-	comps := make([]map[string]any, 0, len(t.asmDoc.Components))
-	for _, c := range t.asmDoc.Components {
+	components := assemblyPage(t.asmDoc.Components, start, limit)
+	comps := make([]map[string]any, 0, len(components))
+	for _, c := range components {
 		item := map[string]any{
 			"id":         c.ID,
 			"name":       c.Name,
@@ -4073,8 +4094,9 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		}
 		comps = append(comps, item)
 	}
-	mates := make([]map[string]any, 0, len(t.asmDoc.Mates))
-	for _, m := range t.asmDoc.Mates {
+	pageMates := assemblyPage(t.asmDoc.Mates, start, limit)
+	mates := make([]map[string]any, 0, len(pageMates))
+	for _, m := range pageMates {
 		item := map[string]any{
 			"id":         m.ID,
 			"name":       m.Name,
@@ -4119,8 +4141,9 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		mates = append(mates, item)
 	}
 	// port-assembly-ext
-	features := make([]map[string]any, 0, len(t.asmDoc.Features))
-	for _, f := range t.asmDoc.Features {
+	pageFeatures := assemblyPage(t.asmDoc.Features, start, limit)
+	features := make([]map[string]any, 0, len(pageFeatures))
+	for _, f := range pageFeatures {
 		if f == nil {
 			continue
 		}
@@ -4134,11 +4157,18 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab) map[string]any {
 		"mates":      mates,
 		"features":   features,
 	}
+	out["componentCount"] = len(t.asmDoc.Components)
+	out["mateCount"] = len(t.asmDoc.Mates)
+	out["featureCount"] = len(t.asmDoc.Features)
+	assemblyPageInfo(out, start, limit, max(len(t.asmDoc.Components), len(t.asmDoc.Mates), len(t.asmDoc.Features)))
 	out["revision"] = t.rev
 	if len(instances) > 0 {
 		out["patternInstances"] = instances
 	}
 	if t.asmBuild != nil {
+		geometry := assemblySize(t.asmBuild.Components)
+		out["activeInstances"] = assemblyActiveCount(t.asmBuild)
+		out["geometrySources"], out["sourceTriangles"] = geometry.Sources, geometry.Triangles
 		out["solverStatus"] = t.asmBuild.Solve.Status
 		out["totalDof"] = t.asmBuild.Solve.TotalDOF
 		if err := t.asmBuild.CheckConfigurations(); err != nil {

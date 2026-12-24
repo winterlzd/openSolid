@@ -1,13 +1,16 @@
 import { pickFrame, type PickFrame } from "../src/screen_pick";
-// CPU only. Move across 121 separately rotated components, with and without
-// camera motion. Run with bun scripts/bench-assembly.ts.
+// CPU only. Pass the grid width (default 11) to run larger assemblies,
+// e.g. bun scripts/bench-assembly.ts 32. Preserve the screen coverage.
 import * as THREE from "three";
 import { AssemblyViewportLayer } from "../src/viewport_assembly";
 import type { AssemblyView, ComponentView } from "../src/mygo";
 
 const w = 1600, h = 1000;
-const camera = new THREE.PerspectiveCamera(50, w/h, 0.1, 1000);
-camera.position.z = 180;
+const side = Number(process.argv[2] ?? 11);
+if (!Number.isInteger(side) || side < 1 || side > 64) throw new Error("grid width must be 1–64");
+const scale = side/11, center = (side-1)/2;
+const camera = new THREE.PerspectiveCamera(50, w/h, 0.1, 1000*Math.max(1,scale));
+camera.position.z = 180*scale;
 camera.updateMatrixWorld();
 const raycaster = new THREE.Raycaster();
 const scratch = new THREE.Vector3();
@@ -16,9 +19,9 @@ const toNDC = (x:number,y:number) => new THREE.Vector2(x/w*2-1,1-y/h*2);
 const geometry = new THREE.TorusGeometry(4, 1.2, 6, 32).toNonIndexed();
 const positions = Array.from(geometry.getAttribute("position").array);
 const normals = Array.from(geometry.getAttribute("normal").array);
-const components = Array.from({ length: 121 }, (_,i) => {
+const components = Array.from({ length: side*side }, (_,i) => {
   const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.3*Math.sin(i), i*0.35, 0.8));
-  const pose = { pos:{x: (i%11-5)*13, y: (Math.floor(i/11)-5)*13, z: (i%4)*3}, rot:q };
+  const pose = { pos:{x: (i%side-center)*13, y: (Math.floor(i/side)-center)*13, z: (i%4)*3}, rot:q };
   return { id: "c"+i, name: "part-"+i, pose, geometryOf:i ? "c0" : undefined, bodies: i ? [] : [
     { id:"b", positions:positions.slice(), normals:normals.slice(), edges:[], triangles:positions.length/9 }
   ] } as unknown as ComponentView;
@@ -34,7 +37,7 @@ for (const orbit of [false, true]) {
   let fingerprint = 0;
   for (let i = -20; i < 240; i++) {
     if (orbit) {
-      camera.position.x = 50 * Math.sin(i/50);
+      camera.position.x = 50 * scale * Math.sin(i/50);
       camera.lookAt(0,0,0);
       camera.updateMatrixWorld();
     }
@@ -42,7 +45,7 @@ for (const orbit of [false, true]) {
     const y = h/2 - 437 + ((i+240)*71)%874;
     const start = performance.now();
     frame = pickFrame(frame, camera, w, h, scratch);
-    const hit = layer.pickComponent(x,y,"all",frame,180,toNDC,raycaster);
+    const hit = layer.pickComponent(x,y,"all",frame,180*scale,toNDC,raycaster);
     if (i < 0) continue;
     times.push(performance.now() - start);
     const kind = hit?.kind ?? "miss";
@@ -56,7 +59,7 @@ for (const orbit of [false, true]) {
 // Same rigid translation and world depth bounds, without WebGL submission.
 // Include detaching and restoring the moving instance once per playback.
 const bounds = new THREE.Sphere(), box = new THREE.Box3();
-const moving = components[60]!;
+const moving = components[Math.floor(components.length/2)]!;
 function playback(single: boolean) {
   const start = performance.now();
   for (let i=0; i<60; i++) {

@@ -148,6 +148,9 @@ func (s *Solid) backupPrevious(t *docTab, path string) error {
 	if t.savedPart != nil {
 		return s.writeRecovery(t, id, t.savedPart.WriteBackup)
 	}
+	if t.savedAssembly != nil {
+		return s.writeRecovery(t, id, t.savedAssembly.WriteBackup)
+	}
 	return s.writeRecovery(t, id, func(w io.Writer) error {
 		_, err := io.WriteString(w, t.savedJSON)
 		return err

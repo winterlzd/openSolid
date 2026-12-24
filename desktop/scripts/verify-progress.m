@@ -26,7 +26,9 @@ int main(void) {
         assert(owner.attachedSheet == sheet && sheet->cancelButton.hidden);
         assert(openSolidProgress((uintptr_t)owner) == 0);
         openSolidProgressCancelable(handle, 1);
+        openSolidProgressUpdate(handle, "导入 STEP 装配体", "正在解析装配结构…");
         assert(!sheet->cancelButton.hidden && sheet->cancelButton.enabled);
+        assert([sheet->cancelButton.title isEqualToString:@"取消"]);
         assert(!NSIntersectsRect(sheet->heading.frame, sheet->cancelButton.frame));
         [sheet->cancelButton performClick:nil];
         assert(canceled == handle && calls == 1);

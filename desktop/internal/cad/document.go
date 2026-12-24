@@ -1457,8 +1457,8 @@ func (d *Document) validateLoaded() error {
 	return d.validateWithArchives(nil, nil)
 }
 
-// Only an internal drawing checkpoint supplies shared, immutable archives.
-// Validate each distinct buffer once per restore, and every view's metadata.
+// Drawings and assemblies can share immutable archives. Validate each distinct
+// buffer once per restore and always validate each document's metadata.
 func (d *Document) validateWithArchives(checked map[string][]byte, initial *decodedImport) error {
 	validateVertex := func(id TopoID, endpoint bool) error {
 		if id == "" {

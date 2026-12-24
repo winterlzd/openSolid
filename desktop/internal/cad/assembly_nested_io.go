@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 )
@@ -167,7 +168,7 @@ func (a *AssemblyDoc) checkVersionLoaded() error {
 	return nil
 }
 
-func (a *AssemblyDoc) normalizeLoaded() error {
+func (a *AssemblyDoc) normalizeLoaded(checked map[string][]byte, load *AssemblyLoad) error {
 	if err := a.checkVersionLoaded(); err != nil {
 		return err
 	}
@@ -201,12 +202,24 @@ func (a *AssemblyDoc) normalizeLoaded() error {
 	}
 	for _, c := range a.Components {
 		if c.EmbeddedPart != nil {
-			if err := c.EmbeddedPart.validateLoaded(); err != nil {
+			// An older .osa embeds a separate copy per occurrence. Intern
+			// only byte-identical, already validated geometry, never metadata.
+			if imp := c.EmbeddedPart.Imported; imp != nil {
+				if prior := checked[imp.SHA256]; prior != nil && bytes.Equal(prior, imp.Archive) {
+					imp.Archive = prior
+				}
+			}
+			var initial *decodedImport
+			if load != nil && !c.Suppressed && c.EmbeddedPart.Imported != nil && c.ConfigurationID == "" {
+				initial = &decodedImport{}
+			}
+			if err := c.EmbeddedPart.validateWithArchives(checked, initial); err != nil {
 				return fmt.Errorf("%s：%w", c.Name, err)
 			}
+			load.remember(c.EmbeddedPart.Imported, initial)
 		}
 		if c.EmbeddedAssembly != nil {
-			if err := c.EmbeddedAssembly.normalizeLoaded(); err != nil {
+			if err := c.EmbeddedAssembly.normalizeLoaded(checked, load); err != nil {
 				return fmt.Errorf("%s：%w", c.Name, err)
 			}
 		}

@@ -16,7 +16,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "2.9.0"`
+- **服务标识**：`name: "openSolid"`，`version: "3.0.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -891,6 +891,20 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"action":"edit_bom","bom":{"docId":"d2","revision":5,"id":"bom6","item":1,"description":"本色阳极氧化，按样板验收"}}
 ```
 
+#### 大型装配分页
+
+`assembly` 的 `inspect` 用 `params.start` 指定从零开始的偏移。总览中的 `components`、`mates`、`features` 各自使用相同偏移和页长，`params.limit` 默认 64，最大 64。三项总数分别为 `componentCount`、`mateCount` 和 `featureCount`。指定子装配 `componentId` 后，分页对象是 `leaves`，总数为 `leafCount`，默认每页 12 条，最大 64 条。负数参数无效。零件局部面和边的摘要只接受条数限制。
+
+任一分页集合还有数据时，返回 `nextStart`。将其作为下一次的 `params.start`，带上首份响应的 `docId` 和 `revision`。出现修订冲突时从第一页重读。以下第二行的标识与修订号需替换为实际值。
+
+```jsonl
+{"action":"inspect","params":{"start":0,"limit":16}}
+{"action":"inspect","docId":"d1","revision":3,"params":{"start":16,"limit":16}}
+{"action":"inspect","componentId":"c3","params":{"start":0,"limit":4}}
+```
+
+总览中的 `activeInstances` 统计已解析的未压缩零件实例，包括隐藏件和阵列副本。`geometrySources` 和 `sourceTriangles` 按共享显示几何去重计数。比如 [AS1 阵列](ASSEMBLY_PERFORMANCE.md)有 64 个根组件，1,152 个活动叶实例，5 个源网格和 3,520 个源三角形。完整显示的三角形数量还取决于各源的使用次数。查询预算可用 `inspect` 的 `{"what":"runtime","kind":"geometry"}`。
+
 #### 刚性子装配与配合路径
 
 用 `workspace.open` 打开[双工位导向样件](testdata/r5/rigid-guide.osa)。以下依次是 `assembly` 的查询参数，每行一次调用。
@@ -1353,7 +1367,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的闭合实体。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。仅原厂 `sldprt` 导出需要 Windows SOLIDWORKS 和 VBScript。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。均需 OCCT。见[零件交换的配置与验证范围](GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。装配体请用自包含 STEP。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](GUIDE.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 - 普通打开自包含 STEP 时，`coloredFaces` 给出读取到颜色的显示面组数，零值省略。`inspect` 的 `what=faces` 为有颜色的实体面返回 `color`（sRGB `#rrggbb`）。
-- `workspace(action="open")` 打开 STEP、IGES 或 SLDPRT 零件时可复用工作区最近一份不超过 64 MiB 的几何归档。文件内容、格式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。装配导入独立处理。响应不包含几何归档或网格数组。
+- `workspace(action="open")` 打开 STEP、IGES、SLDPRT 零件或 STEP 装配时，共用工作区最近一份不超过 64 MiB 的几何归档。较大的 STEP 装配归档会尝试压缩到此预算内。文件内容、导入模式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。同一 STEP 的普通打开与 `docKind:"assembly"` 分开处理。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。响应不包含几何归档或网格数组。
 
 普通质量查询用 `{"what":"mass","density":2700}`，省略密度时按材质。已完成、具有 OCCT 结果的零件使用 B-Rep 积分，返回 `basis:"occt"`。独立开放曲面不计入实体表面积或质量。普通装配、编辑中的草图或仅有显示网格时，用 `basis:"mesh"` 标记网格计算。包围盒仍来自显示网格，标为 `boundsBasis:"mesh"`。需要精确装配质量可用下述 `exact`。质量、重心、体积和惯量不会预先四舍五入到小数点后四位。
 
@@ -1370,6 +1384,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 用[双工位样件](testdata/r5/rigid-guide.osa) 验证时，预期返回 3 个零件定义、6 个零件实例、2 个子装配实例。导出结果的 `exact.readback.solids` 为 6，`exact.readback.volume` 约为 166470.792107 mm³。
 
 通过 `workspace` 打开刚才导出的 STEP 时，可指定 `docKind:"assembly"` 读入产品结构。双工位示例返回 `rootCount:4`、`bodyCount:6`、`fixed:true`。从 `assembly.inspect` 重新查询新分配的实例路径和拓扑标识，不能复用源装配中的 ID。导入的组件全部固定，按需用 `assembly.fix` 切换。不恢复配合、阵列规则、爆炸步骤和原始参数。只支持自包含的封闭实体 STEP，容量限制见 [精确交换与图纸交付](GUIDE.md#精确交换与图纸交付)。保存新文档请用 `.osa` 后缀，源 STEP 不作为保存路径。
+
+STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户端留出转换、重建及传输时间。中止对应的 HTTP 请求可停止转换，提交前取消不会添加文档。单独发送 `notifications/cancelled` 不会中止正在执行的请求。大量重复的导入归档可自动保存为独立 `.osa` v10，需使用支持 v10 的应用重开。另见[大型装配分页](#大型装配分页)。
 
 ```json
 {"action":"open","docKind":"assembly","path":"rigid-guide.step"}

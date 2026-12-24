@@ -40,8 +40,8 @@ const (
 type UndoKind string
 
 const (
-	UndoKindNone        UndoKind = "none"        // Read-only query or preview
-	UndoKindSnapshot    UndoKind = "snapshot"    // Mutates document; reversible via snapshot
+	UndoKindNone        UndoKind = "none"         // Read-only query or preview
+	UndoKindSnapshot    UndoKind = "snapshot"     // Mutates document; reversible via snapshot
 	UndoKindNonUndoable UndoKind = "non_undoable" // Replaces workspace/session state
 )
 
@@ -178,7 +178,7 @@ type stateSnapshot struct {
 	Kind           DocKind
 	Revision       int
 	PartJSON       []byte
-	AssemblyJSON   []byte
+	Assembly       *cad.AssemblyCheckpoint
 	DrawingJSON    []byte
 	ActiveSketchID string
 	ActiveSheetID  string
@@ -285,7 +285,7 @@ func (s *State) captureSnapshot() (stateSnapshot, error) {
 		}
 	}
 	if s.Assembly != nil {
-		snap.AssemblyJSON, err = cad.MarshalAssembly(s.Assembly)
+		snap.Assembly, err = s.Assembly.Checkpoint()
 		if err != nil {
 			return stateSnapshot{}, err
 		}
@@ -300,6 +300,15 @@ func (s *State) captureSnapshot() (stateSnapshot, error) {
 }
 
 func (s *State) restoreSnapshot(snap stateSnapshot) error {
+	var load cad.AssemblyLoad
+	var assembly *cad.AssemblyDoc
+	if snap.Assembly != nil {
+		var err error
+		assembly, err = load.Restore(snap.Assembly)
+		if err != nil {
+			return err
+		}
+	}
 	s.DocID = snap.DocID
 	s.Kind = snap.Kind
 	s.Revision = snap.Revision
@@ -308,7 +317,7 @@ func (s *State) restoreSnapshot(snap stateSnapshot) error {
 
 	s.Part = nil
 	s.PartBuild = nil
-	s.Assembly = nil
+	s.Assembly = assembly
 	s.AssemblyBuild = nil
 	s.Drawing = nil
 	s.DrawingBuild = nil
@@ -323,15 +332,8 @@ func (s *State) restoreSnapshot(snap stateSnapshot) error {
 			s.PartBuild = doc.Rebuild()
 		}
 	}
-	if len(snap.AssemblyJSON) > 0 {
-		asm, err := cad.UnmarshalAssembly(snap.AssemblyJSON)
-		if err != nil {
-			return err
-		}
-		s.Assembly = asm
-		if s.Kind == DocAssembly {
-			s.AssemblyBuild = asm.Rebuild(s.Resolver)
-		}
+	if assembly != nil && s.Kind == DocAssembly {
+		s.AssemblyBuild = load.Rebuild(assembly, s.Resolver)
 	}
 	if len(snap.DrawingJSON) > 0 {
 		drw, err := cad.UnmarshalDrawing(snap.DrawingJSON)
@@ -346,7 +348,7 @@ func (s *State) restoreSnapshot(snap stateSnapshot) error {
 	return nil
 }
 
-// Clone creates an independent deep copy of State for transactional previews.
+// Clone isolates editable state for previews. Imported assembly archives stay read-only.
 func (s *State) Clone() (*State, error) {
 	if s == nil {
 		return nil, fmt.Errorf("nil state")
@@ -371,14 +373,13 @@ func (s *State) Undo() (UndoEntry, error) {
 	if err != nil {
 		return UndoEntry{}, err
 	}
-	top := s.UndoStack[len(s.UndoStack)-1]
-	s.UndoStack = s.UndoStack[:len(s.UndoStack)-1]
-
+	last := len(s.UndoStack) - 1
+	top := s.UndoStack[last]
 	prevRev := s.Revision
 	if err := s.restoreSnapshot(top.snapshot); err != nil {
-		s.UndoStack = append(s.UndoStack, top)
 		return UndoEntry{}, err
 	}
+	s.UndoStack = slices.Delete(s.UndoStack, last, last+1)
 	s.Revision = prevRev + 1
 	s.RedoStack = append(s.RedoStack, UndoEntry{
 		CommandID: top.CommandID,
@@ -399,14 +400,13 @@ func (s *State) Redo() (UndoEntry, error) {
 	if err != nil {
 		return UndoEntry{}, err
 	}
-	top := s.RedoStack[len(s.RedoStack)-1]
-	s.RedoStack = s.RedoStack[:len(s.RedoStack)-1]
-
+	last := len(s.RedoStack) - 1
+	top := s.RedoStack[last]
 	prevRev := s.Revision
 	if err := s.restoreSnapshot(top.snapshot); err != nil {
-		s.RedoStack = append(s.RedoStack, top)
 		return UndoEntry{}, err
 	}
+	s.RedoStack = slices.Delete(s.RedoStack, last, last+1)
 	s.Revision = prevRev + 1
 	s.UndoStack = append(s.UndoStack, UndoEntry{
 		CommandID: top.CommandID,
@@ -939,7 +939,7 @@ func matchesEnum(val any, enum []any) bool {
 // boolPtr, floatPtr, intPtr are small schema construction helpers.
 func boolPtr(v bool) *bool        { return &v }
 func floatPtr(v float64) *float64 { return &v }
-func intPtr(v int) *int          { return &v }
+func intPtr(v int) *int           { return &v }
 
 func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 	return maps.Clone(m)

@@ -44,6 +44,7 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
     }
     const events = {};
     window.trigger = (name, data) => (events[name] ?? []).forEach(fn => fn(data));
+    window.triggerAsync = (name, data) => Promise.all((events[name] ?? []).map(fn => fn(data)));
     window.mygo = {
       platform, locale: "zh-CN",
       on(name, fn) { (events[name] ??= []).push(fn); return () => {}; },
@@ -961,16 +962,18 @@ async function cancelRebuild() {
   for (const [command, method] of [["forceRebuild", "RebuildAll"], ["undo", "Undo"], ["redo", "Redo"]]) {
     const held = await fetch(url + "/__e2e/wait-for-rebuild", {method:"POST"});
     const result = page.waitForResponse("**/rpc/Solid." + method);
-    await page.evaluate(id => window.trigger("command", id), command);
+    await page.evaluate(id => { window.rebuildCommand = window.triggerAsync("command", id); }, command);
     assert.equal(await held.json(), true, command);
     const cancel = page.waitForResponse("**/rpc/Solid.CancelRebuild");
     await page.keyboard.press("Escape");
     assert.equal((await (await cancel).json()).result, true);
     assert.match((await (await result).json()).result.message, /重建已取消/);
+    // A received RPC response can precede the UI clearing its rebuild guard.
+    await page.evaluate(() => window.rebuildCommand);
     const after = await state();
     for (const k of ["revision", "bodyRev", "volume", "units", "undoLabel", "redoLabel"]) assert.equal(after[k], before[k], command + " changed " + k);
   }
-  await page.evaluate(()=>window.trigger("command","rebuild"));
+  await page.evaluate(()=>window.triggerAsync("command","rebuild"));
   await waitForDocument(page,d=>d.revision>before.revision && d.volume===before.volume);
   await page.close();
   console.log("PASS Esc cancels rebuild, undo and redo, preserves both stacks and allows another rebuild");
@@ -1063,6 +1066,88 @@ async function profileRecovery() {
   assert.deepEqual((await state()).sketch.entities,before.sketch.entities);
   await page.close();
   console.log("PASS profile diagnosis, repair preview, commit and undo");
+}
+
+async function componentDrag() {
+  await reset();
+  await rpc("NewDoc", "assembly");
+  const fixed = await rpc("InsertComponent", {presetKind:"block", hasPos:true, pos:{x:0,y:0,z:0}});
+  const id = fixed.assembly.components[0].id;
+  const base = await rpc("ToggleComponentFixed", id);
+  assert.equal(base.assembly.components[0].fixed, false);
+  const page = await open("darwin");
+  try {
+    const canvas = page.locator("#canvas");
+    const box = await canvas.boundingBox();
+    const x = box.x + box.width/2, y = box.y + box.height/2;
+    const reply = method => page.waitForResponse(r => r.url().endsWith(`/rpc/Solid.${method}`)).then(r => r.json());
+    // Measure the left silhouette on the rendered canvas. The committed
+    // document and its revision must stay unchanged while the block moves.
+    const edgeX = async () => page.evaluate(async png => {
+      const img = new Image();
+      img.src = "data:image/png;base64," + png;
+      await img.decode();
+      const ctx = new OffscreenCanvas(img.width,1).getContext("2d");
+      ctx.drawImage(img, 0, -Math.floor(img.height/2));
+      const pixels = ctx.getImageData(0,0,img.width,1).data;
+      for (let i=32; i<img.width/2; ++i) {
+        if ([0,1,2].some(c => Math.abs(pixels[4*i+c] - pixels[4*24+c]) > 36)) return i;
+      }
+      throw Error("block silhouette missing");
+    }, (await canvas.screenshot()).toString("base64"));
+    const startX = await edgeX();
+    for (const action of ["blur", "escape", "commit"]) {
+      await page.mouse.move(x, y);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await page.mouse.down();
+      const first = reply("DragComponentFrame");
+      await page.mouse.move(x+18, y);
+      const frame = await first;
+      assert.ok(!frame.error, frame.error);
+      assert.equal(frame.result.placements[0].id, id);
+      assert.equal(frame.result.snapshot, undefined);
+      assert.equal((await state()).revision, base.revision);
+      const last = reply("DragComponentFrame");
+      await page.mouse.move(x+54, y);
+      await last;
+      const shifted = await edgeX();
+      assert.ok(Math.abs(shifted - startX - 54) < 4, `preview edge ${startX} → ${shifted} for a 54 px drag`);
+      const capture = await page.evaluate(() => window.__openSolidCapture({}));
+      assert.ok(capture.error, "published a transient pose as a committed capture");
+      const finish = reply("FinishComponentDrag");
+      if (action === "blur") await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+      if (action === "escape") await page.keyboard.press("Escape");
+      await page.mouse.up();
+      const ended = await finish;
+      assert.ok(!ended.error, ended.error);
+      if (action !== "commit") {
+        assert.equal(ended.result, null);
+        assert.deepEqual((await state()).assembly.components[0].pose, base.assembly.components[0].pose);
+      } else {
+        const moved = await waitForDocument(page, d => d.revision > base.revision);
+        assert.notDeepEqual(moved.assembly.components[0].pose, base.assembly.components[0].pose);
+        await page.evaluate(() => window.trigger("command", "undo"));
+        const restored = await waitForDocument(page, d => d.revision > moved.revision);
+        assert.deepEqual(restored.assembly.components[0].pose, base.assembly.components[0].pose);
+      }
+      const resetX = await edgeX();
+      assert.ok(Math.abs(resetX - startX) < 4, `canvas retained placement ${startX} → ${resetX}`);
+    }
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    const preview = reply("DragComponentFrame");
+    await page.mouse.move(x+36, y);
+    await preview;
+    const cancel = reply("FinishComponentDrag");
+    await page.keyboard.press("Control+Tab");
+    await waitForDocument(page, d => d.docId !== base.docId);
+    assert.equal((await cancel).result, null);
+    await page.mouse.up();
+    await page.keyboard.press("Control+Tab");
+    const again = await waitForDocument(page, d => d.docId === base.docId);
+    assert.deepEqual(again.assembly.components[0].pose, base.assembly.components[0].pose);
+    console.log("PASS component drag pixels, provisional placement, focus loss, Escape, commit, undo and tab switch");
+  } finally { await page.close(); }
 }
 
 async function linearTravel() {
@@ -1837,6 +1922,7 @@ async function coreInteractions() {
   await filters();
   await navigate();
   await motionDraw();
+  await componentDrag();
   await assemblyDraw();
 }
 
@@ -1849,6 +1935,9 @@ try {
     await cancelRebuild();
     await ambiguousReferences();
     await repairDatumEndpoint();
+    await assemblyDraw();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "assembly") {
+    await componentDrag();
     await assemblyDraw();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "navigation") {
     await navigate();

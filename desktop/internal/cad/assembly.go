@@ -1,7 +1,6 @@
 package cad
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -16,7 +15,8 @@ const (
 	sourceAssemblyVersion     = 7
 	drillMountAssemblyVersion = 8
 	flexibleAssemblyVersion   = 9
-	AssemblyVersion           = flexibleAssemblyVersion
+	sharedArchiveVersion      = 10
+	AssemblyVersion           = sharedArchiveVersion
 )
 
 // Quat is a unit quaternion (x, y, z, w) representing an SO(3) rotation.
@@ -579,39 +579,26 @@ func (a *AssemblyDoc) Marshal() ([]byte, error) {
 	return MarshalAssembly(a)
 }
 
-// MarshalAssembly serializes an AssemblyDoc to indented JSON with non-nil slice guarantees.
-func MarshalAssembly(a *AssemblyDoc) ([]byte, error) {
-	if err := a.ValidateStructure(); err != nil {
-		return nil, err
-	}
-	return json.MarshalIndent(prepareAssemblyForMarshal(a), "", "  ")
-}
-
-// UnmarshalAssembly parses a saved .osa JSON payload into an AssemblyDoc.
-func UnmarshalAssembly(data []byte) (*AssemblyDoc, error) {
-	var a AssemblyDoc
-	if err := json.Unmarshal(data, &a); err != nil {
-		return nil, fmt.Errorf("装配体格式无法识别: %w", err)
-	}
-	if err := a.validateLoaded(); err != nil {
-		return nil, err
-	}
-	return &a, nil
-}
-
 func (a *AssemblyDoc) validateLoaded() error {
-	if err := a.checkVersionLoaded(); err != nil {
-		return err
-	}
 	if err := checkAssemblyTree(a); err != nil {
 		return err
 	}
-	return a.normalizeLoaded()
+	return a.normalizeLoaded(make(map[string][]byte), nil)
 }
 
 // Rebuild resolves all component parts, refreshes MateRef geometry from TopoIDs,
 // solves active mates on SE(3), transforms meshes to world coordinates, and expands patterns.
 func (a *AssemblyDoc) Rebuild(resolver PartResolver) *AssemblyBuildResult {
+	return (*AssemblyLoad)(nil).Rebuild(a, resolver)
+}
+
+// Rebuild consumes this load's display data once, even if the tree is invalid.
+func (load *AssemblyLoad) Rebuild(a *AssemblyDoc, resolver PartResolver) *AssemblyBuildResult {
+	parts := assemblyParts{configurations: make(map[selectionKey]configuredPart), imports: make(map[*byte]*Document)}
+	if load != nil {
+		parts.initial = load.initial
+		*load = AssemblyLoad{}
+	}
 	res := &AssemblyBuildResult{Components: []*ResolvedComponent{}, ByID: map[string]*ResolvedComponent{}, Warnings: []string{}}
 	if a == nil {
 		return res
@@ -621,12 +608,20 @@ func (a *AssemblyDoc) Rebuild(resolver PartResolver) *AssemblyBuildResult {
 		res.failTree(err)
 		return res
 	}
-	a.resolveInstances(resolver, res)
+	a.resolveInstances(resolver, res, parts)
 	return res
 }
 
-func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuildResult) {
-	cache := configurationCache{}
+// The root already checked the whole tree. Only local, unmachined part
+// builds are reusable across branches, never a solved child or world mesh.
+func (a *AssemblyDoc) rebuildChild(parts assemblyParts) *AssemblyBuildResult {
+	res := &AssemblyBuildResult{Components: []*ResolvedComponent{}, ByID: map[string]*ResolvedComponent{}, Warnings: []string{}}
+	a.resolveInstances(nil, res, parts)
+	return res
+}
+
+func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuildResult, parts assemblyParts) {
+	res.Roots = make([]*ResolvedComponent, 0, len(a.Components))
 	for _, c := range a.Components {
 		c.Pose = c.Pose.Normalized()
 		c.Density = effectiveDensity(c.Density)
@@ -635,12 +630,12 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 			if child := c.EmbeddedAssembly; child != nil {
 				// Nested documents are standalone snapshots. Never re-resolve
 				// their old tab IDs or paths against an unrelated workspace.
-				rc.SubBuild = child.Rebuild(nil)
+				rc.SubBuild = child.rebuildChild(parts)
 				if err := child.CheckModel(rc.SubBuild); err != nil {
 					rc.ConfigurationError = fmt.Sprintf("子装配重建失败，%v", err)
 					res.Warnings = append(res.Warnings, c.Name+"："+rc.ConfigurationError)
 				}
-			} else if err := rc.resolvePart(resolver, cache); err != nil {
+			} else if err := rc.resolvePart(resolver, parts); err != nil {
 				res.Warnings = append(res.Warnings, fmt.Sprintf("%s: 无法解析零件 (%v)", c.Name, err))
 			}
 		}
@@ -669,7 +664,7 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 				continue
 			}
 			child := rc.Comp.EmbeddedAssembly
-			rc.SubBuild = child.Rebuild(nil)
+			rc.SubBuild = child.rebuildChild(parts)
 			if err := child.CheckModel(rc.SubBuild); err != nil {
 				rc.ConfigurationError = fmt.Sprintf("柔性子装配重新定位失败，%v", err)
 				res.Warnings = append(res.Warnings, rc.Comp.Name+"："+rc.ConfigurationError)
@@ -710,6 +705,8 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 // Compute world bounds from the placed vertices even for rotated copies.
 func populateWorldGeometry(rc *ResolvedComponent, source *ResolvedComponent) {
 	mat := rc.Comp.Pose.ToMat4()
+	metrics := rc.PartBuild.pristineImport()
+	useImportVolume := metrics != nil && len(rc.assemblyOps) == 0
 	rc.WorldMeshes = make([]*Mesh, 0, len(rc.LocalMeshes))
 	var vol float64
 	hasBounds := false
@@ -720,7 +717,7 @@ func populateWorldGeometry(rc *ResolvedComponent, source *ResolvedComponent) {
 		}
 		wm := lm.rigidInstance(mat)
 		rc.WorldMeshes = append(rc.WorldMeshes, wm)
-		if source == nil {
+		if source == nil && !useImportVolume {
 			vol += lm.Volume()
 		}
 		mn, mx := wm.Bounds()
@@ -740,7 +737,7 @@ func populateWorldGeometry(rc *ResolvedComponent, source *ResolvedComponent) {
 	// Use only the integrals persisted with pristine imported stock here.
 	// Native configuration siblings may not share a live OCCT checkpoint.
 	// Machined leaves can already contain an inner assembly cut.
-	if metrics := rc.PartBuild.pristineImport(); metrics != nil && len(rc.assemblyOps) == 0 && hasBounds {
+	if useImportVolume && hasBounds {
 		rc.Volume = metrics.Volume
 	}
 	rc.BoundsMin = bMin

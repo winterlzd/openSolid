@@ -6,6 +6,7 @@ package exchange
 import (
 	"bufio"
 	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -103,12 +104,14 @@ func withWorkerDir(job func(exe, dir string) error) error {
 	return job(exe, dir)
 }
 
-func runPrepared(exe, dir, mode string, consume func(string, []byte) error) error {
-	return runPreparedContext(context.Background(), exe, dir, mode, consume)
-}
-
 func runPreparedContext(parent context.Context, exe, dir, mode string, consume func(string, []byte) error) error {
-	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	timeout := 2 * time.Minute
+	if mode == "import-assembly" {
+		// A product tree may require hundreds of separate B-Rep checks.
+		// The caller can cancel the worker throughout the longer transfer.
+		timeout = 6 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, mode)
 	configureWorker(cmd)
@@ -177,6 +180,7 @@ type importKey struct {
 
 type cachedImport struct {
 	archive []byte
+	rawSize int // original byte length when archive holds a zlib stream
 	sw      swTranslation
 }
 
@@ -198,13 +202,58 @@ func (c *ImportCache) lookup(key importKey) (cachedImport, bool) {
 		!sameImportComponent(k.worker, key.worker) || !sameImportComponent(k.reader, key.reader) {
 		return cachedImport{}, false
 	}
-	entry.archive = bytes.Clone(entry.archive)
+	if n := entry.rawSize; n != 0 {
+		if n < 0 || n > maxAssemblyImportArchiveLen {
+			return cachedImport{}, false
+		}
+		reader, err := zlib.NewReader(bytes.NewReader(entry.archive))
+		if err != nil {
+			return cachedImport{}, false
+		}
+		defer reader.Close()
+		// Read one extra byte to check the exact length and stream checksum.
+		data := make([]byte, n+1)
+		if size, err := io.ReadFull(reader, data); size != n || err != io.ErrUnexpectedEOF {
+			return cachedImport{}, false
+		}
+		entry.archive, entry.rawSize = data[:n:n], 0
+	} else {
+		entry.archive = bytes.Clone(entry.archive)
+	}
 	return entry, true
 }
 
 func (c *ImportCache) store(key importKey, entry cachedImport) {
-	if c == nil || len(entry.archive) > 64<<20 {
+	c.storeWithin(key, entry, 64<<20)
+}
+
+func (c *ImportCache) storeWithin(key importKey, entry cachedImport, limit int) {
+	if c == nil {
 		return
+	}
+	// Keep the one-entry memory budget even for a large assembly. Avoid
+	// compression entirely on the common path. Never evict a hit on failure.
+	if len(entry.archive) > limit {
+		if key.mode != "import-assembly" || len(entry.archive) > maxAssemblyImportArchiveLen {
+			return
+		}
+		var buf bytes.Buffer
+		w, err := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
+		if err != nil {
+			return
+		}
+		for len(entry.archive) > 0 {
+			n := min(len(entry.archive), 256<<10)
+			if _, err := w.Write(entry.archive[:n]); err != nil || buf.Len() > limit {
+				return
+			}
+			entry.rawSize += n
+			entry.archive = entry.archive[n:]
+		}
+		if w.Close() != nil || buf.Len() > limit {
+			return
+		}
+		entry.archive = buf.Bytes()
 	}
 	entry.archive = bytes.Clone(entry.archive)
 	c.mu.Lock()
@@ -228,7 +277,7 @@ func ImportWithCache(path, format string, cache *ImportCache) (*cad.ImportedBody
 		return nil, false, fmt.Errorf("不支持的交换格式 %q", format)
 	}
 	var body *cad.ImportedBody
-	hit, err := importFile(path, format, "import-"+format, cache, func(_ string, data []byte) error {
+	hit, err := importFile(context.Background(), path, format, "import-"+format, cache, func(_ string, data []byte) error {
 		var e error
 		body, e = cad.NewImportedBody(filepath.Base(path), format, data)
 		return e
@@ -239,16 +288,35 @@ func ImportWithCache(path, format string, cache *ImportCache) (*cad.ImportedBody
 // ImportAssembly preserves the STEP products and occurrences, with an
 // embedded B-Rep per definition. Normal STEP import remains a single part.
 func ImportAssembly(path string) (*cad.AssemblyDoc, error) {
-	var assembly *cad.AssemblyDoc
-	_, err := importFile(path, "step", "import-assembly", nil, func(_ string, data []byte) error {
-		var e error
-		assembly, e = decodeAssembly(data)
-		return e
-	})
+	assembly, _, err := ImportAssemblyWithCache(context.Background(), path, nil, nil)
 	return assembly, err
 }
 
-func importFile(path, format, mode string, c *ImportCache, consume func(string, []byte) error) (bool, error) {
+// Only the worker's immutable OSI1 output is cached. Each import gets a
+// newly validated tree, including its own placements and editable metadata.
+func ImportAssemblyWithCache(ctx context.Context, path string, cache *ImportCache, load *cad.AssemblyLoad) (*cad.AssemblyDoc, bool, error) {
+	var assembly *cad.AssemblyDoc
+	hit, err := importFile(ctx, path, "step", "import-assembly", cache, func(_ string, data []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var e error
+		assembly, e = decodeAssemblyForLoad(data, load)
+		if e == nil {
+			return ctx.Err()
+		}
+		return e
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return assembly, hit, err
+}
+
+func importFile(ctx context.Context, path, format, mode string, c *ImportCache, consume func(string, []byte) error) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	src, err := os.Open(path)
 	if err != nil {
 		return false, err
@@ -284,8 +352,11 @@ func importFile(path, format, mode string, c *ImportCache, consume func(string, 
 		if closeErr != nil {
 			return closeErr
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if c == nil {
-			return runPrepared(exe, dir, mode, consume)
+			return runPreparedContext(ctx, exe, dir, mode, consume)
 		}
 		worker, err := os.Stat(exe)
 		if err != nil {
@@ -296,7 +367,7 @@ func importFile(path, format, mode string, c *ImportCache, consume func(string, 
 			hit = true
 			return consume(dir, entry.archive)
 		}
-		return runPrepared(exe, dir, mode, func(dir string, data []byte) error {
+		return runPreparedContext(ctx, exe, dir, mode, func(dir string, data []byte) error {
 			if err := consume(dir, data); err != nil {
 				return err
 			}

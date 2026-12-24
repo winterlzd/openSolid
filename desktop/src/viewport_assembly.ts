@@ -1,6 +1,6 @@
 import { AssemblyBatches, MIN_COPIES, type DrawCopy } from "./assembly_batches";
 import { applyFinish, bodyMaterial, type ReflectionMap } from "./render_workspace";
-import { nearbyEdges, nearbyVertices, type PickCache, type PickFrame } from "./screen_pick";
+import { geometryPickBounds, indexPickBoxes, nearbyEdges, nearbyVertices, type PickCache, type PickFrame } from "./screen_pick";
 import { indexBodyForPicking } from "./body_picking";
 import * as THREE from "three";
 import { buildBodyTopology, type DisplayFace as BuiltLocalFaceGroup, type DisplayEdge as BuiltLocalEdgeSeg } from "./body_topology";
@@ -11,6 +11,7 @@ import type {
   AssemblySectionViewResult,
   AssemblyView,
   BodyView,
+  ComponentPlacement,
   ComponentView,
   EdgeRef,
   FaceRef,
@@ -48,6 +49,7 @@ export interface ExplodeTriadHit {
 }
 
 interface ComponentTopology {
+  pickBounds: THREE.Box3;
   faceGroups: BuiltLocalFaceGroup[];
   triToFace: Int32Array;
   edgeSegments: BuiltLocalEdgeSeg[];
@@ -186,6 +188,8 @@ export class AssemblyViewportLayer {
 
   private readonly resolution: THREE.Vector2;
   private components = new Map<string, BuiltComponent>();
+  private displayedLeaves = 0;
+  private pickIndex?: ReturnType<typeof indexPickBoxes<BuiltComponent>>;
   private readonly geometry = new WeakMap<BodyView, ComponentGeometry>();
   private interferencePairs: BuiltInterferencePair[] = [];
   private lastInterferenceKey = "";
@@ -231,12 +235,7 @@ export class AssemblyViewportLayer {
   }
 
   visibleLeafCount(): number {
-    let count = 0;
-    if (this.activeSection) return 0;
-    for (const {comp, bodies} of this.components.values()) {
-      if (comp.ownerId && !comp.hidden && !comp.suppressed && bodies.length > 0) count++;
-    }
-    return count;
+    return this.activeSection ? 0 : this.displayedLeaves;
   }
 
   getComponent(compId: string): ComponentView | null {
@@ -254,6 +253,26 @@ export class AssemblyViewportLayer {
     return { x: p.x, y: p.y, z: p.z };
   }
 
+  // Selection already detached the moving root and its children from the
+  // instance buffers. If any still belong to a batch, refresh the whole view
+  // instead. Check every entry before moving the first one.
+  previewPlacements(placements: ComponentPlacement[], bounds: THREE.Sphere): boolean {
+    if (!placements.length || this.activeSection || this.travelComponent || this.hasInterferenceOverlay) return false;
+    const seen = new Set<string>();
+    for (const p of placements) {
+      const entry = this.components.get(p.id);
+      if (!entry || seen.has(p.id) || (!entry.group.visible && !entry.comp.hidden && !entry.comp.suppressed)) return false;
+      seen.add(p.id);
+    }
+    this.pickIndex = undefined;
+    for (const p of placements) {
+      const entry = this.components.get(p.id)!;
+      this.applyPoseToGroup(entry.group, p.displayPose);
+      if (entry.group.visible) this.includeDepth(entry, bounds);
+    }
+    return true;
+  }
+
   // Keep the moving occurrence out of the static instance buffers for the
   // duration of the study. Only its world matrix changes on subsequent frames.
   previewTranslation(id: string, pos: Vec3, bounds: THREE.Sphere) {
@@ -268,6 +287,11 @@ export class AssemblyViewportLayer {
     }
     entry.group.position.set(pos.x, pos.y, pos.z);
     entry.group.updateMatrixWorld(true);
+    this.pickIndex = undefined;
+    this.includeDepth(entry, bounds);
+  }
+
+  private includeDepth(entry: BuiltComponent, bounds: THREE.Sphere) {
     for (const body of entry.bodies) {
       if (body.localBox.isEmpty()) continue;
       body.localBox.getBoundingSphere(this.travelBounds).applyMatrix4(entry.group.matrixWorld);
@@ -281,6 +305,7 @@ export class AssemblyViewportLayer {
     this.travelComponent = null;
     this.interferenceGroup.visible = true;
     this.applyPoseToGroup(entry.group, entry.comp.displayPose ?? entry.comp.pose);
+    this.pickIndex = undefined;
     if (this.hasInterferenceOverlay) this.applyAppearanceAndStyle();
     else this.refreshBatches();
     return true;
@@ -300,6 +325,7 @@ export class AssemblyViewportLayer {
   ) {
     // Every entry below is placed from the new snapshot, including a former
     // preview. Never replay an old pose over a changed document.
+    this.pickIndex = undefined;
     this.travelComponent = null;
     this.interferenceGroup.visible = true;
     this.viewportStyle = style;
@@ -410,6 +436,7 @@ export class AssemblyViewportLayer {
       users: 0, solid,
       faceGroups: topo.faceGroups, triToFace: topo.triToFace,
       edgeSegments: topo.edgeSegments, vertices: topo.vertices,
+      pickBounds: geometryPickBounds(topo).union(solid.boundingBox!),
       localBox: solid.boundingBox!,
     };
     if (topo.sharpPositions.length >= 6) {
@@ -469,7 +496,7 @@ export class AssemblyViewportLayer {
       id: b.id, finish: b.finish, geometry, mesh, sharpEdges, hiddenEdges,
       faceGroups: geometry.faceGroups, triToFace: geometry.triToFace,
       edgeSegments: geometry.edgeSegments, vertices: geometry.vertices,
-      localBox: geometry.localBox,
+      localBox: geometry.localBox, pickBounds: geometry.pickBounds,
     };
   }
 
@@ -696,8 +723,10 @@ export class AssemblyViewportLayer {
 
   refreshBatches() {
     const groups = new Map<string, DrawCopy[]>();
+    this.displayedLeaves = 0;
     for (const { group, comp, bodies } of this.components.values()) {
       group.visible = !comp.hidden && !comp.suppressed && !this.activeSection;
+      if (group.visible && comp.ownerId && bodies.length) this.displayedLeaves++;
       if (!group.visible || bodies.length !== 1 || this.travelComponent?.group === group) continue;
       const { mesh, geometry, sharpEdges, hiddenEdges } = bodies[0]!;
       // Preserve individual display for temporary face masks, selections,
@@ -991,6 +1020,16 @@ export class AssemblyViewportLayer {
   private readonly pickScratchB = new THREE.Vector3();
   private readonly pickScratchPt = new THREE.Vector3();
 
+  private pickCandidates(frame: PickFrame, x: number, y: number, tolerance: number) {
+    if (this.components.size < 64) return this.components.values();
+    this.pickIndex ??= indexPickBoxes(this.components.values(), entry => {
+      const box = new THREE.Box3();
+      for (const body of entry.bodies) box.union(body.pickBounds);
+      return box.applyMatrix4(entry.group.matrixWorld);
+    });
+    return this.pickIndex(frame, x, y, tolerance);
+  }
+
   /**
    * Raycasts assembly components (vertices -> edges -> faces) and returns both world-space
    * pick data and exact local-space MateRef fields (localPoint, localNormal, localAxis, radius).
@@ -1022,10 +1061,13 @@ export class AssemblyViewportLayer {
 
     const activeEntries: BuiltComponent[] = [];
     const visibleMeshes: THREE.Mesh[] = [];
-    for (const entry of this.components.values()) {
+    const vertexTol = filter === "vertex" ? 11 : 7;
+    const edgeTol = filter === "edge" ? 11 : 8;
+    // Occlusion rays originate at a snap candidate up to this far from the
+    // cursor. Keep every box touching that aperture, including batched copies.
+    const radius = Math.max(allowVertex ? vertexTol : 0, allowEdge ? edgeTol : 0);
+    for (const entry of this.pickCandidates(frame, x, y, radius + 1e-6)) {
       if (entry.comp.suppressed || entry.comp.hidden) continue;
-      // applyPoseToGroup updates all world matrices, even on omitted-body
-      // updates. Occlusion still sees every visible mesh.
       if (allowVertex || allowEdge) activeEntries.push(entry);
       if (opaque || allowFace) {
         for (const b of entry.bodies) if (b.mesh.visible) visibleMeshes.push(b.mesh);
@@ -1034,7 +1076,6 @@ export class AssemblyViewportLayer {
 
     // 1) Vertex pick
     if (allowVertex) {
-      const tol = filter === "vertex" ? 11 : 7;
       const vCands: {
         entry: BuiltComponent;
         body: BuiltCompBody;
@@ -1051,7 +1092,7 @@ export class AssemblyViewportLayer {
       for (const entry of activeEntries) {
         const mw = entry.group.matrixWorld;
         for (const b of entry.bodies) {
-          nearbyVertices(b, frame, mw, x, y, tol, (vi, px, py, d) => {
+          nearbyVertices(b, frame, mw, x, y, vertexTol, (vi, px, py, d) => {
             const lv = b.vertices[vi]!;
             const wv = this.pickScratchA.set(lv.x, lv.y, lv.z).applyMatrix4(mw);
             vCands.push({ entry, body: b, vi, localV: lv, wx: wv.x, wy: wv.y, wz: wv.z, px, py, d });
@@ -1084,7 +1125,6 @@ export class AssemblyViewportLayer {
 
     // 2) Edge pick (supports straight edges AND circular/arc edges with localAxis & radius!)
     if (allowEdge) {
-      const tol = filter === "edge" ? 11 : 8;
       const eCands: {
         entry: BuiltComponent;
         body: BuiltCompBody;
@@ -1101,7 +1141,7 @@ export class AssemblyViewportLayer {
       for (const entry of activeEntries) {
         const mw = entry.group.matrixWorld;
         for (const b of entry.bodies) {
-          nearbyEdges(b, frame, mw, x, y, tol, (si, res) => {
+          nearbyEdges(b, frame, mw, x, y, edgeTol, (si, res) => {
             const seg = b.edgeSegments[si]!;
             const wa = this.pickScratchA.set(seg.a.x, seg.a.y, seg.a.z).applyMatrix4(mw);
             const wb = this.pickScratchB.set(seg.b.x, seg.b.y, seg.b.z).applyMatrix4(mw);
@@ -1330,6 +1370,8 @@ export class AssemblyViewportLayer {
   }
 
   clearComponents() {
+    this.pickIndex = undefined;
+    this.displayedLeaves = 0;
     this.travelComponent = null;
     this.batches.update(new Map());
     for (const entry of this.components.values()) {
