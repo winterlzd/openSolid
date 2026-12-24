@@ -139,6 +139,25 @@ func TestWorkspaceTitleBar(t *testing.T) {
 	}
 }
 
+func TestWindowsTitleBarBeforeCatalog(t *testing.T) {
+	s := newWorkspace()
+	s.publish(workspaceState{Title: strings.Repeat("很长的零件名称", 15), DocType: "part", Platform: "windows"})
+	tt := ui.NewTester(s.view, 1020, 640)
+	defer checkBindings(t, tt)
+	tt.SetTitleBar(ui.TitleBar{Right: 138, Height: 38})
+	for _, width := range []float32{800, 1020, 1440} {
+		tt.Resize(width, 640)
+		title, ok := tt.Find(s.state.Peek().Title)
+		left, hasLeft := tt.AccessNamed("导出模型")
+		right, hasRight := tt.AccessNamed("搜索命令 (W)")
+		help, hasHelp := tt.AccessNamed("快捷键与帮助")
+		if !ok || !hasLeft || !hasRight || !hasHelp ||
+			title.X < left.Bounds.X+left.Bounds.W || title.X+title.W > right.Bounds.X || help.Bounds.X+help.Bounds.W > width-138 {
+			t.Fatalf("title or caption overlap at %.0f pt: title=%+v export=%+v search=%+v help=%+v", width, title, left.Bounds, right.Bounds, help.Bounds)
+		}
+	}
+}
+
 func checkBindings(t *testing.T, tt *ui.Tester) {
 	t.Helper()
 	defer tt.Close()

@@ -8,6 +8,8 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"log"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -77,7 +79,7 @@ func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 	s.window = w
 	s.attachProgress(w)
 	s.showSettings = s.settingsPresenter(w)
-	web, err := w.NewWebView(mygo.WebViewOptions{URL: "/canvas.html", Page: opts.Page, Transparent: opts.Transparent, BackgroundColor: opts.BackgroundColor})
+	web, err := w.NewWebView(mygo.WebViewOptions{URL: workspaceCanvasURL(), Page: opts.Page, Transparent: opts.Transparent, BackgroundColor: opts.BackgroundColor})
 	if err != nil {
 		log.Fatalf("openSolid: 无法创建绘图区: %v", err)
 	}
@@ -87,6 +89,13 @@ func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 	w.OnClosed(func() { workspaces.Delete(w) })
 	w.Update(func() { s.canvasView.Set(web) })
 	return w
+}
+
+func workspaceCanvasURL() string {
+	if windowsSoftwareRendering {
+		return "/canvas.html?graphics=software"
+	}
+	return "/canvas.html"
 }
 
 func canvasPage(w *mygo.Window) *mygo.Page {
@@ -158,6 +167,24 @@ func (svc *Solid) WorkspaceSync(ctx context.Context, channel, data string) error
 	var target any
 	var update func()
 	switch channel {
+	case "restartSoftwareRendering":
+		if runtime.GOOS != "windows" || windowsSoftwareRendering {
+			return fmt.Errorf("当前无法切换到软件渲染")
+		}
+		if os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") != "" {
+			return fmt.Errorf("已设置自定义 WebView2 启动参数，请清除后重试")
+		}
+		svc.mu.Lock()
+		dirty := false
+		for _, tab := range svc.ws.tabs {
+			dirty = dirty || tab.dirty
+		}
+		svc.mu.Unlock()
+		if dirty {
+			return fmt.Errorf("请保存所有已修改的文档后重试")
+		}
+		mygo.App.Relaunch(append(slices.Clone(os.Args[1:]), windowsSoftwareRenderingFlag)...)
+		return nil
 	case "catalog":
 		target = &cat
 		update = func() { clear(s.icons); s.catalog.Set(&cat) }
@@ -314,7 +341,7 @@ func (s *nativeWorkspace) tool(a commandSpec, mode string) {
 		Style(style.Checked(style.Background(style.Palette.Accent.Alpha(.17)), style.BorderWidth(1), style.BorderColor(style.Palette.Accent.Alpha(.7)), style.TextColor(style.Palette.Accent)))
 	switch mode {
 	case "icon":
-		b.Style(style.Width(25), style.Height(24)).Children(func() { s.glyph(a.Icon, a.Label, 16) })
+		b.Style(style.Width(25), style.Height(24)).Children(func() { s.icon(a.Icon, 16) })
 	case "small":
 
 		b.Style(style.Height(26), style.Padding(0, 6)).Children(func() {
@@ -352,7 +379,7 @@ func (s *nativeWorkspace) titleBar(platform string) {
 	}
 	narrow := width-left-right < 820
 	button := func(id, label, icon string) ui.Element {
-		return flat(label).Style(style.Width(25), style.Height(25)).Children(func() { s.glyph(icon, label, 17) }).OnClick(func() {
+		return flat(label).Style(style.Width(25), style.Height(25), style.NoShrink(true)).Children(func() { s.icon(icon, 17) }).OnClick(func() {
 			s.run(id)
 		})
 	}
@@ -376,7 +403,29 @@ func (s *nativeWorkspace) titleBar(platform string) {
 		separator(16)
 		button("rebuild", "重建模型", "rebuild")
 		button("exportStl", "导出模型", "export")
-		ui.Spacer()
+		row().Style(style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip), style.Justify(style.Center), style.Gap(8)).Children(func() {
+			kind := ui.NewMemo(func() string {
+				st := s.state.Get()
+				if st.Tool != "" {
+					return "草图"
+				}
+				return map[string]string{"assembly": "装配体", "drawing": "工程图", "part": "零件"}[st.DocType]
+			})
+			ui.Show(func() bool { return kind.Get() != "" }, func() {
+				ui.Text(kind).Style(style.NoWrap(true), style.NoShrink(true), style.FontSize(10.5), style.TextColor(style.Palette.Accent), style.Padding(3, 7), style.Background(style.Palette.Accent.Alpha(.13)), style.Radius(5))
+			})
+			ui.Text(func() string {
+				st := s.state.Get()
+				title := st.Title
+				if title == "" {
+					title = "openSolid"
+				}
+				if st.Dirty && !strings.HasPrefix(title, "*") {
+					return "*" + title
+				}
+				return title
+			}).Style(style.NoWrap(true), style.FontSize(12.5), style.FontWeight(500), style.MinWidth(0), style.Overflow(style.Clip))
+		})
 		if !narrow {
 			flat("搜索命令 (W)").Style(style.Width(162), style.Height(25), style.Padding(0, 8), style.Justify(style.Start), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6)).Children(func() {
 				row().Children(func() {
@@ -391,39 +440,6 @@ func (s *nativeWorkspace) titleBar(platform string) {
 		}
 		button("app:settings", "设置", "settings")
 		button("help:shortcuts", "快捷键与帮助", "help")
-		// Center the title on the window rather than between unequal tool groups.
-		limit := max(float32(100), width-2*max(left+358, right+244))
-		if narrow {
-			limit = max(100, width-left-right-402)
-		}
-		center := max(width/2, left+float32(358)+limit/2)
-		if narrow {
-			center = left + 276 + limit/2
-		}
-
-		row().Style(style.Position(style.Absolute), style.Left(center-limit/2), style.Width(limit), style.Top(0), style.Height(height), style.Justify(style.Center), style.Gap(8), style.Overflow(style.Clip)).PassThrough(true).Children(func() {
-			kind := ui.NewMemo(func() string {
-				st := s.state.Get()
-				if st.Tool != "" {
-					return "草图"
-				}
-				return map[string]string{"assembly": "装配体", "drawing": "工程图", "part": "零件"}[st.DocType]
-			})
-			ui.Show(func() bool { return kind.Get() != "" }, func() {
-				ui.Text(kind).Style(style.NoWrap(true), style.FontSize(10.5), style.TextColor(style.Palette.Accent), style.Padding(3, 7), style.Background(style.Palette.Accent.Alpha(.13)), style.Radius(5))
-			})
-			ui.Text(func() string {
-				st := s.state.Get()
-				title := st.Title
-				if title == "" {
-					title = "openSolid"
-				}
-				if st.Dirty && !strings.HasPrefix(title, "*") {
-					return "*" + title
-				}
-				return title
-			}).Style(style.NoWrap(true), style.FontSize(12.5), style.FontWeight(500), style.MinWidth(0), style.Overflow(style.Clip))
-		})
 	})
 	line()
 }

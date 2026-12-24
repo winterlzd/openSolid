@@ -2,6 +2,8 @@
 
 openSolid 是面向 macOS、Windows 和 Linux 的参数化 CAD 原型。可以在同一工作区编辑零件、装配体和工程图，也可以通过本地 MCP 服务与 AI 助手协作。
 
+Windows 优先使用 WebView2 的硬件渲染。三维视口创建失败时会降低 WebGL 2 的上下文要求，关闭多重采样并使用默认适配器偏好重试。若仍失败，命令栏、特征树及二维工程图可继续使用。在提示中选择「使用软件渲染重启」，或通过 `openSolid.exe --software-rendering` 启动。软件模式需要本机 WebView2 支持 SwiftShader。重启前请保存已修改的文档。
+
 打开、导入、保存、恢复、重建、生成工程图和导出文件时，耗时操作使用系统动画进度条。macOS 接入 AppKit `NSProgressIndicator`，Windows 接入 Win32 进度条，Linux 接入 GTK 4 `GtkProgressBar`。系统控件不可用时由 MyGo 原生工作区显示条形动画。生成视图和导出整册 PDF 会显示当前处理序号与总数。Windows 和 Linux 的运行效果待对应平台验证。
 
 ## 草图与参数化建模

@@ -30,11 +30,18 @@ const ready = async page => {
   await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=webgl2]');
   await page.waitForTimeout(380); // allow the 260ms Normal To / Fit transition to settle
 };
-async function open(platform = "linux", dpr = 1, entry = "") {
+async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "") {
   const page = await browser.newPage({ viewport: { width: 1520, height: 988 }, deviceScaleFactor: dpr });
   page.setDefaultTimeout(10000);
   page.on("pageerror", error => errors.push(error.message));
-  await page.addInitScript(platform => {
+  await page.addInitScript(({platform, graphicsFailure}) => {
+    if (graphicsFailure) {
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (kind, options) {
+        if (kind === "webgl2" && (graphicsFailure === "all" || options?.antialias)) return null;
+        return getContext.call(this, kind, options);
+      };
+    }
     const events = {};
     window.trigger = (name, data) => (events[name] ?? []).forEach(fn => fn(data));
     window.mygo = {
@@ -46,6 +53,8 @@ async function open(platform = "linux", dpr = 1, entry = "") {
         // outbound panel model here. Geometry and edits still use the Go RPC.
         if (method === "Solid.WorkspaceSync" && location.pathname === "/canvas.html") {
           if (args[0] === "state") window.nativeState = JSON.parse(args[1]);
+          if (args[0] === "catalog") window.nativeCatalog = JSON.parse(args[1]);
+          if (args[0] === "restartSoftwareRendering") window.softwareRestartRequested = true;
           return;
         }
         const response = await fetch("/rpc/" + method, { method: "POST", body: JSON.stringify(args), signal: options?.signal });
@@ -54,10 +63,35 @@ async function open(platform = "linux", dpr = 1, entry = "") {
         return json.result;
       },
     };
-  }, platform);
+  }, {platform, graphicsFailure});
   await page.goto(url + entry);
-  await ready(page);
+  if (graphicsFailure === "all") {
+    await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=unavailable]');
+  } else {
+    await ready(page);
+  }
   return page;
+}
+
+async function windowsGraphicsStartup() {
+  await reset();
+  const compatible = await open("win32", 1, "/canvas.html", "antialias");
+  assert.equal(await compatible.locator("#canvas").getAttribute("data-webgl-profile"), "compatibility");
+  await compatible.close();
+
+  const unavailable = await open("win32", 1, "/canvas.html", "all");
+  await unavailable.waitForFunction(() => window.nativeCatalog?.icons.rebuild && window.nativeState?.tree?.length);
+  await unavailable.getByRole("button", { name: "使用软件渲染重启" }).click();
+  assert.equal(await unavailable.evaluate(() => window.softwareRestartRequested), true);
+  await unavailable.evaluate(() => window.trigger("workspace:input", JSON.stringify({ kind: "new", id: "drawing" })));
+  await unavailable.waitForSelector("#drawing-stage svg .drw-sheet-bg");
+  assert.equal(await unavailable.locator(".viewport-failure").isVisible(), false);
+  await unavailable.close();
+  await reset();
+
+  const software = await open("win32", 1, "/canvas.html?graphics=software", "all");
+  assert.equal(await software.getByRole("button", { name: "使用软件渲染重启" }).count(), 0);
+  await software.close();
 }
 async function waitForDocument(page, check) {
   const end = Date.now() + 8000;
@@ -1782,6 +1816,7 @@ async function naturalLoftControls() {
 }
 
 async function coreInteractions() {
+  await windowsGraphicsStartup();
   await naturalLoftControls();
   await bridgeControls();
   await networkControls();
@@ -1806,7 +1841,9 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "paging") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {
+    await windowsGraphicsStartup();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "paging") {
     await displayPages();
     await profileRecovery();
     await cancelRebuild();

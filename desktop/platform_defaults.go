@@ -2,17 +2,16 @@ package main
 
 import "github.com/egoist/mygo"
 
-const windowsSoftwareWebGLArguments = "--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist"
+const windowsSoftwareWebGLArguments = "--use-gl=angle --use-angle=swiftshader-webgl --enable-unsafe-swiftshader"
+const windowsSoftwareRenderingFlag = "--software-rendering"
 
-// windowsBrowserArguments returns extra WebView2 browser arguments only when
-// the user explicitly asked for a software WebGL backend. The default is to
-// leave WebView2's GPU/ANGLE selection alone; forcing SwiftShader breaks 3D
-// viewport startup on newer WebView2 runtimes.
-func windowsBrowserArguments(getenv func(string) string) string {
+// windowsBrowserArguments opts into Chromium's SwiftShader WebGL mode on
+// request. A normal launch uses WebView2's GPU selection.
+func windowsBrowserArguments(getenv func(string) string, software bool) string {
 	if getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") != "" {
 		return ""
 	}
-	if getenv("OPEN_SOLID_SOFTWARE") == "1" {
+	if software || getenv("OPEN_SOLID_SOFTWARE") == "1" {
 		return windowsSoftwareWebGLArguments
 	}
 	return ""

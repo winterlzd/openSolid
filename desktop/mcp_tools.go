@@ -645,7 +645,11 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		info := compactRuntimeInfo(a.runtimeInfo(ctx))
 		if strings.EqualFold(strings.TrimSpace(args.Kind), "workspace") {
-			return mcp.JSONResult(map[string]any{"viewport": info["viewport"], "workspaceUI": info["workspaceUI"], "canvasOnly": info["canvasOnly"]}), nil
+			workspace := map[string]any{"viewport": info["viewport"], "workspaceUI": info["workspaceUI"], "canvasOnly": info["canvasOnly"]}
+			if profile := info["webglProfile"]; profile != nil {
+				workspace["webglProfile"] = profile
+			}
+			return mcp.JSONResult(workspace), nil
 		}
 		if strings.EqualFold(strings.TrimSpace(args.Kind), "navigation") {
 			return mcp.JSONResult(map[string]any{"viewport": info["viewport"], "navigation": info["navigation"]}), nil

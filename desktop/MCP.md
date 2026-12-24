@@ -248,6 +248,8 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 
 只查窗口和画布类型可调用 `inspect {"what":"runtime","kind":"workspace"}`。桌面窗口收到文档和命令状态后，`workspaceUI` 为 `"mygo"`。画布页带有 `data-native-canvas` 标记且未检测到旧工作区根节点时，`canvasOnly` 为 `true`。无窗口时这两个字段为 `null`，`viewport` 为 `"headless"`。诊断不包含控件树、输入值或网格。快照继续来自嵌入的画布页。
 
+完整运行状态及 `kind:"workspace"` 在 WebGL 视口创建后可返回 `webglProfile`。`standard` 使用标准上下文请求，`compatibility` 使用关闭多重采样和默认适配器偏好的重试请求，`software` 表示应用以 WebView2 软件模式启动。该字段记录启动配置。若上下文无法创建，`viewport` 为 `"unavailable"`，工作区仍可到达 `boot:"ready"` 并提供软件快照。显式请求 `source:"live"` 的三维视觉快照会返回不可用。
+
 `inspect {"what":"runtime","kind":"progress"}` 只读取当前窗口的进度条状态，无需等待模型锁或画布响应。显示时返回 `visible:true` 和 `progress`，其中 `operation` 为操作名，`stage` 为当前阶段，`system` 表示是否使用系统控件。处理视图或整册 PDF 时，`current` 与 `total` 给出当前项序号（从 1 开始）与总数。无窗口、空闲或仍处于 150 毫秒显示延迟内时返回 `{"visible":false}`。操作结果以原请求的返回值为准。
 
 桌面模式中，`inspect` 的 `{"what":"runtime"}` 可读 `projection`、物理缓冲区 `width/height`、像素比 `dpr` 和生效中的 `selectionFilters`。装配体的 `instancedCopies` 表示参与合并绘制的实例数。连续中键或滚轮操作结束后，静止帧提交时才发布 `navigation`。它给出手势 `gesture`、运动中和静止时的宽高、`adaptive`、最后一帧场景绘制调用数 `calls`、帧间隔数量、均值、中位数及 P95（毫秒）。`fps` 来自平均提交间隔，`submitP95Ms` 是视口向 WebGL 提交绘制所花时间的 P95，包含可能的驱动等待。二者均不能直接测得 GPU 完成时间。至多保留 180 个间隔，少于 3 个时跳过。切换文档、修订号或视口投影后会清除上一次结果。

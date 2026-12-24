@@ -429,7 +429,7 @@ export class Viewport {
   camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
   private readonly depthBounds = new THREE.Sphere();
   private readonly parallelEye = new THREE.Vector3();
-  renderer: THREE.WebGLRenderer;
+  private readonly renderer: THREE.WebGLRenderer | null;
   host: ViewportHost;
 
   // Y-up SolidWorks camera pose
@@ -594,6 +594,7 @@ export class Viewport {
   private assemblyLayer: AssemblyViewportLayer;
   private studio?: ProceduralStudioEnvironmentHandle;
   private readonly reflection = () => {
+    if (!this.renderer) return null;
     this.studio ??= createProceduralStudioEnvironment(this.renderer, {
       width: 256, height: 128, topColor: "#bcc8d5", horizonColor: "#8392a5", bottomColor: "#485365",
     });
@@ -718,7 +719,7 @@ export class Viewport {
     this.invalidate();
   });
   private readonly frames = new FrameQueue(now => {
-    if (this.renderer.getContext().isContextLost()) return;
+    if (!this.renderer || this.renderer.getContext().isContextLost()) return;
     const started = this.motion.moving ? performance.now() : 0;
     if (this.anim) this.stepAnim(now);
     this.updateCamera();
@@ -758,7 +759,7 @@ export class Viewport {
     this.flushPendingPointerMove();
   });
 
-  constructor(canvas: HTMLCanvasElement, overlay: HTMLElement, host: ViewportHost) {
+  constructor(canvas: HTMLCanvasElement, overlay: HTMLElement, host: ViewportHost, restartSoftware?: () => Promise<void>) {
     this.canvas = canvas;
     this.overlay = overlay;
     this.host = host;
@@ -787,32 +788,72 @@ export class Viewport {
       message.textContent = reason;
       if (!message.isConnected) canvas.parentElement?.appendChild(message);
     };
+    const software = new URLSearchParams(location.search).get("graphics") === "software";
+    const options: WebGLContextAttributes = {
+      antialias: !software, alpha: this.nativeThemeEnabled, premultipliedAlpha: true,
+      stencil: true, powerPreference: software ? "default" : "high-performance",
+    };
+    let renderer: THREE.WebGLRenderer | null = null;
     try {
-      this.renderer = new THREE.WebGLRenderer(
-        this.nativeThemeEnabled
-          ? { canvas, antialias: true, alpha: true, premultipliedAlpha: true, stencil: true, powerPreference: "high-performance" }
-          : { canvas, antialias: true, alpha: false, stencil: true, powerPreference: "high-performance" },
-      );
+      let context = canvas.getContext("webgl2", options);
+      if (!context && plat === "win32" && !software) {
+        options.antialias = false;
+        options.powerPreference = "default";
+        context = canvas.getContext("webgl2", options);
+      }
+      if (context) {
+        renderer = new THREE.WebGLRenderer({ canvas, context, ...options });
+        canvas.dataset.webglProfile = software ? "software" : options.antialias ? "standard" : "compatibility";
+      }
     } catch (error) {
-      unavailable("三维视口未能启动。请检查系统 WebView 和 WebGL 2 图形支持后重新打开 openSolid。", "unavailable");
-      throw error;
+      console.warn("openSolid WebGL initialization failed", error);
     }
-    if (this.nativeVibrancy) {
-      this.renderer.setClearColor(0x000000, 0);
+    this.renderer = renderer;
+    if (!renderer) {
+      unavailable(software
+        ? "软件渲染未能启动。请更新 Microsoft Edge WebView2 和显卡驱动后重试。"
+        : "三维视口未能启动。请检查系统 WebView 和 WebGL 2 图形支持。", "unavailable");
+      if (plat === "win32" && !software && restartSoftware) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "使用软件渲染重启";
+        const status = document.createElement("div");
+        status.setAttribute("aria-live", "polite");
+        message.append(button, status);
+        button.onclick = async () => {
+          button.disabled = true;
+          status.textContent = "正在重启…";
+          try {
+            await restartSoftware();
+          } catch (error) {
+            status.textContent = String(error);
+          } finally {
+            button.disabled = false;
+          }
+        };
+      }
+    }
+    if (renderer && this.nativeVibrancy) {
+      renderer.setClearColor(0x000000, 0);
       this.scene.background = null;
     }
-    canvas.addEventListener("webglcontextlost", () => {
-      unavailable("图形设备连接中断，正在等待视口恢复。", "lost");
-    });
-    canvas.addEventListener("webglcontextrestored", () => {
-      message.remove();
-      this.studio?.dispose();
-      this.studio = undefined;
-      this.applyStyle();
-      this.keyLight.shadow.needsUpdate = true;
-      this.frames.request(true);
-    });
-    this.renderer.autoClear = false;
+    if (renderer) {
+      canvas.addEventListener("webglcontextlost", () => {
+        unavailable("图形设备连接中断，正在等待视口恢复。", "lost");
+      });
+      canvas.addEventListener("webglcontextrestored", () => {
+        message.remove();
+        this.studio?.dispose();
+        this.studio = undefined;
+        this.applyStyle();
+        this.keyLight.shadow.needsUpdate = true;
+        this.frames.request(true);
+      });
+      renderer.autoClear = false;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.shadowMap.enabled = true;
+      if (this.macViewport && viewControls().motionBlur) this.motionBlur.warmup(renderer);
+    }
     this.offSettings = onAppSettingsChange(() => {
       this.clearHover();
       if (this.triadCanvas) this.triadCanvas.hidden = !viewControls().triad;
@@ -841,9 +882,6 @@ export class Viewport {
       this.drawTriad();
       this.invalidate();
     });
-    this.renderer.localClippingEnabled = false;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    if (this.macViewport && viewControls().motionBlur) this.motionBlur.warmup(this.renderer);
 
     // Background vertical studio gradient quad
     this.bgMat = new THREE.ShaderMaterial({
@@ -864,7 +902,7 @@ export class Viewport {
     this.scene.add(this.background);
 
     this.assemblyLayer = new AssemblyViewportLayer(this.resolution, this.reflection,
-      new AssemblyBatches(this.renderer.capabilities.maxVertexUniforms));
+      new AssemblyBatches(renderer?.capabilities.maxVertexUniforms ?? 0));
 
     this.scene.add(
       this.pendingBounds.lines,
@@ -890,7 +928,6 @@ export class Viewport {
     this.scene.add(this.keyLight, this.keyLight.target);
     // Model-space shadows give recessed faces and surfaces behind a bore a
     // depth cue without painting over the background or changing picking.
-    this.renderer.shadowMap.enabled = true;
     const shadow = this.keyLight.shadow;
     shadow.autoUpdate = false;
     shadow.mapSize.set(2048, 2048);
@@ -1203,7 +1240,7 @@ export class Viewport {
     this.background.geometry.dispose();
     this.bgMat.dispose();
     this.zebraMaterial?.dispose();
-    this.renderer.dispose();
+    this.renderer?.dispose();
   }
 
   private isAssemblyMode(): boolean {
@@ -1296,7 +1333,7 @@ export class Viewport {
     this.bgMat.uniforms.uBottom!.value.set(theme.bottom);
     if (this.nativeVibrancy) {
       this.scene.background = null;
-      this.renderer.setClearColor(0x000000, 0);
+      this.renderer?.setClearColor(0x000000, 0);
     }
     this.applyStyle();
     this.invalidate();
@@ -1327,9 +1364,9 @@ export class Viewport {
     this.nativeVibrancy = enabled;
     if (enabled) {
       this.scene.background = null;
-      this.renderer.setClearColor(0x000000, 0);
+      this.renderer?.setClearColor(0x000000, 0);
     } else {
-      this.renderer.setClearColor(0x000000, 1);
+      this.renderer?.setClearColor(0x000000, 1);
     }
     this.applyStyle();
     this.drawTriad();
@@ -1345,7 +1382,7 @@ export class Viewport {
     const dark = this.nativeDark;
     if (this.nativeVibrancy) {
       this.scene.background = null;
-      this.renderer.setClearColor(0x000000, 0);
+      this.renderer?.setClearColor(0x000000, 0);
     }
 
     // 1. Lighting tuned for translucent frosted glass in Light vs Dark mode
@@ -4242,7 +4279,7 @@ export class Viewport {
     const shadedEdgeColor = this.nativeThemeEnabled ? (nativeDark ? "#222a33" : "#2b343e") : "#2f3842";
     const hiddenEdgeColor = this.nativeThemeEnabled ? (nativeDark ? "#8ea2b8" : "#6b7785") : "#74808c";
     const clipPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
-    this.renderer.localClippingEnabled = !!clipPlanes;
+    if (this.renderer) this.renderer.localClippingEnabled = !!clipPlanes;
     const shaded = !this.isAssemblyMode() && !clipPlanes && this.evalShadingMode === "none"
       && (this.style === "shadedEdges" || this.style === "shaded");
     let hasCaster = false;
@@ -4722,12 +4759,12 @@ export class Viewport {
       for (const [shade,size,order] of [[0xffffff,13,15],[color,9,16]] as const) {
         const point = new THREE.Points(
           new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(start.x,start.y,start.z)]),
-          new THREE.PointsMaterial({...overlay,color:shade,size:size*this.renderer.getPixelRatio(),sizeAttenuation:false}));
+          new THREE.PointsMaterial({...overlay,color:shade,size:size*(this.renderer?.getPixelRatio() ?? 1),sizeAttenuation:false}));
         point.renderOrder=order;
         this.previewGroup.add(point);
       }
     });
-    if (preview.controls) drawControls(this.previewGroup,preview.controls,clippingPlanes,this.renderer.getPixelRatio());
+    if (preview.controls) drawControls(this.previewGroup,preview.controls,clippingPlanes,this.renderer?.getPixelRatio() ?? 1);
     for (const sk of preview.contourSketches ?? []) {
       for (const cell of sk.contours ?? []) {
         const loop = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(cell.outer.map(p => this.toWorld(sk,p))),
@@ -5914,7 +5951,7 @@ export class Viewport {
 
   private syncDrawingBuffer(moving: boolean) {
     const w = this.cssW, h = this.cssH;
-    if (!w || !h) return;
+    if (!this.renderer || !w || !h) return;
     const ratio = viewportPixelRatio(w, h, this.probeBuffer ? 2 : window.devicePixelRatio, moving, this.macViewport);
     if (this.renderer.getPixelRatio() !== ratio ||
         this.canvas.width !== Math.floor(w * ratio) || this.canvas.height !== Math.floor(h * ratio)) {
@@ -5941,12 +5978,15 @@ export class Viewport {
   }
 
   private readonly drawScene = () => {
+    if (!this.renderer) return;
     this.renderer.clear(true, true, true);
     this.background.visible = !this.nativeVibrancy;
     this.renderer.render(this.scene, this.camera);
   };
 
   private render(constrained = false, blur = false) {
+    const renderer = this.renderer;
+    if (!renderer) return;
     if (this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad()) {
       this.assemblyLayer.updateTriadScale(this.distance);
     }
@@ -5984,17 +6024,17 @@ export class Viewport {
     );
 
     if (blur) {
-      this.motionBlur.draw(this.renderer, () => {
+      this.motionBlur.draw(renderer, () => {
         this.drawScene();
-        this.movingDrawCalls = this.renderer.info.render.calls;
+        this.movingDrawCalls = renderer.info.render.calls;
       });
-      this.movingDrawCalls += this.renderer.info.render.calls;
+      this.movingDrawCalls += renderer.info.render.calls;
     } else {
       this.drawScene();
-      if (this.motion.moving && this.motionBlur.poseChanged) this.movingDrawCalls = this.renderer.info.render.calls;
+      if (this.motion.moving && this.motionBlur.poseChanged) this.movingDrawCalls = renderer.info.render.calls;
     }
     // Report the frame submitted to WebGL, not the last snapshot requested.
-    if (this.snap && !this.renderer.getContext().isContextLost()) {
+    if (this.snap && !renderer.getContext().isContextLost()) {
       const info = this.canvas.dataset;
       const projection = this.camera instanceof THREE.OrthographicCamera ? "orthographic" : "perspective";
       const copies = String(this.isAssemblyMode() ? this.assemblyLayer.instancedCopies() : 0);
@@ -6024,6 +6064,7 @@ export class Viewport {
    * immediately before blitting). Restores camera & display style cleanly.
    */
   captureSnapshot(opts: CaptureViewportOptions = {}): CaptureViewportResult {
+    if (!this.renderer || this.renderer.getContext().isContextLost()) throw Error("三维视口不可用");
     if (!this.pendingBounds.bounds.isEmpty()) throw Error("可见几何尚未加载完成，请先加载组件或调整视口预算");
     const view: CaptureViewMode = opts.view ?? "iso";
     const side = opts.sideView ?? sideView();

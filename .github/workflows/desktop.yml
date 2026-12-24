@@ -173,6 +173,14 @@ jobs:
           fi
           ${native[@]+"${native[@]}"} go test -count=1 -timeout 240s -v -run '^TestPackagedDesktopSmoke$' .
 
+      - name: 验证 Windows WebView2 软件渲染及三维视口
+        if: runner.os == 'Windows'
+        timeout-minutes: 4
+        env:
+          OPEN_SOLID_TEST_PACKAGED: "1"
+          OPEN_SOLID_TEST_WINDOWS_SOFTWARE: "1"
+        run: go test -count=1 -timeout=150s -v -run '^TestPackagedDesktopSmoke$' .
+
       - name: 验证精确交换、求解器和 MCP
         run: go test -count=1 ./...
 

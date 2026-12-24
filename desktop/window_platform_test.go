@@ -385,19 +385,22 @@ func TestPixelsToDIPs(t *testing.T) {
 func TestWindowsBrowserArgumentsDefaultToHardware(t *testing.T) {
 	env := map[string]string{}
 	getenv := func(key string) string { return env[key] }
-	if got := windowsBrowserArguments(getenv); got != "" {
+	if got := windowsBrowserArguments(getenv, false); got != "" {
 		t.Fatalf("default browser arguments = %q, want empty for GPU/ANGLE default", got)
 	}
 	env["OPEN_SOLID_GPU"] = "1"
-	if got := windowsBrowserArguments(getenv); got != "" {
+	if got := windowsBrowserArguments(getenv, false); got != "" {
 		t.Fatalf("hardware path arguments = %q, want empty", got)
 	}
+	if got := windowsBrowserArguments(getenv, true); got != windowsSoftwareWebGLArguments {
+		t.Fatalf("software restart arguments = %q, want %q", got, windowsSoftwareWebGLArguments)
+	}
 	env["OPEN_SOLID_SOFTWARE"] = "1"
-	if got := windowsBrowserArguments(getenv); got != windowsSoftwareWebGLArguments {
+	if got := windowsBrowserArguments(getenv, false); got != windowsSoftwareWebGLArguments {
 		t.Fatalf("software path arguments = %q, want %q", got, windowsSoftwareWebGLArguments)
 	}
 	env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = "--user-arg"
-	if got := windowsBrowserArguments(getenv); got != "" {
+	if got := windowsBrowserArguments(getenv, true); got != "" {
 		t.Fatalf("custom WebView2 arguments were overridden with %q", got)
 	}
 }

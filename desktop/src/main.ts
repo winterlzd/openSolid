@@ -1097,7 +1097,7 @@ const vp = new Viewport(canvas, overlay, {
     };
     renderProps();
   },
-});
+}, nativeCanvas ? () => syncNative("restartSoftwareRendering") : undefined);
 
 vp.setTriadCanvas($<HTMLCanvasElement>("#triad-canvas"));
 

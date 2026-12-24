@@ -1761,8 +1761,17 @@ func TestMCPWorkspaceDiagnostics(t *testing.T) {
 	if len(got) != 3 || got["canvasOnly"] != nil || got["workspaceUI"] != nil || got["viewport"] != "headless" {
 		t.Fatal(got)
 	}
-	info := compactRuntimeInfo(map[string]any{"workspaceUI": "mygo", "canvasOnly": true, "layers": []string{"private"}, "viewport": "svg"})
+	info := compactRuntimeInfo(map[string]any{"workspaceUI": "mygo", "canvasOnly": true, "layers": []string{"private"}, "viewport": "svg", "webglProfile": "software"})
 	if len(info) != 3 || info["canvasOnly"] != true || info["workspaceUI"] != "mygo" || info["viewport"] != "svg" {
+		t.Fatal(info)
+	}
+	for _, profile := range []string{"standard", "compatibility", "software"} {
+		info := compactRuntimeInfo(map[string]any{"viewport": "webgl2", "webglProfile": profile})
+		if info["webglProfile"] != profile {
+			t.Fatal(info)
+		}
+	}
+	if info := compactRuntimeInfo(map[string]any{"viewport": "webgl2", "webglProfile": []string{"private"}}); len(info) != 1 {
 		t.Fatal(info)
 	}
 }

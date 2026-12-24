@@ -290,7 +290,12 @@ func testPackagedDesktop(t *testing.T, progressSource string) {
 	}
 	t.Cleanup(func() { cleanupSmokeWorkDir(t, work, profile) })
 
-	cmd := exec.Command(filepath.Join(root, exe))
+	software := runtime.GOOS == "windows" && os.Getenv("OPEN_SOLID_TEST_WINDOWS_SOFTWARE") == "1"
+	var launchArgs []string
+	if software {
+		launchArgs = append(launchArgs, windowsSoftwareRenderingFlag)
+	}
+	cmd := exec.Command(filepath.Join(root, exe), launchArgs...)
 	cmd.Dir = work
 	cmd.Env = smokeEnvWithOverrides(os.Environ(), map[string]string{
 		"OPEN_SOLID_TEST_PACKAGED":  "1",
@@ -397,6 +402,15 @@ func testPackagedDesktop(t *testing.T, progressSource string) {
 	}
 	awaitFrame := func(n int) { t.Helper(); awaitDisplay("part", "webgl2", map[string]int{"features": n}) }
 	awaitFrame(0)
+	if software {
+		status := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "workspace"})
+		if status["webglProfile"] != "software" {
+			t.Fatalf("Windows software WebGL did not start: %v", status)
+		}
+		c.mustTool("create_primitive", map[string]any{"kind": "box", "width": 30, "height": 20, "depth": 10})
+		awaitFrame(1)
+		return
+	}
 	if progressSource != "" {
 		checkPackagedProgress(t, c, newMCPTestClient(t, addr), progressSource, work, awaitDisplay)
 		return

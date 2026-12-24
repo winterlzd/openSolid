@@ -2857,6 +2857,16 @@ dialog.history-dialog { width: min(480px,96vw); }
   line-height: 1.6;
   user-select: text;
 }
+.viewport-failure button {
+  display: block;
+  margin-top: 8px;
+}
+#canvas[data-renderer="unavailable"] {
+  pointer-events: none;
+}
+#viewport:has(#drawing-stage:not([hidden])) .viewport-failure {
+  display: none;
+}
 
 .sk-projection-list {
   position: relative;

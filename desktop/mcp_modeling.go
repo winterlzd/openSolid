@@ -4179,6 +4179,12 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 			out[key] = v
 		}
 	}
+	if out["viewport"] == "webgl2" || out["viewport"] == "lost" {
+		switch profile := info["webglProfile"]; profile {
+		case "standard", "compatibility", "software":
+			out["webglProfile"] = profile
+		}
+	}
 	// Keep diagnostics scalar even if the WebView later adds raw samples.
 	if nav, ok := info["navigation"].(map[string]any); ok && info["docType"] != "drawing" {
 		summary := map[string]any{}

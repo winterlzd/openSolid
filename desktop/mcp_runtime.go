@@ -50,6 +50,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 			const count = selector => document.querySelectorAll(selector).length;
 			return {
 				renderer: svg ? "svg" : state?.renderer || "loading",
+				webglProfile: svg ? null : state?.webglProfile,
 				docType: svg ? "drawing" : state?.kind || "",
 				boot: document.documentElement.dataset.boot || "loading",
 				visible: !document.hidden,
@@ -103,7 +104,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 		}
 	} else if frame, ok := status.(map[string]any); ok {
 		info["viewport"] = frame["renderer"]
-		for _, key := range []string{"width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "canvasOnly", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "instancedCopies", "mates", "views", "rasterViews", "dimensions", "controls", "finishes"} {
+		for _, key := range []string{"webglProfile", "width", "height", "dpr", "projection", "selectionFilters", "navigation", "revision", "docId", "docType", "visible", "canvasOnly", "boot", "features", "visibleSurfaces", "datumPoints", "datumFrames", "modelDimensions", "sketchCorners", "cornerDimensions", "sketchIssues", "sketchDimensions", "components", "assemblyLeaves", "instancedCopies", "mates", "views", "rasterViews", "dimensions", "controls", "finishes"} {
 			info[key] = frame[key]
 		}
 	}

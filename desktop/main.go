@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,8 +31,9 @@ type windowRegistry struct {
 }
 
 var (
-	appReg    windowRegistry
-	forceQuit atomic.Bool
+	appReg                   windowRegistry
+	forceQuit                atomic.Bool
+	windowsSoftwareRendering bool
 )
 
 func main() {
@@ -55,15 +57,13 @@ func main() {
 	}
 	app.SetOpenFileExtensions(formats...)
 
-	// WebView2 uses ANGLE on the system GPU by default. Do not force a
-	// software WebGL backend here: current WebView2 runtimes deprecate or
-	// disable SwiftShader, which leaves the embedded viewport without a
-	// drawable WebGL context even on machines with working GPUs. Users who
-	// need the legacy software renderer (for example GPU-less VMs) can opt
-	// in explicitly, or pass their own WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS.
 	if runtime.GOOS == "windows" {
-		if args := windowsBrowserArguments(os.Getenv); args != "" {
-			os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args)
+		if args := windowsBrowserArguments(os.Getenv, slices.Contains(os.Args[1:], windowsSoftwareRenderingFlag)); args != "" {
+			if err := os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args); err != nil {
+				log.Printf("openSolid: WebView2 software rendering: %v", err)
+			} else {
+				windowsSoftwareRendering = true
+			}
 		}
 	}
 
@@ -322,7 +322,7 @@ func observeInitialPage(w *mygo.Window) {
 		retried = true
 		// The first document never loaded. Re-enter only our own app
 		// route and leave the Go workspace and its MCP session intact.
-		if err := page.LoadURL("/canvas.html"); err != nil {
+		if err := page.LoadURL(workspaceCanvasURL()); err != nil {
 			log.Printf("openSolid: loading startup page: %v", err)
 		}
 	}
