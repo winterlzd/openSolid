@@ -99,7 +99,7 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 		return nil, err
 	}
 
-	return a.exactProducts(build)
+	return a.exactProducts(build, true)
 }
 
 // ExactSelection resolves a set of occurrence or subassembly IDs against
@@ -110,6 +110,10 @@ func (a *AssemblyDoc) ExactSelection(build *AssemblyBuildResult, ids []string) (
 	if len(ids) == 0 {
 		return a.ExactAssembly(build)
 	}
+	return a.exactSelection(build, ids, true)
+}
+
+func (a *AssemblyDoc) exactSelection(build *AssemblyBuildResult, ids []string, useCheckpoint bool) (*ExactAssemblyPlan, error) {
 	if a == nil || len(ids) > 4096 {
 		return nil, fmt.Errorf("请选择有效装配，最多 4096 个组件")
 	}
@@ -151,10 +155,10 @@ func (a *AssemblyDoc) ExactSelection(build *AssemblyBuildResult, ids []string) (
 			return nil, fmt.Errorf("组件 %s 不存在、已压缩或没有实体", id)
 		}
 	}
-	return a.exactProducts(&subset)
+	return a.exactProducts(&subset, useCheckpoint)
 }
 
-func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult) (*ExactAssemblyPlan, error) {
+func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult, useCheckpoint bool) (*ExactAssemblyPlan, error) {
 	// Validate finite poses for all active physical leaves upfront.
 	for _, rc := range build.Components {
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
@@ -225,7 +229,9 @@ func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult) (*ExactAssemblyP
 				return nil, fmt.Errorf("组件 %s 缺少精确几何历史，禁止回退网格", label)
 			}
 
-			partPlan = rc.PartBuild.ExportPlan(partPlan)
+			if useCheckpoint {
+				partPlan = rc.PartBuild.ExportPlan(partPlan)
+			}
 			if rc.Comp.Mirrored {
 				partPlan.Steps = append(partPlan.Steps, ExactStep{Kind: exactMirrorAll, Owner: "opposite-hand", ID: stepID("assembly/mirror"), Values: []float64{2, 0, 0, 0, 1, 0, 0}})
 			}

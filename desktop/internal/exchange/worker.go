@@ -341,7 +341,7 @@ func evaluatePartContext(ctx context.Context, plan *cad.ExactPlan, format string
 	if err != nil {
 		return Report{}, err
 	}
-	return evaluateRequest(ctx, mode, format, w, nil, densities, func(f io.Writer) error {
+	return evaluateRequest(ctx, mode, format, w, nil, densities, nil, func(f io.Writer) error {
 		if err := writeRequest(f, plan); err != nil || len(supports) == 0 {
 			return err
 		}
@@ -365,7 +365,7 @@ func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (
 		}
 		mode = "export-assembly"
 	}
-	report, err := evaluateRequest(context.Background(), mode, format, w, plan, nil, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
+	report, err := evaluateRequest(context.Background(), mode, format, w, plan, nil, nil, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
 	if err != nil {
 		return Report{}, err
 	}
@@ -426,7 +426,21 @@ func rebuildPartContext(ctx context.Context, plan *cad.ExactPlan) (*cad.Imported
 
 var ErrLegacyWorker = errors.New("当前 OCCT 组件仅支持检查，请更新精确几何组件")
 
-func evaluateRequest(ctx context.Context, mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, densities []float64, encode func(io.Writer) error) (Report, error) {
+// MeasureBOM integrates each distinct product once, including any assembly
+// cuts. Reuse the aggregate volume and inertia checks from exact STEP export.
+func MeasureBOM(ctx context.Context, plan *cad.ExactAssemblyPlan) (cad.BOMVolumes, error) {
+	if plan == nil {
+		return nil, fmt.Errorf("缺少精确装配计划")
+	}
+	var volumes cad.BOMVolumes
+	_, err := evaluateRequest(ctx, "inspect-assembly", "", nil, plan, nil, &volumes, func(w io.Writer) error { return writeAssemblyRequest(w, plan) })
+	if err == nil && len(volumes) == 0 {
+		err = fmt.Errorf("OCCT 未返回零件体积")
+	}
+	return volumes, err
+}
+
+func evaluateRequest(ctx context.Context, mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, densities []float64, volumes *cad.BOMVolumes, encode func(io.Writer) error) (Report, error) {
 	var report Report
 	err := runContext(ctx, mode, prepareHistory(encode), func(dir string, data []byte) error {
 		r := bytes.NewReader(data[4:])
@@ -449,7 +463,14 @@ func evaluateRequest(ctx context.Context, mode, format string, w io.Writer, asse
 			var mass cad.ExactMass
 			switch {
 			case assembly != nil:
-				mass, err = readExactMass(payload, report.Model.Volume, assembly, 0)
+				var products []cad.SolidMoments
+				products, err = readProductMoments(payload, report.Model.Volume, assembly)
+				if err == nil {
+					mass, err = cad.CombineExactMass(products, assembly, 0)
+				}
+				if err == nil && volumes != nil {
+					*volumes = assembly.BOMVolumes(products)
+				}
 				report.MassSource = "occt_per_component"
 			case len(densities) > 1:
 				mass, err = readBodyMass(payload, report.Model, densities)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
 // DrawingSheetSummary summarizes one sheet tab inside a Drawing document.
@@ -772,6 +774,52 @@ func (s *Solid) DeleteDrawingView(viewID string) (Snapshot, error) {
 
 // AddBOMTable adds an assembly Bill of Materials table linked to viewID (or the first assembly view).
 func (s *Solid) AddBOMTable(viewID string, pos cad.Vec2) (Snapshot, error) {
+	return s.addBOMTable(context.Background(), viewID, pos, false, "", 0)
+}
+
+// Start and finish with the workspace locked. The slow integration runs on
+// the immutable product snapshot, before adding any table or undo entry.
+func (s *Solid) drawingVolumesLocked(ctx context.Context, t *docTab, view *cad.DrawingView, exact bool, docID string, revision int) (cad.BOMVolumes, error) {
+	if docID != "" && t.id != docID || revision > 0 && revision != t.rev {
+		return nil, fmt.Errorf("工程图已更改，请重新读取视图")
+	}
+	if !exact {
+		return nil, nil
+	}
+	asm, build := view.BOMSource(s.ws)
+	if asm == nil || build == nil {
+		return nil, fmt.Errorf("无法解析明细表源装配体")
+	}
+	plan, err := asm.BOMPlan(build, cad.ComputeBOMTable(asm, build, nil))
+	if err != nil {
+		return nil, err
+	}
+	rev := t.rev
+	s.mu.Unlock()
+	volumes, err := exchange.MeasureBOM(ctx, plan)
+	s.mu.Lock()
+	if err != nil {
+		return nil, err
+	}
+	if s.ws.activeTab() != t || rev != t.rev {
+		return nil, fmt.Errorf("精确质量计算期间工程图已更改，请重试")
+	}
+	asm, build = view.BOMSource(s.ws)
+	if asm == nil || build == nil {
+		return nil, fmt.Errorf("无法解析明细表源装配体")
+	}
+	rows := cad.ComputeBOMTable(asm, build, nil)
+	plan, err = asm.BOMPlan(build, rows)
+	if err != nil {
+		return nil, err
+	}
+	if err = volumes.Apply(plan, rows); err != nil {
+		return nil, err
+	}
+	return volumes, nil
+}
+
+func (s *Solid) addBOMTable(ctx context.Context, viewID string, pos cad.Vec2, exact bool, docID string, revision int) (Snapshot, error) {
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
@@ -800,8 +848,14 @@ func (s *Solid) AddBOMTable(viewID string, pos cad.Vec2) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("材料明细表仅支持装配体视图")
 	}
+	volumes, err := s.drawingVolumesLocked(ctx, t, target, exact, docID, revision)
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.pushUndo("插入材料明细表")
 	bom := sh.NewBOMTable(t.drwDoc.NewID("bom"), target.ID, pos)
+	bom.MeasuredVolumes = volumes
 	sh.BOMTables = append(sh.BOMTables, bom)
 	t.created = bom.ID
 	s.rebuildTabLocked(t)
@@ -809,6 +863,41 @@ func (s *Solid) AddBOMTable(viewID string, pos cad.Vec2) (Snapshot, error) {
 	t.rev++
 	t.last = "已插入材料明细表"
 	return s.unlockAndNotify(false), nil
+}
+
+// Re-integrate just the chosen table. Regenerating balloons here would remove
+// the user's existing leaders and manually positioned callouts.
+func (s *Solid) refreshBOMMass(ctx context.Context, id, docID string, revision int) (Snapshot, error) {
+	s.mu.Lock()
+	t, sh, err := s.requireDrawingTab()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	for _, table := range sh.BOMTables {
+		if table == nil || table.ID != id {
+			continue
+		}
+		view := sh.View(table.ViewID)
+		if view == nil || view.SourceKind != "assembly" {
+			s.mu.Unlock()
+			return Snapshot{}, fmt.Errorf("未找到明细表关联的装配视图")
+		}
+		volumes, err := s.drawingVolumesLocked(ctx, t, view, true, docID, revision)
+		if err != nil {
+			s.mu.Unlock()
+			return Snapshot{}, err
+		}
+		t.pushUndo("重新计算明细表质量")
+		table.MeasuredVolumes = volumes
+		s.rebuildTabLocked(t)
+		t.syncDirty()
+		t.rev++
+		t.last = "已重新计算明细表质量"
+		return s.unlockAndNotify(false), nil
+	}
+	s.mu.Unlock()
+	return Snapshot{}, fmt.Errorf("未找到材料明细表：%s", id)
 }
 
 // UpdateBOMCell accepts a row key or a unique part name for older clients.
@@ -912,6 +1001,10 @@ func (s *Solid) DeleteBOMTable(bomID string) (Snapshot, error) {
 
 // AutoBalloon generates non-overlapping item-number balloons around an assembly drawing view.
 func (s *Solid) AutoBalloon(viewID string) (Snapshot, error) {
+	return s.autoBalloon(context.Background(), viewID, false, "", 0)
+}
+
+func (s *Solid) autoBalloon(ctx context.Context, viewID string, exact bool, docID string, revision int) (Snapshot, error) {
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
@@ -935,8 +1028,20 @@ func (s *Solid) AutoBalloon(viewID string) (Snapshot, error) {
 	if t.drwBuild == nil {
 		s.rebuildTabLocked(t)
 	}
+	volumes, err := s.drawingVolumesLocked(ctx, t, sh.View(viewID), exact, docID, revision)
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	t.pushUndo("自动零件序号")
 	created := cad.GenerateAutoBalloons(t.drwDoc, sh, viewID, t.drwBuild, s.ws)
+	if volumes != nil {
+		for _, table := range sh.BOMTables {
+			if table.ViewID == viewID {
+				table.MeasuredVolumes = volumes
+			}
+		}
+	}
 	if len(created) > 0 {
 		t.created = created[0].ID
 	}
@@ -1031,7 +1136,7 @@ func (s *Solid) DeleteBalloon(balloonID string) (Snapshot, error) {
 
 // AddDrawingDimension adds a 2D engineering dimension on a drawing view (auto-computing true model value if <= 0).
 func (s *Solid) AddDrawingDimension(in cad.DrawingDimension) (Snapshot, error) {
-	return s.putDrawingDimension("", in)
+	return s.putDrawingDimension("", in, dimensionOptions{})
 }
 
 // ReattachDrawingDimension reselects geometry without deleting the original annotation.
@@ -1039,16 +1144,29 @@ func (s *Solid) ReattachDrawingDimension(id string, in cad.DrawingDimension) (Sn
 	if id == "" {
 		return s.State(), fmt.Errorf("未指定要修复的尺寸")
 	}
-	return s.putDrawingDimension(id, in)
+	return s.putDrawingDimension(id, in, dimensionOptions{requireLink: true})
 }
 
-func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapshot, error) {
+type dimensionOptions struct {
+	docID               string
+	componentID         string
+	boltCircleFeatureID string
+	revision            int
+	requireLink         bool
+	modelRadius         float64
+}
+
+func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension, opts dimensionOptions) (Snapshot, error) {
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, err
+	}
+	if opts.docID != "" && opts.docID != t.id || opts.revision > 0 && opts.revision != t.rev {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("工程图已更改，请重新读取尺寸和视图")
 	}
 	d := in
 	if t.drwBuild == nil {
@@ -1073,7 +1191,7 @@ func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapsho
 		d.Limits = original.Limits
 		d.Tolerance = original.Tolerance
 		d.OverrideText = original.OverrideText
-		if d.Kind == original.Kind {
+		if d.Kind == original.Kind && !original.Link.UsesBoltCircle() {
 			d.Prefix = original.Prefix
 		}
 	}
@@ -1086,6 +1204,12 @@ func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapsho
 	}
 	if v := sh.View(d.ViewID); v != nil && v.Scale > 0 {
 		scale = v.Scale
+	}
+	if p := t.drwBuild.Views[d.ViewID]; p != nil && p.Scale > 0 {
+		scale = p.Scale
+	}
+	if opts.modelRadius > 0 {
+		d.Radius = opts.modelRadius * scale
 	}
 	if d.Value <= 0 && d.Kind != "angle" {
 		// port-drawing-ext: recover unbroken coordinates when measuring across break gaps.
@@ -1115,24 +1239,33 @@ func (s *Solid) putDrawingDimension(id string, in cad.DrawingDimension) (Snapsho
 			d.Prefix = "Ø"
 		}
 	}
-	if d.TextPos == (cad.Vec2{}) {
+	if d.TextPos == (cad.Vec2{}) && opts.boltCircleFeatureID == "" {
 		if d.Kind == "radius" || d.Kind == "diameter" {
 			d.TextPos = d.Center.Add(cad.V2(d.Radius+8, d.Radius+8))
 		} else {
 			d.TextPos = d.P1.Add(d.P2).Scale(0.5).Add(cad.V2(0, 8))
 		}
 	}
-	if err := t.drwBuild.Views[d.ViewID].BindDimension(sh.View(d.ViewID), &d); err != nil {
+	pv := t.drwBuild.Views[d.ViewID]
+	if opts.boltCircleFeatureID != "" {
+		err = pv.BindBoltCircleDimension(sh.View(d.ViewID), &d, opts.componentID, opts.boltCircleFeatureID)
+	} else {
+		err = pv.BindComponentDimension(sh.View(d.ViewID), &d, opts.componentID)
+	}
+	if err != nil {
 		return fail(err)
+	}
+	if opts.requireLink && d.Status != "linked" {
+		if d.Kind == "diameter" || d.Kind == "radius" {
+			return fail(fmt.Errorf("没有匹配的投影圆。radius 是纸面毫米（比例 %.6g），模型尺寸请用 modelDiameter 或 modelRadius。请读取 drawing inspect 的 circlePicks", scale))
+		}
+		return fail(fmt.Errorf("尺寸未关联模型，请捕捉同一视图中的两个可识别顶点、圆心或圆边，原图纸已保留"))
 	}
 	if err := d.ValidateTolerance(); err != nil {
 		return fail(err)
 	}
 	d.Limits = d.Limits.Copy()
 	if original != nil {
-		if d.Status != "linked" {
-			return fail(fmt.Errorf("请捕捉同一视图中的两个可识别顶点或圆边，原尺寸已保留"))
-		}
 		t.pushUndo("重新关联工程图尺寸")
 		*original = d
 		s.rebuildTabLocked(t)
@@ -1209,12 +1342,20 @@ func (s *Solid) AddDrawingNote(in cad.DrawingNote) (Snapshot, error) {
 
 // UpdateDrawingNote edits a note's text and/or position on the active sheet.
 func (s *Solid) UpdateDrawingNote(noteID string, text string, pos cad.Vec2) (Snapshot, error) {
+	return s.updateDrawingNote(noteID, text, pos, "", 0)
+}
+
+func (s *Solid) updateDrawingNote(noteID, text string, pos cad.Vec2, docID string, revision int) (Snapshot, error) {
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, err
+	}
+	if docID != "" && t.id != docID || revision > 0 && t.rev != revision {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("工程图已更改，请重新读取注释")
 	}
 	for _, n := range sh.Notes {
 		if n.ID == noteID {

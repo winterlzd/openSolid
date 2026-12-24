@@ -11,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 46
+const DocumentVersion = 47
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -242,6 +242,7 @@ type Document struct {
 	RequireExact    bool                      `json:"requireExact,omitempty"`
 	ModelDimensions []ModelDimension          `json:"modelDimensions,omitempty"`
 	Design          *DesignTable              `json:"design,omitempty"`
+	DesignIntent    *DesignIntent             `json:"designIntent,omitempty"`
 	Imported        *ImportedBody             `json:"imported,omitempty"`
 	Version         int                       `json:"version"`
 	Title           string                    `json:"title"`
@@ -1403,6 +1404,9 @@ func (d *Document) forStorage() *Document {
 	if d.SourceDensity != 0 {
 		cp.Version = max(cp.Version, 45)
 	}
+	if d.DesignIntent != nil {
+		cp.Version = max(cp.Version, 47)
+	}
 	for _, p := range d.RefPoints {
 		if p.VertexID != "" {
 			cp.Version = max(cp.Version, 46)
@@ -1485,6 +1489,14 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 			if err := validateVertex(p.VertexID, p.EdgeID != "" && e.Kind == EntityPoint && (p.Endpoint == "start" || p.Endpoint == "end")); err != nil {
 				return err
 			}
+		}
+	}
+	if d.DesignIntent != nil {
+		if d.Version < 47 {
+			return fmt.Errorf("设计意图需要文档版本 47 或更高")
+		}
+		if err := ValidateDesignIntent(d.DesignIntent); err != nil {
+			return err
 		}
 	}
 	if d.SourceDensity != 0 && (d.Version < 45 || !ValidSourceDensity(d.SourceDensity)) {
@@ -1833,6 +1845,45 @@ type patternPlacement struct {
 	key string
 }
 
+// circularStep is shared by part geometry, design bindings and driven
+// assembly occurrences. A full turn omits its duplicate end position.
+func (d *Document) circularStep(f *Feature) (origin, axis Vec3, step float64, err error) {
+	if f.Count < 2 || f.Count > 10000 {
+		return origin, axis, 0, fmt.Errorf("圆周阵列数量必须在 2 至 10000 之间")
+	}
+	angle := f.Angle
+	if angle <= 0 || angle > 360 {
+		angle = 360
+	}
+	if f.AxisRef != nil && f.AxisRef.Length() > 1e-6 {
+		origin, axis = f.AxisRef.A, f.AxisRef.Dir()
+	} else {
+		for _, ra := range d.RefAxes {
+			if ra.ID == f.Axis {
+				origin, axis = ra.Origin, ra.Dir.Unit()
+				break
+			}
+		}
+		if axis.Len() < 0.5 {
+			switch f.Axis {
+			case "x", "X":
+				axis = V3(1, 0, 0)
+			case "y", "Y":
+				axis = V3(0, 1, 0)
+			case "", "z", "Z":
+				axis = V3(0, 0, 1)
+			default:
+				return origin, axis, 0, fmt.Errorf("找不到阵列基准轴 %s", f.Axis)
+			}
+		}
+	}
+	intervals := f.Count
+	if angle < 359.99 {
+		intervals--
+	}
+	return origin, axis.Unit(), angle * math.Pi / 180 / float64(intervals), nil
+}
+
 // Share placement and stable instance coordinates between rendering and exact
 // reconstruction. A count change on the second axis must not renumber a row.
 func (d *Document) patternPlacements(f *Feature) ([]patternPlacement, error) {
@@ -1859,41 +1910,9 @@ func (d *Document) patternPlacements(f *Feature) ([]patternPlacement, error) {
 			}
 		}
 	} else {
-		if count < 2 || count > 10000 {
-			return nil, fmt.Errorf("圆周阵列数量必须在 2 至 10000 之间")
-		}
-		angle := f.Angle
-		if angle <= 0 || angle > 360 {
-			angle = 360
-		}
-		var axOrig, axis Vec3
-		if f.AxisRef != nil && f.AxisRef.Length() > 1e-6 {
-			axOrig, axis = f.AxisRef.A, f.AxisRef.Dir()
-		} else {
-			foundAxis := false
-			for _, ra := range d.RefAxes {
-				if ra.ID == f.Axis {
-					axOrig, axis = ra.Origin, ra.Dir.Unit()
-					foundAxis = true
-					break
-				}
-			}
-			if !foundAxis {
-				switch f.Axis {
-				case "x":
-					axis = V3(1, 0, 0)
-				case "y":
-					axis = V3(0, 1, 0)
-				case "", "z", "Z":
-					axis = V3(0, 0, 1)
-				default:
-					return nil, fmt.Errorf("找不到阵列基准轴 %s", f.Axis)
-				}
-			}
-		}
-		step := angle * math.Pi / 180 / float64(count)
-		if angle < 359.99 && count > 1 {
-			step = angle * math.Pi / 180 / float64(count-1)
+		axOrig, axis, step, err := d.circularStep(f)
+		if err != nil {
+			return nil, err
 		}
 
 		for i := 1; i < count; i++ {

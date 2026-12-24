@@ -366,6 +366,182 @@ func TestMCPSketchlessPrimitives(t *testing.T) {
 	}
 }
 
+func TestMCPDrawingSectionAndPrintedLabel(t *testing.T) {
+	c := referenceClient(t, newSolid())
+	part := c.mustTool("create_primitive", objMap{"kind": "cylinder", "plane": "front", "diameter": 32, "depth": 12})
+	c.mustTool("drawing", objMap{"action": "create_from_doc", "sourceDocId": part["docId"], "paperSize": "A3", "includeIso": false})
+	inspect := objMap{"action": "inspect"}
+	front := c.mustTool("drawing", inspect)["views"].([]any)[0].(objMap)
+	pos := front["pos"].([]any)
+	x, y := pos[0].(float64), pos[1].(float64)
+	cut := objMap{"action": "add_view", "viewKind": "section", "parentViewId": front["id"], "pos": []int{340, 140}, "scale": 1, "sectionLine": objMap{"start": []float64{x, y - 25}, "end": []float64{x, y + 25}, "mode": "straight"}}
+	section := c.mustTool("drawing", cut)
+	views := c.mustTool("drawing", inspect)["views"].([]any)
+	if view := views[len(views)-1].(objMap); view["id"] != section["createdId"] || num(view, "hatchLineCount") <= 0 {
+		t.Fatal(view)
+	}
+	add := objMap{"action": "add_dimension", "viewId": front["id"], "dimension": objMap{"kind": "diameter", "modelDiameter": 32, "center": pos, "textPos": []int{55, 170}}}
+	dim := c.mustTool("drawing", add)["createdId"]
+	// The elbow is inside the frame but the printed text extends to its left.
+	c.mustTool("drawing", objMap{"action": "move_dimension", "dimensionId": dim, "pos": []int{27, 170}})
+	row := c.mustTool("drawing", objMap{"action": "inspect", "dimensionId": dim})["dimensions"].([]any)[0].(objMap)
+	if row["labelBounds"].([]any)[0].(float64) >= 25 || row["pos"].([]any)[0].(float64) < 25 {
+		t.Fatal(row)
+	}
+	strict := objMap{"action": "validate_drawing", "requireInsideFrame": true}
+	if got := c.mustTool("drawing", strict); got["ok"] != false || !strings.Contains(fmt.Sprint(got["issues"]), "dimension_label_outside_frame") {
+		t.Fatal(got)
+	}
+	c.mustTool("workspace", objMap{"action": "undo"})
+	if got := c.mustTool("drawing", strict); got["ok"] != true {
+		t.Fatal(got)
+	}
+	add["dimension"].(objMap)["overrideText"] = "Ø30"
+	other := c.mustTool("drawing", add)["createdId"].(string)
+	strict["expectedDimensions"] = objMap{other: 32}
+	if got := c.mustTool("drawing", strict); got["ok"] != false || !strings.Contains(fmt.Sprint(got["issues"]), "dimension_text_override") {
+		t.Fatal(got)
+	}
+}
+
+func TestMCPRelativeSourceFolder(t *testing.T) {
+	c := referenceClient(t, newSolid())
+	orig, moved := t.TempDir(), t.TempDir()
+	part, asm, sheet := "轴.osd", "装配.osa", "图纸.osdrw"
+	portable := objMap{"relativeSources": true}
+	built := c.mustTool("create_primitive", objMap{"kind": "cylinder", "plane": "top", "diameter": 20, "depth": 10})
+	partPath := filepath.Join(orig, part)
+	if msg := toolCallErrorMessage(t, c, "workspace", objMap{"action": "save", "path": partPath, "params": portable}); !strings.Contains(msg, "relativeSources") {
+		t.Fatalf("unexpected part save: %s", msg)
+	}
+	c.mustTool("workspace", objMap{"action": "save", "path": partPath, "ifRevision": built["revision"]})
+	a := c.mustTool("workspace", objMap{"action": "new", "docKind": "assembly"})
+	c.mustTool("assembly", objMap{"action": "insert", "sourceDocId": built["docId"]})
+	c.mustTool("workspace", objMap{"action": "save", "path": filepath.Join(orig, asm), "params": portable})
+	d := c.mustTool("drawing", objMap{"action": "create_from_doc", "sourceDocId": a["docId"], "paperSize": "A3", "includeIso": false})
+	c.mustTool("drawing", objMap{"action": "auto_balloon"})
+	table := func() objMap { return c.mustTool("drawing", objMap{"action": "inspect"})["bom"].([]any)[0].(objMap) }
+	info := c.mustTool("drawing", objMap{"action": "inspect"})
+	c.mustTool("drawing", objMap{"action": "edit_bom", "bom": objMap{"id": table()["id"], "item": 1, "description": "单独研磨", "docId": d["docId"], "revision": info["revision"]}})
+	c.mustTool("workspace", objMap{"action": "save", "path": filepath.Join(orig, sheet), "params": portable})
+	initial := num(table(), "totalMassKg")
+	for _, name := range []string{part, asm, sheet} {
+		data, err := os.ReadFile(filepath.Join(orig, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name != part && (bytes.Contains(data, []byte(orig)) || bytes.Contains(data, []byte(`"sourceDocId"`)) || !bytes.Contains(data, []byte("./"+part))) {
+			t.Fatalf("%s retains a link to the original folder or tab", name)
+		}
+		if err := os.WriteFile(filepath.Join(moved, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func(name string) any {
+		return c.mustTool("workspace", objMap{"action": "open", "path": filepath.Join(moved, name)})["docId"]
+	}
+	switchTo := func(id any) { c.mustTool("workspace", objMap{"action": "switch", "docId": id}) }
+	check := func(want float64) {
+		row := table()
+		if want <= 0 || math.Abs(num(row, "totalMassKg")-want) > 1e-5 || row["rows"].([]any)[0].(objMap)["description"] != "单独研磨" {
+			t.Fatalf("wrong source or lost manual description: want %g, got %v", want, row)
+		}
+	}
+	// Both folders stay open. First exercise the drawing's disk assembly cache,
+	// then load the copied assembly and verify propagation through its live tab.
+	copyDrawing := open(sheet)
+	check(initial)
+	c.mustTool("workspace", objMap{"action": "save"})
+	if raw, err := os.ReadFile(filepath.Join(moved, sheet)); err != nil || !bytes.Contains(raw, []byte("./"+asm)) {
+		t.Fatalf("ordinary resave lost relative references: %v", err)
+	}
+	copyPart := open(part)
+	for i, depth := range []int{20, 30} {
+		if i == 1 {
+			open(asm)
+		}
+		switchTo(copyPart)
+		c.mustTool("workspace", objMap{"action": "configure", "params": objMap{"action": "set", "parameters": objMap{str(built, "createdId") + ".depth": fmt.Sprintf("%dmm", depth)}}})
+		switchTo(copyDrawing)
+		check(initial * float64(depth) / 10)
+		switchTo(d["docId"])
+		check(initial)
+	}
+}
+
+func TestMCPBatchIntentAndBoltCircleValidation(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	before := c.mustTool("inspect", objMap{"what": "summary"})
+	checks := []objMap{
+		{"name": "孔数", "kind": "holeCount", "featureId": "$op2", "expected": 5},
+		{"name": "分布圆", "kind": "boltCircleDiameter", "featureId": "$op2", "expected": 54},
+		{"name": "贯穿", "kind": "holeThrough", "featureId": "$op2", "expected": true},
+		{"name": "孔径", "kind": "holeDiameter", "featureId": "$op2", "expected": 4},
+	}
+	request := objMap{"newPart": true, "dryRun": true, "strict": true, "inspect": objMap{"what": "validate_part", "params": objMap{"requireExact": exchange.Available()}}, "ops": []objMap{
+		{"type": "primitive", "params": objMap{"kind": "tube", "plane": "top", "outerDiameter": 84, "innerDiameter": 18, "depth": 6}},
+		{"type": "feature", "params": objMap{"kind": "hole", "attach": "top", "diameter": 4, "through": true, "boltCircle": objMap{"diameter": 48, "count": 5, "startAngleDeg": 12, "center": []float64{1, -2}}}},
+		{"type": "design_intent", "params": objMap{"goal": "可调节孔位置的环形盘", "variables": objMap{"PCD": "54mm", "径": "20mm"}, "parameters": objMap{"$op1.innerDiameter": "径", "$op1.outerDiameter": "径*4", "$op2.boltCircleDiameter": "PCD"}, "acceptance": checks}},
+	}}
+	preview := c.mustTool("build_part", request)
+	inspection := preview["inspection"].(objMap)
+	if preview["ok"] != true || preview["commitGuard"] == nil || inspection["ok"] != true || inspection["docId"] != nil || len(inspection["checks"].([]any)) != len(checks) {
+		t.Fatalf("unexpected validation preview: %v", preview)
+	}
+	if exchange.Available() {
+		volume := num(inspection["exact"].(objMap)["model"].(objMap), "volume")
+		if math.Abs(volume-6*math.Pi*(40*40-10*10-5*2*2)) > 1e-5 {
+			t.Fatalf("preview volume %v", volume)
+		}
+	}
+	checks[1]["expected"] = 48
+	bad := c.mustTool("build_part", request)
+	if bad["ok"] != false || bad["commitGuard"] != nil || !strings.Contains(fmt.Sprint(bad["inspection"]), "acceptance_failed") {
+		t.Fatalf("incorrect pitch circle accepted: %v", bad)
+	}
+	if live := c.mustTool("inspect", objMap{"what": "summary"}); live["docId"] != before["docId"] || live["revision"] != before["revision"] {
+		t.Fatalf("trial touched active tab: %v", live)
+	}
+	checks[1]["expected"] = 54
+	delete(request, "dryRun")
+	delete(request, "inspect")
+	for key, value := range preview["commitGuard"].(objMap) {
+		request[key] = value
+	}
+	built := c.mustTool("build_part", request)
+	ids := built["createdIds"].([]any)
+	if len(ids) != 2 {
+		t.Fatalf("non-creating intent consumed an ID: %v", built)
+	}
+	read := c.mustTool("workspace", objMap{"action": "design_intent"})
+	if read["intent"].(objMap)["acceptance"].([]any)[1].(objMap)["featureId"] != ids[1] {
+		t.Fatalf("unresolved check reference: %v", read)
+	}
+	c.mustTool("workspace", objMap{"action": "design_intent", "params": objMap{"variables": objMap{"PCD": "58mm"}}})
+	if got := c.mustTool("inspect", objMap{"what": "validate_part"}); got["ok"] != false || num(got, "issueCount") != 1 {
+		t.Fatalf("position-only change missed: %v", got)
+	}
+	for i, row := range c.mustTool("inspect", objMap{"what": "holes"})["holes"].([]any) {
+		uv := row.(objMap)["uv"].([]any)
+		a := (12 + float64(i)*72) * math.Pi / 180
+		if math.Abs(uv[0].(float64)-1-29*math.Cos(a)) > 1e-4 || math.Abs(uv[1].(float64)+2-29*math.Sin(a)) > 1e-4 {
+			t.Fatalf("hole %d moved off its radius: %v", i, uv)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "ring.osd")
+	c.mustTool("workspace", objMap{"action": "save", "path": path})
+	c2 := referenceClient(t, newSolid())
+	c2.mustTool("workspace", objMap{"action": "open", "path": path})
+	params := parameterMap(c2.mustTool("inspect", objMap{"what": "design"}))
+	if math.Abs(params[ids[1].(string)+".boltCircleDiameter"]-58) > 1e-7 || params[ids[0].(string)+".innerDiameter"] != 20 {
+		t.Fatalf("lost parameters after reopen: %v", params)
+	}
+	if msg := toolCallErrorMessage(t, c2, "workspace", objMap{"action": "configure", "params": objMap{"action": "set", "parameters": objMap{ids[0].(string) + ".innerDiameter": "90"}}}); !strings.Contains(msg, "内径") {
+		t.Fatalf("reversed diameters accepted: %s", msg)
+	}
+}
+
 func TestMCPBuildPartBatchUndoAndRollback(t *testing.T) {
 	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
 	svc := newSolid()
@@ -4725,6 +4901,21 @@ func TestMCPWeldmentsEndToEnd(t *testing.T) {
 
 func TestMCPTokenEfficiencyAndBudgets(t *testing.T) {
 	c := referenceClient(t, newSolid())
+	for category, entries := range schemaIndexPayload() {
+		if kinds, ok := entries.([]string); ok {
+			for _, kind := range kinds {
+				if _, found := lookupKindSchema(kind); !found {
+					t.Errorf("%s lists unavailable schema %q", category, kind)
+				}
+			}
+		}
+	}
+	for _, kind := range []string{"workspace", "design", "configure", "assembly", "drawing", "export", "refresh_bom", "compare_revision", "check_manufacturability"} {
+		schema := c.mustTool("inspect", objMap{"what": "schema", "kind": kind})
+		if schema["tool"] == nil || schema["example"] == nil {
+			t.Fatalf("missing usage for %s: %v", kind, schema)
+		}
+	}
 
 	// 1. Handshake budget: initialize + tools/list
 	initRes := c.rpc("initialize", map[string]any{
@@ -4756,6 +4947,9 @@ func TestMCPTokenEfficiencyAndBudgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range catalog.Tools {
+		if strings.TrimSpace(tool.Description) == "" {
+			t.Fatalf("missing description for %s", tool.Name)
+		}
 		if tool.Name == "build_part" || tool.Name == "export" {
 			if a := tool.Annotations; a != nil && a.DestructiveHint != nil && !*a.DestructiveHint {
 				t.Fatalf("%s can replace existing content", tool.Name)

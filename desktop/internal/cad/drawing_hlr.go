@@ -39,6 +39,7 @@ type ProjectedViewResult struct {
 	CaptionPos    *Vec2  `json:"captionPos,omitempty"`
 	Caption       string `json:"caption,omitempty"`
 	anchors       map[string]dimensionAnchor
+	boltCircles   []BoltCirclePick
 	controlEdges  map[string]controlEdge
 	controlDepth  *controlDepthGrid
 	ViewID        string            `json:"viewId"`
@@ -119,6 +120,7 @@ func viewFrame(orientation string, customDir, customUp Vec3) (right, up, viewDir
 }
 
 type projectedBody struct {
+	partDoc     *Document
 	partBuild   *BuildResult
 	sizes       []ModelMeasurement
 	modelSource string
@@ -220,10 +222,11 @@ func resolveViewBodies(v *DrawingView, parent *DrawingView, resolver PartResolve
 			}
 			if len(meshes) > 0 {
 				bodies = append(bodies, projectedBody{
-					compID: rc.Comp.ID,
-					color:  col,
-					meshes: meshes,
-					tess:   tess,
+					partDoc: rc.PartDoc,
+					compID:  rc.Comp.ID,
+					color:   col,
+					meshes:  meshes,
+					tess:    tess,
 				})
 			}
 		}
@@ -246,6 +249,7 @@ func resolveViewBodies(v *DrawingView, parent *DrawingView, resolver PartResolve
 		}
 	}
 	return []projectedBody{{
+		partDoc:   partDoc,
 		partBuild: partBuild,
 		compID:    "part",
 		sizes:     partDoc.Measurements(partBuild), modelSource: dimensionSourceKey(partDoc, src),
@@ -456,13 +460,16 @@ func (doc *DrawingDoc) RebuildWithProgress(sheetID string, resolver PartResolver
 	res.refreshControls(sh)
 	// Refresh all BOMTables on this sheet.
 	for _, bom := range sh.BOMTables {
+		if len(bom.MeasuredVolumes) > 0 {
+			bom.MassError = "找不到精确明细表的装配视图"
+		}
 		if entry, ok := asmCache[bom.ViewID]; ok && entry.build != nil {
-			bom.Rows = ComputeBOMTable(entry.doc, entry.build, bom.DescOverrides)
+			bom.refreshRows(entry.doc, entry.build)
 			continue
 		}
 		// Fallback: resolve directly from linked view or first assembly view on sheet.
 		targetView := sh.View(bom.ViewID)
-		if targetView == nil {
+		if targetView == nil && len(bom.MeasuredVolumes) == 0 {
 			for _, v := range sh.Views {
 				if v.SourceKind == "assembly" {
 					targetView = v
@@ -473,7 +480,7 @@ func (doc *DrawingDoc) RebuildWithProgress(sheetID string, resolver PartResolver
 		if targetView != nil && targetView.SourceKind == "assembly" {
 			asmDoc, asmBuild := resolveDrawingAssembly(targetView, resolver)
 			if asmBuild != nil {
-				bom.Rows = ComputeBOMTable(asmDoc, asmBuild, bom.DescOverrides)
+				bom.refreshRows(asmDoc, asmBuild)
 			}
 		}
 	}
@@ -969,6 +976,7 @@ func (cache projectionMeshes) project(viewID string, bodies []projectedBody, rig
 
 	meshCounter := 0
 	for _, body := range bodies {
+		out.indexBoltCircles(body, projPt, viewDir)
 		// Extract projected circles from EdgeGroups whose plane normal aligns with viewDir.
 		for _, tess := range body.tess {
 			if tess == nil {

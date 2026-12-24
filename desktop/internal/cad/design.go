@@ -138,6 +138,54 @@ func validDesignLabel(name string) bool {
 	return name != "" && strings.TrimSpace(name) == name && utf8.RuneCountInString(name) <= 96 && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
+func evalDesignExpression(expr string, vars map[string]float64) (float64, error) {
+	return formula.Eval(expr, func(name string) (float64, error) {
+		val, ok := vars[name]
+		if !ok {
+			return 0, fmt.Errorf("未定义变量 %q", name)
+		}
+		return val, nil
+	})
+}
+
+// Radius and diameter address the same sketch circle. Store the formula on
+// just one side and recompute its numeric counterpart on every variable edit.
+func (r *DesignRow) syncCircleParameters(edits map[string]string) error {
+	var vars map[string]float64
+	for radius := range r.Parameters {
+		prefix, ok := strings.CutSuffix(radius, ".radius")
+		diameter := prefix + ".diameter"
+		if _, paired := r.Parameters[diameter]; !ok || !paired {
+			continue
+		}
+		_, setR := edits[radius]
+		_, setD := edits[diameter]
+		if setR && setD {
+			return fmt.Errorf("同一圆只需指定 %s 或 %s，不能同时驱动半径和直径", radius, diameter)
+		}
+		if !setR && !setD && !isFormula(r.Parameters[radius]) && !isFormula(r.Parameters[diameter]) {
+			continue
+		}
+		source, other, factor := radius, diameter, 2.0
+		if setD || !setR && isFormula(r.Parameters[diameter]) {
+			source, other, factor = diameter, radius, 0.5
+		}
+		if vars == nil {
+			var err error
+			vars, err = formula.Variables(r.Variables)
+			if err != nil {
+				return err
+			}
+		}
+		value, err := evalDesignExpression(r.Parameters[source], vars)
+		if err != nil {
+			return fmt.Errorf("%s 的表达式无效，%w", source, err)
+		}
+		r.Parameters[other] = formatScalar(value * factor)
+	}
+	return nil
+}
+
 func (r *DesignRow) evaluate(bindings []parameterBinding) (map[string]float64, error) {
 	vars, err := formula.Variables(r.Variables)
 	if err != nil {
@@ -146,13 +194,7 @@ func (r *DesignRow) evaluate(bindings []parameterBinding) (map[string]float64, e
 	values := map[string]float64{}
 	for _, p := range bindings {
 		expr := r.Parameters[p.Key]
-		v, err := formula.Eval(expr, func(name string) (float64, error) {
-			val, ok := vars[name]
-			if !ok {
-				return 0, fmt.Errorf("未定义变量 %q", name)
-			}
-			return val, nil
-		})
+		v, err := evalDesignExpression(expr, vars)
 		if err != nil {
 			return nil, fmt.Errorf("%s 的表达式无效，%w", p.Label, err)
 		}
@@ -160,6 +202,19 @@ func (r *DesignRow) evaluate(bindings []parameterBinding) (map[string]float64, e
 			return nil, err
 		}
 		values[p.Key] = v
+	}
+	for radius, value := range values {
+		if prefix, ok := strings.CutSuffix(radius, ".innerDiameter"); ok {
+			if outer, paired := values[prefix+".outerDiameter"]; paired && outer-value <= 2e-7 {
+				return nil, fmt.Errorf("%s 内径必须小于外径", prefix)
+			}
+		}
+		if prefix, ok := strings.CutSuffix(radius, ".radius"); ok {
+			diameter := prefix + ".diameter"
+			if d, paired := values[diameter]; paired && (!equalDesignValue(d, 2*value) || isFormula(r.Parameters[radius]) && isFormula(r.Parameters[diameter])) {
+				return nil, fmt.Errorf("%s 的半径和直径不一致或重复驱动", prefix)
+			}
+		}
 	}
 	return values, nil
 }
@@ -303,6 +358,9 @@ func applyDesign(restore func() (*Document, error), change DesignChange) (*Docum
 				return nil, nil, fmt.Errorf("未知参数 %s", k)
 			}
 			row.Parameters[k] = strings.TrimSpace(v)
+		}
+		if err := row.syncCircleParameters(change.Parameters); err != nil {
+			return nil, nil, err
 		}
 		for k, v := range change.Suppressed {
 			if _, ok := row.Suppressed[k]; !ok {

@@ -64,6 +64,11 @@ func (r *diskPartResolver) resolveFilePath(p string) string {
 		return filepath.Clean(p)
 	}
 	candidate := filepath.Clean(filepath.Join(r.baseDir, p))
+	// Explicit sibling links belong to the referring file. A missing part
+	// must never resolve to an unrelated file in the process directory.
+	if strings.HasPrefix(p, "./") {
+		return candidate
+	}
 	if _, err := os.Stat(candidate); err == nil {
 		return candidate
 	}
@@ -113,7 +118,9 @@ func (r *diskPartResolver) ResolveAssembly(_ string, path string) (*cad.Assembly
 	if strings.TrimSpace(asm.Title) == "" {
 		asm.Title = strings.TrimSuffix(filepath.Base(resolved), filepath.Ext(resolved))
 	}
-	build := asm.Rebuild(r)
+	child := *r
+	child.baseDir = filepath.Dir(resolved)
+	build := asm.Rebuild(&child)
 	r.asms[resolved] = cachedAsm{doc: asm, build: build}
 	return asm, build, nil
 }

@@ -2,6 +2,7 @@ package cad
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -42,8 +43,8 @@ func (s *DrawingSheet) NewBOMTable(id, viewID string, pos Vec2) *BOMTable {
 }
 
 func (b *BOMTable) OutsideFrame(s *DrawingSheet, layout BOMLayout) bool {
-	w, h := PaperDimensions(s.PaperSize, s.Orientation)
-	return b.Pos.X < 25 || b.Pos.Y > h-10 || b.Pos.X+layout.Width > w-10 || b.Pos.Y-layout.Height < 10
+	lo, hi := s.InnerFrame()
+	return b.Pos.X < lo.X || b.Pos.Y > hi.Y || b.Pos.X+layout.Width > hi.X || b.Pos.Y-layout.Height < lo.Y
 }
 
 // Keep numeric designations and Latin words together when they fit.
@@ -111,6 +112,13 @@ func (b *BOMTable) Layout() BOMLayout {
 			text := bomColHeader(col)
 			if !header {
 				text = bomCellText(*row, col)
+				if col == "mass" && len(b.MeasuredVolumes) > 0 {
+					if b.MassError != "" {
+						text = "待重算"
+					} else {
+						text = strconv.FormatFloat(row.MassKg, 'f', 6, 64)
+					}
+				}
 			}
 			cells[i] = wrapBOMCell(text, widths[i]-3, size, header)
 			n = max(n, len(cells[i]))

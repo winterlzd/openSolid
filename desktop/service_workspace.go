@@ -43,21 +43,22 @@ type asmDragSession struct {
 }
 
 type docTab struct {
-	trialPart bool // isolate intermediate edits from linked assemblies and drawings
-	id        string
-	kind      DocKind
-	path      string
-	savedJSON string
-	dirty     bool
-	modified  bool
-	rev       int
-	bodyRev   int
-	sketchRev int
-	undo      []undoFrame
-	redo      []undoFrame
-	hiddenIDs map[string]bool
-	last      string
-	created   string
+	trialPart       bool // isolate intermediate edits from linked assemblies and drawings
+	relativeSources bool // save sibling links relative to the containing file
+	id              string
+	kind            DocKind
+	path            string
+	savedJSON       string
+	dirty           bool
+	modified        bool
+	rev             int
+	bodyRev         int
+	sketchRev       int
+	undo            []undoFrame
+	redo            []undoFrame
+	hiddenIDs       map[string]bool
+	last            string
+	created         string
 
 	// Part state (kind == DocKindPart)
 	savedPart     *cad.PartCheckpoint // imported part baseline, in place of savedJSON
@@ -640,6 +641,8 @@ func (wm *WorkspaceManager) ResolveAssembly(docID, path string) (*cad.AssemblyDo
 			if err != nil {
 				return nil, nil, err
 			}
+			links := sourcePaths{dir: filepath.Dir(clean)}
+			asm = links.assembly(asm)
 			if strings.TrimSpace(asm.Title) == "" {
 				asm.Title = titleFromPath(clean)
 			}
@@ -1274,6 +1277,7 @@ func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
 
 func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob) (Snapshot, error) {
 	kind := detectDocKind(path, data)
+	links := sourcePaths{dir: filepath.Dir(path)}
 
 	var newTab *docTab
 	switch kind {
@@ -1287,7 +1291,7 @@ func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob
 		}
 		s.mu.Lock()
 		progress.stage("正在装入装配体…")
-		newTab = s.ws.createAssemblyTab(asm, path)
+		newTab = s.ws.createAssemblyTab(links.assembly(asm), path)
 	case DocKindDrawing:
 		drw, err := cad.UnmarshalDrawing(data)
 		if err != nil {
@@ -1298,7 +1302,7 @@ func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob
 		}
 		s.mu.Lock()
 		progress.stage("正在生成工程图视图…")
-		newTab = s.ws.createDrawingTab(drw, path)
+		newTab = s.ws.createDrawingTab(links.drawing(drw, s.ws), path)
 	default:
 		doc, build, err := cad.OpenDocument(data)
 		if err != nil {
@@ -1316,6 +1320,7 @@ func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob
 		s.ws.attachPartIdentity(newTab)
 	}
 
+	newTab.relativeSources = links.changed
 	if path == "" {
 		newTab.setTitle(newTab.title() + "（恢复）")
 		newTab.savedJSON = ""

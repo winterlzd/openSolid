@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -199,6 +200,44 @@ func resolveBOMRowIdentity(rc *ResolvedComponent, base, material string, density
 
 func bomDescriptionKey(key, description string) string {
 	return fmt.Sprintf("row-%x", sha256.Sum256([]byte(key+"\x00"+description)))
+}
+
+// RebaseDescriptions translates the keys of visible manual descriptions when
+// switching between absolute and sibling-relative paths. Keep the full grouping
+// rules (configuration, revision, density and stock), including pattern copies.
+func (b *BOMTable) RebaseDescriptions(asm *AssemblyDoc, build *AssemblyBuildResult, relative func(string) string, saving bool) {
+	if build == nil || len(b.DescOverrides) == 0 {
+		return
+	}
+	portable := *build
+	portable.Components = slices.Clone(build.Components)
+	for i, rc := range build.Components {
+		if rc == nil || rc.Comp == nil {
+			continue
+		}
+		copyRC, comp := *rc, *rc.Comp
+		comp.SourcePath = relative(comp.SourcePath)
+		copyRC.Comp = &comp
+		portable.Components[i] = &copyRC
+	}
+	from, to := build, &portable
+	if !saving {
+		from, to = to, from
+	}
+	oldRows := ComputeBOMTable(asm, from, b.DescOverrides)
+	newRows := ComputeBOMTable(asm, to, nil)
+	if len(oldRows) != len(newRows) {
+		return
+	}
+	overrides := maps.Clone(b.DescOverrides)
+	for i, old := range oldRows {
+		row := newRows[i]
+		if value, ok := b.DescOverrides[old.editKey]; ok && old.editKey != row.editKey && slices.Equal(old.ComponentIDs, row.ComponentIDs) {
+			delete(overrides, old.editKey)
+			overrides[row.editKey] = value
+		}
+	}
+	b.DescOverrides = overrides
 }
 
 // EditedDescriptions resolves a visible item (or a unique legacy name/key)

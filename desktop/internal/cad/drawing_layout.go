@@ -199,19 +199,20 @@ func (sh *DrawingSheet) LayoutDimension(d *DrawingDimension, build *DrawingBuild
 	return l
 }
 
-// LabelOnSheet checks all four text corners including the rotated baseline.
-// The width estimate is shared with vector rendering and includes a margin.
+// LabelBounds uses the same rotated text box and margin as automatic placement.
+// A short span can place the label well beyond the user's original pick.
+func (l DimensionLayout) LabelBounds(text string) (lo, hi Vec2) {
+	corners := layoutTextOBB(l, text, 0).corners()
+	lo, hi = corners[0], corners[0]
+	for _, p := range corners[1:] {
+		lo = V2(min(lo.X, p.X), min(lo.Y, p.Y))
+		hi = V2(max(hi.X, p.X), max(hi.Y, p.Y))
+	}
+	return lo, hi
+}
+
 func (l DimensionLayout) LabelOnSheet(sh *DrawingSheet, text string) bool {
 	w, h := PaperDimensions(sh.PaperSize, sh.Orientation)
-	half := estimateTextWidthMM(text, dimensionFontMM, false)/2 + 1
-	u := V2(1, 0).Rotate(l.Angle * math.Pi / 180)
-	for _, x := range []float64{-half, half} {
-		for _, y := range []float64{-1, dimensionFontMM} {
-			p := l.TextPos.Add(u.Scale(x)).Add(u.Perp().Scale(y))
-			if p.X < 0 || p.Y < 0 || p.X > w || p.Y > h {
-				return false
-			}
-		}
-	}
-	return true
+	lo, hi := l.LabelBounds(text)
+	return lo.X >= 0 && lo.Y >= 0 && hi.X <= w && hi.Y <= h
 }

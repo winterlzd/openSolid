@@ -392,6 +392,10 @@ func (s *Solid) OpenComponentPart(compID string) (out Snapshot, resultErr error)
 
 // InsertComponent inserts a part, a preset or an assembly snapshot.
 func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
+	return s.insertComponentGuarded(in, "", 0)
+}
+
+func (s *Solid) insertComponentGuarded(in InsertComponentInput, docID string, revision int) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requireAssemblyTab()
 	if err != nil {
@@ -400,6 +404,10 @@ func (s *Solid) InsertComponent(in InsertComponentInput) (Snapshot, error) {
 		return snap, err
 	}
 
+	if docID != "" && docID != t.id || revision > 0 && revision != t.rev {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("插入前装配体已更改，请重新检查目标装配体")
+	}
 	var partDoc *cad.Document
 	var sub *cad.AssemblyDoc
 	var srcDocID, srcPath, partName string
@@ -1319,12 +1327,20 @@ func (s *Solid) EndComponentDrag(commit bool) Snapshot {
 
 // AddComponentPattern creates a linear or circular component pattern in the active assembly.
 func (s *Solid) AddComponentPattern(in cad.ComponentPattern) (Snapshot, error) {
+	return s.addComponentPatternGuarded(in, "", 0)
+}
+
+func (s *Solid) addComponentPatternGuarded(in cad.ComponentPattern, docID string, revision int) (Snapshot, error) {
 	s.mu.Lock()
 	t, err := s.requireAssemblyTab()
 	if err != nil {
 		snap := s.snapshot(false)
 		s.mu.Unlock()
 		return snap, err
+	}
+	if docID != "" && docID != t.id || revision > 0 && revision != t.rev {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("阵列前装配体已更改，请重新读取装配")
 	}
 	if len(in.SourceIDs) == 0 {
 		snap := s.snapshot(true)

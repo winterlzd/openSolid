@@ -916,6 +916,12 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		return mcp.ErrorResult(err.Error()), nil
 	}
 	if args.DryRun {
+		if view != nil && view.args.What == "validate_part" && view.args.Checks != nil {
+			if err := resolveDesignRefs(t.partDoc, opIDs, nil, nil, *view.args.Checks); err != nil {
+				a.svc.mu.Unlock()
+				return mcp.ErrorResult(err.Error()), nil
+			}
+		}
 		if view != nil && view.args.What == "surfaces" && view.args.ID != "" {
 			if err := resolveBatchRefs(opIDs, &view.args.ID); err != nil {
 				a.svc.mu.Unlock()
@@ -1000,11 +1006,76 @@ func resolveBatchRefs(previous []string, ids ...*string) error {
 	return nil
 }
 
+func resolveBatchPlane(previous []string, plane *string, attach *mcpAttachSpec) error {
+	if attach != nil {
+		if err := resolveBatchRefs(previous, &attach.FeatureID); err != nil {
+			return fmt.Errorf("attach.featureId: %w", err)
+		}
+	}
+	return resolveBatchRefs(previous, plane)
+}
+
+// Formula keys refer to feature IDs, so the suffix after the first dot
+// must survive resolution. Each operation owns its decoded maps and slices.
+func resolveDesignRefs(doc *cad.Document, previous []string, parameters map[string]string, suppressed map[string]bool, checks []cad.DesignCheck) error {
+	resolve := func(id string) (string, error) {
+		if id == "$last" {
+			if len(doc.Features) == 0 {
+				return "", fmt.Errorf("没有可引用的前一特征")
+			}
+			return doc.Features[len(doc.Features)-1].ID, nil
+		}
+		if err := resolveBatchRefs(previous, &id); err != nil {
+			return "", err
+		}
+		return id, nil
+	}
+	for k, v := range parameters {
+		id, field, _ := strings.Cut(k, ".")
+		resolved, err := resolve(id)
+		if err != nil {
+			return err
+		}
+		if id != resolved {
+			key := resolved + "." + field
+			if _, exists := parameters[key]; exists {
+				return fmt.Errorf("重复指定参数 %s", key)
+			}
+			parameters[key] = v
+			delete(parameters, k)
+		}
+	}
+	for id, v := range suppressed {
+		resolved, err := resolve(id)
+		if err != nil {
+			return err
+		}
+		if id != resolved {
+			if _, exists := suppressed[resolved]; exists {
+				return fmt.Errorf("重复指定特征 %s", resolved)
+			}
+			suppressed[resolved] = v
+			delete(suppressed, id)
+		}
+	}
+	for i := range checks {
+		id, err := resolve(checks[i].FeatureID)
+		if err != nil {
+			return err
+		}
+		checks[i].FeatureID = id
+	}
+	return nil
+}
+
 func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.RawMessage, strict bool, previous []string) (string, []string, error) {
 	switch opType {
 	case "primitive":
 		p, rep, err := decodePrimitiveArgs(payload)
 		if err != nil {
+			return "", rep.Warnings, err
+		}
+		if err := resolveBatchPlane(previous, &p.Plane, p.Attach); err != nil {
 			return "", rep.Warnings, err
 		}
 		base := capturePartBaselineLocked(t)
@@ -1035,7 +1106,16 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if err != nil {
 			return "", rep.Warnings, err
 		}
-		if err := resolveBatchRefs(previous, &f.SourceFeature, &f.SketchID, &f.SecondSketchID, &f.PathSketchID, &f.PathCurveID, &f.Plane, &f.NeutralPlane, &f.MirrorPlane); err != nil {
+		if err := resolveBatchPlane(previous, &f.Plane, f.Attach); err != nil {
+			return "", rep.Warnings, err
+		}
+		for i := range f.Profiles {
+			sec := &f.Profiles[i]
+			if err := resolveBatchPlane(previous, &sec.Plane, sec.Attach); err != nil {
+				return "", rep.Warnings, fmt.Errorf("profiles[%d]: %w", i, err)
+			}
+		}
+		if err := resolveBatchRefs(previous, &f.SourceFeature, &f.SketchID, &f.SecondSketchID, &f.PathSketchID, &f.PathCurveID, &f.NeutralPlane, &f.MirrorPlane); err != nil {
 			return "", rep.Warnings, err
 		}
 		for _, group := range [][]string{f.SurfaceIDs, f.ProfileSketchIDs, f.GuideSketchIDs} {
@@ -1093,32 +1173,44 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		}
 		id, err := a.execRefGeomLocked(t, r)
 		return id, nil, err
-	case "configure":
-		if t.editID != "" {
+	case "configure", "design_intent":
+		if t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
 			return "", nil, fmt.Errorf("请先结束草图编辑")
 		}
 		var change cad.DesignChange
-		if err := json.Unmarshal(payload, &change); err != nil {
-			return "", nil, err
-		}
-		if n := len(t.partDoc.Features); n > 0 {
-			last := t.partDoc.Features[n-1].ID
-			for k, v := range change.Parameters {
-				if rest, ok := strings.CutPrefix(k, "$last."); ok {
-					key := last + "." + rest
-					if _, exists := change.Parameters[key]; exists {
-						return "", nil, fmt.Errorf("重复指定参数 %s", key)
-					}
-					change.Parameters[key] = v
-					delete(change.Parameters, k)
-				}
+		var intent *cad.DesignIntent
+		if opType == "design_intent" {
+			var input struct {
+				cad.DesignIntentPatch
+				Action string `json:"action"`
 			}
-			if v, ok := change.Suppressed["$last"]; ok {
-				if _, exists := change.Suppressed[last]; exists {
-					return "", nil, fmt.Errorf("重复指定特征 %s", last)
-				}
-				change.Suppressed[last] = v
-				delete(change.Suppressed, "$last")
+			decoder := json.NewDecoder(bytes.NewReader(payload))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&input); err != nil {
+				return "", nil, err
+			}
+			if input.Action != "" && input.Action != "set" {
+				return "", nil, fmt.Errorf("build_part design_intent supports action=set only")
+			}
+			var err error
+			intent, _, err = t.partDoc.DesignIntent.WithPatch(input.DesignIntentPatch)
+			if err != nil {
+				return "", nil, err
+			}
+			if err := resolveDesignRefs(t.partDoc, previous, input.Parameters, nil, intent.Acceptance); err != nil {
+				return "", nil, err
+			}
+			if len(input.Variables)+len(input.Parameters) == 0 {
+				t.partDoc.DesignIntent = intent
+				return "", nil, nil
+			}
+			change = cad.DesignChange{Action: "set", Variables: input.Variables, Parameters: input.Parameters}
+		} else {
+			if err := json.Unmarshal(payload, &change); err != nil {
+				return "", nil, err
+			}
+			if err := resolveDesignRefs(t.partDoc, previous, change.Parameters, change.Suppressed, nil); err != nil {
+				return "", nil, err
 			}
 		}
 		doc, build, err := t.partDoc.ApplyDesign(change)
@@ -1126,6 +1218,10 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 			return "", nil, err
 		}
 		t.partDoc, t.partBuild = doc, build
+		if intent != nil {
+			doc.DesignIntent = intent
+			return "", nil, nil
+		}
 		return doc.Design.ActiveID, nil, nil
 	case "pmi":
 		id, err := a.execManageFeatureLocked(t, mcpManageFeatureArgs{Action: "pmi", Params: payload})
@@ -1146,6 +1242,12 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 	case "sketch":
 		sk, rep, err := decodeSketchArgs(payload)
 		if err != nil {
+			return "", rep.Warnings, err
+		}
+		if err := resolveBatchPlane(previous, &sk.Plane, sk.Attach); err != nil {
+			return "", rep.Warnings, err
+		}
+		if err := resolveBatchRefs(previous, &sk.SketchID); err != nil {
 			return "", rep.Warnings, err
 		}
 		// Inside a batch, check_profile is an assertion. Reject partial checks
@@ -1172,7 +1274,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		id, err := a.execSketchLocked(t, sk)
 		return id, rep.Warnings, err
 	default:
-		return "", nil, fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|pmi|sketch|configure)", opType)
+		return "", nil, fmt.Errorf("unknown batch op type %q (expected primitive|feature|ref_geom|manage_feature|pmi|sketch|configure|design_intent)", opType)
 	}
 }
 
@@ -3736,6 +3838,14 @@ func compactDimensions(sh *cad.DrawingSheet, build *cad.DrawingBuildResult, view
 			continue
 		}
 		info := map[string]any{"id": d.ID, "viewId": d.ViewID, "kind": d.Kind, "status": d.Status}
+		if build != nil {
+			if owners := build.Views[d.ViewID].DimensionOwners(d); len(owners) > 0 {
+				info["componentIds"] = owners
+			}
+			if id := build.Views[d.ViewID].DimensionBoltCircle(d); id != "" {
+				info["boltCircleFeatureId"] = id
+			}
+		}
 		if d.Link != nil && d.Link.ModelID != "" {
 			info["modelId"] = d.Link.ModelID
 		}
@@ -3744,11 +3854,19 @@ func compactDimensions(sh *cad.DrawingSheet, build *cad.DrawingBuildResult, view
 		}
 		if d.Status != "dangling" {
 			info["value"] = round4(d.Value)
-			info["pos"] = vec2Arr(sh.LayoutDimension(d, build).Anchor)
+			layout := sh.LayoutDimension(d, build)
+			info["pos"] = vec2Arr(layout.Anchor)
+			if d.OverrideText != "" {
+				info["textOverridden"] = true
+			}
 			if err := d.ValidateTolerance(); err != nil {
 				info["error"] = err.Error()
 			} else {
 				info["label"] = d.DimensionLabel()
+				if dimensionID != "" {
+					lo, hi := layout.LabelBounds(d.DimensionLabel())
+					info["labelBounds"] = []float64{round4(lo.X), round4(lo.Y), round4(hi.X), round4(hi.Y)}
+				}
 			}
 		}
 		out = append(out, info)
@@ -3931,14 +4049,48 @@ func addConfigurationSummary(item map[string]any, rc *cad.ResolvedComponent) {
 	}
 }
 
+// Notes and balloons share a single page in sheet order (notes first).
+func compactAnnotations(sh *cad.DrawingSheet, start, limit int) map[string]any {
+	if limit == 0 {
+		limit = 16
+	}
+	total := len(sh.Notes) + len(sh.Balloons)
+	start = min(start, total)
+	end := min(start+limit, total)
+	items := make([]map[string]any, 0, end-start)
+	for i := start; i < end; i++ {
+		if i < len(sh.Notes) {
+			n := sh.Notes[i]
+			lo, hi := n.PaperBounds()
+			item := map[string]any{"kind": "note", "id": n.ID, "pos": n.Pos, "bounds": []cad.Vec2{lo, hi}}
+			addPropertyText(item, "text", n.Text, false)
+			if n.HasLeader {
+				item["leaderTarget"] = n.LeaderTarget
+			}
+			items = append(items, item)
+		} else {
+			b := sh.Balloons[i-len(sh.Notes)]
+			lo, hi := b.PaperBounds()
+			items = append(items, map[string]any{"kind": "balloon", "id": b.ID, "item": b.ItemNo, "viewId": b.ViewID, "componentId": b.ComponentID, "anchor": b.Anchor, "elbow": b.Elbow, "pos": b.TextPos, "bounds": []cad.Vec2{lo, hi}})
+		}
+	}
+	lo, hi := sh.InnerFrame()
+	return map[string]any{"items": items, "start": start, "total": total, "truncated": end < total, "frame": []cad.Vec2{lo, hi}, "units": "paper mm"}
+}
+
 // Keep assembly drawings readable without returning projections, reference
 // geometry, component ID arrays or the embedded documents.
 func compactBOM(sh *cad.DrawingSheet) []map[string]any {
 	out := []map[string]any{}
 	for _, table := range sh.BOMTables {
 		rows := []map[string]any{}
+		total := 0.0
 		for _, row := range table.Rows {
-			item := map[string]any{"item": row.ItemNo, "partName": row.PartName, "qty": row.Quantity, "kgEach": round4(row.MassKg)}
+			total += row.MassKg * float64(row.Quantity)
+			if len(rows) >= 64 {
+				continue
+			}
+			item := map[string]any{"item": row.ItemNo, "partName": row.PartName, "qty": row.Quantity, "kgEach": row.MassKg}
 			addPropertyText(item, "material", row.Material, false)
 			addPropertyText(item, "description", row.Description, false)
 			if row.ConfigurationID != "" {
@@ -3947,7 +4099,20 @@ func compactBOM(sh *cad.DrawingSheet) []map[string]any {
 			rows = append(rows, item)
 		}
 		layout := table.Layout()
-		info := map[string]any{"id": table.ID, "viewId": table.ViewID, "rows": rows, "width": layout.Width, "height": layout.Height}
+		info := map[string]any{"id": table.ID, "viewId": table.ViewID, "pos": table.Pos, "rows": rows, "rowCount": len(table.Rows), "totalMassKg": total, "massBasis": "mesh", "width": layout.Width, "height": layout.Height}
+		if len(table.Rows) > len(rows) {
+			info["truncated"] = true
+		}
+		if table.MassError != "" {
+			info["massError"] = table.MassError
+			info["massBasis"] = "unavailable"
+			delete(info, "totalMassKg")
+			for _, row := range rows {
+				delete(row, "kgEach")
+			}
+		} else if len(table.MeasuredVolumes) > 0 {
+			info["massBasis"] = "occt"
+		}
 		if table.OutsideFrame(sh, layout) {
 			info["outsideFrame"] = true
 		}

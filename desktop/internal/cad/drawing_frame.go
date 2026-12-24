@@ -67,9 +67,45 @@ func (g *SheetFrameGroup) cell(width, x, y, size float64, bold bool, anchor, tex
 	g.Cells = append(g.Cells, SheetText{Pos: V2(x, y), Text: text, Size: size, Bold: bold, Anchor: anchor})
 }
 
+func (sh *DrawingSheet) InnerFrame() (lo, hi Vec2) {
+	w, h := PaperDimensions(sh.PaperSize, sh.Orientation)
+	if sh.Background != nil {
+		return Vec2{}, V2(w, h)
+	}
+	return V2(25, 10), V2(w-10, h-10)
+}
+
+// PaperBounds uses the PDF baseline spacing and the same font width estimate
+// as the title block. It includes the leader tip, when present.
+func (n *DrawingNote) PaperBounds() (lo, hi Vec2) {
+	size := n.FontSize
+	if size <= 0 {
+		size = 3.5
+	}
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(n.Text, "\r\n", "\n"), "\r", "\n"), "\n")
+	width := 0.0
+	for _, line := range lines {
+		width = max(width, estimateTextWidthMM(line, size, n.Bold))
+	}
+	lo = V2(n.Pos.X, n.Pos.Y-(float64(len(lines)-1)*1.35+.25)*size)
+	hi = V2(n.Pos.X+width, n.Pos.Y+size)
+	if n.HasLeader {
+		lo = V2(min(lo.X, n.LeaderTarget.X), min(lo.Y, n.LeaderTarget.Y))
+		hi = V2(max(hi.X, n.LeaderTarget.X), max(hi.Y, n.LeaderTarget.Y))
+	}
+	return lo, hi
+}
+
+func (b *DrawingBalloon) PaperBounds() (lo, hi Vec2) {
+	const r = 4.5
+	return V2(min(b.Anchor.X, b.Elbow.X, b.TextPos.X-r), min(b.Anchor.Y, b.Elbow.Y, b.TextPos.Y-r)),
+		V2(max(b.Anchor.X, b.Elbow.X, b.TextPos.X+r), max(b.Anchor.Y, b.Elbow.Y, b.TextPos.Y+r))
+}
+
 func (sh *DrawingSheet) LayoutFrame() SheetFrameLayout {
 	sw, h := PaperDimensions(sh.PaperSize, sh.Orientation)
-	l, r, b, t := 25., sw-10, 10., h-10
+	lo, hi := sh.InnerFrame()
+	l, r, b, t := lo.X, hi.X, lo.Y, hi.Y
 	var layout SheetFrameLayout
 	if sh.Background != nil {
 		layout.Title.cell(sw-10, sw/2, 2.4, 3.2, true, "middle", "SOLIDWORKS 缓存预览 · 无模型关联 · 不可据此量测")

@@ -79,6 +79,22 @@ func (d *Document) designBindings() []parameterBinding {
 			Key: key, Label: label, Unit: unit, Value: value, Expression: formatScalar(value),
 		}, set: set, sketch: sk})
 	}
+	// Primitive profile dimensions were introduced later. Existing design
+	// tables keep their exact historical columns; new tables and tables that
+	// already contain a profile key receive these bindings.
+	profileEligible := func(key string) bool {
+		if d.Design == nil {
+			return true
+		}
+		row := d.Design.active()
+		if row == nil {
+			return false
+		}
+		_, ok := row.Parameters[key]
+		id, _, _ := strings.Cut(key, ".")
+		_, existing := row.Suppressed[id]
+		return ok || !existing
+	}
 	for _, f := range d.Features {
 		prefix := f.Name
 		if prefix == "" {
@@ -206,6 +222,34 @@ func (d *Document) designBindings() []parameterBinding {
 			if f.Thin {
 				length("thinThickness", "薄壁厚度", &f.ThinThickness)
 			}
+			if f.Kind == FeatExtrude {
+				if s := d.Sketch(f.SketchID); s != nil {
+					if circle, ok := simpleCircleProfile(s); ok {
+						if profileEligible(f.ID + ".radius") {
+							add(f.ID+".radius", prefix+" · 圆轮廓半径", "mm", circle.Radius, func(v float64) { circle.Radius = v }, s)
+						}
+						if profileEligible(f.ID + ".diameter") {
+							add(f.ID+".diameter", prefix+" · 圆轮廓直径", "mm", circle.Radius*2, func(v float64) { circle.Radius = v / 2 }, s)
+						}
+					}
+					if outer, inner := annulusProfile(s); outer != nil {
+						if profileEligible(f.ID + ".outerDiameter") {
+							add(f.ID+".outerDiameter", prefix+" · 外径", "mm", 2*outer.Radius, func(v float64) { outer.Radius = v / 2 }, s)
+						}
+						if profileEligible(f.ID + ".innerDiameter") {
+							add(f.ID+".innerDiameter", prefix+" · 内径", "mm", 2*inner.Radius, func(v float64) { inner.Radius = v / 2 }, s)
+						}
+					}
+					if r, ok := simpleRectangleProfile(s); ok {
+						if profileEligible(f.ID + ".width") {
+							add(f.ID+".width", prefix+" · 轮廓宽度", "mm", r.maxX-r.minX, func(v float64) { resizeSimpleRectAxis(s, r, true, v) }, s)
+						}
+						if profileEligible(f.ID + ".height") {
+							add(f.ID+".height", prefix+" · 轮廓高度", "mm", r.maxY-r.minY, func(v float64) { resizeSimpleRectAxis(s, r, false, v) }, s)
+						}
+					}
+				}
+			}
 		case FeatRevolve:
 			field("angle", "旋转角度", "°", &f.Angle)
 			if f.Both {
@@ -230,6 +274,23 @@ func (d *Document) designBindings() []parameterBinding {
 					field("countersinkAngle", "锥沉头夹角", "°", &f.CountersinkAngle)
 				}
 			}
+			if s := d.Sketch(f.SketchID); s != nil && profileEligible(f.ID+".pitch") {
+				if pair, ok := simpleHolePair(s); ok {
+					dx, dy := pair[1].Pts[0].X-pair[0].Pts[0].X, pair[1].Pts[0].Y-pair[0].Pts[0].Y
+					if pitch := math.Hypot(dx, dy); pitch > 1e-8 {
+						add(f.ID+".pitch", prefix+" · 孔中心距", "mm", pitch, func(v float64) { resizeSimpleHolePitch(pair, v) }, s)
+					}
+				}
+			}
+			if s := d.Sketch(f.SketchID); primitiveProfileConstraintsSafe(s) && profileEligible(f.ID+".boltCircleDiameter") {
+				if center, diameter, ok := HoleBoltCircle(s); ok {
+					add(f.ID+".boltCircleDiameter", prefix+" · 孔分布圆直径", "mm", diameter, func(v float64) {
+						for _, e := range s.Entities {
+							e.Pts[0] = center.Add(e.Pts[0].Sub(center).Scale(v / diameter))
+						}
+					}, s)
+				}
+			}
 		case FeatPattern:
 			count("count", "数量", &f.Count)
 			spacing("spacing", "间距", &f.Spacing)
@@ -240,6 +301,13 @@ func (d *Document) designBindings() []parameterBinding {
 		case FeatCircular:
 			count("count", "数量", &f.Count)
 			field("angle", "阵列角度", "°", &f.Angle)
+			if sk, center, diameter := d.patternSeedCircle(f); sk != nil && len(sk.Constraints) == 0 && len(sk.Corners) == 0 && profileEligible(f.ID+".boltCircleDiameter") {
+				seed := sk.Entities[0]
+				dir := seed.Pts[0].Sub(center).Unit()
+				add(f.ID+".boltCircleDiameter", prefix+" · 孔分布圆直径", "mm", diameter, func(v float64) {
+					seed.Pts[0] = center.Add(dir.Scale(v / 2))
+				}, sk)
+			}
 		case FeatReplaceFace:
 			add(f.ID+".replaceOffset", prefix+" · 替换面偏移", "mm", f.Distance, func(v float64) { f.Distance = v }, nil)
 			out[len(out)-1].signed = true
@@ -329,11 +397,11 @@ func (d *Document) CheckFeatureEdit(old, updated *Feature) error {
 		return nil
 	}
 	lookup := map[string]float64{}
-	target := Document{Features: []*Feature{updated}}
+	target := Document{Features: []*Feature{updated}, Sketches: d.Sketches, Design: d.Design}
 	for _, b := range target.designBindings() {
 		lookup[b.Key] = b.Value
 	}
-	source := Document{Features: []*Feature{old}}
+	source := Document{Features: []*Feature{old}, Sketches: d.Sketches, Design: d.Design}
 	for _, b := range source.designBindings() {
 		if _, exists := lookup[b.Key]; !exists {
 			for _, row := range d.Design.Rows {

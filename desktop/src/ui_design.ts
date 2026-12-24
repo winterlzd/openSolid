@@ -159,8 +159,9 @@ async function openEditor(mode: EditorMode, snap: Snapshot, state: DesignState, 
           values.set(key, expr);
         }
         change.variables = Object.fromEntries(values);
-        change.parameters = Object.fromEntries([...form.querySelectorAll<HTMLInputElement>("[data-param]")].map(input =>
-          [state.parameters[Number(input.dataset.param)]!.key, input.value.trim()]));
+        change.parameters = Object.fromEntries([...form.querySelectorAll<HTMLInputElement>("[data-param]")]
+          .filter(input => input.value.trim() !== state.parameters[Number(input.dataset.param)]!.expression)
+          .map(input => [state.parameters[Number(input.dataset.param)]!.key, input.value.trim()]));
         change.suppressed = Object.fromEntries([...form.querySelectorAll<HTMLInputElement>("[data-suppress]")].map(input =>
           [snap.features[Number(input.dataset.suppress)]!.id, input.checked]));
       }

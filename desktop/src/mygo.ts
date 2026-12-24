@@ -303,6 +303,7 @@ export interface BOMRow {
 
 /** BOMTable defines an engineering drawing Bill of Materials table linked to an assembly view. */
 export interface BOMTable {
+  measuredVolumes?: BOMVolumes;
   id: string;
   viewId: string;
   /** top-left corner in sheet mm */
@@ -313,6 +314,13 @@ export interface BOMTable {
   descOverrides?: Record<string, string>;
   rows: BOMRow[];
 }
+
+/**
+ * BOMVolumes caches OCCT integrals by the exact construction recipe (including
+ * configuration, mirror and machining). Densities and quantities are always
+ * read from the current occurrences. No mesh or worker archive is persisted.
+ */
+export type BOMVolumes = Record<string, number>;
 
 /**
  * BendDetail follows the corresponding angle. Zero radius inherits the
@@ -850,6 +858,56 @@ export interface DesignChange {
 }
 
 /**
+ * DesignCheck is a durable, measurable acceptance test. Expected is kept as
+ * JSON so arrays, booleans and numbers retain their exact declared type.
+ */
+export interface DesignCheck {
+  name: string;
+  kind: string;
+  expected: unknown;
+  tolerance?: number;
+  featureId?: string;
+}
+
+/**
+ * DesignIntent stores the engineering brief alongside the editable feature
+ * history. Parameter formulas themselves live in Design; this only captures
+ * the goal, assumptions, unresolved questions and measurable acceptance tests.
+ */
+export interface DesignIntent {
+  goal: string;
+  requirements?: string[];
+  assumptions?: string[];
+  openQuestions?: string[];
+  acceptance?: DesignCheck[];
+}
+
+/**
+ * DesignIntentPatch uses pointers so clearing a list is distinguishable from
+ * leaving it unchanged. Parameter edits are applied through the same formula
+ * engine as configuration changes.
+ */
+export interface DesignIntentPatch {
+  goal?: string;
+  requirements?: string[];
+  assumptions?: string[];
+  openQuestions?: string[];
+  acceptance?: DesignCheck[];
+  variables?: Record<string, string>;
+  parameters?: Record<string, string>;
+}
+
+/** DesignIntentResult is compact metadata and state, never geometry arrays. */
+export interface DesignIntentResult {
+  docId: string;
+  revision: number;
+  changed: boolean;
+  parametersChanged: boolean;
+  intent: DesignIntent | null;
+  design: DesignState;
+}
+
+/**
  * DesignParameter keys use document IDs so renaming tree nodes does not
  * disconnect a formula. Expressions and unit conversion always use mm/deg.
  */
@@ -981,6 +1039,7 @@ export interface Document {
   requireExact?: boolean;
   modelDimensions?: ModelDimension[];
   design?: DesignTable;
+  designIntent?: DesignIntent;
   imported?: ImportedBody;
   version: number;
   title: string;
@@ -4861,6 +4920,12 @@ export const Solid = {
    * convention. The property dialog can explicitly clear a string instead.
    */
   updateComponentMeta: bind<[string, string, number, string], Snapshot>("Solid.UpdateComponentMeta", (compID: string, material: string, density: number, description: string) => [compID, material, density, description]),
+  /**
+   * UpdateDesignIntent atomically stores the brief and, when supplied, changes
+   * formula cells. Any invalid formula, rebuild failure or invalid check leaves
+   * the active document, its history and revision untouched.
+   */
+  updateDesignIntent: bind<[boolean, DesignIntentPatch, string, number], DesignIntentResult>("Solid.UpdateDesignIntent", (clear: boolean, patch: DesignIntentPatch, docID: string, ifRevision: number) => [clear, patch, docID, ifRevision]),
   /** UpdateDimension sets a dimension's value and re-solves the sketch. */
   updateDimension: bind<[string, number], Snapshot>("Solid.UpdateDimension", (id: string, value: number) => [id, value]),
   /** UpdateDimension3D edits a 3D driving dimension value and re-solves the 3D sketch. */

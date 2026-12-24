@@ -418,6 +418,86 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "List inspect(what=references,kind=repair) bindings. Add id=owner and source=from for targets. Choose a vertex on the reference point's source edge in a separate repair. A lineage hint never authorizes automatic selection. Use live IDs and revision. For build_part use the outer docId, ifRevision and dryRun, and only replacements inside params.",
 		Example:  `{"action":"repair","featureId":"sk2","params":{"docId":"p1","revision":5,"replacements":{"old":"new"},"preview":true}}`,
 	},
+	"workspace": {
+		Tool: "workspace", Kind: "workspace", Summary: "Open, switch and save native tabs. Check status before editing.",
+		Required: []string{"action"}, Optional: map[string]any{"docKind": "part|assembly|drawing", "path": "absolute .osd, .osa or .osdrw path", "docId": "target for switch, active tab guard on save", "ifRevision": "current revision on save", "params.relativeSources": "save .osa and .osdrw with ./filename links to sibling .osd and .osa files. Other directories stay absolute"},
+		Notes:   "Save increments revision. Read docId and revision from the response before the next guarded operation. For a movable folder save parts first, then assembly and drawing with relativeSources:true. For formulas see configure and design_intent.",
+		Example: `{"action":"save","path":"/path/to/shaft.osd","docId":"p1","ifRevision":5}`,
+	},
+	"design": {
+		Tool: "inspect", Kind: "design", Summary: "Read the active part's configuration, variables, parameter keys, evaluated values and intent.",
+		Required: []string{"what=design"}, Notes: "Only edit keys returned in parameters. Simple profiles can expose width/height, radius/diameter or outerDiameter/innerDiameter. Hole sites can expose pitch or boltCircleDiameter. For a circular pattern of one hole use the pattern's count and boltCircleDiameter. Old design tables retain their original columns.", Example: `{"what":"design"}`,
+	},
+	"configure": {
+		Tool: "workspace", Kind: "configure", Summary: "Change a design table or activate a configuration.", Required: []string{"action=configure", "params.action=set|create|activate|rename|delete|import_csv"},
+		Optional: map[string]any{"docId|ifRevision": "active part guards", "params.id|name": "configuration ID or name", "params.variables": "name -> expression string", "params.parameters": "key from inspect design -> expression string", "params.suppressed": "feature ID -> bool", "path": "CSV file for import_csv"},
+		Notes:    "Send only changed cells. A circle accepts either radius or diameter in one edit. The other value tracks the driving expression. In build_part, use $opN.parameter for a previous operation.", Example: `{"action":"configure","params":{"action":"set","variables":{"D":"26mm"},"parameters":{"f7.diameter":"D"}}}`,
+	},
+	"assembly": {
+		Tool: "assembly", Kind: "assembly", Summary: "Insert parts, mate, pattern, then check the assembly and generate_bom.", Required: []string{"action"},
+		Optional: map[string]any{"docId|revision": "active assembly from inspect", "insert": "sourceDocId or sourcePath, pos or position [x,y,z]", "mate": "mateKind, refA and refB {componentId,refKind,topoId}", "pattern": "params.pattern {kind:circular,sourceIds,count1,axisOrigin,axisDir,angleDeg,equalSpacing} or {kind:pattern_driven,hostCompId,hostFeatureId,sourceIds}", "params.requireExact": "mass, generate_bom, interference, clearance"},
+		Notes:    "Nested axisOrigin, axisDir, dir1 and dir2 accept [x,y,z] or {x,y,z}. count1 includes the seed. Component minimum distance can be zero at shoulders. Use inspect measure with two cylindrical faceTopoId and componentId refs and requireExact:true for radial clearance.",
+		Example:  `{"action":"pattern","docId":"a1","revision":5,"params":{"pattern":{"kind":"circular","sourceIds":["c9"],"count1":6,"axisOrigin":[0,0,0],"axisDir":[0,1,0],"angleDeg":360,"equalSpacing":true}}}`,
+	},
+	"drawing": {
+		Tool: "drawing", Kind: "drawing", Summary: "Create views, inspect dimension picks, annotate, check and export.", Required: []string{"action"},
+		Optional: map[string]any{"create_from_doc": "sourceDocId, paperSize, orientation, includeIso, projectionMethod, scale", "docId|revision": "active drawing guards", "inspect": "viewId returns circlePicks, rimPicks and boltCirclePicks when available. includeAnnotations:true lists note and balloon bounds. start from 0, limit 1..64", "add_dimension": "dimension {kind,viewId,componentId?,p1,p2,textPos} or {kind:diameter|radius,center,modelDiameter|modelRadius,textPos}", "dimension.boltCircleFeatureId": "linear, componentId and featureId from boltCirclePicks.patterns. Omit p1,p2. Tracks the opposite hole of an even full pattern after count edits", "update_note": "id,docId,revision and note {text?,pos?} from inspect includeAnnotations:true", "requireLinkedDimensions": "reject local linear picks", "auto_balloon|add_bom": "requireExact:true integrates and stores product volumes", "validate_drawing": "requireLinkedDimensions, requireBom, requireInsideFrame, requireExact, expectedDimensions"},
+		Notes:    "Paper mm from bottom left, [x,y] or {x,y}. Use modelDiameter:26 or modelRadius:13 at any scale. Legacy radius is paper mm (6.5 at 1:2). Local radius needs allowLocalRadius:true. Inspect by dimensionId for labelBounds. Confirm componentIds and status. For add_view use viewKind:section, parentViewId, pos and sectionLine:{start,end,label,flipDir}. Verify hatchLineCount.",
+		Example:  `{"action":"add_dimension","docId":"d1","revision":5,"viewId":"dv3","params":{"dimension":{"kind":"diameter","center":[117.4,214.9635],"modelDiameter":26,"componentId":"c6","textPos":[62,190]}}}`,
+	},
+	"export": {
+		Tool: "export", Kind: "export", Summary: "Export the active document and check the returned path, size and exact readback when available.", Required: []string{"format", "path"},
+		Optional: map[string]any{"params.docId|ifRevision": "active tab guards", "frameId": "part output frame", "params.bodyIndex|bodyIndices": "zero-based part body selection for exact export"},
+		Notes:    "Save the editable original with workspace save first. Use step-exact for part or assembly STEP, iges for a part, pdf or pdf-all for drawing sheets. Verify validate_drawing before exporting. An existing path can be replaced.", Example: `{"format":"step-exact","path":"/path/to/hub.step","params":{"docId":"p1","ifRevision":6}}`,
+	},
+	"design_intent": {
+		Tool: "workspace", Kind: "design_intent", Summary: "Persist the engineering brief, assumptions, unresolved questions, parameter formulas and acceptance checks with the part.",
+		Required: []string{"action=design_intent", "params.action=get|set|clear"},
+		Optional: map[string]any{"goal": "non-empty brief", "requirements|assumptions|openQuestions": "string arrays (max 64)", "acceptance": "array of {name,kind,expected,tolerance?,featureId?}", "variables": "name -> formula string", "parameters": "feature.parameter -> formula string", "docId": "active part guard", "ifRevision": "revision guard"},
+		Notes:    "set retains omitted intent fields and applies formula edits atomically. clear removes intent only. Checks support size|boundsMin|boundsMax [x,y,z] mm, volume mm3, bodyCount, watertight bool, holeCount, holeDiameter, holeThrough bool, holePitch and boltCircleDiameter. Use featureId for hole metrics and optionally for holeCount. Use inspect design for parameter keys. build_part type=design_intent accepts $opN in keys and check featureId.",
+		Example:  `{"action":"design_intent","params":{"action":"set","goal":"Mounting plate with two locating pins","assumptions":["Steel, no surface treatment"],"openQuestions":["Tolerance class?"],"variables":{"t":"8mm","pitch":"50mm"},"parameters":{"f1.depth":"t","f2.pitch":"pitch"},"acceptance":[{"name":"plate length","kind":"size","expected":[80,8,50],"tolerance":0.001}]}}`,
+	},
+	"validate_part": {
+		Tool: "inspect", Kind: "validate_part", Summary: "Composite geometry and acceptance validation of the active part.",
+		Required: []string{"what=validate_part"},
+		Optional: map[string]any{"checks": "omit to use design_intent.acceptance, [] to skip", "requireExact": "OCCT volume and requested bounds checks", "density": "kg/m3 for exact mass", "docId": "active part guard", "ifRevision": "revision guard"},
+		Notes:    "Read ok, issues and checks[].basis. With requireExact:true size and bounds checks use six OCCT extrema. Hole counts default to active Hole Wizard sites. For a full pattern of one hole (3+ sites), target the pattern featureId to include copies. Hole checks use feature definitions. Verify final cut faces independently with measure.",
+		Example:  `{"what":"validate_part","params":{"requireExact":true,"checks":[{"name":"overall size","kind":"size","expected":[80,8,50],"tolerance":0.001},{"name":"two holes","kind":"holeCount","expected":2}]}}`,
+	},
+	"manufacturability": {
+		Tool: "inspect", Kind: "manufacturability", Summary: "Explicit DFM rule checks for the active part, without pretending to certify production.",
+		Required: []string{"what=manufacturability"},
+		Optional: map[string]any{"minHoleDiameter": "mm", "maxBlindHoleDepthDiameterRatio": "depth / diameter", "requireThroughHoles": "bool", "requiredDraftAngleDeg": "degrees in (0,90]", "pullDirection": "[x,y,z], default +Y", "allowMultipleBodies": "false rejects multiple solids", "docId": "guard", "ifRevision": "guard"},
+		Notes:    "Always checks watertight valid solid geometry. Hole rules inspect active Hole Wizard features, not array copies or arbitrary cuts. Draft is a tessellated face-normal analysis. Other factors are listed in notChecked. Unknown rule names are rejected. Read-only.",
+		Example:  `{"what":"manufacturability","params":{"minHoleDiameter":3,"allowMultipleBodies":false,"requiredDraftAngleDeg":1,"pullDirection":[0,1,0]}}`,
+	},
+	"repair_references": {
+		Tool: "manage_feature", Kind: "repair_references", Summary: "List failed persistent references and preview/commit explicit replacements.",
+		Required: []string{"action=repair_references"},
+		Optional: map[string]any{"owner|featureId": "historical node", "source": "failed from topoId to list compatible targets", "replacements": "map from failed topoId to chosen compatible target", "preview": "defaults true when replacements are supplied; false commits", "docId": "active part guard", "ifRevision|revision": "required with replacements", "limit": "max 64"},
+		Notes:    "Without replacements returns failed bindings (or compatible targets when source is set). With replacements runs the existing historical prefix repair: preview by default, then repeat preview:false with the same docId/ifRevision to commit. Never guesses split or merged references. The older action=repair remains available.",
+		Example:  `{"action":"repair_references","featureId":"sk2","params":{"docId":"p1","ifRevision":5,"replacements":{"old":"new"},"preview":true}}`,
+	},
+	"generate_bom": {
+		Tool: "assembly", Kind: "generate_bom", Summary: "Compute the canonical material list from the active assembly.",
+		Required: []string{"action=generate_bom"},
+		Optional: map[string]any{"docId": "active assembly guard", "revision|ifRevision": "revision guard", "requireExact": "fail if OCCT cannot integrate each product", "start|limit": "zero-based row offset, 1..64 rows"},
+		Notes:    "Excludes suppressed and excludeFromBom instances. Rows include item, partName, quantity, kgEach, totalKg, material, description and up to 32 componentIds. Totals include all pages. Check massBasis (occt or mesh). Use drawing auto_balloon or add_bom with requireExact:true for matching mass.",
+		Example:  `{"action":"generate_bom","params":{"requireExact":true}}`,
+	},
+	"refresh_bom": {
+		Tool: "drawing", Kind: "refresh_bom", Summary: "Recalculate exact masses for an existing assembly table without regenerating balloons.",
+		Required: []string{"action=refresh_bom", "id", "docId", "revision"},
+		Notes:    "Read id from drawing inspect bom[].id on the active sheet. Keeps placement, description overrides and existing balloons. Run validate_drawing after a model change.",
+		Example:  `{"action":"refresh_bom","id":"bom6","docId":"d1","revision":7}`,
+	},
+	"validate_drawing": {
+		Tool: "drawing", Kind: "validate_drawing", Summary: "Check drawing views, source links, dimensions, BOM freshness, balloons and layout.",
+		Required: []string{"action=validate_drawing"},
+		Optional: map[string]any{"docId": "active drawing guard", "revision|ifRevision": "revision guard", "requireBom": "missing/empty assembly BOM becomes an error", "requireLinkedDimensions": "local dimensions become errors", "expectedDimensions": "active sheet map of up to 64 dimension IDs to positive model values, e.g. {ddim20:96}. Requires linked values within 0.001 mm and no text override", "requireInsideFrame": "check views, note, balloon and rotated dimension label extents against the inner frame", "requireExact": "independently integrate and verify OCCT BOM masses"},
+		Notes:    "Read-only. Reports ok, exportReady, per-sheet counts and structured issues/warnings. Dangling and out-of-sheet dimensions, invalid tolerances, missing sources, failed views, stale BOM rows versus current source assemblies, duplicate IDs and invalid balloons are errors. Local dimensions and a missing BOM are warnings unless required. Active sheet projections are evaluated; other sheets get structural, source, annotation and BOM checks.",
+		Example:  `{"action":"validate_drawing","params":{"requireBom":true,"requireLinkedDimensions":true,"requireInsideFrame":true,"requireExact":true}}`,
+	},
 	"slddrw": {
 		Tool: "workspace", Kind: "slddrw", Summary: "View cached SOLIDWORKS drawing sheets without loading models.",
 		Required: []string{"action=open", "path"},
@@ -448,8 +528,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"build_part": {
 		Tool: "build_part", Kind: "build_part", Summary: "Stage a part or trial against an isolated copy of the active part.",
 		Required: []string{"ops:[{type,params},...]"},
-		Optional: map[string]any{"newPart": "bool", "title": "part name, omit for *零件 on a new part. Save using workspace save with a named path", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, reject empty cuts, detached merges and new open or non-manifold mesh edges", "dryRun": "bool, do not commit", "inspect": "dryRun only: {what:views|section_view|holes|surfaces|exact|compare,...}", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
-		Notes:    "Use $op1, $op2 for prior operation IDs in surfaceIds, sourceFeature, sketchId, profileSketchIds or manage_feature.featureId. Count from 1 including skipped slots. Dry run returns predicted summary and geometry checks. inspect what=surfaces id=$opN can probe one result even after sewing. exact returns OCCT metrics in world coordinates, optional density. compare uses the original or params.referenceDocId. Replay all commitGuard fields at top level, including referenceGuard when present. Omit dryRun, inspect and preview IDs.",
+		Optional: map[string]any{"newPart": "bool", "title": "part name, omit for *零件 on a new part. Save using workspace save with a named path", "requireExact": "bool, require an OCCT B-Rep before commit and for later edits", "strict": "bool, reject empty cuts, detached merges and new open or non-manifold mesh edges", "dryRun": "bool, do not commit", "inspect": "dryRun only: {what:views|section_view|holes|surfaces|exact|compare|validate_part,...}. Failed acceptance omits commitGuard", "ops.type": "primitive|feature|sketch|configure|design_intent|manage_feature|pmi|ref_geom", "docId": "string", "ifRevision": "integer", "rollbackOnError": "default true"},
+		Notes:    "Use $op1, $op2 for prior operation IDs in attach.featureId, plane, surfaceIds, sourceFeature, sketchId, profileSketchIds or manage_feature.featureId. Count from 1 including skipped slots. Dry run returns predicted summary and geometry checks. inspect what=surfaces id=$opN can probe one result even after sewing. exact returns OCCT metrics in world coordinates, optional density. compare uses the original or params.referenceDocId. Replay all commitGuard fields at top level, including referenceGuard when present. Omit dryRun, inspect and preview IDs.",
 		Example:  `{"dryRun":true,"newPart":true,"strict":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":30,"depth":8}}],"inspect":{"what":"section_view","view":"front","mapWidth":0}}`,
 	},
 	"sketches": {
@@ -519,7 +599,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "inspect", Kind: "ray", Summary: "World XYZ half-line. Find faces and material ahead of a point.",
 		Required: []string{"what=ray", "origin [x,y,z] mm", "direction [dx,dy,dz] nonzero"},
 		Optional: map[string]any{"layers": "1..8 (default 1)", "bodyIndex": "zero based", "limit": "intervals 1..24", "ifRevision": "integer", "docId": "string"},
-		Notes:    "Distances are mm from origin along the normalized direction. Includes hits at zero. Starting inside clips the first material interval to zero. hit=null means no forward crossing. Only a planar part hit provides primitiveParams. Check warnings and moreHits. Do not combine with view, normal or probes.",
+		Notes:    "Tessellated distances along the normalized ray start at zero. hit=null means no forward crossing. Only planar part hits provide primitiveParams. For precision fits use inspect what=measure with two faceTopoId refs, componentId on assemblies and requireExact:true. Ray rejects requireExact.",
 		Example:  `{"what":"ray","origin":[10,20,0],"direction":[0,-1,0],"params":{"layers":2}}`,
 	},
 	"section_view": {
@@ -645,6 +725,11 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:   "Use boltCircle or rectGrid instead of manually computing trig/grid coordinates.",
 		Example: `{"kind":"hole","attach":"top","standard":"ISO","size":"M6","holeType":"counterbore","boltCircle":{"diameter":60,"count":6},"through":true}`,
 	},
+	"surfaceTrim": {
+		Tool: "create_feature", Kind: "surfaceTrim", Summary: "Trim a sheet with a standard or custom datum plane.",
+		Required: []string{"kind", "sourceFeature", "plane"}, Optional: map[string]any{"offset": "distance along the plane normal in mm"},
+		Example: `{"kind":"surfaceTrim","sourceFeature":"$last","plane":"Front","offset":9}`,
+	},
 	"surfaceExtend": {
 		Tool: "create_feature", Kind: "surfaceExtend", Summary: "Continue the boundary of a single NURBS patch or lengthen an extruded sheet.",
 		Required: []string{"sourceFeature", "distance"}, Optional: map[string]any{"extendSide": "u0|u1|v0|v1 (default v1). Extrusion accepts v0 and v1", "distance": "positive added length along the middle isocurve in mm"},
@@ -695,10 +780,10 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	},
 	"compare": {
 		Tool: "inspect", Kind: "compare", Summary: "Compare the active solid to a second open part in world coordinates.",
-		Required: []string{"what=compare", "params.referenceDocId"},
-		Optional: map[string]any{"params.referenceRevision": "guard for the reference", "docId": "active candidate", "ifRevision": "guard for candidate"},
-		Notes:    "Use workspace status for IDs. Each part needs one closed exact solid with no free sheets. missing = reference minus candidate. extra = candidate minus reference. Volumes in mm³, centers and OCCT fuzzy tolerance in mm. match requires empty cuts and consistent mass, surface area and shell count. Different face splits can match.",
-		Example:  `{"what":"compare","params":{"referenceDocId":"doc1","referenceRevision":3}}`,
+		Required: []string{"what=compare", "params.referenceDocId or params.undoSteps"},
+		Optional: map[string]any{"params.referenceRevision": "guard for the reference", "params.undoSteps": "1..100 compare the current committed part with the state before that many changes; cannot combine with referenceDocId", "docId": "active candidate", "ifRevision": "guard for candidate"},
+		Notes:    "Use workspace status for IDs. Each part needs one closed exact solid with no free sheets. missing = reference minus candidate. extra = candidate minus reference. Volumes in mm³, centers and OCCT fuzzy tolerance in mm. match requires empty cuts and consistent mass, surface area and shell count. Different face splits can match. undoSteps compares revisions within one active part without modifying history.",
+		Example:  `{"what":"compare","params":{"undoSteps":1}}`,
 	},
 	"surfaces": {
 		Tool: "inspect", Kind: "surfaces", Summary: "Read sheet summaries, probe one patch, or inspect a blend source boundary.",
@@ -985,7 +1070,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "assembly", Kind: "clearance", Summary: "Measure minimum distance and closest points between assembled parts.",
 		Required: []string{"action"}, Optional: map[string]any{"requireExact": "OCCT solids, fail if unavailable", "componentIds": "instance or subassembly IDs", "minClearance": "mm (default 2)", "ignoreTouching": "omit contacts from violations", "limit": "up to 64 pairs", "docId": "active assembly", "revision": "from assembly inspect"},
 		Example: `{"action":"clearance","params":{"requireExact":true,"componentIds":["c1","c2"],"minClearance":0.4}}`,
-		Notes:   "With requireExact the nearest pair is always reported, even outside the threshold. Interference returns the centroid of the common volume.",
+		Notes:   "With requireExact the nearest pair is reported even outside the threshold. Shoulders can touch while shaft and bore have clearance. For this gap measure the two cylindrical faces using inspect measure and requireExact:true.",
 	},
 	"interference": {
 		Tool: "assembly", Kind: "interference", Summary: "Check collisions and optional contacts with exact common volumes.",
@@ -1157,6 +1242,16 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 
 func lookupKindSchema(kind string) (mcpKindSchema, bool) {
 	k := strings.TrimSpace(kind)
+	switch strings.ToLower(k) {
+	case "compare_revision":
+		k = "compare"
+	case "check_manufacturability":
+		k = "manufacturability"
+	case "assembly_pattern":
+		k = "assembly"
+	case "add_dimension", "auto_balloon", "add_bom":
+		k = "drawing"
+	}
 	if k == "" {
 		return mcpKindSchema{}, false
 	}
@@ -1177,19 +1272,14 @@ func lookupKindSchema(kind string) (mcpKindSchema, bool) {
 
 func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "torus", "prism", "tube"}
-	feats := []string{
-		"extrude", "revolve", "hole", "fillet", "chamfer", "shell", "draft",
-		"sweep", "pipe", "loft", "boundary", "moveFace", "deleteFace", "replaceFace", "rib", "dome", "wrap", "splitLine", "thread", "cut_list", "weldment_profiles", "structuralMember", "weldmentTrim", "endCap", "gusset", "pattern", "circularPattern", "curvePattern", "sketchPattern",
-		"mirror", "scale", "combine", "moveCopyBody", "splitBody", "deleteKeepBody", "sheet", "surfaceExtrude", "surfaceLoft", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceBoundary", "surfaceFill", "surfaceBlend", "surfaceNurbs", "surfaceKnit",
-	}
 	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
 	return map[string]any{
 		"usage":      "Call inspect(what=\"schema\", kind=\"<name>\") or read resource opensolid://schema/<name>.",
 		"primitives": prims,
-		"features":   feats,
+		"features":   mcpFeatureKinds,
 		"profiles":   profs,
-		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "select", "surfaces", "materials", "loop", "tangent", "linear_travel"},
-		"workflows":  []string{"build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair", "diagnose", "sldprt", "sldasm", "slddrw"},
+		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
+		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,
@@ -1507,7 +1597,7 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 		case "sketch":
 			t.Description = "move params {entityId:$1,pointIndex,point:[x,y],preview:true}. schema(sketch)."
 		case "build_part":
-			t.Description = "dryRun inspect:{what:views|surfaces|exact|compare}. Replay commitGuard."
+			t.Description = "dryRun inspect.what=views|surfaces|exact|compare|validate_part. Replay commitGuard."
 		}
 		return t
 	}
@@ -1517,7 +1607,7 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 	t.InputSchema = map[string]any{
 		"type": "object", "required": []string{"what"},
 		"properties": map[string]any{
-			"what": map[string]any{"type": "string", "enum": []string{"summary", "rebuild", "views", "section_view", "pick", "ray", "holes", "compare", "select", "schema", "check", "mass", "features", "surfaces", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime"}},
+			"what": map[string]any{"type": "string", "enum": []string{"summary", "rebuild", "views", "section_view", "pick", "ray", "holes", "compare", "select", "schema", "check", "mass", "features", "surfaces", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime", "design", "validate_part", "manufacturability"}},
 			"view": map[string]any{"type": "string", "enum": []string{"front", "top", "side", "left", "right", "bottom", "back"}},
 			"kind": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"},
 			"at": vec, "probes": map[string]any{"type": "array", "items": vec}, "layers": map[string]any{"type": "integer"},
@@ -1561,8 +1651,8 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"worldCenter":  vecDesc("box/sphere/torus XYZ"),
 				"normal":       vecDesc("torus axis"),
 				"size3":        vecDesc("box [dx,dy,dz]"),
-				"min":          vecDesc("box min XYZ"),
-				"max":          vecDesc("box max XYZ"),
+				"min":          vecDesc("box XYZ"),
+				"max":          vecDesc("box XYZ"),
 				"from":         vecDesc("start XYZ"),
 				"to":           vecDesc("end XYZ"),
 				"width":        numDesc("Box u-width"),
@@ -1577,10 +1667,10 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"wall":         map[string]any{"type": "number"},
 				"sides":        map[string]any{"type": "integer", "description": "Prism sides (3..40)"},
 				"midplane":     boolDesc("Symmetric extrude"),
-				"merge":        boolDesc("Merge with solid"),
+				"merge":        map[string]any{"type": "boolean"},
 				"strict":       boolDesc("Check volume"),
 				"requireExact": map[string]any{"type": "boolean"},
-				"name":         strDesc("Feature name"),
+				"name":         map[string]any{"type": "string"},
 			},
 		}
 	case "create_feature":
@@ -1593,11 +1683,11 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"op":               map[string]any{"type": "string", "enum": []string{"boss", "cut", "surface"}},
 				"plane":            strDesc("top|front|right|left"),
 				"attach":           map[string]any{"description": `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face","featureId"}`},
-				"faceTopoId":       strDesc("Face topoId"),
+				"faceTopoId":       map[string]any{"type": "string"},
 				"offset":           numDesc("Plane offset"),
-				"sketchId":         strDesc("Sketch ID"),
+				"sketchId":         map[string]any{"type": "string"},
 				"contourIds":       map[string]any{"type": "array", "items": strDesc("Region ID or inner/outer")},
-				"profileSketchIds": map[string]any{"type": "array", "items": strDesc("Sketch ID")},
+				"profileSketchIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"profile":          objDesc("2D profile; inspect schema"),
 				"profiles":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Loft sections"},
 				"depth":            numDesc("Extrude/hole depth"),
@@ -1619,10 +1709,10 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"faceTopoIds":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"axis":             strDesc("x|y|z"),
 				"angle":            numDesc("Angle deg"),
-				"merge":            boolDesc("Merge solid"),
+				"merge":            map[string]any{"type": "boolean"},
 				"strict":           boolDesc("Check volume"),
 				"requireExact":     map[string]any{"type": "boolean"},
-				"name":             strDesc("Name"),
+				"name":             map[string]any{"type": "string"},
 				"params":           objDesc("Extra options via inspect schema"),
 			},
 		}
@@ -1635,7 +1725,7 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 		props["ifRevision"] = map[string]any{"type": "integer"}
 		t.InputSchema["properties"] = props
 	case "inspect":
-		t.Description = "Text CAD: views + section_view. Images: snapshot. Help: what=schema kind=views."
+		t.Description = "views, section_view, snapshot or schema by kind."
 		if props, ok := t.InputSchema["properties"].(map[string]any); ok {
 			cp := make(map[string]any, len(props)+1)
 			for k, v := range props {

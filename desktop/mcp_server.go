@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "2.8.0"
+	mcpServerVersion = "2.9.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -38,18 +38,14 @@ func newMCPServer(svc *Solid) *mcp.Server {
 		Version: mcpServerVersion,
 	})
 	srv.SetInstructions(
-		"openSolid (mm,Y-up). " +
-			"Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
-			"Top box width=u height=v depth=normal, cylinder/cone/prism/tube depth|height. " +
-			"inspect what=views(front/top/side), section_view view=front offset=mm, pick view=top params={probes:[[0,0]],layers:2}, ray origin+direction, snapshot view=multi params={docId,ifRevision}, check|mass|faces|edges|select|compare. " +
-			"Atomic build_part dryRun:true inspect:{what:views|surfaces|materials|exact|compare} (ops: primitive|feature|sketch|configure|ref_geom|pmi|manage_feature; refs: $op1=first op, $last, $1..$n, $pt1/$cs1/$ra1/$rp1). " +
-			"inspect what=schema kind=<name>. SLDPRT open params.sketchMode=auto|skip|require|rebuild. sketch update_dimension sketchId params.{sourceDimension,value|labelPos|restoreLabel}. " +
-			"Inline: rect,circle,polygon,slot,ellipse,spline {points,closed},chain {segments:[line,arc,spline,polyline],holes}. " +
-			"Features: extrude/revolve/sweep/pipe/loft(ruled|natural|blendEnds,holes)/boundary/hole/fillet(variable|full_round)/chamfer/shell(walls)/draft/rib/dome/wrap/splitLine/thread/pattern/mirror/body ops, " +
-			"sheet+sheetOps, inspect flat, flat-dxf|flat-step|flat-iges|bend-csv, " +
-			"surfaces (surfaceExtrude|surfaceLoft|surfaceTrim|surfaceFill|surfaceBoundary|surfaceBlend|surfaceNurbs|surfaceKnit|thicken (NURBS:requireExact), network:points|curves, blendEnds+surfaceIds, boundary.seam), " +
-			"weldments (pathPoints3d + structuralMember|weldmentTrim|endCap|gusset, inspect what=cut_list|weldment_profiles, export cut-csv). " +
-			"Assembly/drawing edits: docId+revision. Exact STEP/mass: assemblies,frameId.",
+		"openSolid (mm,Y-up). Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
+			"Top box width=u height=v depth=normal; cylinder/cones depth. " +
+			"Start with inspect what=summary then what=schema kind=index or a feature/action name. Use params for extra fields. " +
+			"build_part ops primitive|feature|sketch|configure|design_intent|ref_geom|pmi|manage_feature ($op1,$last). Try dryRun with inspect.what=validate_part and requireExact:true. Commit only after ok using commitGuard. " +
+			"Check views, pick, section_view, snapshot, holes, exact, manufacturability. Compare with inspect compare params.undoSteps. Preview repair_references before committing. " +
+			"docId/ifRevision guard the active tab. Switch first. Save increments revision, reuse its response. Assembly/drawing edits use docId and revision. " +
+			"For fits use inspect measure with two cylindrical face refs and requireExact:true. Ray is approximate. Use requireExact:true for interference, mass, generate_bom and auto_balloon. " +
+			"Drawing inspect viewId returns circlePicks/rimPicks in paper mm. Use modelDiameter in model mm. Run validate_drawing before PDF. Export step-exact then verify readback.",
 	)
 
 	const textGuide = `openSolid CAD, mm, Y up. Start with inspect {"what":"summary"} and reuse nextInspect. ` +
@@ -174,57 +170,57 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
+		Description: "Files, links, tabs, intent and formulas.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":       map[string]any{"enum": []string{"status", "settings", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure"}},
-				"title":        strT,
-				"docKind":      map[string]any{"enum": []string{"part", "assembly", "drawing"}},
-				"docId":        strT,
-				"ifRevision":   intT,
-				"path":         strT,
-				"units":        map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
-				"recoveryId":   strT,
-				"replace":      boolT,
-				"requireExact": boolT,
-				"params":       objT,
+				"action":     map[string]any{"enum": []string{"status", "settings", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure", "design_intent"}},
+				"title":      strT,
+				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing"}},
+				"docId":      strT,
+				"ifRevision": intT,
+				"path":       strT,
+				"units":      map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
+				"recoveryId": strT,
+				"replace":    boolT,
+				"params":     objT,
 			},
 		},
 	}, a.handleWorkspace)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
+		Description: "Read geometry or schema by kind.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"what"},
 			"properties": map[string]any{
-				"what":       map[string]any{"enum": []string{"summary", "rebuild", "views", "section_view", "pick", "ray", "holes", "compare", "select", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles"}},
-				"kind":       strT,
-				"view":       strT,
-				"id":         strT,
-				"sketchId":   strT,
-				"featureId":  strT,
-				"frameId":    strT,
-				"bodyIndex":  intT,
-				"planarOnly": boolT,
-				"normal":     vecT,
-				"offset":     numT,
-				"origin":     vecT,
-				"direction":  vecT,
-				"density":    numT,
-				"angle":      numT,
-				"refs":       map[string]any{"type": "array", "items": objT, "minItems": 1, "maxItems": 2},
-				"limit":      intT,
-				"params":     objT,
+				"what":      map[string]any{"enum": []string{"summary", "rebuild", "views", "section_view", "pick", "ray", "holes", "compare", "select", "snapshot", "schema", "runtime", "dependencies", "references", "pmi", "surfaces", "design", "exact", "flat", "profile", "faces", "edges", "features", "sketches", "sketches3d", "mass", "check", "measure", "section", "hole_standards", "curves", "materials", "draft_analysis", "cut_list", "weldment_profiles", "validate_part", "manufacturability"}},
+				"kind":      strT,
+				"view":      strT,
+				"id":        strT,
+				"sketchId":  strT,
+				"featureId": strT,
+				"frameId":   strT,
+				"bodyIndex": intT,
+				"normal":    vecT,
+				"offset":    numT,
+				"origin":    vecT,
+				"direction": vecT,
+				"angle":     numT,
+				"refs":      map[string]any{"type": "array", "items": objT},
+				"limit":     intT,
+				"params":    objT,
 			},
 		},
 	}, a.handleInspect)
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
+		Description: "Place a solid or cut.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -253,16 +249,17 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
+		Description: "Add a feature. Kinds in schema index.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"kind"},
 			"properties": map[string]any{
-				"kind":             map[string]any{"enum": mcpFeatureKinds},
+				"kind":             strT,
 				"op":               map[string]any{"enum": []string{"boss", "cut", "surface"}},
+				"sketchId":         strT,
 				"contourIds":       strArr,
 				"profileSketchIds": strArr,
-				"sketchId":         strT,
 				"plane":            strT,
 				"attach":           map[string]any{},
 				"faceTopoId":       strT,
@@ -286,6 +283,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
+		Description: "Preview or apply ordered ops.",
 		Annotations: dest, // A batch may delete an existing feature or datum.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -306,13 +304,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
+		Description: "Edit history or repair links.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
 				"cascade":   boolT,
-				"action":    map[string]any{"enum": []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "repair", "rename", "set_visible"}},
+				"action":    map[string]any{"enum": []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "repair", "repair_references", "rename", "set_visible"}},
 				"featureId": strT,
 				"beforeId":  strT,
 				"name":      strT,
@@ -325,6 +324,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
+		Description: "Datums, curves and materials.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -345,6 +345,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
+		Description: "Draw and constrain geometry.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -367,6 +368,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
+		Description: "Write the active document.",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -383,12 +385,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
+		Description: "Place, mate, check fits and BOM.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "linear_travel", "clearance", "hole_alignment", "mass", "inspect"}},
+				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "linear_travel", "clearance", "hole_alignment", "mass", "inspect", "generate_bom"}},
 				"componentId": strT,
 				"featureId":   strT,
 				"mateId":      strT,
@@ -405,12 +408,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
+		Description: "Views, dimensions, BOM and QA.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "move_dimension", "import_pmi", "control", "set_tolerance", "delete_dimension", "add_note", "add_bom", "edit_bom", "auto_balloon", "auto_centermarks", "auxiliary", "break", "crop", "broken_out", "alt_pos", "tangent", "hatch", "ordinate", "chamfer", "import_items", "add_weld", "add_hole_callout", "add_centerline", "auto_centerlines", "add_hole_table", "add_revision_table", "add_revision_row", "cut_list_table", "delete_annotation", "inspect"}},
+				"action":      map[string]any{"enum": []string{"create_from_doc", "add_sheet", "switch_sheet", "update_sheet", "standard_3views", "add_view", "move_view", "delete_view", "add_dimension", "reattach_dimension", "move_dimension", "import_pmi", "control", "set_tolerance", "delete_dimension", "add_note", "update_note", "add_bom", "edit_bom", "refresh_bom", "auto_balloon", "auto_centermarks", "auxiliary", "break", "crop", "broken_out", "alt_pos", "tangent", "hatch", "ordinate", "chamfer", "import_items", "add_weld", "add_hole_callout", "add_centerline", "auto_centerlines", "add_hole_table", "add_revision_table", "add_revision_row", "cut_list_table", "delete_annotation", "inspect", "validate_drawing"}},
 				"id":          strT,
 				"sourceDocId": strT,
 				"sheetId":     strT,
@@ -487,6 +491,9 @@ func (a *mcpAdapter) registerPrompts() {
 			"- Use box.cornerRadius for rounded plates, and hole.boltCircle / hole.rectGrid for hole patterns.\n" +
 			"- Check deltaVolume, size, and warnings after each call; if unsure of parameters, call inspect(what=\"schema\", kind=\"...\").\n" +
 			"- For complex parts, split into 2-3 small stages (base -> cuts/holes -> fillets/chamfers) instead of one huge build_part.\n" +
+			"- Record requirements, assumptions and checks with design_intent. Read inspect design for formula keys. Preview dryRun with inspect.what=validate_part and inspect.params.requireExact=true. If ok, replay ops with commitGuard. Compare edits with undoSteps=1. Run manufacturability for explicit rules.\n" +
+			"- After workspace save use its new revision. For assemblies check mates, exact interference and exact generate_bom. Measure fits with requireExact on the opposed cylindrical faces, since other faces can be in contact.\n" +
+			"- Drawing inspect with viewId gives circlePicks and rimPicks. Supply dimension.componentId for overlaps and modelDiameter in model mm. Use auto_balloon with requireExact, then validate_drawing with requireLinkedDimensions, requireInsideFrame and requireBom for assembly drawings. Reopen the native files, check STEP readback and visually review the PDF.\n" +
 			"- Verify geometry with inspect(what=check). For text-only models start with inspect(what=views), then request a planar slice or depth probes at the projected centers of suspected holes. Inspect the rows, not just the sampled map.\n" +
 			`  {"what":"section_view","view":"front","params":{"at":[0,5]}} or {"what":"views","view":"top","params":{"probes":[[0,0],[10,0]]}}. Use inspect(what=schema,kind=views) for axes. Vision models can request inspect(what=snapshot,view=multi).` + "\n" +
 			"Example build_part arguments (rounded plate, boss and six through holes):\n" +

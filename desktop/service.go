@@ -841,6 +841,10 @@ func (s *Solid) SaveAs() (string, error) {
 
 // SavePath writes the active document (.osd, .osa, or .osdrw) to path.
 func (s *Solid) SavePath(path string) error {
+	return s.savePathGuarded(path, "", nil, nil)
+}
+
+func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSources *bool) error {
 	progress := s.startProgress("保存文档", "正在整理文档数据…")
 	defer progress.finish()
 	if err := unsupportedCADPath(path); err != nil {
@@ -851,6 +855,18 @@ func (s *Solid) SavePath(path string) error {
 	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
+	if t == nil || docID != "" && docID != t.id || revision != nil && *revision != t.rev {
+		s.mu.Unlock()
+		return fmt.Errorf("保存前文档或修订号已更改，请重新检查目标文档")
+	}
+	relative := t.relativeSources
+	if relativeSources != nil {
+		relative = *relativeSources
+	}
+	if relative && t.kind == DocKindPart {
+		s.mu.Unlock()
+		return fmt.Errorf("relativeSources 仅适用于装配体和工程图")
+	}
 	if t.kind == DocKindPart && t.path == "" {
 		name := strings.TrimSpace(titleFromPath(path))
 		if name == "" || name == "*"+cad.DefaultPartTitle {
@@ -867,11 +883,15 @@ func (s *Solid) SavePath(path string) error {
 		t.setTitle(name)
 	}
 	data, err := t.marshalDoc()
+	diskData := data
+	if err == nil && relative {
+		diskData, err = t.marshalRelativeSources(path, s.ws)
+	}
 	var backupErr error
 	if err == nil {
 		progress.stage("正在备份并写入文件…")
 		backupErr = s.backupPrevious(t, path)
-		err = replaceFile(path, func(f *os.File) error { _, err := f.Write(data); return err })
+		err = replaceFile(path, func(f *os.File) error { _, err := f.Write(diskData); return err })
 	}
 	if err != nil {
 		t.setTitle(previousTitle)
@@ -879,6 +899,7 @@ func (s *Solid) SavePath(path string) error {
 		return err
 	}
 	t.path = path
+	t.relativeSources = relative
 	if !t.markImportedBaseline() {
 		t.savedJSON = string(data)
 	}

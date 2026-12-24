@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -78,6 +79,15 @@ func (a *mcpAdapter) comparisonResult(pair [2]comparedPart, report exchange.Part
 }
 
 func (a *mcpAdapter) inspectComparison(args mcpInspectArgs) *mcp.ToolResult {
+	if args.UndoSteps > 0 {
+		if args.hasComparisonReference() {
+			return mcp.ErrorResult("use either params.undoSteps or params.referenceDocId, not both")
+		}
+		if args.UndoSteps > 100 {
+			return mcp.ErrorResult("params.undoSteps must be between 1 and 100")
+		}
+		return a.inspectUndoComparison(args)
+	}
 	pair, failure := a.comparePlans(args)
 	if failure != nil {
 		return failure
@@ -87,4 +97,69 @@ func (a *mcpAdapter) inspectComparison(args mcpInspectArgs) *mcp.ToolResult {
 		return mcp.ErrorResult(err.Error())
 	}
 	return a.comparisonResult(pair, report)
+}
+
+// inspectUndoComparison compares the committed part with the exact state
+// stored before a previous change. Historical undo frames are immutable
+// checkpoints, so restoring one for measurement never edits the undo stack.
+func (a *mcpAdapter) inspectUndoComparison(args mcpInspectArgs) *mcp.ToolResult {
+	a.svc.mu.Lock()
+	t := a.svc.ws.activeTab()
+	if conflict := args.conflictLocked(t); conflict != nil {
+		a.svc.mu.Unlock()
+		return conflict
+	}
+	if t == nil || t.kind != DocKindPart || len(t.undo) < args.UndoSteps {
+		n := 0
+		if t != nil {
+			n = len(t.undo)
+		}
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(fmt.Sprintf("compare undoSteps=%d is unavailable: this part currently has %d prior change(s)", args.UndoSteps, n))
+	}
+	frame := t.undo[len(t.undo)-args.UndoSteps]
+	label := frame.label
+	if frame.part == nil {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult("the requested previous revision has no part checkpoint")
+	}
+	checkpoint := frame.part
+	candidate, err := capturePart(t)
+	if err != nil {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error())
+	}
+	a.svc.mu.Unlock()
+	doc, build, err := checkpoint.RestoreAndRebuild(context.Background(), nil, nil)
+	if err != nil {
+		return mcp.ErrorResult("previous revision: " + err.Error())
+	}
+	if ready, _ := doc.ExactReadiness(build); ready.MeshOnlyCount > 0 {
+		return mcp.ErrorResult("previous revision: " + ready.Warning)
+	}
+	plan, err := doc.ExactHistory(build)
+	if err != nil {
+		return mcp.ErrorResult("previous revision: " + err.Error())
+	}
+	reference := build.ExportPlan(plan)
+	report, err := exchange.CompareParts(candidate.plan, reference)
+	if err != nil {
+		return mcp.ErrorResult(err.Error())
+	}
+	a.svc.mu.Lock()
+	if a.svc.ws.activeTab() != candidate.tab || a.svc.ws.findTab(candidate.tab.id) != candidate.tab ||
+		candidate.tab.rev != candidate.revision || candidate.tab.editID != "" || candidate.tab.edit3DID != "" || candidate.tab.dragSession != nil {
+		a.svc.mu.Unlock()
+		return mcp.JSONErrorResult("revision_conflict", "The part changed while its previous revision was compared. Read the summary and compare again.", map[string]any{"docId": candidate.tab.id})
+	}
+	a.svc.mu.Unlock()
+	return mcp.JSONResult(map[string]any{
+		"docId": candidate.tab.id, "revision": candidate.revision,
+		"reference":     map[string]any{"undoSteps": args.UndoSteps, "label": label},
+		"comparison":    report,
+		"volumeDelta":   round4(report.Candidate.Volume - report.Reference.Volume),
+		"missingVolume": round4(report.Missing.Volume),
+		"extraVolume":   round4(report.Extra.Volume),
+		"changed":       !report.Match,
+	})
 }

@@ -17,7 +17,8 @@ const (
 	finishDrawingVersion     = 10
 	backgroundDrawingVersion = 11
 	flexibleDrawingVersion   = 12
-	DrawingVersion           = flexibleDrawingVersion
+	measuredDrawingVersion   = 13 // measured BOM volumes, projected rims and bolt circles
+	DrawingVersion           = measuredDrawingVersion
 )
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
@@ -120,13 +121,15 @@ type BOMRow struct {
 
 // BOMTable defines an engineering drawing Bill of Materials table linked to an assembly view.
 type BOMTable struct {
-	ID            string            `json:"id"`
-	ViewID        string            `json:"viewId"`
-	Pos           Vec2              `json:"pos"` // top-left corner in sheet mm
-	ShowHeader    bool              `json:"showHeader"`
-	Columns       []string          `json:"columns"` // ["itemNo","partName","description","quantity","material","mass"]
-	DescOverrides map[string]string `json:"descOverrides,omitempty"`
-	Rows          []BOMRow          `json:"rows"`
+	MeasuredVolumes BOMVolumes        `json:"measuredVolumes,omitempty"`
+	MassError       string            `json:"-"`
+	ID              string            `json:"id"`
+	ViewID          string            `json:"viewId"`
+	Pos             Vec2              `json:"pos"` // top-left corner in sheet mm
+	ShowHeader      bool              `json:"showHeader"`
+	Columns         []string          `json:"columns"` // ["itemNo","partName","description","quantity","material","mass"]
+	DescOverrides   map[string]string `json:"descOverrides,omitempty"`
+	Rows            []BOMRow          `json:"rows"`
 }
 
 // DrawingBalloon is an item-number callout linked to a BOM row on an assembly view.
@@ -417,7 +420,15 @@ func marshalDrawing(d *DrawingDoc, archives map[string][]byte) ([]byte, error) {
 			}
 			viewsCopy[j] = &vCopy
 		}
+		for _, table := range sh.BOMTables {
+			if table != nil && len(table.MeasuredVolumes) > 0 {
+				cp.Version = max(cp.Version, measuredDrawingVersion)
+			}
+		}
 		for _, dim := range sh.Dimensions {
+			if dim != nil && dim.Link != nil && dim.Link.needsMeasuredVersion() {
+				cp.Version = max(cp.Version, measuredDrawingVersion)
+			}
 			if dim != nil && dim.Link != nil && dim.Link.ModelID != "" {
 				cp.Version = max(cp.Version, 6)
 			}
@@ -487,7 +498,23 @@ func unmarshalDrawing(data []byte, archives map[string][]byte) (*DrawingDoc, err
 		if err := validateControls(sh.Controls); err != nil {
 			return nil, fmt.Errorf("图纸 %s，%w", sh.Name, err)
 		}
+		for _, table := range sh.BOMTables {
+			if len(table.MeasuredVolumes) == 0 {
+				continue
+			}
+			if loadedVer < measuredDrawingVersion || len(table.MeasuredVolumes) > maxAssemblyComponents {
+				return nil, fmt.Errorf("明细表 %s 的精确质量记录或文件版本无效", table.ID)
+			}
+			for key, v := range table.MeasuredVolumes {
+				if len(key) != 64 || v <= 0 || !isFinite(v) {
+					return nil, fmt.Errorf("明细表 %s 的零件体积无效", table.ID)
+				}
+			}
+		}
 		for _, dim := range sh.Dimensions {
+			if loadedVer < measuredDrawingVersion && dim.Link != nil && dim.Link.needsMeasuredVersion() {
+				return nil, fmt.Errorf("尺寸 %s 的轮廓端点或节圆引用需要工程图版本 %d", dim.ID, measuredDrawingVersion)
+			}
 			if err := dim.checkToleranceSpec(); err != nil {
 				return nil, fmt.Errorf("尺寸 %s：%w", dim.ID, err)
 			}
@@ -1024,6 +1051,18 @@ func ComputeBOMTable(asm *AssemblyDoc, build *AssemblyBuildResult, overrides map
 				overrideKeys = []string{editKey, revision}
 			} else {
 				overrideKeys = append([]string{editKey, revision}, overrideKeys...)
+			}
+			// The first equation materializes the implicit default row. Keep
+			// its description unless an unconfigured snapshot still owns it.
+			if len(overrides) > 0 && rc.ResolvedID == "default" && cand.identity.sourced && !multiDef[cand.identity.stableKey] {
+				origin, _ := bomRowOrigin(c, rc.PartDoc, cand.base)
+				prior := bomStableRowKey(origin, "", cand.mat, cand.density)
+				if _, present := firstDef[prior]; !present {
+					overrideKeys = append(overrideKeys, bomDescriptionKey(prior, cand.description))
+					if !split {
+						overrideKeys = append(overrideKeys, prior)
+					}
+				}
 			}
 		}
 		idx, exists := index[key]

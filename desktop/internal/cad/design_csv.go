@@ -145,6 +145,7 @@ func (d *Document) parseDesignCSV(src string, b []parameterBinding) (*DesignTabl
 			id = d.NewID("cfg")
 		}
 		r := &DesignRow{ID: id, Name: name, Variables: maps.Clone(source.Variables), Parameters: maps.Clone(source.Parameters), Suppressed: maps.Clone(source.Suppressed)}
+		edits := map[string]string{}
 		for i, h := range head {
 			v := record[i]
 			prefix, key, _ := strings.Cut(h, ":")
@@ -160,6 +161,9 @@ func (d *Document) parseDesignCSV(src string, b []parameterBinding) (*DesignTabl
 					return nil, fmt.Errorf("第 %d 行参数 %s 不能为空", n, key)
 				}
 				r.Parameters[key] = v
+				if v != source.Parameters[key] {
+					edits[key] = v
+				}
 			case "suppress", "active":
 				flag, err := strconv.ParseBool(v)
 				if err != nil {
@@ -177,6 +181,9 @@ func (d *Document) parseDesignCSV(src string, b []parameterBinding) (*DesignTabl
 					r.Suppressed[key] = flag
 				}
 			}
+		}
+		if err := r.syncCircleParameters(edits); err != nil {
+			return nil, fmt.Errorf("设计表第 %d 行，%w", n, err)
 		}
 		t.Rows = append(t.Rows, r)
 	}

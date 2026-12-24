@@ -82,6 +82,9 @@ func decodePreviewInspection(raw json.RawMessage) (*previewInspection, error) {
 	if args.What != "compare" && args.hasComparisonReference() {
 		return nil, mcp.InvalidParamsError("referenceDocId and referenceRevision require inspect.what=compare")
 	}
+	if args.UndoSteps != 0 {
+		return nil, mcp.InvalidParamsError("undoSteps compares a committed revision; run inspect.what=compare after build_part commits")
+	}
 	if args.Direction != nil {
 		return nil, mcp.InvalidParamsError("use normal for a projection or section, direction is only for inspect what=ray")
 	}
@@ -99,6 +102,11 @@ func decodePreviewInspection(raw json.RawMessage) (*previewInspection, error) {
 	section := false
 	switch args.What {
 	case "", "views", "three_views", "projection", "projections":
+	case "validate_part":
+		if err := validatePartFields(flattenMCPParams(raw)); err != nil {
+			return nil, err
+		}
+		return &previewInspection{args: args}, nil
 	case "materials":
 		if args.Limit < 0 {
 			return nil, mcp.InvalidParamsError("negative material limit")
@@ -122,7 +130,7 @@ func decodePreviewInspection(raw json.RawMessage) (*previewInspection, error) {
 	case "section_view", "section_projection", "section":
 		section = true
 	default:
-		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views, section_view, holes, surfaces, materials, exact or compare")
+		return nil, mcp.InvalidParamsError("dryRun inspect.what must be views, section_view, holes, surfaces, materials, validate_part, exact or compare")
 	}
 	q, err := projectionQuery(args, section)
 	if err != nil {
@@ -185,6 +193,26 @@ func (a *mcpAdapter) finishDryRun(ctx context.Context, guard mcpRevisionGuard, v
 			reply["inspectionSkipped"] = true
 		} else if failure := a.inspectExactPreview(ctx, t, guard, view, reply); failure != nil {
 			return failure
+		}
+	} else if view != nil && view.args.What == "validate_part" {
+		if len(failures) > 0 {
+			reply["inspectionSkipped"] = true
+		} else {
+			result, failure := a.partValidationReport(ctx, view.args)
+			if failure != nil {
+				return failure
+			}
+			delete(result, "docId")
+			delete(result, "revision")
+			for _, row := range result["checks"].([]map[string]any) {
+				delete(row, "featureId")
+			}
+			reply["inspection"] = result
+			if result["ok"] != true {
+				reply["ok"] = false
+				delete(reply, "commitGuard")
+				reply["next"] = "Review inspection.issues and correct the model or acceptance criteria before retrying dryRun."
+			}
 		}
 	} else if view != nil && view.args.What == "holes" {
 		result, failure := a.inspectHoles(ctx, view.args, true)

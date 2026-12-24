@@ -476,6 +476,9 @@ func (src projectionSource) describeHit(point cad.Vec3, h cad.ProjectionHit, amb
 }
 
 func (a *mcpAdapter) handleRay(ctx context.Context, args mcpInspectArgs) *mcp.ToolResult {
+	if args.RequireExact {
+		return mcp.ErrorResult("ray samples the display mesh. For exact clearance use inspect what=measure with two faceTopoId refs, componentId for assembly faces and params.requireExact:true.")
+	}
 	if len(args.Direction) != 3 || len(args.Origin) != 3 {
 		return mcp.ErrorResult(`ray needs origin:[x,y,z] in mm and direction:[dx,dy,dz], e.g. {"what":"ray","origin":[10,20,0],"direction":[0,-1,0]}`)
 	}
@@ -511,7 +514,11 @@ func (a *mcpAdapter) handleRay(ctx context.Context, args mcpInspectArgs) *mcp.To
 	reply := map[string]any{
 		"docId": src.docID, "docType": src.kind, "revision": src.revision, "units": "mm",
 		"precision": "tessellated approximation, distance from origin in mm",
+		"basis":     "mesh",
 		"origin":    args.Origin, "direction": args.Direction, "hit": nil,
+	}
+	if src.kind == string(DocKindAssembly) {
+		reply["clearanceHint"] = "For fits use inspect measure on the two cylindrical faces with componentId, faceTopoId and requireExact:true. End faces can touch."
 	}
 	if ray.Ambiguous {
 		reply["warning"] = "unpaired depth crossings. Move the origin off a boundary or choose bodyIndex."

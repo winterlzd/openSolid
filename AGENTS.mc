@@ -1,6 +1,24 @@
 # openSolid 项目进展与缺陷记录
 
-更新于 2026-12-22。开发、构建、缓存和平台约定见 [AGENTS.md](AGENTS.md)。本文件区分当前能力、实际验证和剩余问题。
+更新于 2026-12-24。开发、构建、缓存和平台约定见 [AGENTS.md](AGENTS.md)。本文件区分当前能力、实际验证和剩余问题。
+
+## 2026-12-24 DeepSeek 法兰轴套总成与 MCP 改参验收
+
+`magpie/openrouter/deepseek/deepseek-v4.1-flash-1214` 子智能体独立完成了四种零件、九件装配、工程图和交换文件。主智能体在固定应用上重放初版，再用改进版复测八组原始请求。仓库保留[五阶段重放示例](desktop/scripts/ai-flange/README.md)和[逐项验收报告](desktop/scripts/ai-flange/验收报告.md)。
+
+- `build_part` **可在同一批次建模并验收**，支持支撑面引用、配置方程、`design_intent` 与 `dryRun` 精确验收。验收失败时不返回 `commitGuard`。单圆只接受半径或直径一侧驱动，另一侧同步更新。配置和设计表支持同心轮廓内外径、两孔中心距、均布孔组及完整圆周阵列的节圆直径。OCCT 六向极值使 Ø26 阶梯轴在 0.01 mm 容差下通过。`ray` 保留网格估算，配合间隙改用两圆柱面的精确距离。
+- **装配和工程图可跟踪孔阵列变化**。装配阵列支持数组及坐标对象。精确 BOM 按产品体积和当前密度、数量计算。几何变化使缓存失效时阻止 PDF 写入，可按表 ID 重算。图纸 v13 按需保存精确体积、侧视轮廓端点及节圆引用。工程图支持按组件关联尺寸、按阵列跟踪对置孔、检查公称值和文字覆盖、估算旋转文字范围、回读注释与剖面线数量、显式更新说明。`workspace save` 可用 `params.relativeSources:true` 持久化同目录来源。
+- **改进版原生文件重开通过 31 项零件验收**。初版图纸复测检出 4 个局部尺寸、8 条越框说明和 1 张网格明细表。改进版 6 个配合全部满足，9 件、0 对干涉、8 对接触、8 处单边间隙均为 0.100 mm。体积 220790.217491 mm³，装配、图纸和 CSV 质量均为 1.754825 kg。A3 图纸五视图含 1∶1 轴向剖面，10 个尺寸全部关联，严格检查 `issueCount=0`。交付包在独立目录解压，16 个文件校验值一致，图纸单开重导 PDF、装配单开、零件和五份 STEP 回读均通过。
+- **法兰 Ø120 改 Ø124、六孔改八孔**后，原设计验收报告 6 项偏差，体积增加 7836.7029 mm³，装配增至 11 件、10 对接触、零干涉。旧两孔距离变为 81.9411 mm，公称值检查检出偏差。节圆引用自动更新至 Ø96。副本改参后单独重开保留更新结果，原件内容保持不变。另验证奇数孔失效、过期修订拒绝、失效质量阻止导出和重算后恢复。
+- **macOS arm64 回归通过**。使用 OCCT 7.9.3 运行 `go test -race -count=1 ./...`，7 个包全部通过。`go vet ./...`、`bun run generate`、`bun x mygo vet`、`bun run typecheck`、`bun test tests`（185 项）、示例 Ruff 检查、`bun run build`、签名和 DMG 校验均通过。默认 11 个 MCP 工具清单 8495 字节，含初始化共 9868 字节。打包应用 97.0 MB，DMG 33.3 MB。本机缺少 `actool`，跳过 AppIcon 编译。本轮未在 Windows 或 Linux 验证。
+- **样件仅供设计验证**。等轴测着色仍有平均深度近似警告，排版重叠需要目视复核。节圆标注要求能识别完整偶数孔阵列的对置孔。自由文本说明须单独更新。螺钉为光杆简化件，螺纹、紧固方式、沉孔及公差待确认。
+
+## 2026-12-23 AI 自主设计闭环与 MCP 校验能力
+
+- **MCP 仍保持 11 个工具**：扩展现有入口而不增加工具声明。`workspace action=design_intent` 持久化目标、需求、假设、待确认问题和可度量验收项，并可与变量/公式原子写入；含意图的 `.osd` 写 v47，旧文件、旧设计表列保持兼容。`inspect what=validate_part` 综合重建问题、网格/可选 OCCT 精确评估和验收项；`inspect what=manufacturability` 只评估明确规则（最小孔、通孔、盲孔深径比、拔模、单实体），`notChecked` 列出未覆盖项。`inspect what=compare` 新增 `params.undoSteps`，可直接比较当前与历史撤销帧的精确差集。`manage_feature action=repair_references` 默认先预览显式拓扑替换，`preview:false` 才提交。`assembly action=generate_bom` 返回规范 BOM；`drawing action=validate_drawing` 检查视图/来源、尺寸关联/公差/越界、BOM 新鲜度、序号和导出状态。
+- **AI 实测暴露并修复的问题**：用 `magpie/openrouter/deepseek/deepseek-v4.1-flash-1214` 子智能体在独立 stdio 工作区完成底板、定位销、装配、工程图、STEP/PDF 全流程后，本轮新增参数化轮廓尺寸：简单矩形拉伸 `<id>.width/.height`、单圆拉伸 `.radius/.diameter`、两点孔向导 `.pitch`，使板长宽、销径/销半径和孔距可由方程驱动；旧设计表仍保留原列。修复 `inspect what=design` 忽略 `docId` 的静默错误，并为 `inspect`、`assembly`、`drawing` 统一活动文档保护：`docId`/`ifRevision`/`revision` 是保护条件，不切换目标，跨标签先 `workspace switch`。`assembly insert` 接受 `position:[x,y,z]` 别名，未知字段（含 `translation`）明确报错而非自动放置。工程图线性尺寸现在可绑定投影圆的**中心**，两孔中心距由 `local` 变为 `linked`，孔距改参后随模型更新。`inspect what=schema kind=index` 返回索引，新能力均有按需 schema。默认 `tools/list` 实测 8,483 B、初始化说明 968 B，含初始化总开销 9,663 B。
+- **验证**：`OPEN_SOLID_OCCT_WORKER=.../opensolid-occt go test -race -count=1 ./...` 通过；`go vet ./...`、`bun run typecheck`、`bun run generate` 通过；`bun run build` 生成 96.8 MB app 与 33.3 MB DMG（本机缺少 `actool`，跳过 AppIcon 编译）。对打包应用重放完整设计任务：底板精确体积 30743.3629 mm³、装配 33157.1114 mm³、最小间隙 0.1 mm、0 干涉；重开图纸 5 个尺寸全部 `linked`，BOM 为底板×1、定位销×2；`generate_bom` 和 `validate_drawing(requireBom:true)` 通过。另验证设计意图可保存/重开/撤销、违反验收时 `validate_part.ok=false`、`compare undoSteps` 检测孔迁移、`repair_references` 预览不改模型、`validate_drawing` 能检出陈旧 BOM/本地尺寸。
+- **边界**：可制造性不自动做壁厚、刀具可达性、内角或公差认证；仍以标注和显式规则为准。默认摘要/`inspect what=check` 的尺寸与体积是离散网格值，关键尺寸/质量仍用 `validate_part(requireExact:true)`、`inspect what=exact` 或装配精确质量。自由纸面尺寸和未支持的标注仍为 `local`；设计意图目前只有数据与服务/MCP 接口，没有独立 GUI 编辑面板。未开始下一轮真实用户鼠标交互或跨平台 CI 验收。
 
 ## 2026-12-22 desktop v2.8.0 发行候选
 

@@ -672,6 +672,9 @@ func expandPatternDrivenComponentPattern(pat *ComponentPattern, byID map[string]
 	var feat *Feature
 	if pat.HostFeatureID != "" {
 		feat = doc.Feature(pat.HostFeatureID)
+		if feat == nil {
+			return nil
+		}
 	}
 	if feat == nil {
 		for _, f := range doc.Features {
@@ -684,7 +687,7 @@ func expandPatternDrivenComponentPattern(pat *ComponentPattern, byID map[string]
 			}
 		}
 	}
-	if feat == nil || feat.Suppressed {
+	if feat == nil || feat.Suppressed || feat.Error != "" || host.PartBuild != nil && host.PartBuild.RolledBack[feat.ID] {
 		return nil
 	}
 
@@ -725,29 +728,12 @@ func expandPatternDrivenComponentPattern(pat *ComponentPattern, byID map[string]
 		}
 	case FeatCircular:
 		cnt := feat.Count
-		if cnt < 2 {
+		axisOrig, axisDir, step, err := doc.circularStep(feat)
+		if err != nil {
 			return nil
-		}
-		axisDir := V3(0, 0, 1)
-		axisOrig := Vec3{}
-		switch strings.ToUpper(strings.TrimSpace(feat.Axis)) {
-		case "X":
-			axisDir = V3(1, 0, 0)
-		case "Y":
-			axisDir = V3(0, 1, 0)
-		case "Z":
-			axisDir = V3(0, 0, 1)
-		}
-		if feat.AxisRef != nil && feat.AxisRef.Dir().Len() > 0.5 {
-			axisDir = feat.AxisRef.Dir().Unit()
-			axisOrig = feat.AxisRef.A
 		}
 		worldAxis := hostPose.TransformDir(axisDir).Unit()
 		worldOrig := hostPose.TransformPoint(axisOrig)
-		stepDeg := feat.Angle
-		if math.Abs(stepDeg) < 1e-6 {
-			stepDeg = 360.0 / float64(cnt)
-		}
 		var out []*ResolvedComponent
 		for _, srcID := range pat.SourceIDs {
 			src := byID[srcID]
@@ -755,7 +741,7 @@ func expandPatternDrivenComponentPattern(pat *ComponentPattern, byID map[string]
 				continue
 			}
 			for i := 1; i < cnt; i++ {
-				rad := float64(i) * stepDeg * math.Pi / 180.0
+				rad := float64(i) * step
 				qRot := QuatFromAxisAngle(worldAxis, rad)
 				rel := src.Comp.Pose.Pos.Sub(worldOrig)
 				newPose := Pose{

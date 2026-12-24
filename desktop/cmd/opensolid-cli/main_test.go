@@ -34,6 +34,45 @@ func requireOCCTWorker(t *testing.T) {
 	}
 }
 
+func TestCLISiblingLinksStayWithTheirSource(t *testing.T) {
+	drawing, assembly := t.TempDir(), t.TempDir()
+	r := newDiskPartResolver(filepath.Join(drawing, "sheet.osdrw"))
+	if p := r.resolveFilePath("./missing.osd"); p != filepath.Join(drawing, "missing.osd") {
+		t.Fatalf("missing sibling resolved outside drawing folder: %s", p)
+	}
+	for dir, title := range map[string]string{drawing: "unrelated", assembly: "source"} {
+		part := cad.NewDocument()
+		part.Title = title
+		data, err := part.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "part.osd"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := cad.NewAssemblyDoc("source")
+	a.Components = []*cad.AssemblyComponent{{ID: "c1", SourcePath: "./part.osd", Fixed: true}}
+	raw, err := a.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(assembly, "source.osa")
+	if err := os.WriteFile(p, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, build, err := r.ResolveAssembly("", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(build.Components) != 1 || build.Components[0].PartDoc == nil || build.Components[0].PartDoc.Title != "source" {
+		t.Fatalf("resolved wrong part for external assembly: %+v", build.Components)
+	}
+	if r.resolveFilePath("./part.osd") != filepath.Join(drawing, "part.osd") {
+		t.Fatal("assembly changed drawing resolver")
+	}
+}
+
 func TestCLISolidWorksMateOptions(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "test.osa")
 	for _, args := range [][]string{

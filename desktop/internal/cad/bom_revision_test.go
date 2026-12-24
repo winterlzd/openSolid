@@ -81,6 +81,34 @@ func TestBOMRevisionStableKeyPreservesDescriptionOnDimensionEdit(t *testing.T) {
 	}
 }
 
+func TestBOMImplicitDefaultDescriptionIsolation(t *testing.T) {
+	part := NewPresetPart("block")
+	configured := makeConfiguredBlockDoc(t)
+	asm := NewAssemblyDoc("首次写入设计表")
+	c := &AssemblyComponent{ID: "one", SourcePath: "/parts/a.osd", EmbeddedPart: part, Description: "车削", Pose: IdentityPose(), Fixed: true}
+	asm.Components = []*AssemblyComponent{c}
+	bom := &BOMTable{Rows: ComputeBOMTable(asm, asm.Rebuild(nil), nil)}
+	overrides, changed, err := bom.EditedDescriptions(1, "", "精车")
+	if err != nil || !changed {
+		t.Fatal(err)
+	}
+	c.EmbeddedPart = configured
+	snapshot := *c
+	snapshot.ID, snapshot.EmbeddedPart = "old", part
+	other := *c
+	other.ID, other.ConfigurationID = "variant", configured.Design.Rows[1].ID
+	asm.Components = append(asm.Components, &other)
+	rows := ComputeBOMTable(asm, asm.Rebuild(nil), overrides)
+	if len(rows) != 2 || rows[0].Description != "精车" || rows[1].Description != "车削" {
+		t.Fatal(rows)
+	}
+	asm.Components = append(asm.Components, &snapshot)
+	rows = ComputeBOMTable(asm, asm.Rebuild(nil), overrides)
+	if len(rows) != 3 || rows[0].Description != "车削" || rows[1].Description != "车削" || rows[2].Description != "精车" {
+		t.Fatal(rows)
+	}
+}
+
 func TestBOMRevisionCoexistingSnapshotsSplitWithoutCopyingOldDescription(t *testing.T) {
 	v1 := NewPresetPart("block")
 	v2 := cloneDocForBOMTest(t, v1)
