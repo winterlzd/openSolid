@@ -28,7 +28,7 @@ Borosilicate glass | Graphite ABS | Brass
 
 ## Mechanical design
 
-Edit a miter flange on the [sheet metal bracket](desktop/testdata/mechanical/miter-bracket.osd), change the stitch spacing on the [welded frame](desktop/testdata/mechanical/stitch-weld.osd), or check wall thickness on the [plastic housing](desktop/testdata/mechanical/housing.osd).
+Unfold the [four-sided tray](desktop/testdata/mechanical/tray.osd), edit a miter flange on the [sheet metal bracket](desktop/testdata/mechanical/miter-bracket.osd), change the stitch spacing on the [welded frame](desktop/testdata/mechanical/stitch-weld.osd), or check wall thickness on the [plastic housing](desktop/testdata/mechanical/housing.osd).
 
 Open the [drive assembly](desktop/testdata/mechanical/drive-train.osa) and choose **传动与运动 → 运动研究**. Drag the playhead to 1 s to see the belt, chain and eccentric cam move together. The follower rises 10 mm. Export position, velocity and acceleration to CSV. The study solves mate kinematics and excludes contact forces and loads.
 

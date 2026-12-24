@@ -2495,6 +2495,9 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		if update["cutouts"] != nil {
 			cur.Sheet.Cutouts = nil
 		}
+		if update["sideFlanges"] != nil {
+			cur.Sheet.SideFlanges = nil
+		}
 		if update["endCuts"] != nil {
 			cur.Sheet.EndCuts = nil
 		}

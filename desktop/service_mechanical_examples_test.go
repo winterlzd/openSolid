@@ -40,6 +40,34 @@ func TestMechanicalWriteExamples(t *testing.T) {
 	}
 	save(part, "miter-bracket.osd")
 
+	tray := newSolid()
+	plate := cad.SheetSpec{Lengths: []float64{80}, Width: 60, Thickness: 2, InsideRadius: 3, KFactor: .5,
+		Cutouts: []cad.SheetCutout{{Kind: "slot", Segment: 1, Offset: 40, Across: 30, Length: 21, Width: 8}}}
+	for _, x := range []float64{10, 70} {
+		for _, y := range []float64{10, 50} {
+			plate.Holes = append(plate.Holes, cad.SheetHole{Segment: 1, Offset: x, Across: y, Diameter: 5})
+		}
+	}
+	sides, err := plate.WithForms([]cad.SheetForm{
+		{Kind: "flange", Edge: "near", Length: 12, Angle: 90},
+		{Kind: "flange", Edge: "start", Length: 12, Angle: 90},
+		{Kind: "flange", Edge: "end", Length: 12, Angle: 90},
+		{Kind: "miter", Edge: "far", Length: 12, Angle: 90, MiterAngle: 30, Side: "both"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tray.AddFeature(FeatureInput{Kind: "sheet", Sheet: sides}); err != nil {
+		t.Fatal(err)
+	}
+	save(tray, "tray.osd")
+	if err = tray.ExportPath("flat-dxf", filepath.Join(dir, "tray.dxf")); err != nil {
+		t.Fatal(err)
+	}
+	if err = tray.ExportPath("bend-csv", filepath.Join(dir, "tray.csv")); err != nil {
+		t.Fatal(err)
+	}
+
 	frame := newSolid()
 	in := weldmentCorner(t, frame)
 	if _, err := frame.AddFeature(in); err != nil {
@@ -67,6 +95,22 @@ func TestMechanicalReadExamples(t *testing.T) {
 	sheet, err := open("miter-bracket.osd").PreviewFlatSheet()
 	if err != nil || sheet.Flat == nil || len(sheet.Flat.Holes) != 2 || len(sheet.Flat.Outline) != 10 {
 		t.Fatalf("miter bracket %v", err)
+	}
+	tray := open("tray.osd")
+	plan, err := tray.PreviewFlatSheet()
+	if err != nil || plan.Flat == nil || len(plan.Flat.Bends) != 4 || len(plan.Flat.Outline) != 14 || plan.Flat.ContourCount != 6 || plan.Flat.Bends[3].Edge != "far" {
+		t.Fatalf("four-sided tray %v", err)
+	}
+	csv, err := os.ReadFile(filepath.Join("testdata", "mechanical", "tray.csv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := tray.GetFeature(tray.State().Features[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rules, err := tray.ParseBendTable(*spec.Sheet, string(csv)); err != nil || len(rules) != 4 {
+		t.Fatal(rules, err)
 	}
 	part := open("housing.osd").State()
 	if len(part.Features) != 5 || len(part.Bodies) != 1 {

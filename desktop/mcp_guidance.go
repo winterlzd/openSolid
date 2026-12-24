@@ -1184,7 +1184,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{
 			"sheet":         "{width,thickness,insideRadius,kFactor,lengths:[mm],angles:[degrees],holes?:[{segment,offset,across,diameter}],bendRules?,bendDetails?:[{radius}],fixedPanel?}. One more straight length than angles.",
 			"sheet.cutouts": "[{kind:slot|rect,segment,offset,across,length,width,angle?,radius?}]. Overall length, width and panel-local centre in mm. Angle in degrees. Only rect takes a corner radius.",
-			"sheetOps":      "1..64 sequential forms. For flange, miter, hem, curl or jog use {kind,edge?:start|end,length,...}, where length is the new straight tangent length. Flange adds angle and optional radius. Miter also needs miterAngle (0..90 exclusive, from longitudinal axis) and side?:near|far|both. Jog adds height, angle (up to +/-90) and optional radius. Hem requires gap and optionally angle=180|-180. Curl takes 180<abs(angle)<360 (e.g. 270), radius and a short clear terminal tangent length. Use {kind:bend,segment,at,angle,radius?} to fold at a neutral-axis distance within a straight panel. Use {kind:rip,edge,at,gap,length} for a slit centered at width coordinate at, width gap and depth length. Use {kind:closedCorner,edge,gap} for perpendicular free ends, edge is the covering end.",
+			"sheetOps":      "1..64 sequential forms. For flange, miter, hem, curl or jog use {kind,edge?:start|end,length,...}, where length is the new straight tangent length. Flange adds angle and optional radius. Flange and miter additionally accept edge near (Z=0) or far (Z=width), with segment defaulting to the fixed panel, 0<abs(angle)<=90 and one flange per side on an untrimmed panel. Miter also needs miterAngle (0..90 exclusive, from longitudinal axis) and side?:near|far|both (low X, high X or both in the blank for transverse bends). Jog adds height, angle (up to +/-90) and optional radius. Hem requires gap and optionally angle=180|-180. Curl takes 180<abs(angle)<360 (e.g. 270), radius and a short clear terminal tangent length. Use {kind:bend,segment,at,angle,radius?} to fold at a neutral-axis distance within a straight panel. Use {kind:rip,edge,at,gap,length} for a slit centered at width coordinate at, width gap and depth length. Use {kind:closedCorner,edge,gap} for perpendicular free ends, edge is the covering end.",
 		},
 		Notes:   "Use 1-based segment numbers. Sheet holes stay on straight panels. Inspect flat, export flat-dxf, flat-step, flat-iges or bend-csv. Append using manage_feature update with params.sheetOps alone. Hems and curls use K or allowance only.",
 		Example: `{"kind":"sheet","sheet":{"width":40,"thickness":2,"insideRadius":3,"kFactor":0.4,"lengths":[80],"angles":[]},"sheetOps":[{"kind":"flange","length":25,"angle":90},{"kind":"hem","length":10,"gap":2,"angle":-180}]}`,
@@ -1305,7 +1305,7 @@ func schemaIndexPayload() map[string]any {
 		"primitives": prims,
 		"features":   mcpFeatureKinds,
 		"profiles":   profs,
-		"inspection": []string{"measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "motion_study", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
+		"inspection": []string{"flat", "wall", "measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "motion_study", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
 		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
@@ -1634,7 +1634,7 @@ func textProfileTool(t mcp.Tool) mcp.Tool {
 	t.InputSchema = map[string]any{
 		"type": "object", "required": []string{"what"},
 		"properties": map[string]any{
-			"what": map[string]any{"type": "string", "enum": []string{"summary", "rebuild", "views", "section_view", "pick", "ray", "holes", "compare", "select", "schema", "check", "mass", "features", "surfaces", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime", "design", "validate_part", "manufacturability"}},
+			"what": map[string]any{"type": "string", "enum": []string{"summary", "rebuild", "views", "section_view", "pick", "ray", "holes", "compare", "select", "schema", "check", "mass", "features", "surfaces", "sketches", "faces", "edges", "profile", "measure", "exact", "references", "runtime", "design", "validate_part", "manufacturability", "flat", "wall", "cut_list", "weldment_profiles"}},
 			"view": map[string]any{"type": "string", "enum": []string{"front", "top", "side", "left", "right", "bottom", "back"}},
 			"kind": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"},
 			"at": vec, "probes": map[string]any{"type": "array", "items": vec}, "layers": map[string]any{"type": "integer"},

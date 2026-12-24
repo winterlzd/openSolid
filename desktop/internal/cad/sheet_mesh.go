@@ -77,8 +77,22 @@ func (p SheetSpec) foldedMesh(id string, sk *Sketch) (*Mesh, error) {
 			next := station(pr, pl)
 			trimmed := r.Kind == EntityLine && p.trimmedPanel(k/2+1)
 			if !trimmed {
-				quad(i, i+1, next+1, next, bottom)
-				quad(i+2, next+2, next+3, i+3, upper)
+				if s := p.panelSide(k/2, "near"); r.Kind == EntityLine && s != nil {
+					p.appendSideMesh(m, id, *s, [4]int{i, i + 1, next, next + 1})
+					if segments == 1 {
+						delete(m.Faces, bottom)
+					}
+				} else {
+					quad(i, i+1, next+1, next, bottom)
+				}
+				if s := p.panelSide(k/2, "far"); r.Kind == EntityLine && s != nil {
+					p.appendSideMesh(m, id, *s, [4]int{next + 2, next + 3, i + 2, i + 3})
+					if segments == 1 {
+						delete(m.Faces, upper)
+					}
+				} else {
+					quad(i+2, next+2, next+3, i+3, upper)
+				}
 			}
 			if r.Kind == EntityLine && (trimmed || p.segmentHasHoles(k/2+1)) {
 				if err := p.panelWithHoles(m, id, k/2+1, i, next, rID, lID, quad); err != nil {
@@ -94,7 +108,7 @@ func (p SheetSpec) foldedMesh(id string, sk *Sketch) (*Mesh, error) {
 	if !p.trimmedPanel(len(p.Lengths)) {
 		quad(i, i+1, i+3, i+2, side(sk.Entities[segments]))
 	}
-	if len(p.Holes)+len(p.Cutouts)+len(p.EndCuts) > 0 {
+	if len(p.Holes)+len(p.Cutouts)+len(p.EndCuts)+len(p.SideFlanges) > 0 {
 		if diag := m.Diagnose(); diag.OpenEdges != 0 || diag.Inverted {
 			return nil, fmt.Errorf("板件未闭合，请检查孔位与边线裁剪")
 		}

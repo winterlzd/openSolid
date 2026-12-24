@@ -21,7 +21,7 @@ type BendDetail struct {
 func (d BendDetail) noDeduction() bool { return d.Kind == "hem" || d.Kind == "curl" }
 
 func (p SheetSpec) specialEnds() bool {
-	return len(p.EndCuts) != 0 || slices.ContainsFunc(p.BendDetails, func(d BendDetail) bool {
+	return len(p.SideFlanges) != 0 || len(p.EndCuts) != 0 || slices.ContainsFunc(p.BendDetails, func(d BendDetail) bool {
 		return d.Kind == "curl"
 	})
 }
@@ -167,6 +167,9 @@ func (p SheetSpec) Form(op SheetForm) (*SheetSpec, error) {
 	if op.Kind != "miter" && (op.Side != "" || op.MiterAngle != 0) {
 		return nil, fmt.Errorf("只有斜接法兰使用斜接角和裁剪侧")
 	}
+	if op.Edge == "near" || op.Edge == "far" {
+		return p.addSide(op)
+	}
 	if op.Kind == "closedCorner" || op.Kind == "rip" {
 		return p.finishEdge(op)
 	}
@@ -209,6 +212,9 @@ func (p SheetSpec) Form(op SheetForm) (*SheetSpec, error) {
 			return nil, fmt.Errorf("板内折弯需要直段号 segment 及从该段起点量取的展开中心距离 at")
 		}
 		panel, bend = op.Segment, op.Segment-1
+		if p.panelSide(panel-1, "") != nil {
+			return nil, fmt.Errorf("所选直段已带横向法兰，请先移除该法兰再插入折弯")
+		}
 		if p.trimmedPanel(panel) {
 			return nil, fmt.Errorf("请先在所选直段插入折弯，再执行斜接或撕裂")
 		}

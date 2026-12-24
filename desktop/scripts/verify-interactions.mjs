@@ -654,6 +654,156 @@ async function mechanicalWeld() {
   } finally { await native.close(); }
 }
 
+async function trayInteractions() {
+  await reset();
+  const page=await open("linux",1,"","all");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const field=name=>page.getByLabel(name,{exact:true});
+  const accept=async()=>{
+    const rev=(await state()).revision;
+    await page.locator("#pm-ok").click();
+    const after=await waitForDocument(page,d=>d.revision>rev);
+    await page.locator("#pm-ok").waitFor({state:"detached"});
+    return after;
+  };
+  try {
+    await page.setViewportSize({width:1080,height:715});
+    await button("钣金").click();
+    await button("钣金基体").click();
+    await button("托盘").click();
+    await field("板宽").fill("60");
+    const preview=page.locator("#sheet-flat-summary");
+    await preview.locator("polygon").waitFor();
+    assert.equal(await preview.locator("path[stroke-dasharray]").count(),4);
+    const {features:[base]}=await accept();
+    const spec=async()=> (await rpc("GetFeature",base.id)).sheet;
+    const initial=await spec();
+    assert.equal(initial.sideFlanges.length,2);
+    await button("编辑折弯").click();
+    await field("折弯 4 补偿方式").selectOption("k");
+    await page.locator("[data-bend-value='3']:enabled").fill("0.36");
+    await button("移除近边法兰").click();
+    assert.equal(await field("折弯 3 补偿值").inputValue(),"0.36");
+    await accept();
+    assert.equal((await spec()).sideFlanges[0].edge,"far");
+    for (const command of ["vis:origin","view:top","view:fit"]) {
+      await page.evaluate(c=>window.triggerAsync("command",c),command);
+      if(command.startsWith("view:")) await page.waitForTimeout(550);
+    }
+    // The top view looks down +Y, with -Z up. Click the first visible
+    // pixel on the original panel, where its near bend was removed.
+    const free=await (await page.waitForFunction(()=>{
+      const c=document.querySelector("#canvas"),b=c.getBoundingClientRect();
+      const w=c.width,h=c.height,mid=Math.floor(w/2);
+      if (Math.abs(b.width-w)>2 || Math.abs(b.height-h)>2) return null;
+      const p=c.getContext("2d").getImageData(mid,0,1,h).data;
+      let i=0,count=0;
+      for(;i<h && !p[i*4+3];i++){}
+      for(let j=i;j<h;j++)if(p[j*4+3])count++;
+      if(i>h*.4||count<h*.28)return null;
+      return [b.x+b.width/2,b.y+(i+1.5)*b.height/h];
+    })).jsonValue();
+    await page.mouse.click(...free);
+    const toolbar=page.locator(".context-toolbar");
+    await toolbar.getByRole("button",{name:"边线法兰",exact:true}).click();
+    assert.equal(await field("自由边").inputValue(),"near");
+    assert.equal(await field("支撑直段").inputValue(),"2");
+    await field("切线长度").fill("17.25");
+    await field("自由边").selectOption("start");
+    await field("支撑直段").waitFor({state:"detached"});
+    await field("自由边").selectOption("near");
+    assert.equal(await field("切线长度").inputValue(),"17.25");
+    await field("支撑直段").selectOption("1");
+    await field("支撑直段").selectOption("2");
+    await field("折弯角").fill("95");
+    await page.locator("#pm-error").filter({hasText:"90°"}).waitFor();
+    await field("折弯角").fill("90");
+    await preview.locator("polygon").waitFor();
+    await page.locator("[data-reverse-bend]").click();
+    const snap=await accept();
+    const after=await spec();
+    assert.equal(after.sideFlanges.length,2);
+    assert.equal(after.sideFlanges[1].panelKey,2);
+    assert.equal(after.sideFlanges[1].angle,-90);
+    assert.equal(after.sideFlanges[1].length,17.25);
+    assert.equal(after.bendRules[2].value,.36);
+    await button("展开/折叠").click();
+    const bar=page.getByRole("toolbar",{name:"展开状态"});
+    await bar.getByRole("button",{name:"展开图"}).click();
+    const plan=page.getByRole("dialog",{name:"钣金展开图"});
+    await plan.locator("polygon").waitFor();
+    assert.equal(await plan.locator('path[stroke-dasharray][d*="H"]').count(),2);
+    assert.equal(await plan.locator('path[stroke-dasharray][d*="V"]').count(),2);
+    assert.match(await plan.innerText(),/近边 Y/);
+    await page.keyboard.press("Escape");
+    await plan.waitFor({state:"detached"});
+    await page.keyboard.press("Escape");
+    await bar.waitFor({state:"detached"});
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.revision!==snap.revision);
+    assert.equal((await spec()).sideFlanges.length,1);
+    console.log("PASS transverse tray, pick, switch free edge, bend rules, bounded marks and undo");
+  } finally { await page.close(); }
+}
+
+async function multipleFlanges() {
+  await reset();
+  const page=await open("linux",1,"","all");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  try {
+    await page.setViewportSize({width:1100,height:755});
+    await button("钣金").click();
+    await button("钣金基体").click();
+    await button("平板").click();
+    await page.getByLabel("板宽",{exact:true}).fill("60");
+    await page.locator("#pm-ok").click();
+    const first=await waitForDocument(page,d=>d.features.length===1);
+    const spec=async()=> (await rpc("GetFeature",first.features[0].id)).sheet;
+    const flat=await spec();
+    for(const command of ["vis:origin","view:top","view:fit"]) {
+      await page.evaluate(c=>window.triggerAsync("command",c),command);
+      if(command.startsWith("view:")) await page.waitForTimeout(550);
+    }
+    const [near,far]=await (await page.waitForFunction(()=>{
+      const c=document.querySelector("#canvas"),box=c.getBoundingClientRect(),w=c.width,h=c.height;
+      if(Math.abs(w-box.width)>2||Math.abs(h-box.height)>2)return null;
+      const p=c.getContext("2d").getImageData(Math.floor(w/2),0,1,h).data;
+      let a=0,b=h-1;
+      while(a<h&&!p[4*a+3])a++;
+      while(b>0&&!p[4*b+3])b--;
+      if(b-a<h*.35)return null;
+      const mid=box.x+box.width/2;
+      return [[mid,box.y+(a+1)*box.height/h],[mid,box.y+(b-1)*box.height/h]];
+    })).jsonValue();
+    await page.mouse.click(...near);
+    await page.keyboard.down("Control");
+    try{await page.mouse.click(...far);}finally{await page.keyboard.up("Control");}
+    await page.locator(".context-toolbar").getByRole("button",{name:"边线法兰"}).click();
+    const peers=page.locator("[data-sheet-peer]");
+    assert.equal(await page.locator("[data-sheet-peer='near']").isChecked(),true);
+    assert.equal(await peers.count(),3);
+    await page.getByLabel("切线长度",{exact:true}).fill("12.75");
+    await page.locator("[data-sheet-peer='start']").check();
+    await page.locator("[data-sheet-peer='end']").check();
+    await page.locator(".sheet-edge-set legend").filter({hasText:"共 4 条"}).waitFor();
+    const marks=page.locator("#sheet-flat-summary path[stroke-dasharray]");
+    // Axis-aligned SVG lines have a zero width or height bounding box.
+    await marks.nth(3).waitFor({state:"attached"});
+    assert.deepEqual(await marks.evaluateAll(lines=>lines.map(p=>p.getTotalLength()>1 && parseFloat(getComputedStyle(p).strokeWidth)>0)),[true,true,true,true]);
+    assert.deepEqual(await spec(),flat);
+    await page.getByLabel("切线长度",{exact:true}).press("Enter");
+    const formed=await waitForDocument(page,d=>d.revision>first.revision);
+    const result=await spec();
+    assert.deepEqual(result.lengths,[12.75,80,12.75]);
+    assert.equal(result.sideFlanges.length,2);
+    assert.ok(result.sideFlanges.every(f=>f.length===12.75&&f.panelKey===1));
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.revision!==formed.revision);
+    assert.deepEqual(await spec(),flat);
+    console.log("PASS Ctrl-picked sides, simultaneous 4-edge flange, untouched preview, Enter and one undo");
+  } finally {await page.close();}
+}
+
 async function mechanicalSheet() {
   await reset();
   const page=await open("linux",1,"","all");
@@ -786,7 +936,20 @@ async function mechanicalSheet() {
     await input("command","sheet:unfold");
     await native.locator("[data-fold]").click();
     assert.equal((await state()).revision,done.revision);
-    console.log("PASS native property commands, closed corner and refold");
+    await input("command","sheet:form:flange");
+    await native.waitForFunction(()=>window.nativeState?.panel==="边线法兰");
+    await input("field","sheetForm.edge","near");
+    await native.waitForFunction(()=>window.nativeState?.fields?.sheetForm?.segment===2);
+    await input("field","sheetAdditional.far",true);
+    await native.waitForFunction(()=>window.nativeState?.fields?.sheetAdditional?.far);
+    await input("field","sheetForm.length",12);
+    await native.waitForFunction(()=>window.nativeState?.fields?.sheetForm?.length===12);
+    await input("action","ok");
+    const result=await waitForDocument(native,d=>d.revision!==done.revision);
+    const added=(await rpc("GetFeature",result.features[0].id)).sheet;
+    assert.deepEqual(added.sideFlanges.map(f=>f.edge).sort(),["far","near"]);
+    assert.equal(added.sideFlanges[0].length,12);
+    console.log("PASS native property commands, closed corner, refold and transverse flange");
   } finally {await native.close();}
 }
 
@@ -2803,9 +2966,14 @@ async function coreInteractions() {
 try {
   if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {
     await windowsGraphicsStartup();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "tray") {
+    await trayInteractions();
+    await multipleFlanges();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "mechanical" || process.env.OPEN_SOLID_E2E_FOCUS === "sheet") {
     await linuxPreview();
     await mechanicalSheet();
+    await trayInteractions();
+    await multipleFlanges();
     if (process.env.OPEN_SOLID_E2E_FOCUS === "mechanical") {
       await mechanicalWeld();
       await mechanicalPlastics();

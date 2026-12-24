@@ -263,5 +263,5 @@ func (p SheetSpec) exactPanelHoles(id string, profile *Sketch) ([]ExactStep, err
 			}
 		}
 	}
-	return steps, nil
+	return p.exactSides(id, profile, steps)
 }

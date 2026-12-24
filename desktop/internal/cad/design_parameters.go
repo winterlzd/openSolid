@@ -49,6 +49,12 @@ func (p parameterBinding) validate(v float64) error {
 		}
 		return nil
 	}
+	if p.Unit == "°" && strings.HasPrefix(suffix, "sideAngle") {
+		if math.Abs(v) < sheetMinAngleDeg || math.Abs(v) > 90 {
+			return fmt.Errorf("%s 绝对值应在 0.001° 到 90° 之间", p.Label)
+		}
+		return nil
+	}
 	if p.Unit == "°" && strings.HasPrefix(suffix, "curlAngle") {
 		if math.Abs(v) <= 180 || math.Abs(v) >= 360 {
 			return fmt.Errorf("%s 绝对值应大于 180° 且小于 360°", p.Label)
@@ -201,6 +207,39 @@ func (d *Document) designBindings() []parameterBinding {
 					length("hole"+num+"Offset", "安装孔 "+num+" 段内距离", &h.Offset)
 					length("hole"+num+"Across", "安装孔 "+num+" 宽向距离", &h.Across)
 				}
+				bendRule := func(i int, num, title string) {
+					if i >= len(sheet.BendRules) {
+						return
+					}
+					rule := &sheet.BendRules[i]
+					label := prefix + " · " + title + " "
+					// Different units need different keys. Do not reinterpret
+					// an equation in millimetres as a dimensionless K value.
+					switch rule.Mode {
+					case "k":
+						add(f.ID+".kFactor"+num, label+"K 因子", "", rule.Value, func(v float64) { rule.Value = v }, nil)
+					case "allowance":
+						add(f.ID+".allowance"+num, label+"余量", "mm", rule.Value, func(v float64) { rule.Value = v }, nil)
+					case "deduction":
+						add(f.ID+".deduction"+num, label+"扣除", "mm", rule.Value, func(v float64) { rule.Value = v }, nil)
+					}
+				}
+				for i := range sheet.SideFlanges {
+					side := &sheet.SideFlanges[i]
+					title, key := "近边法兰", "Near"
+					if side.Edge == "far" {
+						title, key = "远边法兰", "Far"
+					}
+					length("length"+key, title+" 切线长度", &side.Length)
+					add(f.ID+".sideAngle"+key, prefix+" · "+title+" 折弯角", "°", side.Angle, func(v float64) { side.Angle = v }, nil)
+					if side.Radius > 0 {
+						length("radius"+key, title+" 内半径", &side.Radius)
+					}
+					if side.MiterAngle > 0 {
+						add(f.ID+".miterAngle"+key, prefix+" · "+title+" 斜接角", "°", side.MiterAngle, func(v float64) { side.MiterAngle = v }, nil)
+					}
+					bendRule(len(sheet.Angles)+i, key, title)
+				}
 				for i, angle := range sheet.Angles {
 					d := sheet.bend(i)
 					num := strconv.Itoa(d.Key)
@@ -225,21 +264,7 @@ func (d *Document) designBindings() []parameterBinding {
 							}
 						}, nil)
 					}
-					if i >= len(sheet.BendRules) {
-						continue
-					}
-					rule := &sheet.BendRules[i]
-					label := prefix + " · 折弯 " + num + " "
-					// Different units need different keys. Do not reinterpret
-					// an equation in millimetres as a dimensionless K value.
-					switch rule.Mode {
-					case "k":
-						add(f.ID+".kFactor"+num, label+"K 因子", "", rule.Value, func(v float64) { rule.Value = v }, nil)
-					case "allowance":
-						add(f.ID+".allowance"+num, label+"余量", "mm", rule.Value, func(v float64) { rule.Value = v }, nil)
-					case "deduction":
-						add(f.ID+".deduction"+num, label+"扣除", "mm", rule.Value, func(v float64) { rule.Value = v }, nil)
-					}
+					bendRule(i, num, "折弯 "+num)
 				}
 			}
 		case FeatPipe:

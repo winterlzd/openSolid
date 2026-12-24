@@ -1601,7 +1601,7 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 			return fmt.Errorf("焊缝需要版本 48 或更高的文档")
 		}
 		if d.Version < 48 && f.Sheet != nil && f.Sheet.specialEnds() {
-			return fmt.Errorf("斜接法兰、撕裂和圆卷边要求版本 48 或更高的文档")
+			return fmt.Errorf("横向法兰、斜接法兰、撕裂和圆卷边要求版本 48 或更高的文档")
 		}
 		if d.Version < 38 && f.Sheet != nil && len(f.Sheet.Cutouts) > 0 {
 			return fmt.Errorf("钣金槽孔和矩形开孔要求版本 38 或更高的文档")

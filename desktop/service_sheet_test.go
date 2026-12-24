@@ -547,3 +547,56 @@ func TestSheetCurlOCCT(t *testing.T) {
 		checkExactVolume(t, *report.Readback, want)
 	}
 }
+
+func TestSheetTrayOCCTAndDesign(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	p := cad.SheetSpec{Lengths: []float64{80}, Width: 60, Thickness: 2, InsideRadius: 3, KFactor: .5, Holes: []cad.SheetHole{{Segment: 1, Offset: 25, Across: 17, Diameter: 6}}}
+	q, err := s.FormSheet(p, []cad.SheetForm{
+		{Kind: "flange", Edge: "near", Length: 12, Angle: 90},
+		{Kind: "flange", Edge: "start", Length: 12, Angle: 90},
+		{Kind: "flange", Edge: "end", Length: 12, Angle: 90},
+		{Kind: "miter", Edge: "far", Length: 12, Angle: 90, MiterAngle: 45, Side: "near"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.AddFeature(FeatureInput{Kind: "sheet", Sheet: q})
+	if err != nil || !s.CheckGeometry().Valid {
+		t.Fatal(err)
+	}
+	report, err := s.exportExact("step-exact", filepath.Join(t.TempDir(), "tray.step"))
+	if err != nil || report.Readback == nil {
+		t.Fatal(err)
+	}
+	want := 2 * (80*60 + 280*(12+2*math.Pi) - 72 - 9*math.Pi)
+	checkExactVolume(t, report.Model, want)
+	checkExactVolume(t, *report.Readback, want)
+	if err = s.ExportPath("flat-step", filepath.Join(t.TempDir(), "blank.step")); err != nil {
+		t.Fatal(err)
+	}
+	id := snap.Features[0].ID
+	designEdit(t, s, cad.DesignChange{Action: "create", Name: "翻边", Parameters: map[string]string{id + ".sideAngleFar": "-60", id + ".lengthNear": "16"}})
+	f, err := s.SheetPattern()
+	if err != nil || len(f.Bends) != 4 || f.Bends[3].Angle != -60 || math.Abs(f.Width-(60+12+16+4*math.Pi*(.5+1./3))) > 1e-8 {
+		t.Fatalf("%+v %v", f, err)
+	}
+	assertDesignRejected(t, s, cad.DesignChange{Action: "set", Parameters: map[string]string{id + ".sideAngleFar": "91"}})
+	report, err = s.exportExact("step-exact", filepath.Join(t.TempDir(), "tray-negative.step"))
+	if err != nil || report.Readback == nil {
+		t.Fatal(err)
+	}
+	checkExactVolume(t, *report.Readback, want+2*80*(4-2*math.Pi/3))
+	path := filepath.Join(t.TempDir(), "tray.osd")
+	if err = s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	other := newSolid()
+	if _, err = other.OpenPath(path); err != nil || !other.CheckGeometry().Valid {
+		t.Fatal(err)
+	}
+	got, err := other.GetFeature(id)
+	if err != nil || len(got.Sheet.SideFlanges) != 2 || got.Sheet.SideFlanges[0].Length != 16 || got.Sheet.SideFlanges[1].PanelKey != 1 {
+		t.Fatal(err)
+	}
+}

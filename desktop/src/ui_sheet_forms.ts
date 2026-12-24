@@ -1,4 +1,6 @@
 import type { BodyView, SheetForm, SheetSpec } from "./mygo";
+import { availableSheetEdges, changeSheetTarget, isOccupied, setFormEdge, sheetEdgeNames,
+  supportsSideFlange, toggleSheetTarget, transverse, type SheetTarget } from "./sheet_selection";
 import type { FeatureHandleSpec } from "./viewport";
 import { fromUserUnit, unitLabel, type FeaturePanelHandlers, type UnitSystem } from "./ui";
 
@@ -11,18 +13,13 @@ export function sheetFormLabel(kind: string) {
   return sheetForms[kind as FormKind] ?? "钣金成形";
 }
 
-// A pick can be the end face or a topological edge bounding that face.
-export function pickedSheetEdge(topoId?: string) {
-  return topoId?.match(/:(start|end)(?:[|#]|$)/)?.[1];
-}
-
 // Use the actual terminal plane of the solved preview. Its outward normal
 // includes the accumulated bend rotations and the fixed panel transform.
 // Rips instead run inward from the original edge, at the specified Z.
 export function sheetLengthHandle(form:SheetForm, bodies:Pick<BodyView,"faceGroups"|"positions">[]):FeatureHandleSpec|null {
   if (!form.edge || !form.length) return null;
   const body=bodies[0];
-  const face = body?.faceGroups?.find(f=>f.planar && pickedSheetEdge(f.topoId)===form.edge);
+  const face = body?.faceGroups?.find(f=>f.planar && f.topoId?.split("#")[0]?.endsWith(":"+form.edge));
   if (!body || !face?.normal || !face.triCount) return null;
   // The face plane origin need not be its centre (often a corner).
   const pos=body.positions, first=9*face.triStart, end=first+9*face.triCount;
@@ -41,10 +38,11 @@ export function sheetLengthHandle(form:SheetForm, bodies:Pick<BodyView,"faceGrou
     label:rip?"撕裂深度":form.kind==="curl"?"末端直长":"切线长度"};
 }
 
-export function initialSheetForm(kind: string, sheet: SheetSpec, picked?: string): SheetForm {
-  const cut = (edge:string) => sheet.endCuts?.some(c=>c.edge===edge)
-    || sheet.bendDetails?.some(b=>b.kind==="curl" && (b.atStart?"start":"end")===edge);
-  const edge = picked ?? (kind!=="rip" && cut("end") && !cut("start") ? "start" : "end");
+export function initialSheetForm(kind: string, sheet: SheetSpec, picked?: string, topoId?:string): SheetForm {
+  const cut=(edge:string)=>isOccupied(sheet,edge);
+  const edge = picked && (!transverse(picked)||supportsSideFlange(kind)) ? picked :
+    supportsSideFlange(kind)?["end","start","near","far"].find(e=>!cut(e))??"end":
+    kind!=="rip" && cut("end") && !cut("start") ? "start" : "end";
   const length = Math.min(20, Math.round(sheet.width * .3 * 1000)/1000);
   const radius = sheet.insideRadius;
   switch (kind) {
@@ -54,11 +52,11 @@ export function initialSheetForm(kind: string, sheet: SheetSpec, picked?: string
       const r = Math.max(radius,2*sheet.thickness);
       return {kind,edge,length: Math.min(3,r/2),angle:270,radius:r};
     }
-    case "miter": return {kind, edge, length, angle: 90, radius, side:"both", miterAngle: 45};
+    case "miter": return setFormEdge(sheet,{kind,length,angle:90,radius,side:"both",miterAngle:45},edge,topoId);
     case "rip": return {kind, edge, at:sheet.width/2, length:Math.min(10, sheet.lengths[edge==="start"?0:sheet.lengths.length-1]!/2), gap: sheet.thickness};
     case "jog": return {kind, edge, length, angle:45, radius, height: Math.max(8, 2*radius+2*sheet.thickness)};
     case "closedCorner": return {kind,edge,gap:Math.min(.5,sheet.thickness/2)};
-    case "flange": return {kind,edge,length,angle:90,radius};
+    case "flange": return setFormEdge(sheet,{kind,length,angle:90,radius},edge,topoId);
     default: throw new Error("未知钣金成形操作");
   }
 }
@@ -76,7 +74,7 @@ const help: Record<FormKind,string> = {
 
 // Only collect values here. Go applies the form once to the original
 // snapshot for every preview and again on acceptance, never cumulatively.
-export function renderSheetForm(body:HTMLElement,sheet:SheetSpec,form:SheetForm,units:UnitSystem,handlers:FeaturePanelHandlers) {
+export function renderSheetForm(body:HTMLElement,sheet:SheetSpec,form:SheetForm,units:UnitSystem,handlers:FeaturePanelHandlers,others:SheetTarget[]=[]) {
   const current = {...form};
   const kind = form.kind as FormKind;
   const u = unitLabel(units);
@@ -90,12 +88,25 @@ export function renderSheetForm(body:HTMLElement,sheet:SheetSpec,form:SheetForm,
   const choice = (key:keyof SheetForm,label:string,options:string[][]) => `<div class="pm-row"><label for="form-${key}">${label}</label>
     <select id="form-${key}" data-form="${key}">${options.map(([v,s])=>`<option value="${v}" ${String(form[key])===v?"selected":""}>${s}</option>`).join("")}</select></div>`;
   const root=document.createElement("div");
+  const edges=[["start","起边"],["end","末边"]];
+  if (supportsSideFlange(kind)) edges.push(["near","近边"],["far","远边"]);
+  const side=transverse(form.edge);
+  const additional=supportsSideFlange(kind)?availableSheetEdges(sheet,form.edge!):[];
+  const support=choice("segment",kind==="bend"?"直段":"支撑直段",sheet.lengths.map((_,i)=>[String(i+1),`直段 ${i+1}`]));
   root.className="sheet-params sheet-form";
   root.innerHTML=`<div class="pm-group"><div class="pm-group-hd">${sheetFormLabel(kind)}</div>
     <div class="pm-group-body">
-      ${kind==="bend" ? choice("segment","直段",sheet.lengths.map((_,i)=>[String(i+1),`直段 ${i+1}`])) :
-        choice("edge",kind==="closedCorner"?"覆盖边":"自由边",[["start","起边"],["end","末边"]])}
-      ${kind==="miter"?choice("side","裁剪侧",[["both","两侧"],["near","近侧"],["far","远侧"]]):""}
+      ${kind==="bend" ? support : choice("edge",kind==="closedCorner"?"覆盖边":"自由边",edges)}
+      ${side?support:""}
+      ${additional.length?`<fieldset class="sheet-edge-set">
+        <legend>同时折弯 · 共 ${others.length+1} 条</legend>
+        ${additional.map(edge=>{
+          const other=others.find(s=>s.edge===edge);
+          return `<label class="pm-check"><input type="checkbox" data-sheet-peer="${edge}" ${other?"checked":""}>
+            ${sheetEdgeNames[edge]}${other?.segment?` · 直段 ${other.segment}`:""}</label>`;
+        }).join("")}
+      </fieldset>`:""}
+      ${kind==="miter"?choice("side","裁剪侧",[["both","两侧"],["near",side?"直段起点":"近侧"],["far",side?"直段终点":"远侧"]]):""}
       ${dim("at",kind==="bend"?"中心距离":"宽向位置")}
       ${dim("length",kind==="rip"?"撕裂深度":kind==="curl"?"末端直长":"切线长度")}
       ${kind==="hem"?choice("angle","卷边方向",[["180","正向 180°"],["-180","反向 180°"]]):dim("angle",kind==="curl"?"卷曲角":"折弯角",true)}
@@ -104,8 +115,9 @@ export function renderSheetForm(body:HTMLElement,sheet:SheetSpec,form:SheetForm,
       ${dim("gap",kind==="rip"?"缝宽":"间隙")}
       ${dim("height","转折高度")}
       ${form.angle!==undefined&&kind!=="hem"?' <button type="button" data-reverse-bend>⇄ 反向折弯</button>':""}
-      <p class="pm-note">${help[kind]}</p>
-      ${kind!=="bend"?'<p class="pm-note">也可在图形区选择端面或端部边线。</p>':""}
+      <p class="pm-note">${side?"近边和远边沿所选直段折起，可正反折弯至 90°。长度从切点量取。":help[kind]}</p>
+      ${supportsSideFlange(kind)?'<p class="pm-note">在图形区点选自由边，按住 Ctrl 加选或取消。所选各边使用同一组尺寸。</p>':
+        kind!=="bend"?'<p class="pm-note">也可在图形区选择端面或端部边线。</p>':""}
     </div></div>
     <div class="pm-group"><div class="pm-group-hd">展开预览</div><div class="pm-group-body" id="sheet-flat-summary" aria-live="polite">正在计算…</div></div>`;
   body.appendChild(root);
@@ -119,11 +131,21 @@ export function renderSheetForm(body:HTMLElement,sheet:SheetSpec,form:SheetForm,
   root.addEventListener("input",event=>{
     const el=event.target;
     if (!(el instanceof HTMLInputElement||el instanceof HTMLSelectElement)) return;
+    if (el instanceof HTMLInputElement && el.dataset.sheetPeer) {
+      if(root.querySelector("input:invalid")) {el.checked=!el.checked;return}
+      handlers.update({sheetForm:current,sheetPeers:toggleSheetTarget(sheet,others,el.dataset.sheetPeer,el.checked)});
+      return;
+    }
     const key=el.dataset.form;
     if (!key || !(key in current)) return;
-    if (key==="edge" || key==="side") current[key]=el.value;
+    if (key==="edge") {
+      if (root.querySelector("input:invalid")) {el.value=current.edge!;return}
+      handlers.update(changeSheetTarget(sheet,current,others,el.value));
+      return;
+    } else if (key==="side") current[key]=el.value;
     else if (key==="segment") {
       current.segment=Number(el.value);
+      if(kind!=="bend"){update();return}
       current.at=sheet.lengths[current.segment-1]!/2;
       root.querySelector<HTMLInputElement>("#form-at")!.value=String(Number((current.at/fromUserUnit(1,units)).toPrecision(10)));
     } else if(key==="angle"||key==="miterAngle") current[key]=Number(el.value);

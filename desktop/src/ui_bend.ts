@@ -10,12 +10,13 @@ export function bendModeLabel(mode: string, inherited = false): string {
 }
 
 export function bendRows(spec: Omit<SheetSpec, "bendRules"> & { bendRules: BendRule[] }, unit: string, valueInUnits: (mm: number) => number) {
-  if (!spec.angles.length) return "";
+  const angles=[...spec.angles,...(spec.sideFlanges??[]).map(s=>s.angle)];
+  if (!angles.length) return "";
   return `<div class="pm-group">
     <div class="pm-group-hd">逐弯补偿</div>
     <div class="pm-group-body">
       <div class="sheet-bend-rows">
-      ${spec.angles.map((angle,i) => {
+      ${angles.map((angle,i) => {
         const rule = spec.bendRules?.[i];
         const mode = rule?.mode ?? "";
         const value = rule?.value ?? 0;

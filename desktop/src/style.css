@@ -2939,7 +2939,10 @@ dialog.component-config-dialog { width: min(384px, 95vw); }
 
 .sheet-params .pm-row input { min-width: 0; flex: 1; }
 .sheet-params .pm-row select { min-width: 0; flex: 1; }
-.sheet-params .sheet-presets { margin: 0 0 5px; }
+.sheet-params .sheet-presets { margin: 0 0 5px; flex-wrap: wrap; }
+.sheet-edge-set { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 3px 6px 6px; margin: 4px 0 8px; border: 1px solid var(--line); }
+.sheet-edge-set legend { color: var(--ink-muted); padding: 0 4px; }
+.sheet-edge-set .pm-check { margin: 0; white-space: nowrap; }
 .sheet-params [data-reverse-bend], .sheet-params [data-remove-trim] { min-height: 24px; margin-top: 4px; }
 .sheet-fold-bar {
   position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);

@@ -3802,6 +3802,7 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   pointPlacement?: boolean;
   sheet?: SheetSpec;
   sheetForm?: SheetForm;
+  sheetPeers?:import("./sheet_selection").SheetTarget[];
   sheetInvalid?: boolean;
   surfaceInvalid?: boolean;
   net?: SurfaceNet;
@@ -4143,7 +4144,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     n.addEventListener("click", () => handlers.update({ sourceFeature: n.dataset.pickFeat! }));
   });
 
-  if (draft.kind === "sheet" && draft.sheet && draft.sheetForm) renderSheetForm(body,draft.sheet,draft.sheetForm,units,handlers);
+  if (draft.kind === "sheet" && draft.sheet && draft.sheetForm) renderSheetForm(body,draft.sheet,draft.sheetForm,units,handlers,draft.sheetPeers);
   else if (draft.kind === "sheet" && draft.sheet) renderSheetFields(body, draft.sheet, units, handlers, !!draft.editingFeatureId);
   if (draft.kind === "extrude" || draft.kind === "revolve" || draft.kind === "loft" || draft.kind === "pipe") {
     const opSeg = document.createElement("div");

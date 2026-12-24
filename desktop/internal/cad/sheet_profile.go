@@ -19,7 +19,7 @@ const (
 	sheetMaxAngleDeg = 180.0
 )
 
-// BendRule overrides the global KFactor for a single bend (matching Angles order).
+// BendRule overrides the global KFactor for a single bend (Angles, then SideFlanges).
 // Mode may be "" (global KFactor), "k" (local K-factor), "allowance" (direct BA),
 // or "deduction" (BD = 2*(InsideRadius+Thickness)*tan(|angle|/2) - BA).
 type BendRule struct {
@@ -68,23 +68,25 @@ func (r *BendRule) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// SheetSpec describes a constant-thickness bent sheet with parallel bend axes.
+// SheetSpec describes an equal-thickness sheet with a primary bent strip
+// and optional transverse flanges on the near and far edges.
 // Lengths are straight tangent-to-tangent lengths in mm; Angles are signed bend
 // turn angles in degrees (|angle| < 180, except hem and curl), one per joint.
 type SheetSpec struct {
-	EndCuts      []SheetEndCut `json:"endCuts,omitempty"`
-	Cutouts      []SheetCutout `json:"cutouts,omitempty"`
-	BendDetails  []BendDetail  `json:"bendDetails,omitempty"`
-	FixedPanel   int           `json:"fixedPanel,omitempty"`
-	PanelKeys    []int         `json:"panelKeys,omitempty"`
-	Holes        []SheetHole   `json:"holes,omitempty"`
-	BendRules    []BendRule    `json:"bendRules,omitempty"`
-	Width        float64       `json:"width"`
-	Thickness    float64       `json:"thickness"`
-	InsideRadius float64       `json:"insideRadius"`
-	KFactor      float64       `json:"kFactor"`
-	Lengths      []float64     `json:"lengths"`
-	Angles       []float64     `json:"angles"`
+	EndCuts      []SheetEndCut     `json:"endCuts,omitempty"`
+	Cutouts      []SheetCutout     `json:"cutouts,omitempty"`
+	BendDetails  []BendDetail      `json:"bendDetails,omitempty"`
+	FixedPanel   int               `json:"fixedPanel,omitempty"`
+	PanelKeys    []int             `json:"panelKeys,omitempty"`
+	Holes        []SheetHole       `json:"holes,omitempty"`
+	SideFlanges  []SheetSideFlange `json:"sideFlanges,omitempty"`
+	BendRules    []BendRule        `json:"bendRules,omitempty"`
+	Width        float64           `json:"width"`
+	Thickness    float64           `json:"thickness"`
+	InsideRadius float64           `json:"insideRadius"`
+	KFactor      float64           `json:"kFactor"`
+	Lengths      []float64         `json:"lengths"`
+	Angles       []float64         `json:"angles"`
 }
 
 func (p SheetSpec) validate() error {
@@ -114,8 +116,8 @@ func (p SheetSpec) validate() error {
 			return fmt.Errorf("第 %d 段直段长度无效：%v", i+1, l)
 		}
 	}
-	if len(p.BendRules) > 0 && len(p.BendRules) != len(p.Angles) {
-		return fmt.Errorf("折弯规则数量 %d 与折弯角数量 %d 不匹配", len(p.BendRules), len(p.Angles))
+	if len(p.BendRules) > 0 && len(p.BendRules) != p.bendCount() {
+		return fmt.Errorf("折弯规则数量 %d 与折弯角数量 %d 不匹配", len(p.BendRules), p.bendCount())
 	}
 	for i, a := range p.Angles {
 		aa := math.Abs(a)
@@ -133,13 +135,16 @@ func (p SheetSpec) validate() error {
 	if err := p.validateHoles(); err != nil {
 		return err
 	}
+	if err := p.validateSides(); err != nil {
+		return err
+	}
 	return p.validateEndCuts()
 }
 
 // A list of inherited slots is equivalent to an absent rules array.
 // Keep incorrect lengths and nonzero untyped values for validation.
 func (p SheetSpec) hasBendRules() bool {
-	if len(p.BendRules) != len(p.Angles) {
+	if len(p.BendRules) != p.bendCount() {
 		return len(p.BendRules) > 0
 	}
 	for _, rule := range p.BendRules {
@@ -171,15 +176,16 @@ func (p *SheetSpec) forStorage() *SheetSpec {
 // ChangeBendMode proposes the equivalent value in a new unit. An invalid
 // override (e.g. after a thickness change) can be reset to the global K.
 func (p SheetSpec) ChangeBendMode(index int, mode string) (BendRule, error) {
-	if index < 0 || index >= len(p.Angles) || len(p.BendRules) > 0 && len(p.BendRules) != len(p.Angles) {
+	if index < 0 || index >= p.bendCount() || len(p.BendRules) > 0 && len(p.BendRules) != p.bendCount() {
 		return BendRule{}, fmt.Errorf("请选择有效的折弯")
 	}
 	if mode == "" {
 		return BendRule{}, nil
 	}
-	one := SheetSpec{Thickness: p.Thickness, InsideRadius: p.bend(index).Radius, Width: p.Width, KFactor: p.KFactor,
-		Angles: []float64{p.Angles[index]}, Lengths: []float64{1, 1}}
-	if d := p.bend(index); d.noDeduction() {
+	angle, d := p.processBend(index)
+	one := SheetSpec{Thickness: p.Thickness, InsideRadius: d.Radius, Width: p.Width, KFactor: p.KFactor,
+		Angles: []float64{angle}, Lengths: []float64{1, 1}}
+	if d.noDeduction() {
 		one.BendDetails = []BendDetail{{Kind: d.Kind}}
 	}
 	if len(p.BendRules) > 0 {
@@ -217,12 +223,18 @@ func (p *SheetSpec) Copy() *SheetSpec {
 	q.Cutouts = slices.Clone(p.Cutouts)
 	q.EndCuts = slices.Clone(p.EndCuts)
 	q.BendRules = slices.Clone(p.BendRules)
+	q.SideFlanges = slices.Clone(p.SideFlanges)
 	q.Lengths = slices.Clone(p.Lengths)
 	q.Angles = slices.Clone(p.Angles)
 	return &q
 }
 
 type BendLine struct {
+	// Edges are explicit on blanks with perpendicular flanges. Center is
+	// the coordinate across the bend (X for primary bends, Y for sides).
+	Edge         string  `json:"edge,omitempty"`
+	From         *Vec2   `json:"from,omitempty"`
+	To           *Vec2   `json:"to,omitempty"`
 	Kind         string  `json:"kind,omitempty"`
 	InsideRadius float64 `json:"insideRadius"`
 	JogHeight    float64 `json:"jogHeight,omitempty"`
@@ -268,9 +280,9 @@ func sheetBendOSSB2(rOut, absAngleDeg float64) float64 {
 }
 
 func (p SheetSpec) resolveBend(i int) (mode string, allowance, deduction, effectiveK float64, err error) {
-	detail := p.bend(i)
+	angle, detail := p.processBend(i)
 	radius := detail.Radius
-	aa := math.Abs(p.Angles[i])
+	aa := math.Abs(angle)
 	rad := aa * (math.Pi / 180)
 	// Hems and curls have no usable outside virtual sharp.
 	// Its neutral arc is well defined but outside setback and BD are not.
@@ -543,6 +555,9 @@ func (p SheetSpec) FlatPattern() (*FlatPattern, error) {
 	for _, c := range p.Cutouts {
 		pattern.Cutouts = append(pattern.Cutouts, c.flat(segStarts[c.Segment-1]))
 	}
+	if err := p.developSides(pattern, segStarts); err != nil {
+		return nil, err
+	}
 	pattern.stockFigures()
 	return pattern, nil
 }
@@ -595,7 +610,11 @@ func (p SheetSpec) WriteFlatDXF(w io.Writer) error {
 		if b.Angle < 0 {
 			layer = "BEND_DOWN"
 		}
-		dxfLine(layer, b.Center, 0, b.Center, p.Width)
+		if b.From != nil && b.To != nil {
+			dxfLine(layer, b.From.X, b.From.Y, b.To.X, b.To.Y)
+		} else {
+			dxfLine(layer, b.Center, 0, b.Center, p.Width)
+		}
 	}
 
 	fmt.Fprintln(bw, "0\nENDSEC\n0\nEOF")

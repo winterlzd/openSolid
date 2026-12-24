@@ -121,11 +121,23 @@ func (p SheetSpec) endShape(start bool) sheetEnd {
 }
 
 func (p SheetSpec) validateEndCuts() error {
+	nativeCuts := len(p.Holes) + len(p.Cutouts)
+	for _, s := range p.SideFlanges {
+		a, b := s.setbacks()
+		if a > 0 {
+			nativeCuts++
+		}
+		if b > 0 {
+			nativeCuts++
+		}
+	}
+	if nativeCuts > 64 {
+		return fmt.Errorf("钣金孔、斜切及撕裂合计最多 64 次切除")
+	}
 	if len(p.EndCuts) == 0 {
 		return nil
 	}
 	miter := map[string]bool{}
-	nativeCuts := len(p.Holes) + len(p.Cutouts)
 	for i, c := range p.EndCuts {
 		if c.Edge != "start" && c.Edge != "end" || !isFinite(c.Angle) || !isFinite(c.Depth) || !isFinite(c.Gap) || !isFinite(c.At) {
 			return fmt.Errorf("第 %d 个边线裁剪的自由边或尺寸无效", i+1)

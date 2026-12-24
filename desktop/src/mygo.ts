@@ -338,6 +338,13 @@ export interface BendDetail {
 }
 
 export interface BendLine {
+  /**
+   * Edges are explicit on blanks with perpendicular flanges. Center is
+   * the coordinate across the bend (X for primary bends, Y for sides).
+   */
+  edge?: string;
+  from?: Vec2;
+  to?: Vec2;
   kind?: string;
   insideRadius: number;
   jogHeight?: number;
@@ -3481,7 +3488,24 @@ export interface SheetHole {
 }
 
 /**
- * SheetSpec describes a constant-thickness bent sheet with parallel bend axes.
+ * SheetSideFlange starts on one longitudinal edge of a straight panel.
+ * near is the Z=0 side, far is Z=Width. Each side may carry one outward
+ * bend through 90 degrees. The stable key follows a panel across prepends.
+ * Miter trims run from the bend tangent, never through the cylindrical fold.
+ */
+export interface SheetSideFlange {
+  edge: string;
+  panelKey: number;
+  length: number;
+  angle: number;
+  radius?: number;
+  miterAngle?: number;
+  side?: string;
+}
+
+/**
+ * SheetSpec describes an equal-thickness sheet with a primary bent strip
+ * and optional transverse flanges on the near and far edges.
  * Lengths are straight tangent-to-tangent lengths in mm; Angles are signed bend
  * turn angles in degrees (|angle| < 180, except hem and curl), one per joint.
  */
@@ -3492,6 +3516,7 @@ export interface SheetSpec {
   fixedPanel?: number;
   panelKeys?: number[];
   holes?: SheetHole[];
+  sideFlanges?: SheetSideFlange[];
   bendRules?: unknown[];
   width: number;
   thickness: number;

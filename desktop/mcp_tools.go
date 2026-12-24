@@ -1630,7 +1630,7 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	}
 	if f.Kind == cad.FeatSheet && f.Sheet != nil {
 		item["straightCount"] = len(f.Sheet.Lengths)
-		item["bendCount"] = len(f.Sheet.Angles)
+		item["bendCount"] = len(f.Sheet.Angles) + len(f.Sheet.SideFlanges)
 		item["fixedPanel"] = max(1, f.Sheet.FixedPanel)
 		item["holeCount"] = len(f.Sheet.Holes)
 		item["cutoutCount"] = len(f.Sheet.Cutouts)

@@ -65,6 +65,23 @@ func bendDirection(angle float64) string {
 	return "up"
 }
 
+// Preserve the legacy header on single-axis parts. A tray also carries
+// axis, source edge and the unfolded endpoints for each bend line.
+func (p SheetSpec) bendHeaders() []string {
+	if len(p.SideFlanges) == 0 {
+		return bendCSVHeaders
+	}
+	return append(bendCSVHeaders[:len(bendCSVHeaders):len(bendCSVHeaders)], "axis", "edge", "panel_key", "line_start_x_mm", "line_start_y_mm", "line_end_x_mm", "line_end_y_mm")
+}
+
+func (p SheetSpec) bendIdentity(i int) (axis, edge, key string) {
+	if i < len(p.Angles) {
+		return "y", "main", strconv.Itoa(p.panelKey(i))
+	}
+	s := p.SideFlanges[i-len(p.Angles)]
+	return "x", s.Edge, strconv.Itoa(s.PanelKey)
+}
+
 // WriteBendCSV writes a UTF-8 CSV bend table with lossless float64 precision.
 // Row indices are 1-based, global rules are serialized as mode "global" with an
 // empty override value, and calculated columns reflect FlatPattern output.
@@ -78,14 +95,12 @@ func (p SheetSpec) WriteBendCSV(w io.Writer) error {
 	}
 
 	cw := csv.NewWriter(w)
-	if err := cw.Write(bendCSVHeaders); err != nil {
+	if err := cw.Write(p.bendHeaders()); err != nil {
 		return err
 	}
 
 	thicknessStr := formatBendCSVFloat(p.Thickness)
-	widthStr := formatBendCSVFloat(p.Width)
 	globalKStr := formatBendCSVFloat(p.KFactor)
-	flatLenStr := formatBendCSVFloat(pattern.Length)
 
 	for i, b := range pattern.Bends {
 		var rule BendRule
@@ -104,14 +119,19 @@ func (p SheetSpec) WriteBendCSV(w io.Writer) error {
 		if b.NoDeduction {
 			bd = ""
 		}
+		span, before, after := p.bendDimensions(i)
+		flatLength := pattern.Length
+		if b.Edge != "" {
+			flatLength = pattern.Width
+		}
 		row := []string{
 			strconv.Itoa(i + 1),
 			thicknessStr,
-			widthStr,
+			formatBendCSVFloat(span),
 			formatBendCSVFloat(b.InsideRadius),
 			globalKStr,
-			formatBendCSVFloat(p.panelLength(i)),
-			formatBendCSVFloat(p.panelLength(i + 1)),
+			formatBendCSVFloat(before),
+			formatBendCSVFloat(after),
 			formatBendCSVFloat(b.Angle),
 			bendDirection(b.Angle),
 			ruleMode,
@@ -120,7 +140,11 @@ func (p SheetSpec) WriteBendCSV(w io.Writer) error {
 			formatBendCSVFloat(b.Allowance),
 			bd,
 			formatBendCSVFloat(b.Center),
-			flatLenStr,
+			formatBendCSVFloat(flatLength),
+		}
+		if len(p.SideFlanges) != 0 {
+			axis, edge, key := p.bendIdentity(i)
+			row = append(row, axis, edge, key, formatBendCSVFloat(b.From.X), formatBendCSVFloat(b.From.Y), formatBendCSVFloat(b.To.X), formatBendCSVFloat(b.To.Y))
 		}
 		if err := cw.Write(row); err != nil {
 			return err
@@ -165,8 +189,9 @@ func (p SheetSpec) ReadBendRulesCSV(r io.Reader) ([]BendRule, error) {
 		return nil, fmt.Errorf("无法读取折弯表表头: %w", err)
 	}
 
-	expectedCols := make(map[string]struct{}, len(bendCSVHeaders))
-	for _, h := range bendCSVHeaders {
+	required := p.bendHeaders()
+	expectedCols := make(map[string]struct{}, len(required))
+	for _, h := range required {
 		expectedCols[h] = struct{}{}
 	}
 	colIdx := make(map[string]int, len(header))
@@ -180,13 +205,13 @@ func (p SheetSpec) ReadBendRulesCSV(r io.Reader) ([]BendRule, error) {
 		}
 		colIdx[name] = i
 	}
-	for _, h := range bendCSVHeaders {
+	for _, h := range required {
 		if _, ok := colIdx[h]; !ok {
 			return nil, fmt.Errorf("折弯表缺少必需列 %q", h)
 		}
 	}
 
-	n := len(p.Angles)
+	n := p.bendCount()
 	seen := make([]bool, n)
 	var rules []BendRule
 	if n > 0 {
@@ -226,31 +251,39 @@ func (p SheetSpec) ReadBendRulesCSV(r io.Reader) ([]BendRule, error) {
 			return nil, fmt.Errorf("折弯表第 %d 行折弯编号 %d 重复", lineNo, idx)
 		}
 		seen[i] = true
+		span, before, after := p.bendDimensions(i)
+		angle, detail := p.processBend(i)
+		if len(p.SideFlanges) != 0 {
+			axis, edge, key := p.bendIdentity(i)
+			if strings.TrimSpace(rec[colIdx["axis"]]) != axis || strings.TrimSpace(rec[colIdx["edge"]]) != edge || strings.TrimSpace(rec[colIdx["panel_key"]]) != key {
+				return nil, fmt.Errorf("折弯表第 %d 行折弯轴、边线或直段与当前钣金不匹配", lineNo)
+			}
+		}
 
 		if err := checkFloat(lineNo, rec, "thickness_mm", p.Thickness); err != nil {
 			return nil, err
 		}
-		if err := checkFloat(lineNo, rec, "width_mm", p.Width); err != nil {
+		if err := checkFloat(lineNo, rec, "width_mm", span); err != nil {
 			return nil, err
 		}
-		if err := checkFloat(lineNo, rec, "inside_radius_mm", p.bend(i).Radius); err != nil {
+		if err := checkFloat(lineNo, rec, "inside_radius_mm", detail.Radius); err != nil {
 			return nil, err
 		}
 		if err := checkFloat(lineNo, rec, "global_k", p.KFactor); err != nil {
 			return nil, err
 		}
-		if err := checkFloat(lineNo, rec, "prev_leg_mm", p.panelLength(i)); err != nil {
+		if err := checkFloat(lineNo, rec, "prev_leg_mm", before); err != nil {
 			return nil, err
 		}
-		if err := checkFloat(lineNo, rec, "next_leg_mm", p.panelLength(i+1)); err != nil {
+		if err := checkFloat(lineNo, rec, "next_leg_mm", after); err != nil {
 			return nil, err
 		}
-		if err := checkFloat(lineNo, rec, "angle_deg", p.Angles[i]); err != nil {
+		if err := checkFloat(lineNo, rec, "angle_deg", angle); err != nil {
 			return nil, err
 		}
 
 		gotDir := strings.TrimSpace(rec[colIdx["direction"]])
-		wantDir := bendDirection(p.Angles[i])
+		wantDir := bendDirection(angle)
 		if gotDir != wantDir {
 			return nil, fmt.Errorf("折弯表第 %d 行折弯方向与当前钣金不匹配: 表格=%q 实际=%q", lineNo, gotDir, wantDir)
 		}

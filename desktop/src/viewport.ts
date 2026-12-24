@@ -9,7 +9,7 @@ import { sampleSpline } from "./spline";
 import { buildBodyTopology, type DisplayFace as BodyFaceGroup } from "./body_topology";
 import { placeSketchLabel, placeRelationGlyph, type LabelObstacle } from "./sketch_labels";
 import { PMIOverlay, type PMIEvents } from "./pmi_overlay";
-import type { ModelMeasurement, MotionPreview, ReferenceTarget } from "./mygo";
+import type { BendLine, ModelMeasurement, MotionPreview, ReferenceTarget } from "./mygo";
 import { applyFinish, bodyMaterial, createProceduralStudioEnvironment, type ProceduralStudioEnvironmentHandle } from "./render_workspace";
 import { DatumOverlay } from "./datum_overlay";
 import type { DatumView } from "./mygo";
@@ -4784,7 +4784,7 @@ export class Viewport {
 
   // The flat view owns a transient camera and uses a separate mesh. Keep
   // the folded display buffers intact and out of picking until refolding.
-  showFlatSheet(bodies:FeaturePreviewSpec["bodies"],bends:{center:number;angle:number}[],width:number,thickness:number) {
+  showFlatSheet(bodies:FeaturePreviewSpec["bodies"],bends:Pick<BendLine,"center"|"angle"|"from"|"to">[],width:number,thickness:number) {
     this.flushNavigation();
     this.finishCameraAnimation();
     const target=this.target.clone(), quat=this.quat.clone(), distance=this.distance;
@@ -4796,7 +4796,9 @@ export class Viewport {
       const edges:number[]=[];
       for (const b of bends) {
         if ((b.angle>0)!==up) continue;
-        for(const z of [thickness,0]) edges.push(b.center,0,z,b.center,width,z);
+        for(const z of [thickness,0]) {
+          edges.push(b.from?.x??b.center,b.from?.y??0,z,b.to?.x??b.center,b.to?.y??width,z);
+        }
       }
       if (!edges.length) continue;
       const geo=new THREE.BufferGeometry();

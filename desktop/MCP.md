@@ -827,6 +827,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `sheetOps` 中的一步 | 几何含义 |
 | --- | --- |
 | `{"kind":"flange","angle":90,"length":25,"radius":3}` | 全板宽边线法兰。`length` 是新增直段的切线长度。端部操作的 `edge` 省略时用 `end`，也可用 `start`。 |
+| `{"kind":"flange","edge":"near","segment":2,"length":12,"angle":90}` | 横向法兰。近边 `near` 在 Z = 0，远边 `far` 在 Z = 板宽。`segment` 默认固定直段，角度绝对值不超过 90°。每侧最多一个，支撑直段不能有端部裁剪。 |
+| `{"kind":"miter","edge":"far","segment":2,"length":12,"angle":90,"miterAngle":30,"side":"near"}` | 对远边法兰斜切直段起点。此处 `side` 的 `near` / `far` 指展开的低 X / 高 X 端，`both` 裁剪两端。 |
 | `{"kind":"miter","angle":90,"length":15,"miterAngle":30,"side":"both"}` | 斜接法兰。两侧从折弯切点开始斜切，每侧缩进 `length × tan(miterAngle)`。可改用 `near` 或 `far` 只切一侧，斜接角必须在 0° 与 90° 之间。 |
 | `{"kind":"rip","edge":"end","at":27,"gap":2,"length":8}` | 从自由边向直段内撕裂。槽中心距板宽起点 27 mm，净宽 2 mm，深 8 mm。可在已斜接的端部追加。 |
 | `{"kind":"closedCorner","edge":"start","gap":0.5}` | 两端互相垂直、至少三处平行折弯、自由边均未裁剪时，起边覆盖末边，留 0.5 mm 净距。保存调整后的首末段长度，不建立随动配合。 |
@@ -834,6 +836,10 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `{"kind":"hem","length":10,"gap":2,"angle":-180}` | 开口褶边，`gap` 为两内侧的净距。默认向上折 180°，负角向下。`noDeduction:true` 表示折弯扣除不适用。 |
 | `{"kind":"curl","edge":"start","length":1.5,"radius":5,"angle":270}` | 圆卷边。180° < 角度绝对值 < 360°，末端直长不能引起自交。仅支持 K 因子和余量。起边卷曲时 `sheet.bendDetails[i].atStart=true`，切换固定面不改变自由端。 |
 | `{"kind":"bend","segment":1,"at":36,"angle":60,"radius":4}` | 横贯指定直段，在距起点 36 mm 的展开中心线折弯。保持展开总长和孔心位置，孔不得进入折弯区。 |
+
+复用「同时折弯」流程时，把各边的操作一起传入 `sheetOps` 即可。先传横向法兰，再传起边法兰，保证 `segment` 指向插入前的直段。一组操作只有一次提交和一次撤销。
+
+[四边托盘](testdata/mechanical/tray.osd) 的横向法兰保存在 `sheet.sideFlanges`。`panelKey` 标记所在直段，新增起边折弯改变段号时该标记保持不变。方程键如 `$last.lengthNear`、`$last.sideAngleFar` 和 `$last.miterAngleFar`。补偿数组 `bendRules` 先按 `angles` 排列，再按 `sideFlanges` 顺序追加。`inspect` 的 `flat` 结果中，带横向法兰的零件每道折弯均有 `from`、`to` 端点，横向弯另有 `edge`。主轮廓折弯的 `center` 为 X，横向折弯为 Y。此类零件的[折弯表](testdata/mechanical/tray.csv)另有 `axis`、`edge`、`panel_key` 和端点坐标列，`width_mm` 表示本次折弯的跨距，`flat_length_mm` 沿该弯的展开方向量取。普通平行折弯表的格式不变。
 
 端部裁剪记录在 `sheet.endCuts`。直接编辑时斜接角用 `angle`，撕裂深度用 `depth`。设置 `endCuts:[]` 可移除裁剪。先折弯，最后裁剪。已有裁剪的端部不能继续追加法兰，槽口不得跨入折弯区、斜切边或相交的孔槽。单个钣金基体最多 64 次切除，双侧斜接占两次。
 

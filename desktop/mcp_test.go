@@ -9503,3 +9503,42 @@ func TestMCPMotionStudy(t *testing.T) {
 		t.Fatal("not removed")
 	}
 }
+
+func TestMCPSheetPerpendicularFlanges(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	p := cad.SheetSpec{Lengths: []float64{80}, Angles: []float64{}, Width: 60, InsideRadius: 3, Thickness: 2, KFactor: .5}
+	ops := []cad.SheetForm{
+		{Kind: "miter", Edge: "near", Angle: 90, Length: 14, MiterAngle: 45, Side: "near"},
+		{Kind: "flange", Edge: "end", Angle: 90, Length: 10},
+	}
+	f := map[string]any{"kind": "sheet", "sheet": p, "sheetOps": ops}
+	c.mustTool("build_part", map[string]any{"ops": []any{map[string]any{"type": "feature", "params": f}}})
+	id := s.State().Features[0].ID
+	update := func(data any) map[string]any {
+		return map[string]any{"action": "update", "featureId": id, "params": data}
+	}
+	c.mustTool("manage_feature", update(map[string]any{"sheetOps": []cad.SheetForm{
+		{Kind: "flange", Edge: "start", Angle: 90, Length: 10},
+		{Kind: "flange", Edge: "far", Angle: -90, Length: 10, Segment: 2},
+	}}))
+	flat := c.mustTool("inspect", map[string]any{"what": "flat"})
+	if num(flat, "bendCount") != 4 || num(flat, "outlineCount") != 13 {
+		t.Fatal(flat)
+	}
+	b := flat["bends"].([]any)[3].(map[string]any)
+	if b["edge"] != "far" || b["from"] == nil || b["to"] == nil {
+		t.Fatal(b)
+	}
+	rev := s.State().Revision
+	dup := update(map[string]any{"sheetOps": []cad.SheetForm{{Kind: "flange", Edge: "far", Angle: 90, Length: 10}}})
+	if r := c.rpc("tools/call", map[string]any{"name": "manage_feature", "arguments": dup}); r.Error == nil || r.Error.Code != -32602 || s.State().Revision != rev {
+		t.Fatal("allowed a duplicate side")
+	}
+	// A replacement row intentionally omits all old miter and radius fields.
+	c.mustTool("manage_feature", update(map[string]any{"sheet": map[string]any{"sideFlanges": []cad.SheetSideFlange{{Edge: "near", PanelKey: 1, Angle: 90, Length: 10}}}}))
+	in, err := s.GetFeature(id)
+	if err != nil || len(in.Sheet.SideFlanges) != 1 || in.Sheet.SideFlanges[0].MiterAngle != 0 || in.Sheet.SideFlanges[0].Side != "" {
+		t.Fatal(in.Sheet, err)
+	}
+}

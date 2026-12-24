@@ -14,7 +14,10 @@ function sizeLabel(mm: number, units: UnitSystem) {
 
 export function sheetPreset(spec:SheetSpec,shape:string):SheetSpec {
   const {width,thickness,insideRadius,kFactor}=spec;
-  const profile=shape==="plate"?{lengths:[80],angles:[]}:
+  const profile=shape==="tray"?{
+      lengths:[15,80,15],angles:[90,90],fixedPanel:2,
+      sideFlanges:["near","far"].map(edge=>({edge,panelKey:2,length:15,angle:90})),
+    }:shape==="plate"?{lengths:[80],angles:[]}:
     shape==="box"?{lengths:[30,40,60,30],angles:[90,90,90],fixedPanel:2}:
     shape==="channel"?{lengths:[25,60,25],angles:[90,90],fixedPanel:2}:
     {lengths:[30,20,40],angles:[90,-90]};
@@ -27,15 +30,17 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
   root.className = "sheet-params";
   const inherited = () => ({ mode: "", value: 0 });
   const current = { ...spec, lengths: [...spec.lengths], angles: [...spec.angles ?? []],
+    sideFlanges:(spec.sideFlanges??[]).map(c=>({...c})),
     endCuts:(spec.endCuts??[]).map(c=>({...c})),
     bendDetails:spec.bendDetails?.map(b=>({...b})),
-    bendRules: (spec.angles ?? []).map((_,i) => bendRule(spec.bendRules?.[i] ?? inherited())),
+    bendRules: [...spec.angles??[],...spec.sideFlanges??[]].map((_,i) => bendRule(spec.bendRules?.[i] ?? inherited())),
     holes: (spec.holes ?? []).map(h => ({ ...h })) };
   const trimmed = current.endCuts.some(c=>c.edge==="end");
   const lockedEnd = trimmed || current.bendDetails?.some(d=>d.kind==="curl" && !d.atStart);
   const canPreset=!editing && !current.holes.length && !current.cutouts?.length;
   const lastUsed = () => current.holes.some(h => h.segment === current.lengths.length)
     || current.cutouts?.some(c => c.segment === current.lengths.length)
+    || current.sideFlanges.some(s=>s.panelKey===(current.panelKeys?.at(-1)??current.lengths.length))
     || trimmed || current.fixedPanel === current.lengths.length || current.bendDetails?.at(-1)?.kind === "return";
   const holeField = (i: number, prop: "segment" | "offset" | "across" | "diameter", name: string) => {
     const value = current.holes[i]![prop];
@@ -64,6 +69,7 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
         ${canPreset?`<div class="sheet-steps sheet-presets" title="重置直段与折弯">
           <button type="button" data-stock="plate">平板</button><button type="button" data-stock="channel">槽形</button>
           <button type="button" data-stock="z">Z 形</button><button type="button" data-stock="box">箱形</button>
+          <button type="button" data-stock="tray">托盘</button>
         </div>`:""}
         <div class="pm-row"><label for="sm-fixed">固定面</label><select id="sm-fixed">
           ${current.lengths.map((_,i)=>`<option value="${i+1}" ${(current.fixedPanel||1)===i+1?"selected":""}>直段 ${i+1}</option>`).join("")}
@@ -76,7 +82,7 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
         </div>
         <div class="sheet-steps">
           <button type="button" data-bend-add ${lockedEnd || current.lengths.length >= 256 ? "disabled" : ""}>＋ 添加折弯</button>
-          <button type="button" data-bend-remove title="删除前请移除或移动末段安装孔" ${lastUsed() || current.lengths.length < 2 ? "disabled" : ""}>－ 移除末段</button>
+          <button type="button" data-bend-remove title="请先移除末段的开孔、裁剪或横向法兰，并检查固定直段" ${lastUsed() || current.lengths.length < 2 ? "disabled" : ""}>－ 移除末段</button>
         </div>
         <p class="pm-note">直长量到圆弧切点。正角向上折，负角向下折。板宽沿 Z 轴。</p>
         ${current.bendDetails?.map((b,i)=>b.kind==="hem"?extra(i,"hemGap",`卷边 ${i+1} 间隙`,(b.radius||current.insideRadius)*2):
@@ -84,6 +90,18 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
           (b.radius?extra(i,"radius",`${b.kind==="curl"?"圆卷边":"折弯"} ${i+1} 半径`,b.radius):"")).join("")??""}
       </div>
     </div>
+    ${current.sideFlanges.map((s,i)=>{
+      const panel=current.panelKeys?.length ? current.panelKeys.indexOf(s.panelKey)+1 : s.panelKey;
+      return `<div class="pm-group"><div class="pm-group-hd">${s.edge==="near"?"近边":"远边"}法兰 · 直段 ${panel} · 折弯 ${current.angles.length+i+1}</div>
+        <div class="pm-group-body">
+          ${extra(i,"sideLength","切线长度",s.length)}
+          ${extra(i,"sideAngle","折弯角",s.angle,true)}
+          ${extra(i,"sideRadius","内半径",s.radius??0)}
+          ${s.miterAngle?extra(i,"sideMiter","斜接角",s.miterAngle,true):""}
+          <p class="pm-note">内半径为 0 时继承基体。</p>
+          <button type="button" data-remove-side="${i}">移除${s.edge==="near"?"近边":"远边"}法兰</button>
+        </div></div>`;
+    }).join("")}
     ${current.endCuts.map((c,i)=>`<div class="pm-group"><div class="pm-group-hd">${c.edge==="start"?"起边":"末边"} · ${c.kind==="rip"?"撕裂":"斜接法兰"}</div>
       <div class="pm-group-body">
         ${c.kind==="rip"?extra(i,"depth","撕裂深度",c.depth!)+extra(i,"at","宽向位置",c.at!)+extra(i,"gap","缝宽",c.gap!):extra(i,"angle","斜接角",c.angle!,true)}
@@ -117,6 +135,11 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
   root.querySelectorAll<HTMLButtonElement>("[data-remove-trim]").forEach(b=>b.onclick=()=>{
     handlers.update({sheet:{...current,endCuts:current.endCuts.filter((_,i)=>i!==Number(b.dataset.removeTrim))}});
   });
+  root.querySelectorAll<HTMLButtonElement>("[data-remove-side]").forEach(b=>b.onclick=()=>{
+    const index=Number(b.dataset.removeSide);
+    handlers.update({sheet:{...current,sideFlanges:current.sideFlanges.filter((_,i)=>i!==index),
+      bendRules:current.bendRules.filter((_,i)=>i!==current.angles.length+index)}});
+  });
   const fixed=root.querySelector<HTMLSelectElement>("#sm-fixed")!;
   fixed.onchange=()=>handlers.update({sheet:{...current,fixedPanel:Number(fixed.value)}});
   root.querySelectorAll<HTMLSelectElement>("[data-bend-mode]").forEach(select=>{
@@ -144,6 +167,13 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
   root.querySelector("[data-import-bends]")?.addEventListener("click",()=>{
     openBendImport(root,current,bendRules=>handlers.update({sheet:{...current,bendRules}}));
   });
+  function updateDirection(index:number,value:number) {
+    const direction=root.querySelector(`[data-bend-mode="${index}"]`)?.previousElementSibling;
+    if (!direction) return;
+    direction.className=value>0?"sheet-up":"sheet-down";
+    direction.textContent=String(index+1)+(value>0?"↑":"↓");
+    direction.setAttribute("title",value+"°");
+  }
   root.addEventListener("input", event => {
     const el = event.target;
     if (!(el instanceof HTMLInputElement)) return;
@@ -157,6 +187,12 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
         else if(extra==="radius"||extra==="jogHeight")current.bendDetails![i]![extra]=dimension;
         else if(extra==="at"||extra==="gap"||extra==="depth")current.endCuts[i]![extra]=dimension;
         else if(extra==="angle")current.endCuts[i]!.angle=value;
+        else if(extra==="sideAngle") {
+          current.sideFlanges[i]!.angle=value;
+          updateDirection(current.angles.length+i,value);
+        } else if(extra==="sideLength")current.sideFlanges[i]!.length=dimension;
+        else if(extra==="sideRadius")current.sideFlanges[i]!.radius=dimension;
+        else if(extra==="sideMiter")current.sideFlanges[i]!.miterAngle=value;
       } else if (bendValue != null) {
         const rule=current.bendRules[Number(bendValue)]!;
         rule.value=rule.mode==="k"?value:fromUserUnit(value,units);
@@ -169,15 +205,10 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
         if (current.bendDetails?.[Number(angle)]?.kind === "jog") {
           const next = Number(angle)+1;
           current.angles[next] = -value;
+          updateDirection(next,-value);
           root.querySelector<HTMLInputElement>(`[data-angle="${next}"]`)!.value = String(-value);
         }
-        const select=root.querySelector<HTMLElement>(`[data-bend-mode="${angle}"]`);
-        const direction=select?.previousElementSibling;
-        if(direction) {
-          direction.className=value>0?"sheet-up":"sheet-down";
-          direction.textContent=String(Number(angle)+1)+(value>0?"↑":"↓");
-          direction.setAttribute("title",value+"°");
-        }
+        updateDirection(Number(angle),value);
       }
       else if (field === "width" || field === "thickness" || field === "insideRadius") current[field] = fromUserUnit(value, units);
       else if (field === "kFactor") {
@@ -187,7 +218,7 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
     }
     const invalid = !!root.querySelector("input:invalid");
     fixed.disabled=invalid;
-    root.querySelectorAll<HTMLButtonElement>("[data-stock],[data-remove-trim]").forEach(b=>b.disabled=invalid);
+    root.querySelectorAll<HTMLButtonElement>("[data-stock],[data-remove-trim],[data-remove-side]").forEach(b=>b.disabled=invalid);
     root.querySelectorAll<HTMLSelectElement | HTMLButtonElement>("[data-bend-mode],[data-import-bends],[data-reset-bends]").forEach(b=>{
       b.disabled=invalid || (b.hasAttribute("data-reset-bends") && !current.bendRules.some(r=>r.mode));
     });
@@ -222,14 +253,16 @@ export function renderSheetFields(body: HTMLElement, spec: SheetSpec, units: Uni
       return key;
     };
     const bendDetails = current.bendDetails;
-    handlers.update({ sheet: { ...current, bendRules:[...current.bendRules,inherited()], lengths: [...current.lengths, 20],
+    const bendRules=current.bendRules.slice();
+    bendRules.splice(current.angles.length,0,inherited());
+    handlers.update({ sheet: { ...current, bendRules, lengths: [...current.lengths, 20],
       panelKeys: current.panelKeys && [...current.panelKeys, nextKey(current.panelKeys)],
       bendDetails: bendDetails && [...bendDetails, {key:nextKey(bendDetails.map((b,i) => b.key || i+1))}],
       angles: [...current.angles, (current.angles.at(-1) ?? -90) > 0 ? -90 : 90] } });
   });
   root.querySelector("[data-bend-remove]")!.addEventListener("click", () => {
     handlers.update({ sheet: { ...current, panelKeys:current.panelKeys?.slice(0,-1),
-      bendDetails:current.bendDetails?.slice(0,-1), bendRules:current.bendRules.slice(0,-1), lengths: current.lengths.slice(0, -1), angles: current.angles.slice(0, -1) } });
+      bendDetails:current.bendDetails?.slice(0,-1), bendRules:current.bendRules.filter((_,i)=>i!==current.angles.length-1), lengths: current.lengths.slice(0, -1), angles: current.angles.slice(0, -1) } });
   });
 }
 
@@ -241,12 +274,15 @@ function flatGraphic(p: FlatPattern, units: UnitSystem) {
   const u = unitLabel(units);
   const length = sizeLabel(p.length, units), width = sizeLabel(p.width, units);
   const marks = p.bends.map((bend, i) => {
-    const x = left + bend.center * scale;
     const color = bend.angle > 0 ? "#2269a4" : "#b45420";
     const a = bend.allowance * scale;
-    return `<rect x="${x - a/2}" y="${top}" width="${a}" height="${h}" fill="${color}" opacity="0.13"/>
-      <path d="M${x} ${top}V${bottom}" stroke="${color}" stroke-dasharray="7 3 2 3" stroke-width="1.4"/>
-      ${p.bends.length <= 12 ? `<text x="${x}" y="${top-8}" fill="${color}">${i+1}</text>` : ""}`;
+    const x1=left+scale*(bend.from?.x??bend.center), y1=bottom-scale*(bend.from?.y??0);
+    const x2=left+scale*(bend.to?.x??bend.center), y2=bottom-scale*(bend.to?.y??p.width);
+    const sideways=!!bend.edge;
+    const x=sideways?x1:x1-a/2, y=sideways?y1-a/2:y2;
+    return `<rect x="${x}" y="${y}" width="${sideways?x2-x1:a}" height="${sideways?a:y1-y2}" fill="${color}" opacity="0.13"/>
+      <path d="M${x1} ${y2}${sideways?"H"+x2:"V"+y1}" stroke="${color}" stroke-dasharray="7 3 2 3" stroke-width="1.4"/>
+      ${p.bends.length <= 12 ? `<text x="${sideways?x1-10:x1}" y="${sideways?y1+4:y2-8}" fill="${color}">${i+1}</text>` : ""}`;
   }).join("");
   return `<svg class="sheet-flat-svg" role="img" aria-label="展开轮廓，长 ${length}，宽 ${width} ${u}" viewBox="0 0 580 258">
     ${p.outline?.length ? `<polygon points="${p.outline.map(pt=>[left+scale*pt.x,bottom-scale*pt.y].join(",")).join(" ")}" fill="#edf2f5" stroke="#32495e" stroke-width="1.4"/>` :
@@ -286,7 +322,7 @@ export function showFlatDialog(flat: FlatPattern, units: UnitSystem, save: (form
       ${flat.bends.length ? `<table><thead><tr><th>序号</th><th>方向</th><th>角度</th><th>补偿方式</th><th>有效 K</th><th>折弯中心 (${u})</th><th>余量 (${u})</th><th>扣除 (${u})</th></tr></thead>
         <tbody>${flat.bends.map((b,i) => `<tr><td>${i+1}</td><td class="${b.angle > 0 ? "sheet-up" : "sheet-down"}">${b.angle > 0 ? "上折" : "下折"}</td>
           <td>${Math.abs(b.angle)}°</td><td>${bendModeLabel(b.mode,b.inherited)}</td><td>${Number(b.effectiveK.toFixed(5))}</td>
-          <td>${sizeLabel(b.center,units)}</td><td>${sizeLabel(b.allowance,units)}</td><td>${b.noDeduction ? "—" : sizeLabel(b.deduction,units)}</td></tr>`).join("")}</tbody></table>` : ""}
+          <td>${b.edge==="near"?"近边 Y ":b.edge==="far"?"远边 Y ":b.from?"X ":""}${sizeLabel(b.center,units)}</td><td>${sizeLabel(b.allowance,units)}</td><td>${b.noDeduction ? "—" : sizeLabel(b.deduction,units)}</td></tr>`).join("")}</tbody></table>` : ""}
       ${flat.holes?.length ? `<table class="flat-holes"><thead><tr><th>安装孔</th><th>直段</th><th>中心 X (${u})</th><th>中心 Y (${u})</th><th>直径 (${u})</th></tr></thead>
         <tbody>${flat.holes.map((h,i) => `<tr><td>${i+1}</td><td>${h.segment}</td><td>${sizeLabel(h.x,units)}</td>
           <td>${sizeLabel(h.y,units)}</td><td>${sizeLabel(h.diameter,units)}</td></tr>`).join("")}</tbody></table>` : ""}

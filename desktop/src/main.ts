@@ -170,7 +170,9 @@ import { pipeInput, refreshPipePreview } from "./ui_pipe";
 import { setPoleValue } from "./ui_nurbs";
 import { activeFeatureCommand, canThicken, isSurfaceTool, refreshSurfacePreview, replacedSheets, surfaceDraft, surfaceInput } from "./ui_surface";
 import { refreshSheetPreview, sheetPreset, showFlatDialog } from "./ui_sheet";
-import { initialSheetForm, pickedSheetEdge, sheetFormLabel, sheetLengthHandle } from "./ui_sheet_forms";
+import { initialSheetForm, sheetFormLabel, sheetLengthHandle } from "./ui_sheet_forms";
+import { availableSheetEdges,changeSheetTarget,pickedSheetEdge,setFormEdge,sheetOperationBatch,
+  sheetTargets,supportsSideFlange,toggleSheetTarget } from "./sheet_selection";
 import { refreshHolePreview } from "./ui_hole";
 import {
   annotateAssemblyTreeCapabilities,
@@ -1645,13 +1647,20 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
     else showToast(draft.wall?"请选择一个实体面":"请选择一个平面");
     return;
   }
-  if (draft?.sheetForm?.edge && pick) {
-    const edge = pickedSheetEdge(pick.topoId ?? pick.id);
-    if (edge && edge !== draft.sheetForm.edge) {
-      draft = {...draft, sheetForm:{...draft.sheetForm, edge}};
+  if (draft?.sheetForm?.edge && draft.sheet && pick) {
+    const topoId=pick.topoId ?? pick.id;
+    const edge=pickedSheetEdge(topoId);
+    const form=draft.sheetForm;
+    if(draft.sheetInvalid) {showToast("请先补全成形尺寸");return}
+    const next=edge && setFormEdge(draft.sheet,form,edge,topoId);
+    const peers=next && supportsSideFlange(form.kind)
+      ? sheetTargets(draft.sheet,items.map(i=>i.topoId??i.id)).filter(t=>t.edge!==next.edge) : [];
+    if (next && (next.edge!==form.edge||next.segment!==form.segment||peers.length||draft.sheetPeers?.length)) {
+      draft={...draft,sheetForm:next,sheetPeers:peers};
       renderProps();
       schedulePreview();
-    } else if (!edge) showToast("请选择钣金起边或末边的端面或边线");
+    } else if (!next || next===form) showToast(supportsSideFlange(form.kind)
+      ?"请选择直段的自由边或端面":"请选择钣金起边或末边的端面或边线");
     return;
   }
   if (pick && evalPanel === "pmi") { pmiEditor?.pick(pick); return; }
@@ -1771,10 +1780,31 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
   }
 }
 
+// Selecting a free edge should make its forming commands available at
+// the pointer, regardless of the active CommandManager tab. Suppressed
+// or rolled back stock follows the same restrictions as the ribbon.
+function sheetSelectionTools(items:SelectionItem[]): ContextAction[] {
+  const first=snap?.features[0];
+  if(!snap || snap.docType!=="part" || first?.kind!=="sheet" || first.suppressed || first.error ||
+      first.rolledBack || snap.features.slice(1).some(f=>!f.suppressed||f.rolledBack)) return [];
+  if(!items.length||items.some(t=>t.kind!=="face" && t.kind!=="edge"))return [];
+  const faces=snap.bodies[0]?.faceGroups;
+  const occupied=items.some(item=>{
+    const id=item.topoId??item.id;
+    const edge=pickedSheetEdge(id);
+    return /:side:(?:near|far):/.test(id) || !!edge && (edge==="near"||edge==="far") &&
+      faces?.some(f=>f.topoId===first.id+":"+edge);
+  });
+  if (occupied) return [{id:"sheet:edit",label:"编辑横向法兰",icon:"properties"}];
+  if(items.some(t=>!pickedSheetEdge(t.topoId??t.id)))return [];
+  return [{id:"sheet:form:flange",label:"边线法兰",icon:"edgeFlange"},
+    {id:"sheet:form:miter",label:"斜接法兰",icon:"miterFlange"}];
+}
+
 function showPartSelectionToolbar(clientX: number, clientY: number) {
   const first = vpSelection[0];
   if (!first) return;
-  const actions: ContextAction[] = [];
+  const actions=sheetSelectionTools(vpSelection);
   if (first.kind === "surface") {
     actions.push({id:"surface:trim",label:"剪裁曲面",icon:"surfaceTrim"});
     if ((snap?.surfaces?.length ?? 0) > 1) actions.push({id:"surface:knit",label:"缝合曲面",icon:"surfaceKnit"});
@@ -1799,7 +1829,11 @@ function showPartSelectionToolbar(clientX: number, clientY: number) {
     );
   }
   if (actions.length > 0) {
-    showContextToolbar(actions, clientX, clientY, (act) => void runCommand(act));
+    const selected=vpSelection, revision=snap?.revision, docId=snap?.docId;
+    showContextToolbar(actions, clientX, clientY, act=>{
+      if (selected!==vpSelection || snap?.revision!==revision || snap?.docId!==docId) return;
+      void runCommand(act);
+    });
   }
 }
 
@@ -3994,6 +4028,7 @@ function renderProps() {
         }
         draft = { ...draft!, ...patch };
         if ((draft.plastic||draft.wall) && patch.faces) showSupportSelection(patch.faces);
+        if (draft.sheetForm && (patch.sheetPeers || patch.sheetForm && !keepForm)) showSheetSelection(draft);
         if (resetRegions) {
           draft.profileSketchIds = [];
           draft.contourIds = draft.op === "cut" ? defaultCut(snap?.sketches.find(s => s.id === draft?.sketchId)?.contours ?? []) : undefined;
@@ -4643,7 +4678,7 @@ function missingRegion(d: FeatureDraft) {
 async function resolvedFeatureInput(current:FeatureDraft) {
   const input = draftToFeatureInput(current);
   if (current.sheet && current.sheetForm) {
-    const sheet=await Solid.formSheet(current.sheet,[current.sheetForm]);
+    const sheet=await Solid.formSheet(current.sheet,sheetOperationBatch(current.sheetForm,current.sheetPeers));
     if (!sheet) throw new Error("无法生成钣金成形预览");
     input.sheet = sheet;
   }
@@ -4825,7 +4860,8 @@ export async function openEditFeature(featureId: string, formKind?:string) {
   if (!snap) return;
   if (draft || wmDraft || rebuilding) {showToast("请先确定或取消当前特征",true);return}
   const docId=snap.docId,revision=snap.revision;
-  const edge=pickedSheetEdge(vpSelection.at(-1)?.topoId);
+  const selectedEdge=vpSelection.at(-1)?.topoId ?? vpSelection.at(-1)?.id;
+  const edge=pickedSheetEdge(selectedEdge);
   try {
     const params = await Solid.getFeature(featureId);
     if (snap?.docId!==docId||snap.revision!==revision || draft || wmDraft || rebuilding) return;
@@ -4897,7 +4933,10 @@ export async function openEditFeature(featureId: string, formKind?:string) {
         holeStandardsCache = [];
       }
     }
-    if (params.plastic) rememberSupportSelection(snap);
+    if (params.plastic || params.sheet) rememberSupportSelection(snap);
+    const sheetForm=formKind && params.sheet ? initialSheetForm(formKind,params.sheet,edge,selectedEdge) : undefined;
+    const sheetPeers=sheetForm && supportsSideFlange(sheetForm.kind) && params.sheet && edge
+      ? sheetTargets(params.sheet,vpSelection.map(i=>i.topoId??i.id)).filter(t=>t.edge!==sheetForm.edge) : undefined;
     editFeatureId = featureId;
     wmDraft=null;
     evalPanel = null;
@@ -4908,7 +4947,7 @@ export async function openEditFeature(featureId: string, formKind?:string) {
     draft = {
       ...defaultDraft(params.kind, null, snap),
       ...params,
-      sheetForm: formKind && params.sheet ? initialSheetForm(formKind,params.sheet,edge) : undefined,
+      sheetForm,sheetPeers,
       blendEnds: params.blendEnds?.map(blendEnd),
       ...(params.kind === "replaceFace" || params.kind === "moveFace" || params.kind === "deleteFace" ? { faces: params.targetFaces ?? [], distance: params.distance ?? 0 } : {}),
       drillPointAngle: params.drillPointAngle,
@@ -4926,6 +4965,7 @@ export async function openEditFeature(featureId: string, formKind?:string) {
       tangentPropagation: !!params.tangentProp,
     };
     if (draft.plastic) showSupportSelection(draft.faces);
+    if (draft.sheetForm) showSheetSelection(draft);
     managerTab = "props";
     syncSelectionFilterToDraft(draft);
     render();
@@ -4936,7 +4976,7 @@ export async function openEditFeature(featureId: string, formKind?:string) {
 }
 
 function cancelFeaturePM() {
-  const restore = (draft?.plastic || draft?.wall || wmDraft) && beforeSupportPick;
+  const restore = (draft?.plastic || draft?.wall || draft?.sheet || wmDraft) && beforeSupportPick;
   beforeSupportPick=null;
   pendingPlacement=null;
   ++previewReqSeq;
@@ -9415,6 +9455,33 @@ function weldmentMemberIDs(indexes: number[]|undefined, fallback: string[]):stri
   return (snap?.weldment?.members ?? []).filter(m=>indexes.includes(m.bodyIndex)).map(m=>m.id);
 }
 
+// Match the upper rim of each chosen free edge. Keeping the highlighted
+// items in the same order as the form also makes Ctrl-click removal work
+// after using the drop-down or a checkbox instead of another canvas pick.
+function showSheetSelection(current:FeatureDraft) {
+  const sheet=current.sheet, form=current.sheetForm;
+  const body=snap?.bodies[0];
+  if(!sheet||!form?.edge||!body) return;
+  const items:SelectionItem[]=[];
+  for(const target of [...current.sheetPeers??[],form]) {
+    const panel=target.segment??sheet.fixedPanel??1;
+    const key=(sheet.panelKeys?.[panel-1]??panel)-1;
+    const edge=body.edgeGroups?.find(e=>{
+      if(!e.topoId || pickedSheetEdge(e.topoId)!==target.edge)return false;
+      const match=e.topoId.match(/:top:(\d+)(?:[|#]|$)/);
+      return match && (!target.segment||Number(match[1])===key);
+    });
+    if(!edge?.topoId) continue;
+    items.push({kind:"edge",bodyId:body.id,id:edge.topoId,topoId:edge.topoId,label:"实体边线",
+      edgeRef:{a:edge.a,b:edge.b,topoId:edge.topoId}});
+  }
+  selectedFace=null;
+  selectedEdges=items.map(i=>i.edgeRef!);
+  vpSelection=items;
+  vp.setSelection(items);
+  renderBreadcrumbBar();
+}
+
 function rememberSupportSelection(s:Snapshot) {
   beforeSupportPick={docId:s.docId,revision:s.revision,items:vpSelection.slice()};
 }
@@ -9621,6 +9688,10 @@ function panelState(){
     if (draft.sheetForm) {
       const {kind:_,...values}=draft.sheetForm;
       fields.sheetForm=values;
+      if(draft.sheet&&draft.sheetForm.edge&&supportsSideFlange(draft.sheetForm.kind)) {
+        fields.sheetAdditional=Object.fromEntries(availableSheetEdges(draft.sheet,draft.sheetForm.edge)
+          .map(edge=>[edge,!!draft?.sheetPeers?.some(t=>t.edge===edge)]));
+      }
     }
   }
   for(const key of ["mesh","bodies","embeddedPart","embeddedAssembly","preview","surfaceInvalid","sheetInvalid"])delete fields[key];
@@ -9630,7 +9701,7 @@ function panelState(){
   }
   if(kind==="bom")actions.unshift({id:"insertBOM",label:"插入明细表"});
   if (draft?.kind==="sheet" && !draft.editingFeatureId && !draft.sheetForm) {
-    actions.push({id:"stock:plate",label:"平板"},{id:"stock:channel",label:"槽形"},{id:"stock:z",label:"Z 形"},{id:"stock:box",label:"箱形"});
+    actions.push({id:"stock:plate",label:"平板"},{id:"stock:channel",label:"槽形"},{id:"stock:z",label:"Z 形"},{id:"stock:box",label:"箱形"},{id:"stock:tray",label:"托盘"});
   }
   if(kind==="sheetFormat"||kind==="material")actions.unshift({id:"apply",label:"应用"});
   if(kind==="material")actions.splice(1,0,{id:"clear",label:"清除"});
@@ -9838,7 +9909,17 @@ async function nativeAction({kind,id,value}:NativeAction){
         break;
       }
       const update=nativeHandlers.update??nativeHandlers.updateToolOptions;
-      if(key==="sheetForm" && draft?.sheetForm) patch[key].kind=draft.sheetForm.kind;
+      if(key==="sheetAdditional" && draft?.sheet && draft.sheetForm) {
+        update?.({sheetPeers:toggleSheetTarget(draft.sheet,draft.sheetPeers??[],path[1]!,!!value)});
+        break;
+      }
+      if(key==="sheetForm" && draft?.sheetForm) {
+        patch[key].kind=draft.sheetForm.kind;
+        if (draft.sheet && id==="sheetForm.edge") {
+          update?.(changeSheetTarget(draft.sheet,draft.sheetForm,draft.sheetPeers??[],String(value)));
+          break;
+        }
+      }
       if(update)update({[key]:patch[key]},true);
       if(key==="previewVisible")nativeHandlers.togglePreview?.(value);
       break;
