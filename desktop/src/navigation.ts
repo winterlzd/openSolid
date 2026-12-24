@@ -19,9 +19,31 @@ export function viewportPixelRatio(width: number, height: number, dpr: number, m
 export function softwareRasterizer(gl: WebGL2RenderingContext): boolean {
   // Extension availability varies by WebKit version and privacy settings.
   // Query once at setup, never synchronously query the driver during a drag.
-  const info = gl.getExtension("WEBGL_debug_renderer_info");
-  const renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
-  return /llvmpipe|softpipe|swiftshader|software rasterizer|swrast/i.test(renderer ?? "");
+  try {
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+    return /llvmpipe|softpipe|swiftshader|software rasterizer|swrast/i.test(renderer ?? "");
+  } catch { return false; }
+}
+
+// Antialiasing is immutable once a context owns the viewport canvas.
+// A disposable 1x1 context lets high-DPI software drivers avoid multiplying
+// their physical sample count. A missing driver string is not evidence of
+// software rendering. Never downsample the actual drawing buffer here.
+export function singleSampleSoftware(dpr: number, policy: "auto" | "speed" | "quality",
+                                     create: () => HTMLCanvasElement = () => document.createElement("canvas")) {
+  if (policy === "quality" || (policy === "auto" && !(dpr >= 2))) return false;
+  let probe: WebGL2RenderingContext | null = null;
+  try {
+    const canvas = create();
+    canvas.width = canvas.height = 1;
+    probe = canvas.getContext("webgl2", { antialias:false, alpha:false, stencil:true, powerPreference:"high-performance" });
+    return !!probe && softwareRasterizer(probe);
+  } catch { return false; }
+  finally {
+    try { probe?.getExtension("WEBGL_lose_context")?.loseContext(); }
+    catch { /* Some WebViews deny explicit context loss. */ }
+  }
 }
 
 // A single wheel notch should not reallocate the drawing buffer twice.

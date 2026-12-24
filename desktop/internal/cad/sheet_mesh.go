@@ -11,6 +11,10 @@ import (
 // strips share those vertices, including across tangent plane/cylinder seams.
 // The exact profile has already been checked for self-intersections.
 func (p SheetSpec) foldedMesh(id string, sk *Sketch) (*Mesh, error) {
+	return p.formingMesh(id, sk, nil)
+}
+
+func (p SheetSpec) formingMesh(id string, sk *Sketch, stage *SheetStage) (*Mesh, error) {
 	m := &Mesh{Faces: map[TopoID]FaceSurface{}}
 	plane := sk.Plane
 	n := plane.Normal()
@@ -75,18 +79,20 @@ func (p SheetSpec) foldedMesh(id string, sk *Sketch) (*Mesh, error) {
 				}
 			}
 			next := station(pr, pl)
-			trimmed := r.Kind == EntityLine && p.trimmedPanel(k/2+1)
+			// Odd spans are bends, including temporarily straightened ones.
+			panel := k%2 == 0
+			trimmed := panel && p.trimmedPanel(k/2+1)
 			if !trimmed {
-				if s := p.panelSide(k/2, "near"); r.Kind == EntityLine && s != nil {
-					p.appendSideMesh(m, id, *s, [4]int{i, i + 1, next, next + 1})
+				if s := p.panelSide(k/2, "near"); panel && s != nil {
+					p.appendSideMesh(m, id, *s, [4]int{i, i + 1, next, next + 1}, stage)
 					if segments == 1 {
 						delete(m.Faces, bottom)
 					}
 				} else {
 					quad(i, i+1, next+1, next, bottom)
 				}
-				if s := p.panelSide(k/2, "far"); r.Kind == EntityLine && s != nil {
-					p.appendSideMesh(m, id, *s, [4]int{next + 2, next + 3, i + 2, i + 3})
+				if s := p.panelSide(k/2, "far"); panel && s != nil {
+					p.appendSideMesh(m, id, *s, [4]int{next + 2, next + 3, i + 2, i + 3}, stage)
 					if segments == 1 {
 						delete(m.Faces, upper)
 					}
@@ -94,7 +100,7 @@ func (p SheetSpec) foldedMesh(id string, sk *Sketch) (*Mesh, error) {
 					quad(i+2, next+2, next+3, i+3, upper)
 				}
 			}
-			if r.Kind == EntityLine && (trimmed || p.segmentHasHoles(k/2+1)) {
+			if panel && (trimmed || p.segmentHasHoles(k/2+1)) {
 				if err := p.panelWithHoles(m, id, k/2+1, i, next, rID, lID, quad); err != nil {
 					return nil, err
 				}

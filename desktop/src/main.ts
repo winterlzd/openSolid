@@ -166,6 +166,7 @@ import { setCamLaw } from "./cam_chart";
 import { openCamCurve } from "./ui_cam_curve";
 import { showTravelStudy } from "./ui_travel";
 import { MotionEditor } from "./ui_motion";
+import { openSheetStage } from "./ui_sheet_stage";
 import { canFlipLimit, isLimit, limitDefaults, refreshMoveLimits, renderTravel } from "./ui_limit";
 import { showToleranceEditor, dimensionMenu } from "./ui_tolerance";
 import { pipeInput, refreshPipePreview } from "./ui_pipe";
@@ -5372,6 +5373,7 @@ async function openFlatView() {
   bar.setAttribute("role","toolbar");
   bar.setAttribute("aria-label","展开状态");
   bar.innerHTML=`<strong>展开</strong><span class="sheet-up">↑ 上折</span><span class="sheet-down">↓ 下折</span>
+    ${flat.bends.length?'<button type="button" data-stage>逐弯预览</button>':""}
     <button type="button" data-plan>展开图</button><button type="button" data-fold title="返回折叠状态 (Esc)">折叠</button>`;
   $("#viewport").appendChild(bar);
   closeFlatView=()=>{
@@ -5379,6 +5381,20 @@ async function openFlatView() {
     bar.remove();
     restore();
   };
+  bar.querySelector("[data-stage]")?.addEventListener("click",()=>{
+    if(docId!==snap?.docId || revision!==snap.revision || seq!==flatViewSequence) return;
+    closeFlatView?.();
+    const dispose=openSheetStage({
+      open:(dock,pick)=>vp.openSheetStage(dock,pick),
+      compute:(input,signal)=>Solid.previewSheetStage.with({signal})(input,docId,revision),
+      plan:()=>void runCommand("sheet:flat"),
+      cancel:()=>closeFlatView?.(),
+    });
+    closeFlatView=()=>{
+      closeFlatView=undefined;
+      dispose();
+    };
+  });
   bar.querySelector("[data-fold]")!.addEventListener("click",closeFlatView);
   bar.querySelector("[data-plan]")!.addEventListener("click",()=>void runCommand("sheet:flat"));
 }
@@ -7057,10 +7073,13 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent, chosen?: ViewportPick) 
   quickMateRefs = [a,b];
   const {docId, revision} = snap;
   const current = () => sequence === quickMateSeq && !asmPanel && snap?.docId === docId && snap.revision === revision;
+  let previewVisible = false;
   const restore = (clear: boolean) => {
     if (!current() || !snap) return;
     ++quickMateSeq;
-    vp.setSnapshot(snap);
+    // A pending solve never changed the assembly. Reapplying the entire
+    // snapshot here would rebuild display state and disturb preselection.
+    if (previewVisible) vp.setSnapshot(snap);
     if (clear) {
       quickMateRefs = [];
       selectedAsmCompIds = [];
@@ -7083,9 +7102,15 @@ async function handleAssemblyCanvasDown(ev: CanvasEvent, chosen?: ViewportPick) 
         next = undefined;
         try {
           const proposal = await Solid.previewMate(candidate);
-          if (current() && !next) applyFastAssemblyPose(proposal);
+          if (current() && !next) {
+            applyFastAssemblyPose(proposal);
+            previewVisible=true;
+          }
         } catch {
-          if (current() && !next && snap) vp.setSnapshot(snap);
+          if (current() && !next && snap && previewVisible) {
+            vp.setSnapshot(snap);
+            previewVisible=false;
+          }
         }
       }
     } finally { pending = false; }

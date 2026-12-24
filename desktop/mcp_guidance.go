@@ -1180,7 +1180,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	},
 	"flat": {
 		Tool: "inspect", Kind: "flat", Summary: "Unfold a sheet metal base. Return bend lines, holes, cutouts, blankArea and netArea in mm² and total cutLength in mm.",
-		Required: []string{"what"}, Optional: map[string]any{"limit": "Per-list limit. Stock figures use all contours.", "start": "Zero-based offset for outline, bends, holes and cutouts. Continue with nextStart."},
+		Required: []string{"what"}, Optional: map[string]any{"params.stage": "{unfold:[1,3],fixedPanel:2,percent:50}. Preview selected bend rows in 3D. 1-based rows and straight panels. [] = folded. Defaults to stored fixed panel and 100% release. Returns current generator midlines, angles, radii and mesh bounds instead of a flat pattern. Limit 1..16, default 6. Does not affect exports or check tooling clearance.", "limit": "Per-list limit. Stock figures use all contours.", "start": "Zero-based offset for outline, bends, holes and cutouts. Continue with nextStart."},
 		Example: `{"what":"flat"}`, Notes: "Export flat-dxf or bend-csv for production data. flat-step and flat-iges create the net blank in XY, thickness along +Z, without cutting bend marks.",
 	},
 	"sheet": {

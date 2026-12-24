@@ -9,6 +9,8 @@ import { sampleSpline } from "./spline";
 import { buildBodyTopology, type DisplayFace as BodyFaceGroup } from "./body_topology";
 import { placeSketchLabel, placeRelationGlyph, type LabelObstacle } from "./sketch_labels";
 import { PMIOverlay, type PMIEvents } from "./pmi_overlay";
+import { BendOverlay } from "./viewport_sheet_stage";
+import type { StageDisplay, StagePick } from "./ui_sheet_stage";
 import type { BendLine, ModelMeasurement, MotionPreview, ReferenceTarget } from "./mygo";
 import { applyFinish, bodyMaterial, createProceduralStudioEnvironment, type ProceduralStudioEnvironmentHandle } from "./render_workspace";
 import { DatumOverlay } from "./datum_overlay";
@@ -21,8 +23,8 @@ import { FrameQueue, HoverPreview } from "./frame_queue";
 import { DeferredBounds } from "./viewport_pages";
 import { AssemblyBatches } from "./assembly_batches";
 import { planeName, sidePlane, sideView, standardPlane, standardPlanes } from "./standard_planes";
-import { viewportPixelRatio, softwareRasterizer, NavigationMotion, NavigationStats, viewKey, WheelNavigation, mergeNavigation, type NavigationDelta } from "./navigation";
-import { adaptiveNavigationEnabled, viewControls, getViewportFontFamily, onAppSettingsChange, sketchPreferences } from "./settings";
+import { viewportPixelRatio, softwareRasterizer, singleSampleSoftware, NavigationMotion, NavigationStats, viewKey, WheelNavigation, mergeNavigation, type NavigationDelta } from "./navigation";
+import { adaptiveNavigationEnabled, softwareSampling, viewControls, getViewportFontFamily, onAppSettingsChange, sketchPreferences } from "./settings";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -436,7 +438,8 @@ export class Viewport {
   camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
   private readonly depthBounds = new THREE.Sphere();
   private hasDragPreview = false;
-  private studyDock?: HTMLElement;
+  private modelDock?: HTMLElement;
+  private bendOverlay?: BendOverlay;
   private readonly parallelEye = new THREE.Vector3();
   private readonly renderer: THREE.WebGLRenderer | null;
   private readonly cpu?: CPUViewport;
@@ -767,6 +770,7 @@ export class Viewport {
     const moving = this.motion.moving && this.macViewport && viewControls().motionBlur;
     const blur = this.motionBlur.prepare(this.camera, this.snap?.revision, moving ? gesture : undefined);
     this.render(this.constrainedMotion, blur);
+    if(!this.anim && this.canvas.hasAttribute("data-camera-transition")) delete this.canvas.dataset.cameraTransition;
     report?.();
     window.clearTimeout(this.blurTimer);
     if (blur) {
@@ -795,9 +799,10 @@ export class Viewport {
     }
     if (!this.motion.moving) { this.usedFallback = false; this.blurredFrames = 0; }
     this.drawTriad();
+    this.bendOverlay?.position(p=>this.project(p),this.cssW,this.cssH,this.cachedObstacles??this.getScreenObstacles());
     if (this.anim) this.invalidate();
   }, () => {
-    if (this.studyDock) {
+    if (this.modelDock && this.snap?.assembly) {
       const radius = this.depthBounds.radius;
       this.assemblyLayer.flushStudy(this.depthBounds);
       if (radius !== this.depthBounds.radius) this.lastCamDist = NaN;
@@ -842,8 +847,10 @@ export class Viewport {
       if (!message.isConnected) canvas.parentElement?.appendChild(message);
     };
     const software = new URLSearchParams(location.search).get("graphics") === "software";
+    const singleSample = this.linuxViewport && !software &&
+      singleSampleSoftware(window.devicePixelRatio, softwareSampling());
     const options: WebGLContextAttributes = {
-      antialias: !software, alpha: this.nativeThemeEnabled, premultipliedAlpha: true,
+      antialias: !software && !singleSample, alpha: this.nativeThemeEnabled, premultipliedAlpha: true,
       stencil: true, powerPreference: software ? "default" : "high-performance",
     };
     let renderer: THREE.WebGLRenderer | null = null;
@@ -856,7 +863,8 @@ export class Viewport {
       }
       if (context) {
         renderer = new THREE.WebGLRenderer({ canvas, context, ...options });
-        canvas.dataset.webglProfile = software ? "software" : options.antialias ? "standard" : "compatibility";
+        canvas.dataset.webglProfile = software ? "software" : options.antialias ? "standard" :
+          singleSample ? "single-sample" : "compatibility";
       }
     } catch (error) {
       console.warn("openSolid WebGL initialization failed", error);
@@ -1367,15 +1375,19 @@ export class Viewport {
     this.invalidate();
   }
 
-  // Reserve actual canvas space so neither the playhead nor the graph
-  // covers the model. Keep a separate view history for the temporary fit.
   openStudyDock(dock: HTMLElement) {
+    return this.openModelDock(dock,()=>this.endStudyPreview());
+  }
+
+  // The temporary workspace reserves canvas space and owns its view
+  // history. Redrawing a preview must not modify the saved camera.
+  private openModelDock(dock: HTMLElement, clear:()=>void) {
     this.flushNavigation();
     this.finishCameraAnimation();
     const target = this.target.clone(), quat = this.quat.clone(), distance = this.distance;
     const viewName = this.viewName, history = this.viewHistory;
     const parent = this.canvas.parentElement!;
-    this.studyDock = dock;
+    this.modelDock = dock;
     parent.append(dock);
     parent.classList.add("with-motion");
     this.resizeObserver.observe(dock);
@@ -1384,12 +1396,12 @@ export class Viewport {
     this.fit("all", false);
     this.viewHistory = [];
     return () => {
-      if (this.studyDock !== dock) return;
+      if (this.modelDock !== dock) return;
       this.flushNavigation();
       this.anim = null;
-      this.endStudyPreview();
+      clear();
       this.resizeObserver.unobserve(dock);
-      this.studyDock = undefined;
+      this.modelDock = undefined;
       dock.remove();
       parent.classList.remove("with-motion");
       parent.style.removeProperty("--motion-height");
@@ -1974,6 +1986,7 @@ export class Viewport {
           this.boxDrag = { startX: x, startY: y, curX: x, curY: y, active: false, additive: false, zoomMode: true };
           return;
         }
+        if (this.flatDisplay) return;
         if (this.surfaceControls) {
           const d=pickControl(this.surfaceControls,x,y,p=>this.project(p),this.sectionCfg?.enabled?this.sectionClipPlane:undefined);
           if (d) {
@@ -2373,6 +2386,14 @@ export class Viewport {
         }
       }
 
+      if(this.flatDisplay && e.button===0){
+        if(this.bendOverlay && this.moved<5) {
+          this.updateCamera();
+          this.raycaster.setFromCamera(this.toNDC(x,y),this.camera);
+          this.bendOverlay.select(this.raycaster);
+        }
+        return;
+      }
       this.host.onCanvasUp(ev);
     });
 
@@ -4878,6 +4899,34 @@ export class Viewport {
 
   // ---- Feature Translucent Ghost Preview & Instant3D Drag Handle ----
 
+  openSheetStage(dock:HTMLElement,pick:StagePick):StageDisplay {
+    const overlay=this.bendOverlay=new BendOverlay(this.canvas.parentElement!,pick);
+    const close=this.openModelDock(dock,()=>{
+      this.cancelInteraction();
+      this.bendOverlay=undefined;
+      overlay.dispose();
+      this.flatDisplay=false;
+      this.clearGhostPreview();
+    });
+    this.flatDisplay=true;
+    return {
+      show:(preview,first,moving)=>{
+        if(this.bendOverlay!==overlay) return;
+        this.setGhostPreview({op:"detail",detailId:"sheet-stage",bodies:preview.bodies});
+        overlay.decorate(preview,this.previewGroup);
+        if(first) {
+          this.setStandardView("iso",false);
+          this.fit("all",false);
+          this.viewHistory=[];
+        }
+        if(moving&&this.linuxViewport&&this.adaptiveMotion) this.motion.moved(performance.now(),true);
+        this.invalidate();
+      },
+      fit:()=>this.fit("all"),
+      close,
+    };
+  }
+
   // The flat view owns a transient camera and uses a separate mesh. Keep
   // the folded display buffers intact and out of picking until refolding.
   showFlatSheet(bodies:FeaturePreviewSpec["bodies"],bends:Pick<BendLine,"center"|"angle"|"from"|"to">[],width:number,thickness:number) {
@@ -5722,6 +5771,9 @@ export class Viewport {
 
   private animateTo(toTarget: THREE.Vector3, toQuat: THREE.Quaternion, toDist: number, viewName: string, durationMs = 260) {
     this.hoverPreview.cancel();
+    // Dimensions can match the finished view before the first motion RAF.
+    // Clear the transition only after the destination frame is submitted.
+    this.canvas.dataset.cameraTransition=viewName;
     this.anim = {
       fromTarget: this.target.clone(),
       toTarget: toTarget.clone(),
@@ -5864,7 +5916,10 @@ export class Viewport {
 
     const tanH = halfAngleTan * Math.max(0.25, this.cameraAspect());
     const extra = this.camera instanceof THREE.PerspectiveCamera ? maxD : 0;
-    const dist = clamp(Math.max(maxH / halfAngleTan, maxW / tanH) * 1.28 + extra, 35, 8000);
+    // Leave room above the part for the floating toolbar even when the
+    // lower dock reduces the available height on small displays.
+    const margin=this.bendOverlay ? clamp(this.cssH/Math.max(1,this.cssH-96),1.28,1.62) : 1.28;
+    const dist = clamp(Math.max(maxH / halfAngleTan, maxW / tanH) * margin + extra, 35, 8000);
     return { center, dist };
   }
 
@@ -6269,8 +6324,8 @@ export class Viewport {
     const parent = this.canvas.parentElement;
     if (!parent) return;
     const w = this.probeBuffer ? 1200 : parent.clientWidth;
-    const dockHeight = this.studyDock?.offsetHeight ?? 0;
-    if (this.studyDock && parent.style.getPropertyValue("--motion-height") !== dockHeight + "px") {
+    const dockHeight = this.modelDock?.offsetHeight ?? 0;
+    if (this.modelDock && parent.style.getPropertyValue("--motion-height") !== dockHeight + "px") {
       parent.style.setProperty("--motion-height", dockHeight + "px");
     }
     const h = this.probeBuffer ? 750 : Math.max(0, parent.clientHeight - dockHeight);

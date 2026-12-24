@@ -67,6 +67,13 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
       },
     };
   }, {platform, graphicsFailure});
+  // Optional A/B setting for the two isolated 2x software benchmarks.
+  const sampling=process.env.OPEN_SOLID_BENCH_SAMPLING;
+  if (sampling && ["linux-study","linux-wheel"].includes(process.env.OPEN_SOLID_E2E_FOCUS)) {
+    assert.ok(["auto","quality","speed"].includes(sampling));
+    await page.addInitScript(policy=>localStorage.setItem("openSolid.settings.v1",
+      JSON.stringify({softwareSampling:policy})),sampling);
+  }
   await page.goto(url + entry);
   if (["all","occupied"].includes(graphicsFailure) && platform === "linux") {
     await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=canvas2d]');
@@ -475,6 +482,33 @@ async function motorKeyframes() {
   }finally{await native.close()}
 }
 
+// Chromium can round CSS gradient tiles differently when the floating
+// popup layer is removed. Check every channel, not an average or a
+// tolerated number of changed pixels. The CAD buffer is checked separately.
+async function assertSameView(page,original,restored,message) {
+  if(original.equals(restored)) return;
+  const result=await page.evaluate(async pngs=>{
+    const [a,b]=await Promise.all(pngs.map(async png=>{
+      const img=new Image();
+      img.src="data:image/png;base64,"+png;
+      await img.decode();
+      const c=document.createElement("canvas");
+      c.width=img.width;
+      c.height=img.height;
+      const ctx=c.getContext("2d");
+      ctx.drawImage(img,0,0);
+      return ctx.getImageData(0,0,c.width,c.height);
+    }));
+    if(a.width!==b.width || a.height!==b.height) return "viewport dimensions changed";
+    for(let i=0;i<a.data.length;i++){
+      const d=Math.abs(a.data[i]-b.data[i]);
+      if(d>(i%4===3?0:1)) return `pixel (${(i>>2)%a.width},${Math.floor((i>>2)/a.width)}), channel ${i%4}: Δ${d}`;
+    }
+    return "";
+  },[original,restored].map(image=>image.toString("base64")));
+  assert.equal(result,"",message+" "+result);
+}
+
 async function quickMates() {
   await reset();
   await rpc("NewDoc","assembly");
@@ -492,7 +526,7 @@ async function quickMates() {
     const positions=await (await page.waitForFunction(()=>{
       const c=document.querySelector("#canvas");
       const box=c.getBoundingClientRect(), w=c.width,h=c.height;
-      if (!w || !h || Math.abs(w-box.width)>2 || Math.abs(h-box.height)>2) return null;
+      if (c.hasAttribute("data-camera-transition") || !w || !h || Math.abs(w-box.width)>2 || Math.abs(h-box.height)>2) return null;
       const row=c.getContext("2d").getImageData(0,Math.floor(h/2),w,1).data;
       const centers=[];
       let start=-1;
@@ -511,7 +545,11 @@ async function quickMates() {
       finally { await page.keyboard.up("Control"); }
       await page.locator("#qm-ok").waitFor();
     };
-    const initial=await canvas.screenshot();
+    const pixels=()=>canvas.evaluate(c=>c.toDataURL());
+    const initialPixels=await pixels();
+    const shot=process.env.OPEN_SOLID_QUICK_SCREENSHOT;
+    const capture=async key=>canvas.screenshot(shot?{path:shot+"-"+key+".png"}:{});
+    const initial=await capture("before");
     const held=new Promise(resolve=>{ release=resolve; });
     await page.route("**/rpc/Solid.PreviewMate",async route=>{
       const response=await route.fetch();
@@ -526,7 +564,22 @@ async function quickMates() {
     await preview;
     await page.mouse.move(2,2);
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
-    assert.ok(initial.equals(await canvas.screenshot()),"late quick mate preview leaked after cancel");
+    assert.ok(initialPixels===await pixels(),"late quick mate changed the assembly pixels");
+    await assertSameView(page,initial,await capture("late"),"overlay after quick mate cancel differs from the idle view");
+    assert.equal((await state()).revision,before.revision);
+    // Also cancel a solve that has already reached the screen. Both paths
+    // must leave zero selected components and restore the two blocks.
+    const applied=page.waitForResponse(r=>r.url().endsWith("/rpc/Solid.PreviewMate"));
+    await pick();
+    assert.ok((await applied).ok());
+    await page.mouse.move(2,2);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.ok(initialPixels!==await pixels(),"quick mate did not show feedback");
+    await page.locator("#qm-cancel").click();
+    await page.mouse.move(2,2);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.ok(initialPixels===await pixels(),"cancel did not roll back the displayed mate");
+    await assertSameView(page,initial,await capture("restored"),"selection remained after cancelling a displayed mate");
     assert.equal((await state()).revision,before.revision);
     await pick();
     await page.locator('[data-qm="distance"]').click();
@@ -1175,6 +1228,166 @@ async function trayInteractions() {
   } finally { await page.close(); }
 }
 
+async function sheetStageInteractions() {
+  await reset();
+  const sheet=await rpc("FormSheet",{width:60,thickness:2,insideRadius:3,kFactor:.5,lengths:[80],angles:[]},
+    ["near","start","far","end"].map(edge=>({edge,kind:"flange",length:12,angle:90})));
+  const model=await rpc("AddFeature",{kind:"sheet",sheet});
+  const before=await rpc("SheetPattern");
+  assert.equal(before.bends.length,4);
+  const page=await open("linux",1,"",process.env.OPEN_SOLID_STAGE_CPU?"all":"");
+  const button=name=>page.getByRole("button",{name,exact:true});
+  const dock=page.locator(".bend-dock");
+  const canvas=page.locator("#canvas");
+  const row=i=>dock.locator(`[data-bend="${i}"]`);
+  const badge=i=>page.locator(`.bend-labels [data-bend="${i}"]`);
+  const step=action=>dock.locator(`[data-step=${action}]`).click();
+  const fixed=dock.locator("[data-fixed]");
+  const current=async (n,pct,panel)=>{
+    await page.locator('.bend-dock[aria-busy="false"]').waitFor();
+    const status=await dock.getByRole("status").textContent();
+    assert.ok(status.includes(`已选 ${n} / 4 道`),status);
+    if(n) assert.ok(status.includes(`展开 ${pct}%`),status);
+    if(panel) assert.equal(await fixed.inputValue(),String(panel));
+    assert.equal(await dock.locator('[aria-pressed="true"]').count(),n);
+  };
+  const command=async id=>page.evaluate(c=>window.triggerAsync("command",c),id);
+  try {
+    await page.setViewportSize({width:1280,height:855});
+    await button("钣金").click();
+    await command("vis:origin");
+    await command("view:front");
+    await command("view:fit");
+    await page.waitForTimeout(550);
+    const initial=await canvas.screenshot();
+    await button("展开/折叠").click();
+    await page.locator(".sheet-fold-bar [data-stage]").click();
+    await current(0);
+    await badge(4).click();
+    await current(1,100);
+    assert.equal(await row(4).locator(".bend-angle").textContent(),"0°");
+    await step("next");
+    await current(2,100);
+    assert.equal(await row(1).getAttribute("aria-pressed"),"true");
+    await step("previous");
+    await current(1,100);
+    assert.equal(await row(4).getAttribute("aria-pressed"),"true");
+    await row(1).click();
+    await current(2,100);
+    await fixed.selectOption("2");
+    await current(2,100,2);
+    const percent=dock.getByRole("spinbutton");
+    await percent.fill("50");
+    await percent.press("Enter");
+    await current(2,50,2);
+    for(const i of [1,4]) assert.match(await row(i).innerText(),/45°/);
+    for(const i of [2,3]) assert.match(await row(i).innerText(),/90°/);
+    const snap=process.env.OPEN_SOLID_STAGE_SCREENSHOT;
+    if(snap)await page.screenshot({path:snap+".png"});
+    const range=dock.getByRole("slider");
+    await range.press("ArrowRight");
+    await current(2,51,2);
+
+    // A slow geometry request must not create a backlog of intermediate
+    // slider positions. Keep rendering its result while the next one waits.
+    const stageURL="**/rpc/Solid.PreviewSheetStage";
+    const issued=[];
+    let proceed;
+    const holdFirst=new Promise(resolve=>proceed=resolve);
+    await page.route(stageURL,async route=>{
+      issued.push(route.request().postDataJSON()[0].percent);
+      if(issued.length===1) await holdFirst;
+      await route.continue();
+    });
+    const slide=values=>range.evaluate((r,values)=>{
+      for(const x of values){r.value=x;r.dispatchEvent(new Event("input",{bubbles:true}))}
+      r.dispatchEvent(new Event("change",{bubbles:true}));
+    },values);
+    const first=page.waitForRequest(stageURL);
+    await slide([25]);
+    await first;
+    await slide(Array.from({length:51},(_,i)=>i+26));
+    assert.equal(await percent.inputValue(),"76");
+    proceed();
+    await current(2,76,2);
+    assert.deepEqual(issued,[25,76]);
+    await page.unroute(stageURL);
+    await step("fold");
+    await current(0,null,2);
+    await fixed.selectOption("1");
+    await current(0,null,1);
+
+    // In the top view the large central panel faces the viewer. Its
+    // center must remain a pickable fixed face, even on a non-default key.
+    await command("view:top");
+    await command("view:fit");
+    await page.waitForTimeout(550);
+    await canvas.click();
+    await current(0,null,2);
+    await step("all");
+    await current(4,100,2);
+    await dock.locator("[data-fit]").click();
+    await page.waitForTimeout(550);
+    // Click the straightened strip away from the DOM marker. This must
+    // hit the temporary face, not the original solid behind the preview.
+    const b=await badge(2).boundingBox();
+    assert.ok(b);
+    await page.mouse.click(b.x+b.width/2,b.y+b.height/2+40);
+    await current(3,100,2);
+    assert.equal(await row(2).getAttribute("aria-pressed"),"false");
+
+    await dock.locator("[data-plan]").click();
+    const plan=page.getByRole("dialog",{name:"钣金展开图"});
+    await plan.waitFor();
+    assert.equal(await plan.locator("path[stroke-dasharray]").count(),4);
+    await page.keyboard.press("Escape");
+    await plan.waitFor({state:"detached"});
+    await current(3,100,2);
+    await page.setViewportSize({width:900,height:660});
+    await page.waitForFunction(()=>{
+      const rect=s=>document.querySelector(s).getBoundingClientRect();
+      return Math.abs(rect("#canvas").bottom-rect(".bend-dock").top)<2;
+    });
+    const compact=await dock.evaluate(d=>["strong","[data-exit]"].map(sel=>d.querySelector(sel).getBoundingClientRect().top));
+    assert.ok(Math.abs(compact[0]-compact[1])<10,"exit button wrapped onto a separate row");
+    await dock.locator("[data-exit]").scrollIntoViewIfNeeded();
+    if(snap)await page.screenshot({path:snap+"-small.png"});
+    await page.setViewportSize({width:1280,height:855});
+    await page.waitForTimeout(180);
+    let release;
+    const held=new Promise(resolve=>release=resolve);
+    const pending=page.waitForRequest("**/rpc/Solid.PreviewSheetStage");
+    await page.route("**/rpc/Solid.PreviewSheetStage",async route=>{
+      await held;
+      await route.continue().catch(()=>{});
+    });
+    await step("next");
+    await pending;
+    await page.keyboard.press("Escape");
+    release();
+    await dock.waitFor({state:"detached"});
+    await page.waitForTimeout(350);
+    assert.equal(await page.locator(".bend-labels").count(),0);
+    assert.equal((await state()).revision,model.revision);
+    assert.deepEqual(await rpc("SheetPattern"),before);
+    const restored=await canvas.screenshot();
+    await assertSameView(page,initial,restored,"sheet stage changed the previous view");
+  } finally { await page.close(); }
+
+  const native=await open("linux",1,"/canvas.html","all");
+  try {
+    const input=id=>native.evaluate(action=>window.trigger("workspace:input",JSON.stringify(action)),{kind:"command",id});
+    await input("sheet:unfold");
+    await native.locator("[data-stage]").click();
+    await native.locator(".bend-dock [data-step=next]:enabled").click();
+    await native.locator('.bend-dock[aria-busy="false"] [data-bend="1"][aria-pressed="true"]').waitFor();
+    await input("sheet:unfold");
+    await native.locator(".bend-dock").waitFor({state:"detached"});
+    assert.equal((await state()).revision,model.revision);
+  } finally { await native.close(); }
+  console.log("PASS fixed-face and individual bend picking, process steps, percentage, full blank, cancellation and native canvas");
+}
+
 async function multipleFlanges() {
   await reset();
   const page=await open("linux",1,"","all");
@@ -1497,6 +1710,54 @@ async function linuxRing() {
   return rpc("AddFeature",{kind:"extrude",sketchId,op:"boss",depth:40});
 }
 
+// Sampling is a context creation option. Applying the preference must
+// leave the live document and WebGL context alone until the next startup.
+async function linuxSampling(){
+  const doc=await linuxRing();
+  const page=await open("linux",2);
+  const canvas=page.locator("#canvas");
+  const screenshot=process.env.OPEN_SOLID_SAMPLING_SCREENSHOT;
+  const observe=async id=>{
+    await canvas.waitFor();
+    await page.waitForSelector("#canvas[data-renderer=webgl2]:not([data-motion-backend])");
+    const r=await canvas.evaluate(c=>{
+      const gl=c.getContext("webgl2"), rect=c.getBoundingClientRect();
+      return {profile:c.dataset.webglProfile,samples:gl.getParameter(gl.SAMPLES),
+        msaa:gl.getContextAttributes().antialias,w:c.width,h:c.height,cw:rect.width,ch:rect.height,
+        glError:gl.getError()};
+    });
+    assert.equal(r.glError,0);
+    assert.ok(Math.abs(r.w-2*r.cw)<2&&Math.abs(r.h-2*r.ch)<2,JSON.stringify(r));
+    if(screenshot)await canvas.screenshot({path:screenshot+"-"+id+".png"});
+    return r;
+  };
+  try{
+    const fast=await observe("auto");
+    assert.equal(fast.msaa,false);
+    assert.equal(fast.profile,"single-sample");
+    await openSettings(page,"性能");
+    const choice=page.locator("#set-softwareSampling");
+    assert.equal(await choice.inputValue(),"auto");
+    await choice.selectOption("quality");
+    await confirmSettings(page);
+    assert.equal(await canvas.getAttribute("data-webgl-profile"),fast.profile);
+    await page.reload();
+    await ready(page);
+    const full=await observe("quality");
+    assert.equal(full.profile,"standard");
+    // The host can deny multisampling, even when requested.
+    if(full.msaa) assert.ok(full.samples>fast.samples);
+    assert.deepEqual([full.w,full.h],[fast.w,fast.h]);
+    await openSettings(page,"性能");
+    assert.equal(await choice.inputValue(),"quality");
+    await settingsButton(page,"重置本页").click();
+    assert.equal(await choice.inputValue(),"auto");
+    await confirmSettings(page);
+    assert.equal((await state()).revision,doc.revision);
+    console.log("PASS Linux high DPI sampling and settings",JSON.stringify({fast,full}));
+  }finally{await page.close()}
+}
+
 async function linuxHover() {
   const doc=await linuxRing();
   const page=await open("linux",2);
@@ -1612,7 +1873,7 @@ async function linuxStudy() {
       scrub(1);
       await next();
       const changed=atHalf!==a.toDataURL();
-      return {initial,timings,burstMs:+burstMs.toFixed(1),changed,glError:gl.getError()};
+      return {initial,msaa:gl.getContextAttributes()?.antialias,timings,burstMs:+burstMs.toFixed(1),changed,glError:gl.getError()};
     },count);
     console.log("Linux timeline",JSON.stringify(sample));
     for(const m of sample.timings)assert.equal(m.backend,reference?"webgl2":"canvas2d");
@@ -3818,6 +4079,8 @@ try {
     await mechanicalShortcuts();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-handle") {
     await linuxHandle();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-sampling") {
+    await linuxSampling();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-study") {
     await linuxStudy();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-wheel") {
@@ -3826,6 +4089,8 @@ try {
     await linuxHover();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-recovery") {
     await linuxContextRecovery();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "stages") {
+    await sheetStageInteractions();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "tray") {
     await trayInteractions();
     await multipleFlanges();
@@ -3836,6 +4101,7 @@ try {
     await mechanicalSheet();
     await trayInteractions();
     await multipleFlanges();
+    await sheetStageInteractions();
     if (process.env.OPEN_SOLID_E2E_FOCUS === "mechanical") {
       await mechanicalShortcuts();
       await mechanicalWeld();
@@ -3847,6 +4113,7 @@ try {
       await motorKeyframes();
       if (process.env.OPEN_SOLID_E2E_GPU!=="1") {
         await linuxProjection();
+        await linuxSampling();
         await linuxContextRecovery();
         await linuxHandle();
         await linuxWheel();
@@ -3860,7 +4127,9 @@ try {
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "keys") {
     await motorKeyframes();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "quick-mates") {
-    await quickMates();
+    const trials=Number(process.env.OPEN_SOLID_QUICK_TRIALS||1);
+    assert.ok(Number.isInteger(trials)&&trials>=1&&trials<=20);
+    for(let i=0;i<trials;i++) await quickMates();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "cam") {
     await camCurveInteractions();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "transmission") {

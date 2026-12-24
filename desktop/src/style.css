@@ -3783,3 +3783,84 @@ dialog.cam-dialog {
   #cam-bands span { font-size:10px; }
   #cam-overlay { margin-left:0; }
 }
+
+/* Reserve a real viewport strip for the bend table, including native canvas windows. */
+.sheet-fold-bar { max-width:calc(100% - 12px); flex-wrap:wrap; row-gap:5px; }
+.bend-dock {
+  position:absolute; z-index:13; inset:auto 0 0;
+  display:flex; flex-direction:column; container-type:inline-size; overflow:auto;
+  border-top:1px solid #9fadb9; background:var(--panel); color:var(--ink);
+  font:12px var(--font); font-variant-numeric:tabular-nums; user-select:none;
+  box-shadow:0 -2px 6px #1c344814; max-height:48%;
+}
+.bend-toolbar, .bend-body, .bend-status, .bend-open, .bend-list, .bend-steps {
+  display:flex; align-items:center; gap:6px; flex:none;
+}
+.bend-toolbar {
+  padding:5px 8px; border-bottom:1px solid var(--panel-line); flex-wrap:wrap;
+  background:linear-gradient(#f7fafd,#e4eaf1);
+}
+.bend-toolbar strong {
+  color:#164c80; background:white; align-self:stretch; padding:5px 13px;
+  margin:-5px 5px -5px -8px; border-top:3px solid #2675bd; border-right:1px solid #bec9d4;
+}
+.bend-toolbar label { display:flex; align-items:center; gap:6px; }
+.bend-toolbar label::before { content:""; width:10px; height:10px; background:#88d7c0; border:1px solid #4b9485; }
+.bend-toolbar select, .bend-open [type=number] {
+  font:inherit; background:#fff; color:#142e47; height:25px;
+  border:1px solid #a1adbc; border-radius:3px; padding:1px 4px;
+}
+.bend-toolbar select { min-width:51px; }
+.bend-steps { gap:2px; margin-left:6px; }
+.bend-fill { flex:1; }
+.bend-dock button, .bend-labels button {
+  background:#fdfefe; border:1px solid #b0bfce; border-radius:3px; min-height:25px;
+  padding:2px 10px; font:inherit; white-space:nowrap;
+}
+.bend-dock button { color:#1b4163; }
+.bend-dock button:disabled { background:var(--panel-alt); color:#687685; border-color:var(--panel-line); }
+.bend-dock [data-exit] { background:#1a66ad; border-color:#165e9a; color:white; }
+.bend-dock button:not(:disabled):hover, .bend-labels button:hover { background:#daecff; border-color:#81acda; color:#064177; }
+.bend-dock :focus-visible, .bend-labels :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.bend-body { padding:3px 10px; gap:14px; background:#fff; }
+.bend-list { flex:1; min-width:0; overflow-x:auto; padding:5px 3px; min-height:41px; }
+.bend-list button { display:flex; align-items:center; justify-content:center; gap:4px; padding:3px 9px; min-height:31px; }
+.bend-list button span:first-child { font-weight:600; }
+.bend-angle { min-width:28px; text-align:right; }
+.bend-list button[aria-pressed=true] {
+  border:1px solid #428ad0; color:#064177; background:#e1effe; box-shadow:inset 0 -3px #2b78c8;
+}
+.bend-open { border-left:1px solid #d4d9e0; padding-left:14px; }
+.bend-open input[type=range] { accent-color:var(--accent); width:clamp(82px,15cqw,210px); }
+.bend-open input[type=number] { width:57px; text-align:right; }
+.bend-open [disabled] { opacity:.65; }
+.bend-status {
+  justify-content:space-between; padding:4px 11px; min-height:25px;
+  color:var(--ink-muted); background:var(--panel); border-top:1px solid var(--panel-line);
+}
+.bend-status span:first-child { color:#174b76; }
+.bend-status span.error { color:#a13421; user-select:text; }
+.bend-labels {
+  position:absolute; inset:0 0 var(--motion-height) 0; z-index:6;
+  overflow:hidden; pointer-events:none; font:600 12px var(--font);
+}
+.bend-labels button {
+  position:absolute; left:0; top:0; padding:1px 6px; min-width:31px;
+  border:1px solid currentColor; border-radius:6px; box-shadow:0 1px 3px #23405a44;
+  pointer-events:auto;
+}
+.bend-labels button[aria-pressed=true] { color:white; background:#1069b9; border-color:#f8fbff; }
+@container (max-width:810px) {
+  .bend-toolbar { gap:4px; }
+  .bend-toolbar button { padding:2px 6px; }
+  .bend-steps { margin-left:0; }
+}
+@container (max-width:650px) {
+  .bend-extra { display:none; }
+  .bend-toolbar strong { padding:5px 8px; }
+  .bend-body { flex-direction:column; align-items:stretch; gap:0; }
+  .bend-list { flex:auto; }
+  .bend-open { padding:1px 3px 5px; border:none; }
+  .bend-open input[type=range] { flex:1; }
+  .bend-status span:last-child { display:none; }
+}

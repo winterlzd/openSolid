@@ -32,3 +32,14 @@ test("native dialog edits are typed, independent of motion blur and restricted t
   const reset = Object.fromEntries(settingsPages(result).flatMap(p => p.rows.map(row => [row.key,row.reset])));
   expect(normalizeSettings(result,reset)).toEqual(defaultSettings());
 });
+
+test("software sampling is a Linux-only restart setting with a conservative fallback",()=>{
+  const keys=(platform:string)=>settingsPages(defaultSettings(),platform).flatMap(p=>p.rows).map(r=>r.key);
+  expect(keys("linux")).toContain("softwareSampling");
+  expect(keys("win32")).not.toContain("softwareSampling");
+  expect(keys("darwin")).not.toContain("softwareSampling");
+  for(const item of ["speed","auto","quality"]){
+    expect(normalizeSettings({},{softwareSampling:item}).softwareSampling).toBe(item);
+  }
+  expect(normalizeSettings({},{softwareSampling:"garbage"}).softwareSampling).toBe("auto");
+});

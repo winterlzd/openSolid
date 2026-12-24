@@ -383,6 +383,13 @@ func (p SheetSpec) FlatLength() (float64, error) {
 // Profile generates a closed, CCW exact 2D cross-section sketch using EntityLine
 // and EntityArc with deterministic entity IDs prefixed by id.
 func (p SheetSpec) Profile(id string, plane Plane) (*Sketch, error) {
+	return p.formingProfile(id, plane, nil)
+}
+
+// Keep the original tangent lengths, hole coordinates and panel keys in
+// every forming state. A released bend occupies its developed length as
+// a separate straight span, even between two collinear panels.
+func (p SheetSpec) formingProfile(id string, plane Plane, stage *SheetStage) (*Sketch, error) {
 	if _, err := p.FlatLength(); err != nil {
 		return nil, err
 	}
@@ -422,9 +429,20 @@ func (p SheetSpec) Profile(id string, plane Plane) (*Sketch, error) {
 		rCur, lCur = rNext, lNext
 
 		if i < len(p.Angles) {
-			rIn := p.bend(i).Radius
+			rIn, ang := p.bend(i).Radius, p.Angles[i]
+			if stage != nil {
+				b := stage.Bends[i]
+				rIn, ang = b.Radius, b.Angle
+				if ang == 0 {
+					pos = pos.Add(dir.Scale(b.Allowance))
+					rEnd, lEnd := pos.Sub(left.Scale(halfT)), pos.Add(left.Scale(halfT))
+					rightEnts = append(rightEnts, &Entity{ID: fmt.Sprintf("%s:bot_arc:%d", id, p.bend(i).Key-1), Kind: EntityLine, Pts: []Vec2{rCur, rEnd}})
+					leftEnts = append(leftEnts, &Entity{ID: fmt.Sprintf("%s:top_arc:%d", id, p.bend(i).Key-1), Kind: EntityLine, Pts: []Vec2{lCur, lEnd}})
+					rCur, lCur = rEnd, lEnd
+					continue
+				}
+			}
 			rMid, rOut := rIn+halfT, rIn+p.Thickness
-			ang := p.Angles[i]
 			rad := ang * (math.Pi / 180.0)
 			cw := ang < 0
 			dirNext := dir.Rotate(rad).Unit()

@@ -6296,3 +6296,60 @@ func (a *mcpAdapter) camCurve(flat json.RawMessage) (*mcp.ToolResult, error) {
 	}
 	return mcp.JSONResult(out), nil
 }
+
+// For staged sheet inspections expose one axis per bend. Never send a
+// preview mesh, sampled contours or raw face buffers through MCP.
+func (a *mcpAdapter) sheetStageReport(ctx context.Context, args mcpInspectArgs, start int) (*mcp.ToolResult, error) {
+	var in cad.SheetStageInput
+	dec := json.NewDecoder(bytes.NewReader(args.Stage))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return nil, mcp.InvalidParamsError("stage: %v", err)
+	}
+	if in.Unfold == nil {
+		return nil, mcp.InvalidParamsError("params.stage.unfold must be a list of one-based bend numbers. Use [] for the folded part")
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args.Stage, &fields) != nil || fields["percent"] != nil && in.Percent == nil || fields["fixedPanel"] != nil && in.FixedPanel < 1 {
+		return nil, mcp.InvalidParamsError("invalid fixedPanel or percent")
+	}
+	if args.Limit > 16 {
+		return nil, mcp.InvalidParamsError("stage limit cannot exceed 16")
+	}
+	limit := args.Limit
+	if limit == 0 {
+		limit = 6
+	}
+	a.svc.mu.Lock()
+	t := a.svc.ws.activeTab()
+	if conflict := args.conflictLocked(t); conflict != nil {
+		a.svc.mu.Unlock()
+		return conflict, nil
+	}
+	target := exportTarget{id: t.id, rev: t.rev}
+	a.svc.mu.Unlock()
+	s, m, err := a.svc.sheetStage(ctx, in, target)
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	if start >= len(s.Bends) {
+		return nil, mcp.InvalidParamsError("start outside the stage bend table")
+	}
+	var rows []map[string]any
+	for _, b := range s.Bends[start:min(start+limit, len(s.Bends))] {
+		row := map[string]any{"index": b.Index, "selected": b.Selected, "original": b.Original, "angle": b.Angle, "radius": b.Radius, "allowance": b.Allowance,
+			"from": b.From.Add(b.BackFrom).Scale(.5), "to": b.To.Add(b.BackTo).Scale(.5)}
+		if b.Edge != "" {
+			row["edge"] = b.Edge
+		}
+		if b.Kind != "" {
+			row["kind"] = b.Kind
+		}
+		rows = append(rows, row)
+	}
+	lo, hi := m.Bounds()
+	out := map[string]any{"docId": target.id, "revision": target.rev, "fixedPanel": s.FixedPanel, "panelCount": s.PanelCount, "percent": s.Percent,
+		"bendCount": len(s.Bends), "bends": rows, "meshBounds": map[string]any{"min": lo, "max": hi}}
+	compactPageInfo(out, start, limit, len(s.Bends))
+	return mcp.JSONResult(out), nil
+}

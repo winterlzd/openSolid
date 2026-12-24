@@ -168,6 +168,8 @@ OPEN_SOLID_E2E_GPU=1 OPEN_SOLID_E2E_FOCUS=paging bun run test:interactions
 
 在 Linux 上可在「设置 → 性能 → 高分屏导航加速」切换移动预览。系统识别 llvmpipe、softpipe 或 SwiftShader 后，上色视图从中键按下、滚轮第一格或尺寸手柄拖过 3 个屏幕像素起使用独立的 CPU 画布。松开中键或停止滚动后，恢复原尺寸的 WebGL 绘制。双击中键缩放到适合窗口大小。光标掠过多个候选项时，目标稳定 75 ms 后再高亮。单击直接拾取当前位置。拾取仍用原几何和 CSS 坐标。正交视图中重复的同向组件可复用颜色和深度，保留通孔和遮挡。剖面、草图、工程图、线框以及硬件加速 WebGL 不走此移动预览。
 
+「设置 → 性能 → 软件渲染抗锯齿」在下次启动时选择 WebGL 采样方式。自动模式只在启动时缩放达到 2× 且识别为软件驱动时使用单采样。速度优先把单采样扩展到低倍屏软件驱动。质量优先请求多重采样，具体倍数由驱动决定。硬件和无法识别的设备保持默认设置。切换采样方式不会改变窗口尺寸、视图比例、拾取位置或导出精度。
+
 启动时 WebGL 2 不可用会显示「CPU 预览」。使用中如果看到「等待图形设备恢复」，可继续旋转、拾取和编辑。图形上下文恢复后会自动重建着色和选择显示。CPU 预览的材质、透明和剖切效果受限，过大的网格会显示简化包围盒。需要检查精确形状时，请先核对是否显示「已简化大型几何」。
 
 运行 `OPEN_SOLID_E2E_FOCUS=linux-handle bun run test:interactions` 可检查尺寸拖柄。脚本暂时挂起预览响应，核对箭头跟手移动、确认角避让和 WebGL 恢复，再在拖动中按 Esc，检查迟到的响应不会重新显示拖柄或修改文档。
@@ -181,11 +183,29 @@ OPEN_SOLID_E2E_FOCUS=navigation OPEN_SOLID_NAV_PLATFORM=linux OPEN_SOLID_NAV_MOD
 OPEN_SOLID_E2E_FOCUS=linux-wheel OPEN_SOLID_WHEEL_TRIALS=8 OPEN_SOLID_PRESS_TRIALS=8 bun run test:interactions
 ```
 
+复测采样策略时，先用 `OPEN_SOLID_E2E_FOCUS=linux-sampling bun run test:interactions` 检查设置保存、重启和画布分辨率。再依次执行下面的命令，分别用 `quality`、`auto` 测量，避免同时运行其他计算密集任务。
+
+```bash
+OPEN_SOLID_BENCH_SAMPLING=quality OPEN_SOLID_E2E_FOCUS=linux-wheel OPEN_SOLID_WHEEL_TRIALS=10 bun run test:interactions
+OPEN_SOLID_BENCH_SAMPLING=quality OPEN_SOLID_E2E_FOCUS=linux-study OPEN_SOLID_STUDY_TRIALS=10 bun run test:interactions
+```
+
 查看 `Navigation linux` 的 `medianMs`、`p95Ms` 及 `idleWidth` 与 `idleHeight`。每轮记录 35 个连续旋转帧间隔，包含浏览器的帧调度时间。`submitP95Ms` 只统计主线程提交。`Navigation recovery` 中的 `completedMs` 从松手算到 WebGL 完成恢复绘制。软件渲染、原生 WebKit 和硬件 GPU 需要分别测量。
 
 `Linux isolated wheel` 和 `Linux middle press` 记录输入到首帧像素可读的时间。`feedbackMs` 使用 Canvas 像素读取或 WebGL 同步对象测量，不含物理屏幕刷新。滚轮的 `fullMs` 还包括 190 ms 的等待和完整视图重绘。
 
 在四核配额的 Linux Chromium、SwiftShader、2× 画布 2432 × 1486 上，用 40 mm 高的环形件各测 8 次。单格滚轮的首帧中位数从 942 ms 降至 9 ms，中键按下从 775 ms 降至 12 ms。滚轮停止后的完整绘制中位数从 946 ms 增至 1103 ms。软件预览优先响应输入，精细边线和材质需等恢复后再查看。
+
+要比较同一构建的两种采样策略，可分别设置 `OPEN_SOLID_BENCH_SAMPLING=quality` 和 `OPEN_SOLID_BENCH_SAMPLING=auto`，各跑 `linux-wheel` 和 `linux-study`。例如 `OPEN_SOLID_BENCH_SAMPLING=auto OPEN_SOLID_E2E_FOCUS=linux-study bun run test:interactions`。检查日志里的 `msaa` 和缓冲尺寸，避免将相同设置误作对照。
+
+同一四核环境按不同顺序交替运行三组，每组 10 次，表中为每列 30 次的中位数，单位 ms。完整重绘包含停止操作后的等待。两种策略的缓冲尺寸相同，自动模式在这台 2× SwiftShader 设备上关闭多重采样，轮廓边缘可能有锯齿。
+
+| 操作与缓冲尺寸 | 质量优先首帧 | 自动首帧 | 质量优先完整重绘 | 自动完整重绘 |
+| --- | ---: | ---: | ---: | ---: |
+| 单格滚轮 2432 × 1486 | 12.2 | 11.6 | 1009.4 | 911.6 |
+| 时间轴单步 2432 × 1158 | 14.4 | 13.6 | 1290.2 | 940.6 |
+
+自动模式下，单格滚轮最慢为 1606 ms，时间轴最慢为 2070 ms，均超过这次质量优先模式的最慢值。首组滚轮的完整重绘中位数也从 1013 ms 增至 1051 ms。需要检查细线时可以选择质量优先并重启。
 
 以上时间来自独立运行，随驱动和负载而变。同一环境下同时运行编译与竞态测试时，曾测得滚轮首帧 451 ms、完整绘制 1.95 s。大量实体重建或系统满载时仍可能停顿。
 
@@ -767,6 +787,15 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 可先点选自由端面或其边线，在指针旁直接点「边线法兰」或「斜接法兰」。按 Ctrl 加选多个自由边，或在属性管理器的「同时折弯」中勾选其余边。选中的边共用同一组尺寸，预览不会改变原件。按 Enter 一次确认，撤销一次即可恢复整组。支撑直段按选择时的顺序识别，向起边加折弯时会自动更新。在视口拖动蓝色箭头可调整法兰、转折和卷边的切线长度，或改变撕裂深度。需要精确值时在属性管理器中直接输入。焦点在视口时按 Tab 可反转折弯方向，焦点在数值框中时 Tab 切换到下一项。按 Enter 提交，Esc 放弃本次成形。
 
 「闭合角」用于至少三折、首末直段互相垂直且自由边未裁剪的截面。选择哪一端覆盖，给另一端留净间隙。确认后改写首末直段长度，起段的孔槽相对相邻折弯切点保持原位。后续尺寸若有变化，可重新执行闭合角。当前不支持任意空间边环上的多轴折弯。
+
+#### 固定直面，逐弯查看托盘
+
+1. 在[四边托盘](testdata/mechanical/tray.osd)中点「钣金 → 展开/折叠 → 逐弯预览」。预览从原始折叠状态开始，保留底板孔槽。点取底板直面，或在「固定直段」选择 2。绿色区域在预览中保持原来的空间位置。
+2. 点弯曲面或蓝白编号 B1、B4。在展开程度中输入 50 并按 Enter。两道折弯的剩余角度绝对值为 45°，B2、B3 仍为 90°。底栏编号与折弯表一致，遮挡或重叠时可以从这里选择。把指针停在编号上查看原角度、当前角度和中性层长度。
+3. 「下一步」按表格顺序加选第一道未选折弯。「上一步」折回最后选中的一道。拖动滑块可同时改变已选各道的展开程度。「全部展开」后仍能点折弯带将其单独折回。按 F 可重新适合窗口。
+4. 「展开图」始终查看整张毛坯，DXF 和 CSV 不跟随预览。关掉展开图后按 Esc 恢复原零件和预览前视角，文档修订号与撤销记录保持原样。
+
+逐弯预览保持原折弯余量和等效 K 因子，调整当前角度和内半径。可固定主轮廓直段，横向法兰随所在直段运动。预览用于检查折弯顺序和空间位置，不计算材料回弹、模具碰撞或折弯载荷。
 
 ### 焊件连接
 

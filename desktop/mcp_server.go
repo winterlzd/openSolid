@@ -726,6 +726,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"solidWorksHelp":          map[string]string{"what": "schema", "kind": "sldprt"},
 		"solidWorksDrawingHelp":   map[string]string{"what": "schema", "kind": "slddrw"},
 		"solidWorksAssemblyHelp":  map[string]string{"what": "schema", "kind": "sldasm"},
+		"sheetStageHelp":          map[string]string{"what": "schema", "kind": "flat"},
 		"camCurveHelp":            map[string]string{"what": "schema", "kind": "cam_curve"},
 		"motionStudyHelp":         map[string]string{"what": "schema", "kind": "motion_study"},
 		"weldBeadHelp":            map[string]string{"what": "schema", "kind": "weldBead"},

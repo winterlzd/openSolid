@@ -841,6 +841,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 [四边托盘](testdata/mechanical/tray.osd) 的横向法兰保存在 `sheet.sideFlanges`。`panelKey` 标记所在直段，新增起边折弯改变段号时该标记保持不变。方程键如 `$last.lengthNear`、`$last.sideAngleFar` 和 `$last.miterAngleFar`。补偿数组 `bendRules` 先按 `angles` 排列，再按 `sideFlanges` 顺序追加。`inspect` 的 `flat` 结果中，带横向法兰的零件每道折弯均有 `from`、`to` 端点，横向弯另有 `edge`。主轮廓折弯的 `center` 为 X，横向折弯为 Y。此类零件的[折弯表](testdata/mechanical/tray.csv)另有 `axis`、`edge`、`panel_key` 和端点坐标列，`width_mm` 表示本次折弯的跨距，`flat_length_mm` 沿该弯的展开方向量取。普通平行折弯表的格式不变。
 
+#### 按折弯表预览部分展开
+
+打开[四边托盘](testdata/mechanical/tray.osd)，用 `inspect` 固定底板，预览第 1、4 道折弯各展开一半。
+
+```json
+{"what":"flat","params":{"stage":{"fixedPanel":2,"unfold":[1,4],"percent":50}},"start":0,"limit":4}
+```
+
+`unfold` 必填，按折弯表从 1 编号，主轮廓在前，横向法兰在后。传 `[]` 可读取原始折叠状态。`fixedPanel` 是从 1 开始的主轮廓直段序号，默认沿用设计的固定直段。`percent` 是 0 至 100 的整数，默认 100。`start` 从 0 开始，`limit` 默认 6，最多 16。
+
+`bends` 返回原角度 `original`、当前角度 `angle`、当前内半径 `radius`、展开长度 `allowance` 和中面折弯中心线 `from/to`。托盘的第 1、4 道剩余角度绝对值均为 45°，第 2、3 道仍为 90°。完全展开的折弯带用 `radius:0` 表示平面。`meshBounds` 是临时网格的轴对齐包围盒。结果附文档和修订号。移除 `params.stage` 恢复完整毛坯查询。预览不改变零件、工艺表或 DXF 输出，也不预测回弹和模具干涉。
+
 端部裁剪记录在 `sheet.endCuts`。直接编辑时斜接角用 `angle`，撕裂深度用 `depth`。设置 `endCuts:[]` 可移除裁剪。先折弯，最后裁剪。已有裁剪的端部不能继续追加法兰，槽口不得跨入折弯区、斜切边或相交的孔槽。单个钣金基体最多 64 次切除，双侧斜接占两次。
 
 对[斜接支架](testdata/mechanical/miter-bracket.osd) 调用 `inspect {"what":"flat"}` 可读取实际外轮廓 `outline` 和点数 `outlineCount`。用 `params.start` 与 `limit` 分页，`nextStart` 给出下一页的起点。`blankArea` 仍为矩形毛坯面积，`netArea` 和 `cutLength` 使用斜切、撕裂后的轮廓。展开查询及导出不会改变折叠模型。

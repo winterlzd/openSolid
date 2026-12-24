@@ -306,6 +306,7 @@ func (args mcpInspectArgs) hasSurfaceProbe() bool {
 }
 
 type mcpInspectArgs struct {
+	Stage                          json.RawMessage           `json:"stage,omitempty"`
 	Minimum                        float64                   `json:"minimum,omitempty"`
 	Maximum                        float64                   `json:"maximum,omitempty"`
 	Samples                        int                       `json:"samples,omitempty"`
@@ -411,6 +412,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		what = "compare"
 	}
 	args.What = what
+	if len(args.Stage) > 0 && what != "flat" {
+		return nil, mcp.InvalidParamsError("params.stage is only for inspect what=flat")
+	}
 	if args.DocID != "" || args.IfRevision != nil {
 		a.svc.mu.Lock()
 		active := a.svc.ws.activeTab()
@@ -809,6 +813,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		if start < 0 || args.Limit < 0 {
 			return nil, mcp.InvalidParamsError("flat start and limit must be nonnegative")
+		}
+		if len(args.Stage) > 0 {
+			return a.sheetStageReport(ctx, args, start)
 		}
 		flat, err := a.svc.SheetPattern()
 		if err != nil {

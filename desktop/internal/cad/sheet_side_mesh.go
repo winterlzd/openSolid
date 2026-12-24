@@ -35,13 +35,13 @@ func (sec sideSection) tangent() Vec2 { return V2(math.Cos(sec.angle), math.Sin(
 // panel for exactly one existing boundary quad. Ring indices are shared
 // at the root, at the tangent and between angular samples. In particular,
 // no overlapping interior cap survives on the parent sheet.
-func (p SheetSpec) appendSideMesh(m *Mesh, id string, s SheetSideFlange, ring [4]int) {
+func (p SheetSpec) appendSideMesh(m *Mesh, id string, s SheetSideFlange, ring [4]int, stage *SheetStage) {
 	a, b, c := m.Verts[ring[0]], m.Verts[ring[1]], m.Verts[ring[2]]
 	span := c.Dist(a)
 	axis := c.Sub(a).Unit()
 	n := b.Sub(a).Unit()
 	frame := Plane{Origin: a.Add(b).Scale(.5), XDir: n.Cross(axis).Unit(), YDir: n}
-	sec := p.sideSection(s)
+	sec, flat := p.stageSide(s, stage)
 	prefix := "side:" + s.Edge + ":"
 	quad := func(i, j, k, l int, role string, radius float64) {
 		fid := makeFaceID(id, role)
@@ -80,12 +80,18 @@ func (p SheetSpec) appendSideMesh(m *Mesh, id string, s SheetSideFlange, ring [4
 		quad(end[1], ring[1], ring[3], end[3], prefix+"top"+suffix, rl)
 		ring = end
 	}
-	steps := max(2, int(math.Ceil(math.Abs(s.Angle))))
-	for i := 1; i <= steps; i++ {
-		r, l := sec.pointPair(float64(i) / float64(steps))
+	var r, l Vec2
+	if flat > 0 {
+		r, l = V2(flat, -p.Thickness/2), V2(flat, p.Thickness/2)
+		// Keep the bend strip addressable after it becomes planar.
 		add(r, l, 0, 0, true)
+	} else {
+		steps := max(2, int(math.Ceil(math.Abs(sec.angle)*180/math.Pi-1e-10)))
+		for i := 1; i <= steps; i++ {
+			r, l = sec.pointPair(float64(i) / float64(steps))
+			add(r, l, 0, 0, true)
+		}
 	}
-	r, l := sec.pointPair(1)
 	t := sec.tangent().Scale(s.Length)
 	low, high := s.sweptSetbacks()
 	add(r.Add(t), l.Add(t), low, high, false)

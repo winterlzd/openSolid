@@ -93,6 +93,10 @@ export function adaptiveNavigationEnabled() {
   return cachedSettings.adaptiveNavigation;
 }
 
+export function softwareSampling() {
+  return cachedSettings.softwareSampling;
+}
+
 export interface ViewControls {
   fitStandard: boolean;
   rotationSpeed: number;
@@ -119,6 +123,7 @@ export interface AppSettings {
   backup: boolean;
   viewLabels: boolean;
   adaptiveNavigation: boolean;
+  softwareSampling: "auto" | "quality" | "speed";
   lightweight: boolean;
   memoryMiB: number;
   gpuMiB: number;
@@ -133,7 +138,7 @@ const STORAGE_KEY = "openSolid.settings.v1";
 
 export function defaultSettings(): AppSettings {
   return {
-    adaptiveNavigation: true,
+    adaptiveNavigation: true, softwareSampling: "auto",
     lightweight: false, memoryMiB: 512, gpuMiB: 256,
     windowBlur: true, displayStyle: "shadedEdges", recoveryMinutes: 1, backup: true, viewLabels: true,
     controls: {
@@ -237,6 +242,7 @@ const pages = [
   ] },
   { title: "性能", icon: "speedometer", note: "导航停止后恢复完整分辨率。轻量化时在树中选择组件以加载几何。预算按视口几何估算，超出时显示包围盒。", rows: [
     option("adaptiveNavigation", "高分屏导航加速"), option("controls.animate", "切换视图时播放过渡动画"), option("controls.motionBlur", "旋转和平移时启用动态模糊"),
+    option("softwareSampling", "软件渲染抗锯齿（重启生效）", ["auto","quality","speed"], ["自动（2× 屏单采样）","质量优先（多重采样）","速度优先（单采样）"]),
     option("lightweight", "轻量化打开装配体"),
     option("memoryMiB", "几何内存预算（MiB）", [64,128,256,512,1024,2048,4096]),
     option("gpuMiB", "几何显存预算（MiB）", [32,64,128,256,512,1024,2048]),
@@ -262,8 +268,10 @@ export function normalizeSettings(raw: Partial<AppSettings>, edits: Record<strin
   return result;
 }
 
-export function settingsPages(settings = cachedSettings) {
-  return pages.map(page => ({ ...page, rows: page.rows.map(row => ({ ...row, value: String(readOption(settings, row.key)) })) }));
+export function settingsPages(settings = cachedSettings, platform = typeof document === "undefined" ? undefined : document.documentElement.dataset.platform) {
+  return pages.map(page => ({ ...page, rows: page.rows
+    .filter(row=>row.key!=="softwareSampling" || !platform || platform==="linux")
+    .map(row => ({ ...row, value: String(readOption(settings, row.key)) })) }));
 }
 
 export function windowBlurEnabled() { return cachedSettings.windowBlur; }

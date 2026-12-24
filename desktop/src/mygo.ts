@@ -3562,6 +3562,35 @@ export interface SheetSpec {
   angles: number[];
 }
 
+export interface SheetStage {
+  fixedPanel: number;
+  panelCount: number;
+  percent: number;
+  bends: StageBend[];
+  /**
+   * Transient topology keys for picking either skin in this preview.
+   * IDs refer to stable panel/bend keys and need not equal table rows.
+   */
+  panelFaces: Record<string, number>;
+  bendFaces: Record<string, number>;
+}
+
+/**
+ * SheetStageInput addresses one-based rows in the bend table, followed by
+ * the transverse flanges in the same order as the flat pattern. Percent
+ * controls how far those bends open. No source parameters are changed.
+ */
+export interface SheetStageInput {
+  fixedPanel?: number;
+  unfold: number[];
+  percent?: number;
+}
+
+export interface SheetStagePreview {
+  stage: SheetStage | null;
+  bodies: BodyView[];
+}
+
 export interface SheetText {
   pos: Vec2;
   text: string;
@@ -3948,6 +3977,23 @@ export interface SolveResult {
   conflicting?: string[];
   redundant?: string[];
   entityStates?: Record<string, string>;
+}
+
+export interface StageBend {
+  index: number;
+  edge?: string;
+  kind?: string;
+  original: number;
+  angle: number;
+  /** 0 for a completely developed strip */
+  radius: number;
+  allowance: number;
+  selected: boolean;
+  /** The actual midpoint generators on both skins, in model coordinates. */
+  from: Vec3;
+  to: Vec3;
+  backFrom: Vec3;
+  backTo: Vec3;
 }
 
 export interface StructuralMemberInput {
@@ -5067,6 +5113,11 @@ export const Solid = {
   previewModelItems: bind<[string, string, string, number], ModelItemView[]>("Solid.PreviewModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   /** PreviewMotionStudy returns solved curves and only changed display poses. */
   previewMotionStudy: bind<[MotionStudy, string, number], MotionPreview>("Solid.PreviewMotionStudy", (study: MotionStudy, docID: string, revision: number) => [study, docID, revision]),
+  /**
+   * PreviewSheetStage opens selected bends in a copy of the current part.
+   * The identifiers are one-based bend-table rows, local to this revision.
+   */
+  previewSheetStage: bind<[SheetStageInput, string, number], SheetStagePreview | null>("Solid.PreviewSheetStage", (in_: SheetStageInput, docID: string, revision: number) => [in_, docID, revision]),
   previewSketchCorner: bind<[SketchCornerInput], SketchCornerPreview>("Solid.PreviewSketchCorner", (in_: SketchCornerInput) => [in_]),
   /**
    * PreviewSketchMove solves only the active sketch. It does not serialize the

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mergeNavigation, viewKey, WheelNavigation } from "../src/navigation";
+import { mergeNavigation, singleSampleSoftware, viewKey, WheelNavigation } from "../src/navigation";
 
 const keys = {key:"ArrowLeft",ctrlKey:false,metaKey:false,altKey:false,shiftKey:false};
 const wheel = {deltaMode:0, deltaX:0, deltaY:80, shiftKey:false, ctrlKey:false};
@@ -46,4 +46,39 @@ test("events on the same anchor cost one raycast per frame", () => {
   expect(mergeNavigation(a,p)).toBeNull();
   expect(mergeNavigation(a,{...a,y:22})).toBeNull();
   expect(mergeNavigation(a,{...a,logDistance:.5})).toBeNull();
+});
+
+test("high density sampling probes confirmed software only and releases the temporary WebGL context",()=>{
+  let opens=0, releases=0;
+  let driver="ANGLE (SwiftShader Device)";
+  const probe=()=>({
+    width:300, height:150,
+    getContext(kind:string,settings:WebGLContextAttributes){
+      opens++;
+      expect(this.width).toBe(1);
+      expect(this.height).toBe(1);
+      expect(kind).toBe("webgl2");
+      expect(settings.antialias).toBeFalse();
+      return {
+        getExtension(name:string){return name==="WEBGL_lose_context"?{loseContext(){releases++}}:null},
+        getParameter(){if(driver==="denied")throw Error("privacy");return driver}
+      };
+    }
+  } as unknown as HTMLCanvasElement);
+  expect(singleSampleSoftware(1.5,"auto",probe)).toBeFalse();
+  expect(singleSampleSoftware(2,"quality",probe)).toBeFalse();
+  expect(opens).toBe(0);
+  expect(singleSampleSoftware(2,"auto",probe)).toBeTrue();
+  driver="llvmpipe (LLVM 20)";
+  expect(singleSampleSoftware(1,"speed",probe)).toBeTrue();
+  driver="Mesa Intel(R) Xe Graphics";
+  expect(singleSampleSoftware(2,"auto",probe)).toBeFalse();
+  expect(singleSampleSoftware(2,"speed",probe)).toBeFalse();
+  driver="WebKit WebGL";
+  expect(singleSampleSoftware(2,"auto",probe)).toBeFalse();
+  driver="denied";
+  expect(singleSampleSoftware(2,"auto",probe)).toBeFalse();
+  expect(opens).toBe(6);
+  expect(releases).toBe(opens);
+  expect(singleSampleSoftware(2,"auto",()=>{throw Error("WebGL unavailable")})).toBeFalse();
 });

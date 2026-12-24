@@ -9689,3 +9689,48 @@ func TestMCPCamCurve(t *testing.T) {
 		t.Fatal("overwritten")
 	}
 }
+
+func TestMCPSheetStage(t *testing.T) {
+	s := newSolid()
+	snap, err := s.OpenPath(filepath.Join("testdata", "mechanical", "tray.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	c.mustTool("inspect", objMap{"what": "schema", "kind": "flat"})
+	in := objMap{"unfold": []int{1, 4}, "fixedPanel": 2, "percent": 50}
+	params := objMap{"stage": in}
+	args := objMap{"what": "flat", "params": params, "limit": 2}
+	out, bad, text := c.callTool("inspect", args)
+	if bad || len(text) > 1500 || strings.Contains(text, "positions") || num(out, "percent") != 50 || num(out, "bendCount") != 4 || num(out, "panelCount") != 3 || num(out, "nextStart") != 2 || num(out, "revision") != float64(snap.Revision) {
+		t.Fatal(text)
+	}
+	rows := out["bends"].([]any)
+	if len(rows) != 2 || math.Abs(num(rows[0].(objMap), "angle")) != 45 || math.Abs(num(rows[1].(objMap), "angle")) != 90 {
+		t.Fatal(rows)
+	}
+	args["start"] = 2
+	end := c.mustTool("inspect", args)
+	tail := end["bends"].([]any)[1].(objMap)
+	if end["nextStart"] != nil || tail["selected"] != true || math.Abs(num(tail, "angle")) != 45 || tail["from"] == nil || tail["edge"] == nil {
+		t.Fatal(end)
+	}
+	for _, v := range []any{nil, objMap{}, objMap{"unfold": nil}, objMap{"unfold": []int{1}, "typo": true}, objMap{"percent": nil, "unfold": []int{1}}} {
+		params["stage"] = v
+		if r := c.rpc("tools/call", objMap{"name": "inspect", "arguments": args}); r.Error == nil {
+			t.Fatal("accepted", v)
+		}
+	}
+	params["stage"] = objMap{"unfold": []int{1, 1}}
+	if _, bad, _ := c.callTool("inspect", args); !bad {
+		t.Fatal("accepted repeated bend")
+	}
+	params["stage"] = objMap{"unfold": []int{}}
+	if n := c.mustTool("inspect", args); num(n, "fixedPanel") != 2 {
+		t.Fatal(n)
+	}
+	flat := c.mustTool("inspect", objMap{"what": "flat"})
+	if flat["netArea"] == nil || flat["meshBounds"] != nil || s.State().Revision != snap.Revision {
+		t.Fatal("stage leaked to flat")
+	}
+}
