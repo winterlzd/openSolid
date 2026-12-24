@@ -17,6 +17,10 @@ function surfaceBuffer(ctx:CanvasRenderingContext2D,w:number,h:number) {
   return {image,data,rgba:new Uint32Array(data.buffer,data.byteOffset,w*h)};
 }
 type PixelBuffer=ReturnType<typeof surfaceBuffer>;
+type FrameBuffer = {
+  width:number; height:number;
+  pixels:PixelBuffer; depth:Float32Array;
+};
 type ProjectedCopy = {
   pixels: PixelBuffer; depth: Float32Array;
   width: number; height: number;
@@ -29,6 +33,11 @@ const light = new THREE.Vector3(-.38,.62,.69).normalize();
 
 export class CPUViewport {
   private pixels?: PixelBuffer;
+  // One bounded pair per resolution. In CPU-only mode wheel input and
+  // release regularly alternate these buffers. Keep coverage scratch
+  // space separate, never carry old depth or colour between frames.
+  private gestureFrame?:FrameBuffer;
+  private idleFrame?:FrameBuffer;
   private readonly packedBytes=new Uint8ClampedArray([0,0,0,255]);
   private readonly packedWord=new Uint32Array(this.packedBytes.buffer);
   private readonly shadeTable=new Uint32Array(256);
@@ -76,14 +85,20 @@ export class CPUViewport {
   }
 
   private resize(w: number, h: number, moving: boolean) {
-    const scale = Math.min(moving ? 1 : window.devicePixelRatio || 1, Math.sqrt((moving ? 410000 : 1550000) / (w*h)));
+    const scale = Math.min(moving ? 1 : globalThis.devicePixelRatio || 1, Math.sqrt((moving ? 410000 : 1550000) / (w*h)));
     const width = Math.max(1, Math.floor(w*scale)), height = Math.max(1, Math.floor(h*scale));
     if (width === this.width && height === this.height) return;
     this.width = this.ctx.canvas.width = width;
     this.height = this.ctx.canvas.height = height;
-    this.pixels = surfaceBuffer(this.ctx,width,height);
+    let next=moving?this.gestureFrame:this.idleFrame;
+    if(next?.width!==width || next.height!==height){
+      next={width,height,pixels:surfaceBuffer(this.ctx,width,height),depth:new Float32Array(width*height)};
+      if(moving)this.gestureFrame=next;
+      else this.idleFrame=next;
+    }
+    this.pixels=next.pixels;
     this.gradient = undefined;
-    this.depth = new Float32Array(width*height);
+    this.depth=next.depth;
   }
 
   // The opaque Linux navigation layer replaces the WebGL canvas. Match

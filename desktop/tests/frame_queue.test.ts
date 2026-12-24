@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { FrameQueue } from "../src/frame_queue";
+import { FrameQueue, HoverPreview } from "../src/frame_queue";
 
 const frames = new Map<number, FrameRequestCallback>();
 const timers = new Map<number, () => void>();
@@ -34,6 +34,37 @@ function frame() {
   frames.clear();
   callbacks.forEach(cb => cb(100));
 }
+
+test("software preselection waits for a stable target and consumes only the latest input", () => {
+  let events = 0;
+  const hover = new HoverPreview<number | null>(() => events++);
+  hover.defer("face/a",1);
+  const first = [...timers.values()][0]!;
+  hover.defer("face/a",1);
+  expect([...timers.values()]).toEqual([first]); // moving on the same face does not restart the timer
+  expect(hover.take()).toBeUndefined();
+  hover.defer("face/b",2);
+  first(); // expired while a frame was being drawn
+  expect(events).toBe(0);
+  [...timers.values()][0]!();
+  expect(events).toBe(1);
+  hover.defer("face/c",3); // newer input precedes paint
+  expect(hover.take()).toBeUndefined();
+  [...timers.values()][0]!();
+  expect(hover.take()).toEqual({key:"face/c",value:3});
+  expect(hover.take()).toBeUndefined();
+  expect(timers.size).toBe(0);
+  hover.defer("",null);
+  [...timers.values()][0]!();
+  expect(hover.take()).toEqual({key:"",value:null});
+  hover.defer("face/a",1);
+  const current=[...timers.values()][0]!;
+  hover.cancel();
+  current();
+  expect(hover.take()).toBeUndefined();
+  expect(timers.size).toBe(0);
+  expect(events).toBe(3);
+});
 
 test("coalesce changes into one frame, then idle", () => {
   let paints = 0;

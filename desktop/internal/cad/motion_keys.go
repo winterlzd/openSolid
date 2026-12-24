@@ -83,11 +83,15 @@ func (s MotionStudy) keyMotion(t float64) (angle, speed, acceleration float64) {
 		if t < b.Time || i == len(s.Keys)-1 {
 			dt := min(span, max(0, t-a.Time))
 			acceleration = scale * (b.Percent - a.Percent) / span
-			speed = scale*a.Percent + acceleration*dt
+			// Integrate in signed percent before converting to degrees. A
+			// symmetric ramp then cancels exactly even when the CPU fuses
+			// a multiply and add, or RPM*6/100 has no exact binary value.
+			percent := a.Percent + (b.Percent-a.Percent)*(dt/span)
 			if dt == span {
-				speed = scale * b.Percent
+				percent = b.Percent
 			}
-			angle += .5 * (scale*a.Percent + speed) * dt
+			speed = scale * percent
+			angle += .5 * scale * (a.Percent + percent) * dt
 			return
 		}
 		angle += .5 * scale * (a.Percent + b.Percent) * span

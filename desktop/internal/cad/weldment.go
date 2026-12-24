@@ -51,11 +51,14 @@ type WeldmentFeature struct {
 	LocateOffset    Vec2     `json:"locateOffset,omitempty"`    // optional pierce-point offset (u, v) in mm
 	Material        string   `json:"material,omitempty"`        // optional material ID override
 
-	// Equal-leg fillet weld. The two support references are Feature.Faces.
-	WeldLeg    float64 `json:"weldLeg,omitempty"`
-	WeldLength float64 `json:"weldLength,omitempty"` // zero = remaining span
-	WeldPitch  float64 `json:"weldPitch,omitempty"`  // zero = one bead
-	WeldOffset float64 `json:"weldOffset,omitempty"`
+	// Straight fillet weld. Feature.Faces order defines the two leg directions.
+	WeldLeg       float64 `json:"weldLeg,omitempty"`
+	WeldLeg2      float64 `json:"weldLeg2,omitempty"`   // 0 = same as first leg
+	WeldThroat    float64 `json:"weldThroat,omitempty"` // equal legs calculated from actual angle, exclusive with weldLeg
+	WeldLength    float64 `json:"weldLength,omitempty"` // zero = remaining span
+	WeldPitch     float64 `json:"weldPitch,omitempty"`  // zero = one bead
+	WeldOffset    float64 `json:"weldOffset,omitempty"`
+	WeldEndOffset float64 `json:"weldEndOffset,omitempty"`
 
 	// Trim / Extend parameters
 	TrimType       string    `json:"trimType,omitempty"`       // "end_trim"|"end_miter"|"end_butt1"|"end_butt2"
@@ -94,14 +97,14 @@ type WeldmentFeature struct {
 	LocationOffset  float64   `json:"locationOffset,omitempty"`  // mm offset along intersection edge
 }
 
-// WeldmentMemberRecord tracks one generated structural member, end cap, or gusset body.
+// WeldmentMemberRecord tracks one generated structural member, end cap, gusset or weld body.
 type WeldmentMemberRecord struct {
 	recipe        *weldRecipe
 	ID            string  `json:"id"`
 	FeatureID     string  `json:"featureId"`
 	BodyIndex     int     `json:"bodyIndex"`
 	BodyID        string  `json:"bodyId"`
-	Kind          string  `json:"kind"` // "structural_member"|"end_cap"|"gusset"
+	Kind          string  `json:"kind"` // "structural_member"|"end_cap"|"gusset"|"weld_bead"
 	Standard      string  `json:"standard,omitempty"`
 	ProfileType   string  `json:"profileType,omitempty"`
 	ProfileSize   string  `json:"profileSize,omitempty"`
@@ -133,13 +136,15 @@ type WeldmentMemberRecord struct {
 	OuterHeight   float64 `json:"outerHeight,omitempty"`
 	OuterRadius   float64 `json:"outerRadius,omitempty"`
 	InnerRadius   float64 `json:"innerRadius,omitempty"`
+
+	WeldSection WeldSection `json:"weldSection,omitempty,omitzero"`
 }
 
 // CutListItem is one grouped row of a SolidWorks Weldment Cut List.
 type CutListItem struct {
 	ItemNo      int      `json:"itemNo"`
 	FolderName  string   `json:"folderName"`
-	Kind        string   `json:"kind"` // "structural_member"|"end_cap"|"gusset"
+	Kind        string   `json:"kind"` // "structural_member"|"end_cap"|"gusset"|"weld_bead"
 	Quantity    int      `json:"quantity"`
 	Standard    string   `json:"standard,omitempty"`
 	ProfileType string   `json:"profileType,omitempty"`
@@ -156,6 +161,8 @@ type CutListItem struct {
 	BodyIndices []int    `json:"bodyIndices"`
 	MemberIDs   []string `json:"memberIds"`
 	FeatureIDs  []string `json:"featureIds"`
+
+	WeldSection WeldSection `json:"weldSection,omitempty,omitzero"`
 }
 
 // WeldmentCutList is the full auto-grouped cut list for a weldment part.
@@ -2497,6 +2504,7 @@ func ComputeWeldmentCutList(d *Document, res *BuildResult) WeldmentCutList {
 		if !exists {
 			it = &CutListItem{
 				Kind:        m.Kind,
+				WeldSection: m.WeldSection,
 				Standard:    m.Standard,
 				ProfileType: m.ProfileType,
 				ProfileSize: m.ProfileSize,

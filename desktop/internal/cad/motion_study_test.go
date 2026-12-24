@@ -172,7 +172,7 @@ func TestMotionStudyKeyframeIntegration(t *testing.T) {
 	} {
 		i := want.i
 		m := r.Series[0]
-		if m.Position[i] != want.a || m.Speed[i] != want.v || m.Acceleration[i] != want.b ||
+		if math.Abs(m.Position[i]-want.a) > 1e-10 || math.Abs(m.Speed[i]-want.v) > 1e-10 || math.Abs(m.Acceleration[i]-want.b) > 1e-10 ||
 			math.Abs(r.Series[1].Position[i]-want.a) > 1e-6 {
 			t.Fatalf("frame %d: got %g, %g, %g, shaft %g", i, m.Position[i], m.Speed[i], m.Acceleration[i], r.Series[1].Position[i])
 		}
@@ -188,7 +188,7 @@ func TestMotionStudyKeyframeIntegration(t *testing.T) {
 	s.FPS = 7
 	s.RPM = -30
 	r2, err := reopened.SimulateMotion(t.Context(), s, nil)
-	if err != nil || len(r2.Times) != 15 || r2.Series[0].Position[14] != -90 || math.Abs(r2.Series[1].Position[14]+90) > 1e-6 {
+	if err != nil || len(r2.Times) != 15 || math.Abs(r2.Series[0].Position[14]+90) > 1e-10 || math.Abs(r2.Series[1].Position[14]+90) > 1e-6 {
 		t.Fatal("negative motor with sub-frame reversal", err)
 	}
 	s.Keys[1].Percent = 25
@@ -232,8 +232,8 @@ func TestMotionStudyKeyframeReversalBetweenSamples(t *testing.T) {
 	a := buildRackLimitDoc(t, 0, 15, 20, 14.9, 15.1, false)
 	before := a.Components[1].Pose
 	for i := 0; i <= 4; i++ {
-		if angle, _, _ := s.motor(float64(i) / 4); angle != 0 {
-			t.Fatal("test assumes aliased samples")
+		if angle, _, _ := s.motor(float64(i) / 4); math.Abs(angle) > 1e-10 {
+			t.Fatalf("expected alias at sample %d, got angle %g", i, angle)
 		}
 	}
 	if r, err := a.SimulateMotion(t.Context(), s, nil); err == nil || r != nil || !strings.Contains(err.Error(), "0.125 s") {
@@ -246,5 +246,21 @@ func TestMotionStudyKeyframeReversalBetweenSamples(t *testing.T) {
 	r, err := a.SimulateMotion(t.Context(), s, nil)
 	if err != nil || r.Warning == "" || len(r.Times) != 5 {
 		t.Fatal("expected alias warning", err)
+	}
+}
+
+func TestMotionBalancedRamp(t *testing.T) {
+	// End-of-segment integration must agree with the sum of completed
+	// trapezoids regardless of RPM, sample count or machine architecture.
+	for _, rpm := range []float64{60, -37.25, 14.99} {
+		s := MotionStudy{Profile: "keyframes", Duration: .375, RPM: rpm, Keys: []MotorKey{{0, 73.8}, {.375, -73.8}}}
+		angle, speed, _ := s.keyMotion(s.Duration)
+		if angle != 0 || math.Abs(speed+rpm*6*.738) > 1e-10 {
+			t.Fatalf("unbalanced ramp at %g RPM: angle %g, speed %g", rpm, angle, speed)
+		}
+		angle, speed, _ = s.keyMotion(s.Duration / 2)
+		if math.Abs(angle-rpm*6*.738*s.Duration/4) > 1e-10 || math.Abs(speed) > 1e-10 {
+			t.Fatalf("midpoint at %g RPM: angle %g, speed %g", rpm, angle, speed)
+		}
 	}
 }

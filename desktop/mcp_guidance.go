@@ -987,11 +987,11 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:   "Tessellated surface, area-weighted sampling. Rejects first exits more than 20 degrees from the opposite normal. No global minimum guarantee.",
 	},
 	"weldBead": {
-		Tool: "create_feature", Kind: "weldBead", Summary: "Straight equal-leg fillet weld on two adjacent planar faces. One solid per complete bead.",
-		Required: []string{"kind", "faceTopoIds", "weldLeg"},
-		Optional: map[string]any{"weldOffset": "start clearance (mm)", "weldLength": "mm, 0 = remaining seam", "weldPitch": "mm, greater than weldLength for intermittent welds", "reverse": "measure from opposite end", "material": "material ID"},
+		Tool: "create_feature", Kind: "weldBead", Summary: "Straight fillet weld on two adjacent planar faces. Specify weldLeg with optional weldLeg2 or weldThroat alone. One solid per complete bead.",
+		Required: []string{"kind", "faceTopoIds"},
+		Optional: map[string]any{"weldLeg": "mm along first face", "weldLeg2": "mm along second face, 0 = same as first", "weldThroat": "mm from root to toe line for equal legs at actual support angle", "weldOffset": "start clearance (mm)", "weldEndOffset": "end clearance (mm)", "weldLength": "mm, 0 = remaining seam", "weldPitch": "mm, greater than weldLength for intermittent welds", "reverse": "measure from opposite end", "material": "material ID"},
 		Notes:    "Pick the two outward faces at an inside corner. The complete leg footprint must lie on both faces. Maximum 128 segments. Edit dimensions in params.weldment.",
-		Example:  `{"kind":"weldBead","faceTopoIds":["f3:cap_top","f5:side:0:1"],"weldLeg":3,"weldLength":12,"weldPitch":24}`,
+		Example:  `{"kind":"weldBead","faceTopoIds":["f3:cap_top","f5:side:0:1"],"params":{"weldLeg":3,"weldLeg2":4,"weldLength":12,"weldPitch":24,"weldEndOffset":2}}`,
 	},
 	"gusset": {
 		Tool: "create_feature", Kind: "gusset", Summary: "Create a plate between two intersecting support planes.",

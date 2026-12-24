@@ -173,3 +173,33 @@ test("reused CPU coverage updates the packed shade table between frames",()=>{
   expect(pixel(next,96)).toEqual([0,r,0,255]);
   expect(pixel(next,64)).toEqual([0,0,0,0]);
 });
+
+test("CPU wheel and release reuse only two pixel buffers and clear old depth and colors",()=>{
+  let allocated=0, frame=new Uint8ClampedArray(0);
+  const ctx={
+    canvas:{},
+    createImageData:(w:number,h:number)=>{allocated++;return {data:new Uint8ClampedArray(w*h*4)}},
+    putImageData:(image:ImageData)=>{frame=image.data as Uint8ClampedArray<ArrayBuffer>}
+  } as unknown as CanvasRenderingContext2D;
+  const cpu=new CPUViewport(ctx,{setAttribute:()=>{}} as unknown as HTMLElement);
+  const cam=new THREE.OrthographicCamera(-1,1,1,-1,.1,80);
+  cam.position.z=5;
+  cam.updateMatrixWorld();
+  const scene=new THREE.Scene();
+  const part=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({color:0xff0000}));
+  scene.add(part);
+  for(const moving of [false,true,false,true,false,true]){
+    const previous=frame;
+    cpu.draw(scene,cam,920,620,moving);
+    expect(frame.length).not.toBe(previous.length);
+    expect(frame.length).toBeLessThanOrEqual(4*(moving?410000:1550000));
+    const center=4*(Math.floor(ctx.canvas.height/2)*ctx.canvas.width+Math.floor(ctx.canvas.width/2));
+    expect(frame[center+3]).toBe(part.visible?255:0);
+    if(part.visible)expect(frame[center]).toBeGreaterThan(170);
+    if(moving){
+      part.visible=!part.visible;
+      part.position.z-=1;
+    }
+  }
+  expect(allocated).toBe(2);
+});

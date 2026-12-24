@@ -5,6 +5,63 @@ import (
 	"math"
 )
 
+// WeldSection describes the nominal triangular section without penetration.
+// Leg1 follows the first picked support and Leg2 follows the second. Throat
+// is the shortest distance from the root to the finite segment joining the toes.
+type WeldSection struct {
+	Leg1     float64 `json:"leg1"`
+	Leg2     float64 `json:"leg2"`
+	Throat   float64 `json:"throat"`
+	AngleDeg float64 `json:"angleDeg"`
+	AreaMM2  float64 `json:"areaMm2"`
+}
+
+func (w *WeldmentFeature) advancedBead() bool {
+	return w != nil && (w.WeldLeg2 != 0 || w.WeldThroat != 0 || w.WeldEndOffset != 0)
+}
+
+func (w *WeldmentFeature) weldSection(u, v Vec3) (WeldSection, error) {
+	var sec WeldSection
+	sine, cosine := u.Cross(v).Len(), u.Dot(v)
+	if !isFinite(sine) || !isFinite(cosine) || sine < 1e-8 {
+		return sec, fmt.Errorf("支撑面夹角过小，无法生成角焊缝")
+	}
+	angle := math.Atan2(sine, cosine)
+	a, b := w.WeldLeg, w.WeldLeg2
+	if t := w.WeldThroat; t != 0 {
+		if !isFinite(t) || t < .01 || t > 1e4 || a != 0 || b != 0 {
+			return sec, fmt.Errorf("喉厚应为 0.01 至 10000 mm，不能同时指定焊脚")
+		}
+		// In an isosceles section the symmetry line bisects the included
+		// angle. Using sqrt(2) here would be correct only for square joints.
+		a = t / math.Cos(angle/2)
+	}
+	if b == 0 {
+		b = a
+	}
+	if !isFinite(a) || !isFinite(b) || min(a, b) < .01 || max(a, b) > 1e4 {
+		return sec, fmt.Errorf("两侧焊脚应在 0.01 至 10000 mm 之间，请检查焊脚或喉厚")
+	}
+	p := u.Scale(a)
+	edge := v.Scale(b).Sub(p)
+	// In a very acute, asymmetric joint the perpendicular foot can fall
+	// outside the bead. Clamp it to the closer toe.
+	t := max(0., min(1., -p.Dot(edge)/edge.Dot(edge)))
+	throat := p.Add(edge.Scale(t)).Len()
+	if !isFinite(throat) || throat < 1e-7 {
+		return sec, fmt.Errorf("焊缝截面退化，请检查支撑面及焊脚")
+	}
+	return WeldSection{Leg1: a, Leg2: b, Throat: throat, AngleDeg: angle * 180 / math.Pi, AreaMM2: a * b * sine / 2}, nil
+}
+
+func (s WeldSection) description() string {
+	legs := fmt.Sprintf("z%.6g", s.Leg1)
+	if s.Leg2 != s.Leg1 {
+		legs += fmt.Sprintf(" × %.6g", s.Leg2)
+	}
+	return fmt.Sprintf("角焊缝 %s · a%.4g · %.1f°", legs, s.Throat, s.AngleDeg)
+}
+
 // A fillet bead runs along the intersection of two planar supports. Project
 // each support into local coordinates x along the leg, y along the seam.
 // A vertex span alone cannot distinguish a real joint from two disjoint
@@ -82,9 +139,12 @@ func (d *Document) buildWeldBead(f *Feature, res *BuildResult) (*Mesh, error) {
 	if len(f.Faces) != 2 || f.Faces[0].TopoID == "" || f.Faces[1].TopoID == "" || f.Faces[0].TopoID == f.Faces[1].TopoID {
 		return nil, fmt.Errorf("角焊缝需要选择两个不同的平面")
 	}
-	leg, length, pitch, offset := w.WeldLeg, w.WeldLength, w.WeldPitch, w.WeldOffset
-	if !isFinite(leg) || !isFinite(length) || !isFinite(pitch) || !isFinite(offset) || leg < .01 || leg > 1e4 || offset < 0 || length < 0 || pitch < 0 || max(length, pitch, offset) > 1e6 {
-		return nil, fmt.Errorf("焊脚须为 0.01 至 10000 mm，焊段长度、节距和起始偏移必须为非负数")
+	if w == nil {
+		return nil, fmt.Errorf("请指定角焊缝尺寸")
+	}
+	length, pitch, offset, tail := w.WeldLength, w.WeldPitch, w.WeldOffset, w.WeldEndOffset
+	if !isFinite(length) || !isFinite(pitch) || !isFinite(offset) || !isFinite(tail) || min(offset, tail, length, pitch) < 0 || max(length, pitch, offset, tail) > 1e6 {
+		return nil, fmt.Errorf("焊段长度、节距和两端偏移必须为 0 至 1000000 mm")
 	}
 	if pitch > 0 && (length == 0 || pitch-length < .001) {
 		return nil, fmt.Errorf("断续焊需要指定焊段长度，且节距必须大于焊段长度")
@@ -109,15 +169,19 @@ func (d *Document) buildWeldBead(f *Feature, res *BuildResult) (*Mesh, error) {
 	// Each leg lies on one support, pointing out of the other. This also
 	// handles oblique joints without treating the leg as throat thickness.
 	u, v := m.Sub(n.Scale(n.Dot(m))).Unit(), n.Sub(m.Scale(n.Dot(m))).Unit()
-	left, err := projectWeldSupport(res.Bodies, a.ID, origin, u, axis, leg)
+	section, err := w.weldSection(u, v)
 	if err != nil {
 		return nil, err
 	}
-	right, err := projectWeldSupport(res.Bodies, b.ID, origin, v, axis, leg)
+	left, err := projectWeldSupport(res.Bodies, a.ID, origin, u, axis, section.Leg1)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("第一支撑面无效，%w", err)
 	}
-	start, end := max(left.lo, right.lo)+offset, min(left.hi, right.hi)
+	right, err := projectWeldSupport(res.Bodies, b.ID, origin, v, axis, section.Leg2)
+	if err != nil {
+		return nil, fmt.Errorf("第二支撑面无效，%w", err)
+	}
+	start, end := max(left.lo, right.lo)+offset, min(left.hi, right.hi)-tail
 	if length == 0 {
 		length = end - start
 	}
@@ -133,7 +197,7 @@ func (d *Document) buildWeldBead(f *Feature, res *BuildResult) (*Mesh, error) {
 		count += int(steps)
 	}
 	plane := PlaneFromNormalHint(origin, axis, u)
-	poly := []Vec2{V2(0, 0), V2(leg, 0), plane.ToLocal(origin.Add(v.Scale(leg)))}
+	poly := []Vec2{V2(0, 0), V2(section.Leg1, 0), plane.ToLocal(origin.Add(v.Scale(section.Leg2)))}
 	if SignedArea(poly) < 0 {
 		poly = reverse(poly)
 	}
@@ -146,7 +210,7 @@ func (d *Document) buildWeldBead(f *Feature, res *BuildResult) (*Mesh, error) {
 	for i := 0; i < count; i++ {
 		from := start + float64(i)*pitch
 		to := from + length
-		if !left.covers(leg, from, to) || !right.covers(leg, from, to) {
+		if !left.covers(section.Leg1, from, to) || !right.covers(section.Leg2, from, to) {
 			return nil, fmt.Errorf("第 %d 段焊脚未完全落在支撑面上，请检查孔、缺口和焊缝长度", i+1)
 		}
 		name := ws.name(f, fmt.Sprintf("bead:%d", i+1))
@@ -157,8 +221,9 @@ func (d *Document) buildWeldBead(f *Feature, res *BuildResult) (*Mesh, error) {
 		mesh.StampFeature(f.ID)
 		record := WeldmentMemberRecord{
 			ID: name, FeatureID: f.ID, Kind: "weld_bead", BodyIndex: len(res.Bodies), BodyID: fmt.Sprintf("body%d", len(res.Bodies)+1),
-			Description: fmt.Sprintf("角焊缝 z%g · %.1f°", leg, math.Acos(max(-1., min(1., u.Dot(v))))*180/math.Pi),
-			CutLength:   length, Thickness: leg, Material: material, VolumeMM3: mesh.Volume(),
+			Description: section.description(), WeldSection: section,
+			StartPt: origin.Add(axis.Scale(from)), EndPt: origin.Add(axis.Scale(to)),
+			CutLength: length, Thickness: section.Leg1, Material: material, VolumeMM3: mesh.Volume(),
 		}
 		record.MassKg = record.VolumeMM3 * 1e-9 * d.weldmentDensity(material, record.BodyID)
 		record.recordBlank(weldPlate(plane, from, to, polygonSegments(poly)), mesh, f.ID)

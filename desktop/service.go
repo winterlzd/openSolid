@@ -378,6 +378,7 @@ type FeatureDetail struct {
 
 // FeaturePreview is the non-mutating live preview mesh for PropertyManager.
 type FeaturePreview struct {
+	WeldBead        *WeldBeadPreview      `json:"weldBead,omitempty"`
 	PlasticFrame    *cad.Plane            `json:"plasticFrame,omitempty"`
 	PlasticRules    *cad.PlasticRules     `json:"plasticRules,omitempty"`
 	NormalWall      *cad.NormalWallReport `json:"normalWall,omitempty"`
@@ -3053,6 +3054,7 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 		plasticRules, _ = f.Plastic.Rules()
 	}
 	return FeaturePreview{
+		WeldBead:        weldBeadPreview(f, res),
 		PlasticRules:    plasticRules,
 		PlasticFrame:    res.PlasticFrame(f.ID),
 		NormalWall:      wall,

@@ -1,5 +1,6 @@
 import { Solid, type SurfaceNet } from "./mygo";
-import { fromUserUnit, unitLabel, type FeatureDraft, type FeaturePanelHandlers, type UnitSystem } from "./ui";
+import { fromUserUnit, unitLabel, type UnitSystem } from "./ui_values";
+import type { FeatureDraft, FeaturePanelHandlers } from "./ui";
 
 export function starterNet(shape = "arch"): SurfaceNet {
   if (shape === "circle") {

@@ -1,6 +1,6 @@
 import type { AssemblyView, MotionExport, MotionPreview, MotionStudy, Snapshot } from "./mygo";
 import { curveData, defaultSeries, initialMotor, motionNumber, motorChoices, motorProfiles, playbackFrame, seriesLabel, type MotionMetric } from "./motion_chart";
-import { escapeHTML } from "./ui";
+import { escapeHTML } from "./ui_values";
 import { motorKeyError, motorPattern, rescaleKeys, type MotorKey, type MotorSettings } from "./motor_keys";
 import { openMotorKeys } from "./ui_motor_keys";
 

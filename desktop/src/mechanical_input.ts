@@ -54,7 +54,10 @@ export function weldmentInput(d:WeldmentDraft):FeatureInput {
     case "weldBead":
       input.faces=d.gussetFaces;
       input.reverse=d.reverse;
-      Object.assign(w,{weldLeg:d.weldLeg,weldLength:d.weldLength,weldPitch:d.weldPitch,weldOffset:d.weldOffset});
+      // Explicit zeroes clear inactive dimensions when changing a saved bead.
+      Object.assign(w,{weldLeg:d.weldMode==="throat"?0:d.weldLeg,weldLeg2:d.weldMode==="unequal"?d.weldLeg2:0,
+        weldThroat:d.weldMode==="throat"?d.weldThroat:0,weldLength:d.weldLength,weldPitch:d.weldPitch,
+        weldOffset:d.weldOffset,weldEndOffset:d.weldEndOffset});
       break;
     case "cutList": throw new Error("切割清单仅供查看");
   }
@@ -121,8 +124,13 @@ export function weldmentFields(d:WeldmentDraft, snap:Snapshot, catalog: import("
       }
       preview=`依次选择两个支撑面 (${d.gussetFaces.length}/2)`;
       if (d.kind==="weldBead") {
-        add("weldLeg","weldLength","weldOffset","weldPitch","reverse");
-        preview+="\n长度 0 焊至末端，节距 0 只焊一段";
+        add("weldMode");
+        options("weldMode",{equal:"等焊脚",unequal:"不等焊脚",throat:"等脚喉厚"});
+        if(d.weldMode==="throat")add("weldThroat");
+        else add("weldLeg");
+        if(d.weldMode==="unequal")add("weldLeg2");
+        add("weldLength","weldOffset","weldEndOffset","weldPitch","reverse");
+        preview+="\n长度 0 焊至末端偏移处，节距 0 只焊一段";
       } else {
         add("gussetProfile","d1","d2","gussetThickness","thicknessSide","location","locationOffset");
         if(d.gussetProfile==="polygonal")add("d3","d4");

@@ -1,7 +1,7 @@
 import type { FaceRef, Plane, PlasticRules, PlasticSpec, Snapshot, WallReport } from "./mygo";
 import type { CommandGroupSpec, FeatureDraft, FeaturePanelHandlers, UnitSystem } from "./ui";
 import type { FeatureHandleSpec } from "./viewport";
-import { escapeHTML, fromUserUnit, toUserUnit, unitLabel } from "./ui";
+import { escapeHTML, fromUserUnit, toUserUnit, unitLabel } from "./ui_values";
 import { planarOptions, type FieldChoices } from "./mechanical_input";
 
 const labels:Record<string,string>={

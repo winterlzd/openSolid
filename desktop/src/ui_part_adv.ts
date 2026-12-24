@@ -7,7 +7,8 @@ import type {
   Snapshot,
   Vec3,
 } from "./mygo";
-import { fromUserUnit, toUserUnit, type FeatureDraft, type UnitSystem } from "./ui";
+import { fromUserUnit, toUserUnit, type UnitSystem } from "./ui_values";
+import type { FeatureDraft } from "./ui";
 
 // W2-B: Exclusive UI module for Advanced Part Features, 3D Curves,
 // Direct Body Editing, Material Library, and Surface/Draft Evaluation.

@@ -494,6 +494,10 @@ var fieldLabels = map[string]string{
 	"samples":            "采样点数",
 	"wholeBody":          "检查整个实体",
 	"weldLeg":            "焊脚 (mm)",
+	"weldMode":           "尺寸方式",
+	"weldLeg2":           "第二焊脚 (mm)",
+	"weldThroat":         "喉厚 (mm)",
+	"weldEndOffset":      "末端偏移 (mm)",
 	"weldLength":         "焊段长度 (mm)",
 	"weldPitch":          "节距 (mm)",
 	"weldOffset":         "起始偏移 (mm)",
@@ -686,26 +690,30 @@ func (s *nativeWorkspace) properties() {
 			}
 		}
 		if len(st.Actions) > 0 {
-			row().Style(style.Gap(6)).Children(func() {
-				for _, a := range st.Actions {
-					if a.Label == "确定" || a.Label == "完成" || a.Label == "取消" {
-						color := style.Palette.Success
-						symbol := "done"
-						if a.Label == "取消" {
-							color = style.Palette.Danger
-							symbol = "cancel"
-						}
+			// Keep longer actions (edit keyframes, confirm deletion) reachable
+			// even in a narrow Linux property manager.
+			for actions := range slices.Chunk(st.Actions, 3) {
+				row().Style(style.Gap(6)).Children(func() {
+					for _, a := range actions {
+						if a.Label == "确定" || a.Label == "完成" || a.Label == "取消" {
+							color := style.Palette.Success
+							symbol := "done"
+							if a.Label == "取消" {
+								color = style.Palette.Danger
+								symbol = "cancel"
+							}
 
-						b := flat(a.Label).Style(style.Height(24), style.MinWidth(24), style.Background(color.Alpha(.13)), style.BorderWidth(1), style.BorderColor(color.Alpha(.6)))
-						b.Style(style.Hover(style.Background(color.Alpha(.28))))
-						b.Children(func() { s.glyph(symbol, a.Label, 17) }).OnClick(func() {
-							s.send("action", a.ID, nil)
-						})
-					} else {
-						ui.Button(a.Label).OnClick(func() { s.send("action", a.ID, nil) })
+							b := flat(a.Label).Style(style.Height(24), style.MinWidth(24), style.Background(color.Alpha(.13)), style.BorderWidth(1), style.BorderColor(color.Alpha(.6)))
+							b.Style(style.Hover(style.Background(color.Alpha(.28))))
+							b.Children(func() { s.glyph(symbol, a.Label, 17) }).OnClick(func() {
+								s.send("action", a.ID, nil)
+							})
+						} else {
+							ui.Button(a.Label).OnClick(func() { s.send("action", a.ID, nil) })
+						}
 					}
-				}
-			})
+				})
+			}
 			line()
 		}
 	})
@@ -726,6 +734,9 @@ func propertyRows(st *workspaceState) []propertyRow {
 		fields = append(fields, k)
 	}
 	order := strings.Fields("motorMate motorSide motorProfile motorRPM motorReverse motorDuration motorFPS motorApply name op sketchId pathSketchId secondSketchId depth depth2 axis angle helixMode pitch revolutions height startAngleDeg taperAngleDeg ccw reverse taperOutward")
+	if _, weld := st.Fields["weldMode"]; weld {
+		order = strings.Fields("previewVisible support1 support2 weldMode weldLeg weldLeg2 weldThroat weldLength weldPitch weldOffset weldEndOffset reverse")
+	}
 	rank := func(k string) int {
 		if i := slices.Index(order, k); i >= 0 {
 			return i

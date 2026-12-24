@@ -156,10 +156,18 @@ func (d *Document) designBindings() []parameterBinding {
 			}
 		case FeatWeldBead:
 			if w := f.Weldment; w != nil {
-				length("weldLeg", "焊脚尺寸", &w.WeldLeg)
+				if w.WeldThroat > 0 {
+					length("weldThroat", "焊缝喉厚", &w.WeldThroat)
+				} else {
+					length("weldLeg", "焊脚尺寸", &w.WeldLeg)
+					if w.WeldLeg2 > 0 {
+						length("weldLeg2", "第二焊脚", &w.WeldLeg2)
+					}
+				}
 				length("weldLength", "焊段长度", &w.WeldLength)
 				length("weldPitch", "焊缝节距", &w.WeldPitch)
 				length("weldOffset", "起始偏移", &w.WeldOffset)
+				length("weldEndOffset", "末端偏移", &w.WeldEndOffset)
 			}
 		case FeatSheet:
 			if sheet := f.Sheet; sheet != nil {

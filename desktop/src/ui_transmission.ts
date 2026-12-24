@@ -1,7 +1,7 @@
 import type { AssemblyView, MateRef, TransmissionSpec } from "./mygo";
 import type { MateDraft } from "./ui_assembly";
 import type { CommandGroupSpec, UnitSystem } from "./ui";
-import { escapeHTML, formatUnitValue, fromUserUnit, unitLabel } from "./ui";
+import { escapeHTML, formatUnitValue, fromUserUnit, unitLabel } from "./ui_values";
 import type { FieldChoices } from "./mechanical_input";
 
 export const TRANSMISSION_ICONS:Record<string,string>={

@@ -17,7 +17,7 @@ import { Silhouette } from "./silhouette";
 import { MotionBlur } from "./motion_blur";
 import { CPUViewport, NavigationRaster } from "./cpu_viewport";
 import { AssemblyProjection } from "./assembly_projection";
-import { FrameQueue } from "./frame_queue";
+import { FrameQueue, HoverPreview } from "./frame_queue";
 import { DeferredBounds } from "./viewport_pages";
 import { AssemblyBatches } from "./assembly_batches";
 import { planeName, sidePlane, sideView, standardPlane, standardPlanes } from "./standard_planes";
@@ -236,6 +236,7 @@ export interface FeaturePreviewSpec {
   detailId?: string;
   bodies: Pick<BodyView, "id" | "positions" | "normals" | "edges" | "faceGroups" | "hidden">[];
   handle?: FeatureHandleSpec | null;
+  onDrawn?(): void;
 }
 
 export interface FeatureHandleSpec {
@@ -311,6 +312,7 @@ export interface ViewportHost extends PMIEvents {
   onGestureDirection?(direction: "up" | "down" | "left" | "right"): void;
   onSurfacePole?(u:number,v:number,axis:number,value:number,finished:boolean):void;
   onFeatureHandleDrag?(handleId: string, value: number, committed: boolean): void;
+  featureHandleValue?(handleId: string): number | undefined;
   onSectionOffsetDrag?(offset: number, committed: boolean): void;
   formatSectionOffset?(offsetMm: number): string;
   onViewChange?(info: { name: string; canPrevious: boolean }): void;
@@ -600,12 +602,13 @@ export class Viewport {
   private surfaceControls?: SurfaceControls;
   private poleDrag:SurfacePoleDrag|null=null;
   private activeHandle: FeatureHandleSpec | null = null;
+  private nextHandle?: FeatureHandleSpec | null;
+  private previewDrawn?: () => void;
   private handleMeshes?: {
     shaft: THREE.Mesh<THREE.CylinderGeometry,THREE.MeshBasicMaterial>;
     cone: THREE.Mesh<THREE.ConeGeometry,THREE.MeshBasicMaterial>;
-    hit: THREE.Mesh<THREE.SphereGeometry,THREE.MeshBasicMaterial>;
   };
-  private draggingHandle: { spec: FeatureHandleSpec; startVal: number; startPointer: { x: number; y: number } } | null = null;
+  private draggingHandle: { spec: FeatureHandleSpec; startVal: number; startPointer: { x: number; y: number }; moved: boolean } | null = null;
 
   // 3D Assembly layer, live component drag & explode triad gizmo
   private assemblyLayer: AssemblyViewportLayer;
@@ -699,6 +702,7 @@ export class Viewport {
   private dragHistory = false;
   private lastPointer = { x: 0, y: 0, clientX: 0, clientY: 0, world: null as Vec3 | null, sketch: null as Vec2 | null };
   private lastHoverPick: ViewportPick | null = null;
+  private readonly hoverPreview = new HoverPreview<ViewportPick | null>(() => this.frames.requestInput());
 
   // Selection state mirrored in viewport
   private selectedItems: SelectionItem[] = [];
@@ -738,15 +742,26 @@ export class Viewport {
     this.invalidate();
   });
   private readonly frames = new FrameQueue(now => {
-    if (!this.cpu && !this.rasterReason && (!this.renderer || this.renderer.getContext().isContextLost())) return;
+    const report = this.previewDrawn;
+    this.previewDrawn = undefined;
+    if (!this.cpu && !this.rasterReason && (!this.renderer || this.renderer.getContext().isContextLost())) {
+      // The property panel remains usable when no viewport is available.
+      report?.();
+      return;
+    }
     const started = this.motion.moving ? performance.now() : 0;
     if (this.anim) this.stepAnim(now);
     this.updateCamera();
+    if (this.nextHandle !== undefined) {
+      this.activeHandle = this.nextHandle;
+      this.buildHandleVisual(this.activeHandle);
+    }
     this.syncDrawingBuffer(this.adaptiveMotion && (this.motion.moving || !!this.anim));
     const gesture = this.navMode === "none" ? this.wheelGesture : this.navMode;
     const moving = this.motion.moving && this.macViewport && viewControls().motionBlur;
     const blur = this.motionBlur.prepare(this.camera, this.snap?.revision, moving ? gesture : undefined);
     this.render(this.constrainedMotion, blur);
+    report?.();
     window.clearTimeout(this.blurTimer);
     if (blur) {
       this.blurredFrames++;
@@ -778,6 +793,11 @@ export class Viewport {
   }, () => {
     this.flushNavigation();
     this.flushPendingPointerMove();
+    const preview = this.hoverPreview.take();
+    if (preview && !this.motion.moving && !this.anim && !this.rasterReason) {
+      this.lastHoverKey = preview.key;
+      this.showHover(viewControls().highlight ? preview.value : null);
+    }
   });
 
   constructor(canvas: HTMLCanvasElement, overlay: HTMLElement, host: ViewportHost, restartSoftware?: () => Promise<void>) {
@@ -999,6 +1019,7 @@ export class Viewport {
       "position:absolute;display:none;pointer-events:none;z-index:10;background:#fffbe6;border:1px solid #d4a615;color:#2b2b2b;" +
       "border-radius:3px;padding:1px 5px;font-size:10.5px;font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.18);width:max-content;max-width:calc(100% - 12px);overflow-wrap:anywhere";
     this.handleCalloutEl = document.createElement("div");
+    this.handleCalloutEl.className="vp-handle-value";
     this.handleCalloutEl.style.cssText =
       "position:absolute;display:none;pointer-events:none;z-index:10;background:#1f74d1;color:#fff;border-radius:3px;" +
       "padding:2px 6px;font-size:11px;font-weight:600;box-shadow:0 2px 6px rgba(0,0,0,.22);white-space:nowrap;transform:translate(12px,-50%)";
@@ -1276,6 +1297,7 @@ export class Viewport {
   }
 
   dispose() {
+    this.hoverPreview.cancel();
     this.releaseContextListeners?.();
     this.navigationRaster?.dispose();
     window.removeEventListener("blur", this.cancelInteraction);
@@ -1297,12 +1319,10 @@ export class Viewport {
     this.assemblyLayer.dispose();
     this.projections?.dispose();
     if (this.handleMeshes) {
-      const {shaft,cone,hit}=this.handleMeshes;
+      const {shaft,cone}=this.handleMeshes;
       shaft.geometry.dispose();
       cone.geometry.dispose();
-      hit.geometry.dispose();
       shaft.material.dispose();
-      hit.material.dispose();
     }
     this.studio?.dispose();
     this.background.geometry.dispose();
@@ -1842,10 +1862,13 @@ export class Viewport {
       this.host.onSurfacePole?.(d.u,d.v,d.axis,d.startVal,true);
     }
     if (this.draggingHandle) {
-      this.activeHandle = this.draggingHandle.spec;
+      const {spec,moved}=this.draggingHandle;
       this.draggingHandle = null;
-      this.buildHandleVisual(this.activeHandle);
-      this.host.onFeatureHandleDrag?.(this.activeHandle.id, this.activeHandle.value, true);
+      if (moved) {
+        this.activeHandle = spec;
+        this.buildHandleVisual(spec);
+        this.host.onFeatureHandleDrag?.(spec.id, spec.value, true);
+      }
     }
     this.handleCalloutEl.style.display = "none";
     this.canvas.style.cursor = "";
@@ -1877,6 +1900,7 @@ export class Viewport {
         this.invalidate();
       }
       this.flushPendingPointerMove();
+      this.hoverPreview.cancel();
       canvas.setPointerCapture(e.pointerId);
       this.activePointer = e.pointerId;
       const rect = this.getCanvasRect();
@@ -1891,8 +1915,11 @@ export class Viewport {
       if (e.button === 1 || (e.button === 0 && e.altKey && !this.snap?.sketch)) {
         this.dragHistory = false;
         if (e.button === 1 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
-          const now = performance.now();
-          if (now - this.lastMMBDownAt < 340 && Math.hypot(x - this.lastMMBPos.x, y - this.lastMMBPos.y) < 6) {
+          // A software GL frame can delay delivery of the second press well
+          // past the double-click interval. Compare the input times instead.
+          const now = e.timeStamp;
+          const elapsed = now - this.lastMMBDownAt;
+          if (this.lastMMBDownAt > 0 && elapsed >= 0 && elapsed < 340 && Math.hypot(x - this.lastMMBPos.x, y - this.lastMMBPos.y) < 6) {
             this.lastMMBDownAt = 0;
             this.navMode = "none";
             this.fit("all", true);
@@ -1916,6 +1943,9 @@ export class Viewport {
           this.orbitPivotMesh.scale.setScalar(Math.max(0.4, this.distance / 320));
           this.orbitPivotMesh.visible = viewControls().pivot;
         }
+        // Draw the pivot on the same surface as the drag. Otherwise the
+        // full-resolution frame on press can stall the very first movement.
+        if (this.immediateNavigationPreview) this.motion.drag();
         this.invalidate();
         return;
       }
@@ -1944,12 +1974,15 @@ export class Viewport {
         }
         // 2) Instant3D / Feature Drag Handle
         if (this.activeHandle && this.hitTestFeatureHandle(x, y)) {
+          // The visible mesh can predate the latest valid numeric input
+          // while the kernel is rebuilding. Anchor the drag to the draft.
+          const value=this.host.featureHandleValue?.(this.activeHandle.id) ?? this.activeHandle.value;
+          const spec={...this.activeHandle,value};
           this.draggingHandle = {
-            spec: this.activeHandle,
-            startVal: this.activeHandle.value,
+            spec, startVal: value, moved: false,
             startPointer: { x, y },
           };
-          this.updateHandleCallout(x, y, this.activeHandle);
+          this.updateHandleCallout(x, y, spec);
           return;
         }
         // 2.5) Section Plane Offset Drag (frame edge anytime; interior also while section panel is open)
@@ -2171,6 +2204,9 @@ export class Viewport {
       }
       if (this.draggingHandle) {
         this.cancelPendingPointerMove();
+        const d=this.draggingHandle;
+        if(!d.moved && Math.hypot(x-d.startPointer.x,y-d.startPointer.y)<3)return;
+        d.moved=true;
         const nextVal = this.computeHandleDragValue(this.draggingHandle, x, y);
         this.activeHandle = { ...this.draggingHandle.spec, value: nextVal };
         this.buildHandleVisual(this.activeHandle);
@@ -2292,11 +2328,13 @@ export class Viewport {
         return;
       }
       if (this.draggingHandle) {
-        const finalVal = this.computeHandleDragValue(this.draggingHandle, x, y);
-        const id = this.draggingHandle.spec.id;
-        this.activeHandle = { ...this.draggingHandle.spec, value: finalVal };
+        const d=this.draggingHandle;
         this.draggingHandle = null;
         this.handleCalloutEl.style.display = "none";
+        if(!d.moved && Math.hypot(x-d.startPointer.x,y-d.startPointer.y)<3)return;
+        const finalVal=this.computeHandleDragValue(d,x,y);
+        const id=d.spec.id;
+        this.activeHandle = { ...d.spec, value: finalVal };
         this.buildHandleVisual(this.activeHandle);
         this.host.onFeatureHandleDrag?.(id, finalVal, true);
         this.invalidate();
@@ -2358,12 +2396,17 @@ export class Viewport {
   }
 
   private queueNavigation(delta: NavigationDelta, continuousInput: boolean) {
+    this.hoverPreview.cancel();
     const now = performance.now();
     this.anim = null;
     if (!this.motion.moving && now - this.wheelHistoryAt > 300) this.pushViewHistory();
     this.wheelHistoryAt = now;
     this.wheelGesture = delta.kind;
-    this.motion.moved(now,continuousInput);
+    // A first wheel notch can take longer to rasterize on software GL
+    // than the entire continuous-input window. Do not block that first
+    // feedback on the full-resolution draw. Real GPUs still avoid a
+    // backing-buffer resize on a single notch.
+    this.motion.moved(now,continuousInput || this.immediateNavigationPreview);
     const combined = this.pendingNavigation && mergeNavigation(this.pendingNavigation,delta);
     if (!combined) this.flushNavigation();
     this.pendingNavigation = combined ?? delta;
@@ -2384,6 +2427,7 @@ export class Viewport {
     const { w,h } = this.getCanvasSize();
     const delta = viewKey(e, viewControls().arrowDegrees, w, h);
     if (!delta) return false;
+    this.hoverPreview.cancel();
     this.finishCameraAnimation();
     if (!e.repeat) this.pushViewHistory();
     if (delta.kind === "pan") this.panByPixels(delta.dx, delta.dy);
@@ -2398,6 +2442,7 @@ export class Viewport {
   }
 
   private cancelPendingPointerMove() {
+    this.hoverPreview.cancel();
     this.pendingPointerMove = null;
   }
 
@@ -3334,6 +3379,7 @@ export class Viewport {
   }
 
   private clearHover() {
+    this.hoverPreview.cancel();
     const hadHover =
       this.lastHoverKey !== "" ||
       this.hoverFaceMesh.visible ||
@@ -3368,6 +3414,9 @@ export class Viewport {
   }
 
   private updateHover(x: number, y: number, _ev: CanvasEvent) {
+    const defer = this.canRasterNavigate && !this.rasterReason && !this.activeHandle &&
+      this.activePointer === null && !(this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad());
+    if (!defer) this.hoverPreview.cancel();
     if (this.snap?.sketch && !this.projectionPicking) {
       if (this.hoverFaceMesh.visible || this.hoverEdge.visible || this.hoverVertex.visible || this.hoverPlaneKey !== null) {
         this.lastHoverKey = "";
@@ -3452,13 +3501,20 @@ export class Viewport {
     }
 
     const hit = this.snap?.sketch && this.projectionPicking ? this.pickProjectionSource(x, y) : this.pickAt(x, y);
-    this.lastHoverPick = hit;
     const nextKey = this.hoverIdentityKey(hit);
+    if (this.host.onHoverChange && nextKey !== this.hoverIdentityKey(this.lastHoverPick)) {
+      this.host.onHoverChange(hit);
+    }
+    this.lastHoverPick = hit;
     if (nextKey === this.lastHoverKey) {
+      this.hoverPreview.cancel();
+      return;
+    }
+    if (defer) {
+      this.hoverPreview.defer(nextKey,hit);
       return;
     }
     this.lastHoverKey = nextKey;
-    this.host.onHoverChange?.(hit);
     this.showHover(viewControls().highlight ? hit : null);
   }
 
@@ -3880,6 +3936,7 @@ export class Viewport {
   }
 
   setSnapshot(snap: SnapshotEx, colors?: Record<string, string>) {
+    this.hoverPreview.cancel();
     this.otherFaces.restore();
     if (this.compDrag && (this.snap?.docId !== snap.docId || this.snap?.revision !== snap.revision)) {
       this.cancelInteraction();
@@ -4857,6 +4914,10 @@ export class Viewport {
   }
 
   setGhostPreview(preview: FeaturePreviewSpec | null) {
+    // The previous arrow remains pickable until its replacement is drawn.
+    // The flat-pattern panel must not publish a result one frame earlier.
+    this.nextHandle = preview?.handle;
+    this.previewDrawn = preview?.onDrawn;
     for (const c of [...this.previewGroup.children]) {
       const obj = c as THREE.Mesh | THREE.LineSegments;
       obj.geometry?.dispose();
@@ -4880,7 +4941,8 @@ export class Viewport {
       this.bodies.visible = this.edges.visible = part && !this.replacingBody;
     }
     if (!preview) {
-      this.setFeatureHandle(null);
+      this.activeHandle=null;
+      this.buildHandleVisual(null);
       this.invalidate();
       return;
     }
@@ -4989,9 +5051,6 @@ export class Viewport {
         this.previewGroup.add(loop);
       }
     }
-    if (preview.handle !== undefined) {
-      this.setFeatureHandle(preview.handle);
-    }
     this.invalidate();
   }
 
@@ -4999,13 +5058,9 @@ export class Viewport {
     this.setGhostPreview(null);
   }
 
-  setFeatureHandle(handle: FeatureHandleSpec | null) {
-    this.activeHandle = handle;
-    this.buildHandleVisual(handle);
-    this.invalidate();
-  }
-
   private buildHandleVisual(handle: FeatureHandleSpec | null) {
+    // A drag processed before paint supersedes a queued kernel reply.
+    this.nextHandle=undefined;
     this.handleGroup.visible=!!handle;
     if (!handle) {
       this.handleMeshes?.shaft.material.color.set("#1f74d1");
@@ -5019,12 +5074,11 @@ export class Viewport {
       const mat=new THREE.MeshBasicMaterial({color:"#1f74d1",depthTest:false,transparent:true,opacity:.95});
       const shaft=new THREE.Mesh(new THREE.CylinderGeometry(.09,.09,1,10),mat);
       const cone=new THREE.Mesh(new THREE.ConeGeometry(.34,.9,14),mat);
-      const hit=new THREE.Mesh(new THREE.SphereGeometry(.9,10,8),new THREE.MeshBasicMaterial({visible:false}));
       shaft.renderOrder=cone.renderOrder=22;
-      this.handleMeshes={shaft,cone,hit};
-      this.handleGroup.add(shaft,cone,hit);
+      this.handleMeshes={shaft,cone};
+      this.handleGroup.add(shaft,cone);
     }
-    const {shaft,cone,hit}=this.handleMeshes;
+    const {shaft,cone}=this.handleMeshes;
     const {origin:o,dir:v,value}=handle;
     const dir=new THREE.Vector3(v.x,v.y,v.z).normalize();
     if (dir.lengthSq()<.1) dir.set(0,0,1);
@@ -5035,17 +5089,23 @@ export class Viewport {
     cone.quaternion.copy(shaft.quaternion);
     cone.scale.setScalar(scale);
     cone.position.set(o.x,o.y,o.z).addScaledVector(dir,value+scale*.45);
-    hit.scale.setScalar(scale);
-    hit.position.copy(cone.position);
     // Picking may run before the next animation frame.
     this.handleGroup.updateMatrixWorld(true);
   }
 
   private hitTestFeatureHandle(x: number, y: number): boolean {
     if (!this.handleMeshes || !this.activeHandle) return false;
+    // Both the cone and the shaft are visible affordances. Keep a small
+    // CSS-pixel margin when zoomed out. A world-space hit sphere can also
+    // steal clicks from unrelated geometry when zoomed far in.
+    const {shaft,cone}=this.handleMeshes;
+    const o=this.activeHandle.origin;
+    const a=this.project(new THREE.Vector3(o.x,o.y,o.z));
+    const b=this.project(new THREE.Vector3(0,.5,0).applyMatrix4(cone.matrixWorld));
+    if(!a.behind&&!b.behind && segClosest2D({x,y},a,b).d<=7) return true;
     const ndc = this.toNDC(x, y);
     this.raycaster.setFromCamera(ndc, this.camera);
-    return this.raycaster.intersectObject(this.handleMeshes.hit, false).length > 0;
+    return this.raycaster.intersectObject(cone,false).length>0 || this.raycaster.intersectObject(shaft,false).length>0;
   }
 
   private moveSurfacePole(d:SurfacePoleDrag,x:number,y:number,finished:boolean) {
@@ -5593,6 +5653,7 @@ export class Viewport {
   }
 
   private animateTo(toTarget: THREE.Vector3, toQuat: THREE.Quaternion, toDist: number, viewName: string, durationMs = 260) {
+    this.hoverPreview.cancel();
     this.anim = {
       fromTarget: this.target.clone(),
       toTarget: toTarget.clone(),
@@ -6180,6 +6241,10 @@ export class Viewport {
     return this.linuxSoftware && this.adaptiveMotion && !this.sectionCfg?.enabled &&
       !this.snap?.sketch && !this.snap?.sketch3d && this.snap?.docType!=="drawing" &&
       (this.style==="shadedEdges" || this.style==="shaded");
+  }
+
+  private get immediateNavigationPreview() {
+    return this.canRasterNavigate || (this.adaptiveMotion && (!!this.cpu || !!this.rasterReason));
   }
 
   private computeTriadDragDistance(

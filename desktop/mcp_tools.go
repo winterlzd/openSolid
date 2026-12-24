@@ -1396,6 +1396,16 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 				item["gussetProfile"], item["d1"], item["d2"], item["gussetThickness"] = w.GussetProfile, w.D1, w.D2, w.GussetThickness
 			case cad.FeatWeldBead:
 				item["weldLeg"], item["weldLength"], item["weldPitch"], item["weldOffset"], item["reverse"] = w.WeldLeg, w.WeldLength, w.WeldPitch, w.WeldOffset, f.Reverse
+				if w.WeldLeg2 != 0 {
+					item["weldLeg2"] = w.WeldLeg2
+				}
+				if w.WeldThroat != 0 {
+					delete(item, "weldLeg")
+					item["weldThroat"] = w.WeldThroat
+				}
+				if w.WeldEndOffset != 0 {
+					item["weldEndOffset"] = w.WeldEndOffset
+				}
 			}
 		}
 	case cad.FeatThread:

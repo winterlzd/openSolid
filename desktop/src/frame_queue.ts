@@ -101,3 +101,36 @@ export class FrameQueue {
     this.deadline = undefined;
   }
 }
+
+// On software GL a single whole-scene highlight may take longer than the
+// entire pointer pass. Keep picking synchronous. Only the visual preview
+// waits for a stable target. Consume it *after* this frame's input so a
+// timer expiring while the previous draw was blocked cannot show stale ink.
+export class HoverPreview<T> {
+  private queued?: { key: string; value: T; timer: number; ready: boolean };
+
+  constructor(private readonly requestInput: () => void) {}
+
+  defer(key: string, value: T) {
+    if (key === this.queued?.key) return;
+    this.cancel();
+    const timer = window.setTimeout(() => {
+      if (!this.queued || this.queued.timer !== timer) return;
+      this.queued.ready = true;
+      this.requestInput();
+    }, 75);
+    this.queued = {key, value, timer, ready: false};
+  }
+
+  take() {
+    if (!this.queued?.ready) return;
+    const {key, value} = this.queued;
+    this.cancel();
+    return {key, value};
+  }
+
+  cancel() {
+    if (this.queued) window.clearTimeout(this.queued.timer);
+    this.queued = undefined;
+  }
+}

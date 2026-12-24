@@ -3694,3 +3694,5 @@ dialog.ms-key-dialog {
   .mk-table { margin:0 5px; }
   .mk-table thead th { font-size:11px; }
 }
+#wm-section { white-space:pre-line; line-height:1.6; font-variant-numeric:tabular-nums; color:#175e91; }
+#wm-section:empty { display:none; }

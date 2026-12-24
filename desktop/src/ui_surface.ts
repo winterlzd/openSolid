@@ -1,8 +1,9 @@
 import { blendDraft, blendSources, renderBlendFields } from "./ui_blend";
 import { renderNetEditor, starterNet, starterGrid } from "./ui_nurbs";
-import { sidePlane, standardPlanes } from "./standard_planes";
+import { planeName, sidePlane, standardPlanes } from "./standard_planes";
 import type { BodyView, FeatureInput, NormalWallReport, Snapshot } from "./mygo";
-import { escapeHTML, fromUserUnit, planeName, unitLabel, type FeatureDraft, type FeaturePanelHandlers, type UnitSystem } from "./ui";
+import { escapeHTML, fromUserUnit, unitLabel, type UnitSystem } from "./ui_values";
+import type { FeatureDraft, FeaturePanelHandlers } from "./ui";
 
 const tools: Record<string, string> = {
   "surface:extrude": "surfaceExtrude", "surface:loft": "surfaceLoft",

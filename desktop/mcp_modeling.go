@@ -325,6 +325,9 @@ type mcpFeatureArgs struct {
 	// port-weldments: Weldments (焊件) args
 	Weldment           *cad.WeldmentFeature `json:"weldment,omitempty"`
 	WeldLeg            float64              `json:"weldLeg,omitempty"`
+	WeldLeg2           float64              `json:"weldLeg2,omitempty"`
+	WeldThroat         float64              `json:"weldThroat,omitempty"`
+	WeldEndOffset      float64              `json:"weldEndOffset,omitempty"`
 	WeldLength         float64              `json:"weldLength,omitempty"`
 	WeldPitch          float64              `json:"weldPitch,omitempty"`
 	WeldOffset         float64              `json:"weldOffset,omitempty"`

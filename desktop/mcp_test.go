@@ -9574,3 +9574,26 @@ func TestMCPMotionStudyKeys(t *testing.T) {
 		t.Fatal("missing keys", out["study"])
 	}
 }
+
+func TestMCPWeldBeadSection(t *testing.T) {
+	s := newSolid()
+	in := weldmentCorner(t, s)
+	c := referenceClient(t, s)
+	c.mustTool("inspect", objMap{"what": "schema", "kind": "weldBead"})
+	reply := c.mustTool("create_feature", objMap{"kind": "weldBead", "faceTopoIds": []cad.TopoID{in.Faces[0].TopoID, in.Faces[1].TopoID},
+		"params": objMap{"weldLeg": 3, "weldLeg2": 4, "weldOffset": 3, "weldEndOffset": 7}})
+	id := str(reply, "createdId")
+	check := func(want, area, throat float64) {
+		t.Helper()
+		list := c.mustTool("inspect", objMap{"what": "cut_list"})
+		rows := list["items"].([]any)
+		sec := rows[len(rows)-1].(objMap)["weldSection"].(objMap)
+		if num(list, "weldLengthMm") != want || math.Abs(num(sec, "areaMm2")-area) > 1e-6 || math.Abs(num(sec, "throat")-throat) > 1e-6 {
+			t.Fatal(list)
+		}
+	}
+	check(40, 6, 2.4)
+	c.mustTool("manage_feature", objMap{"featureId": id, "action": "update", "params": objMap{"weldment": objMap{
+		"weldLeg": 0, "weldLeg2": 0, "weldThroat": 3, "weldOffset": 3, "weldEndOffset": 6, "weldLength": 10, "weldPitch": 18}}})
+	check(20, 9, 3)
+}

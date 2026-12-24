@@ -11,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 48
+const DocumentVersion = 49
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -1315,6 +1315,9 @@ func (d *Document) forStorage() *Document {
 		if f.Kind == FeatPlastic || f.Kind == FeatWeldBead || f.Sheet != nil && f.Sheet.specialEnds() {
 			cp.Version = max(cp.Version, 48)
 		}
+		if f.Kind == FeatWeldBead && f.Weldment.advancedBead() {
+			cp.Version = max(cp.Version, 49)
+		}
 		if f.Sheet != nil && len(f.Sheet.Cutouts) > 0 {
 			cp.Version = max(cp.Version, 38)
 		}
@@ -1599,6 +1602,9 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		}
 		if d.Version < 48 && f.Kind == FeatWeldBead {
 			return fmt.Errorf("焊缝需要版本 48 或更高的文档")
+		}
+		if d.Version < 49 && f.Kind == FeatWeldBead && f.Weldment.advancedBead() {
+			return fmt.Errorf("不等焊脚、喉厚尺寸或焊缝末端偏移需要版本 49 或更高的文档")
 		}
 		if d.Version < 48 && f.Sheet != nil && f.Sheet.specialEnds() {
 			return fmt.Errorf("横向法兰、斜接法兰、撕裂和圆卷边要求版本 48 或更高的文档")

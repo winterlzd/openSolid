@@ -730,6 +730,51 @@ async function mechanicalWeld() {
     await page.locator("#tb-undo").click();
     await waitForDocument(page,d=>d.bodies.length===2);
 
+    await button("角焊缝").click();
+    for(const i of [0,1])await wm("support-"+i).selectOption(planes[i]);
+    await wm("mode").selectOption("unequal");
+    await wm("leg").fill("3");
+    await wm("leg2").fill("4");
+    await wm("offset").fill("3");
+    await wm("end-offset").fill("7");
+    const info=s=>wm("section").filter({hasText:s}).waitFor();
+    await info("焊长 40 mm · 体积 240 mm³");
+    await info("喉厚 2.4 mm · 截面 6 mm²");
+    await wm("swap").click();
+    assert.equal(await wm("leg").inputValue(),"4");
+    assert.equal(await wm("leg2").inputValue(),"3");
+    assert.equal(await wm("support-0").inputValue(),planes[0]);
+    const angled=await accept("leg2");
+    const section=angled.weldment.cutList.items.at(-1).weldSection;
+    assert.deepEqual([section.leg1,section.leg2],[4,3]);
+    assert.ok(Math.abs(section.throat-2.4)<1e-6);
+    await page.locator('.node[data-kind="feature"]').filter({hasText:"角焊缝"}).first().dblclick();
+    assert.equal(await wm("mode").inputValue(),"unequal");
+    assert.equal(await wm("end-offset").inputValue(),"7");
+    await info("喉厚 2.4 mm");
+    await wm("mode").selectOption("throat");
+    assert.ok(Math.abs(Number(await wm("throat").inputValue())-2.4)<1e-6);
+    await wm("throat").fill("3");
+    await wm("length").fill("10");
+    await wm("pitch").fill("18");
+    await info("2 段 · 焊长 20 mm · 体积 180 mm³");
+    await wm("mode").selectOption("equal");
+    assert.ok(Math.abs(Number(await wm("leg").inputValue())-3*Math.SQRT2)<1e-6);
+    await info("喉厚 3 mm");
+    await wm("mode").selectOption("throat");
+    await wm("end-offset").fill("44");
+    await page.locator("#pm-error").filter({hasText:"公共长度"}).waitFor();
+    assert.equal(await wm("section").innerText(),"");
+    await wm("end-offset").fill("7");
+    const throat=await accept("end-offset");
+    assert.equal(throat.weldment.cutList.weldLengthMm,20);
+    assert.equal(throat.bodies.length,4);
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.bodies.length===3&&d.weldment.cutList.weldLengthMm===40);
+    await page.locator("#tb-undo").click();
+    await waitForDocument(page,d=>d.bodies.length===2);
+    console.log("PASS unequal fillet welds, swap legs, two setbacks, actual throat preview, edit and undo");
+
     await button("角撑板").click();
     for (const i of [0,1]) await wm("support-"+i).selectOption(planes[i]);
     await wm("gus-d1").fill("35");
@@ -762,6 +807,13 @@ async function mechanicalWeld() {
     await input("field","support1",choices[1].id);
     await native.waitForFunction(()=>window.nativeState?.fields?.support2==="");
     assert.ok(!await native.evaluate(()=>Object.hasOwn(window.nativeState.fields,"capThickness")));
+    await input("field","weldMode","unequal");
+    await native.waitForFunction(()=>window.nativeState?.fields?.weldLeg2===3);
+    await input("field","weldLeg2",4);
+    await input("action","swapLegs");
+    await native.waitForFunction(()=>window.nativeState?.fields?.weldLeg===4 && window.nativeState?.fields?.weldLeg2===3);
+    await input("field","weldMode","throat");
+    await native.waitForFunction(()=>window.nativeState?.fields?.weldThroat>0 && !Object.hasOwn(window.nativeState.fields,"weldLeg"));
     await input("action","cancel");
     await native.waitForFunction(()=>!window.nativeState.panel);
     console.log("PASS native weldment support menus and cancel");
@@ -945,11 +997,9 @@ async function mechanicalSheet() {
     await field("斜接角").fill("85");
     await page.locator("#pm-error").filter({hasText:"超出板宽"}).waitFor();
     await field("斜接角").fill("35");
-    await field("切线长度").fill("14.1234");
-    await page.locator("#sheet-flat-summary polygon").waitFor();
-    // Find the rendered blue arrow above the right-hand bend by colour.
-    // Click first: a sub-pixel gesture must not quantize the typed length.
-    const arrow=await (await page.waitForFunction(()=>{
+    // Locate the visible arrow twice. The previous valid preview must be
+    // on screen when editing the length, not an empty scene on a fast RPC.
+    const readArrow=async()=> (await page.waitForFunction(()=>{
       const c=document.querySelector("#canvas"),box=c.getBoundingClientRect();
       const w=c.width,h=c.height;
       if (Math.abs(w-box.width)>2 || Math.abs(h-box.height)>2) return null;
@@ -961,10 +1011,26 @@ async function mechanicalSheet() {
         }
       }
     })).jsonValue();
-    await page.mouse.click(...arrow);
-    assert.equal(await field("切线长度").inputValue(),"14.1234");
+    const summary=page.locator("#sheet-flat-summary polygon");
+    await summary.waitFor();
+    const initialArrow=await readArrow();
+    await field("切线长度").fill("14.1234");
+    await summary.waitFor();
+    const arrow=await readArrow();
+    assert.ok(arrow[1]>initialArrow[1]+12,"flat summary published ahead of the 3D preview");
+    await page.mouse.move(...arrow);
     await page.mouse.down();
-    await page.mouse.move(arrow[0],arrow[1]-24,{steps:4});
+    const valueLabel=page.locator(".vp-handle-value");
+    assert.ok(await valueLabel.isVisible(),"flange tip not pickable");
+    await page.mouse.move(arrow[0]+1,arrow[1]+1);
+    await page.mouse.up();
+    assert.equal(await field("切线长度").inputValue(),"14.1234");
+    // Grab the shaft, beyond the cone. A short click must not round a
+    // typed value, and dragging the bar must update the actual parameter.
+    await page.mouse.move(arrow[0],arrow[1]+84);
+    await page.mouse.down();
+    assert.ok(await valueLabel.isVisible(),"flange shaft not pickable");
+    await page.mouse.move(arrow[0],arrow[1]+60,{steps:4});
     await page.mouse.up();
     const dragged=Number(await field("切线长度").inputValue());
     assert.ok(dragged>14.5 && dragged<26,"flange arrow did not change tangent length: "+dragged);
@@ -1069,6 +1135,170 @@ async function mechanicalSheet() {
 
 // Losing a live GL context leaves the canvas bound to its original type.
 // Exercise the recovery path in a real renderer, including input while offline.
+// A first physical wheel detent must reach the software preview even
+// when detents are separated by much more than the burst threshold.
+// Record input to readable backing pixels, not the monitor scanout.
+async function linuxRing() {
+  await reset();
+  const { sketchId } = await rpc("BeginSketch","Front");
+  for(const radius of [42,16]) await rpc("AddEntity",{kind:"circle",pts:[{x:0,y:0}],radius});
+  await rpc("FinishSketch");
+  return rpc("AddFeature",{kind:"extrude",sketchId,op:"boss",depth:40});
+}
+
+async function linuxHover() {
+  const doc=await linuxRing();
+  const page=await open("linux",2);
+  try {
+    const canvas=page.locator("#canvas");
+    await page.keyboard.press("Control+1");
+    await page.waitForTimeout(500);
+    const original=await canvas.screenshot();
+    // Move across the front annulus and off the part once per animation
+    // frame. Count full-scene clears, independently of machine speed.
+    const results=await canvas.evaluate(async c=>{
+      const gl=c.getContext("webgl2");
+      const rect=c.getBoundingClientRect();
+      const y=rect.y+rect.height*.52;
+      const x=rect.x+rect.width/2+rect.height*.17;
+      const away=rect.x+rect.width*.94;
+      const next=()=>new Promise(requestAnimationFrame);
+      const move=clientX=>c.dispatchEvent(new PointerEvent("pointermove",{
+        isPrimary:true,pointerType:"mouse",pointerId:1,clientX,clientY:y,bubbles:true
+      }));
+      let clears=0;
+      const clear=gl.clear;
+      gl.clear=function(mask){if(mask&gl.COLOR_BUFFER_BIT) clears++;return clear.call(this,mask)};
+      try {
+        await next();
+        clears=0;
+        const start=performance.now();
+        for(let i=0;i<12;i++){move(i%2?away:x);await next()}
+        const elapsedMs=Math.round(performance.now()-start),during=clears;
+        move(x);
+        await next();
+        await new Promise(r=>setTimeout(r,180));
+        await next();
+        return {elapsedMs,during,settled:clears-during,glError:gl.getError()};
+      }finally{gl.clear=clear}
+    });
+    console.log("Linux hover",JSON.stringify(results));
+    assert.equal(results.glError,0);
+    assert.ok(results.settled>0,"no render on a stable hover");
+    assert.ok(!original.equals(await canvas.screenshot()),"no face highlight on a stable hover");
+    const rect=await canvas.boundingBox();
+    await page.mouse.move(rect.x+rect.width*.94,rect.y+rect.height*.52);
+    await page.waitForTimeout(240);
+    assert.ok(original.equals(await canvas.screenshot()),"highlight survived moving off the part");
+    assert.equal((await state()).revision,doc.revision);
+    if(process.env.OPEN_SOLID_HOVER_REFERENCE!=="1")assert.ok(results.during<6,"excess redraws on transient hover");
+  }finally{await page.close()}
+}
+
+async function linuxWheel() {
+  const doc=await linuxRing();
+  const page=await open("linux",2,process.env.OPEN_SOLID_WHEEL_NO_MSAA==="1"?"/?graphics=software":"");
+  const count=Math.min(16,Math.max(1,Number(process.env.OPEN_SOLID_WHEEL_TRIALS)||2));
+  try {
+    const canvas=page.locator("#canvas");
+    const sample=await canvas.evaluate(async (c,count)=>{
+      const gl=c.getContext("webgl2");
+      const ext=gl.getExtension("WEBGL_debug_renderer_info");
+      const driver=gl.getParameter(ext?.UNMASKED_RENDERER_WEBGL??gl.RENDERER);
+      const next=()=>new Promise(requestAnimationFrame);
+      const pause=ms=>new Promise(r=>setTimeout(r,ms));
+      const completed=async()=>{
+        const t=performance.now();
+        const sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+        if(!sync)throw Error("no WebGL fence");
+        gl.flush();
+        try{
+          for(;;){
+            const status=gl.clientWaitSync(sync,0,0);
+            if(status===gl.ALREADY_SIGNALED||status===gl.CONDITION_SATISFIED)return;
+            if(status===gl.WAIT_FAILED||performance.now()-t>16000)throw Error("wheel WebGL completion timeout");
+            await pause(1);
+          }
+        }finally{gl.deleteSync(sync)}
+      };
+      const initial=[c.width,c.height];
+      const rect=c.getBoundingClientRect();
+      const results=[];
+      window.waitSceneDraw=completed;
+      await next();await completed();
+      for(let i=0;i<count;i++){
+        await pause(350);
+        const t=performance.now();
+        c.dispatchEvent(new WheelEvent("wheel",{
+          clientX:rect.x+rect.width/2,clientY:rect.y+rect.height/2,
+          deltaY:i%2?-100:100,deltaMode:0,cancelable:true,bubbles:true
+        }));
+        await next();
+        const cpu=document.querySelector(".cpu-navigation:not([hidden])");
+        if(cpu)cpu.getContext("2d").getImageData(0,0,1,1);
+        else await completed();
+        const feedback=performance.now()-t;
+        const backend=cpu?"canvas2d":"webgl2";
+        while(c.dataset.motionBackend){
+          if(performance.now()-t>16000)throw Error("wheel never restored WebGL");
+          await next();
+        }
+        await completed();
+        const total=performance.now()-t;
+        if(c.width!==initial[0]||c.height!==initial[1])throw Error("wrong backing size after wheel");
+        results.push({backend,feedbackMs:Math.round(feedback*10)/10,fullMs:Math.round(total*10)/10});
+      }
+      return {driver,initial,msaa:gl.getContextAttributes()?.antialias,results,glError:gl.getError()};
+    },count);
+    console.log("Linux isolated wheel",JSON.stringify(sample));
+    assert.equal(sample.glError,0);
+    if(process.env.OPEN_SOLID_WHEEL_NO_MSAA==="1")assert.equal(sample.msaa,false);
+    assert.equal((await state()).revision,doc.revision);
+    const expected=process.env.OPEN_SOLID_WHEEL_REFERENCE==="1"?"webgl2":"canvas2d";
+    for(const entry of sample.results)assert.equal(entry.backend,expected,"unexpected first-notch renderer");
+    assert.equal(await page.locator(".cpu-navigation:visible").count(),0);
+    assert.deepEqual(await canvas.evaluate(c=>[c.width,c.height]),sample.initial);
+    console.log("PASS Linux isolated wheel feedback and high-resolution recovery");
+    // A stationary middle press draws the orbit pivot. Waiting for the first
+    // pointermove to enter navigation would queue a full GL frame ahead of it.
+    if (process.env.OPEN_SOLID_WHEEL_REFERENCE!=="1") {
+      const box=await canvas.boundingBox();
+      const x=box.x+box.width/2,y=box.y+box.height/2;
+      const results=[];
+      const trials=Math.min(12,Math.max(1,Number(process.env.OPEN_SOLID_PRESS_TRIALS)||1));
+      for(let i=0;i<trials;i++){
+        await page.mouse.move(x,y);
+        await page.evaluate(async()=>{await new Promise(requestAnimationFrame);await window.waitSceneDraw()});
+        await canvas.evaluate(c=>{
+          c.addEventListener("pointerdown",()=>{
+            const start=performance.now();
+            window.pressDraw=new Promise((resolve,reject)=>requestAnimationFrame(async()=>{
+              try{
+                const cpu=document.querySelector(".cpu-navigation:not([hidden])");
+                if(cpu)cpu.getContext("2d").getImageData(0,0,1,1);
+                else await window.waitSceneDraw();
+                resolve({backend:cpu?"canvas2d":"webgl2",feedbackMs:Math.round((performance.now()-start)*10)/10});
+              }catch(e){reject(e)}
+            }));
+          },{once:true});
+        });
+        await page.mouse.down({button:"middle"});
+        results.push(await page.evaluate(()=>window.pressDraw));
+        await page.mouse.move(x+12,y+8);
+        await page.mouse.up({button:"middle"});
+        await page.waitForSelector("#canvas:not([data-motion-backend])");
+        await page.evaluate(async()=>{await new Promise(requestAnimationFrame);await window.waitSceneDraw()});
+      }
+      console.log("Linux middle press",JSON.stringify(results));
+      const pressExpected=process.env.OPEN_SOLID_PRESS_REFERENCE==="1"?"webgl2":"canvas2d";
+      for(const entry of results)assert.equal(entry.backend,pressExpected,"unexpected middle press renderer");
+      assert.deepEqual(await canvas.evaluate(c=>[c.width,c.height]),sample.initial);
+      assert.equal(await canvas.evaluate(c=>c.getContext("webgl2").getError()),0);
+      assert.equal((await state()).revision,doc.revision);
+    }
+  }finally{await page.close()}
+}
+
 async function linuxContextRecovery() {
   await reset();
   const initial=await rpc("AddFeature",{kind:"sheet",sheet:{width:48,thickness:2,
@@ -1985,7 +2215,7 @@ async function navigate(platform = "darwin") {
     await rpc("FinishSketch");
     doc = await rpc("AddFeature", { kind: "extrude", sketchId, op: "boss", depth: 40 });
   }
-  const page = await open(platform, 2);
+  const page = await open(platform, 2, process.env.OPEN_SOLID_NAV_SOFTWARE==="1" ? "/?graphics=software" : "");
   phase("loaded");
   page.on("console", msg => {
     if (/Shader Error|INVALID_FRAMEBUFFER|GL_INVALID|Framebuffer is incomplete/.test(msg.text())) errors.push(msg.text());
@@ -3151,11 +3381,17 @@ async function coreInteractions() {
 try {
   if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {
     await windowsGraphicsStartup();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-wheel") {
+    await linuxWheel();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-hover") {
+    await linuxHover();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-recovery") {
     await linuxContextRecovery();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "tray") {
     await trayInteractions();
     await multipleFlanges();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "flange") {
+    await mechanicalSheet();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "mechanical" || process.env.OPEN_SOLID_E2E_FOCUS === "sheet") {
     await linuxPreview();
     await mechanicalSheet();
@@ -3171,6 +3407,8 @@ try {
       if (process.env.OPEN_SOLID_E2E_GPU!=="1") {
         await linuxProjection();
         await linuxContextRecovery();
+        await linuxWheel();
+        await linuxHover();
       }
     }
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "motion") {

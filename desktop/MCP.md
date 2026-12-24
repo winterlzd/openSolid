@@ -1742,11 +1742,23 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 {"kind":"weldBead","faceTopoIds":["f5:wm1:side:0:1","f5:wm2:side:0:3"],"params":{"weldLeg":4,"weldLength":10,"weldPitch":18,"weldOffset":3}}
 ```
 
-每段为直线等焊脚三角截面实体。`weldOffset` 为起端留空，`reverse:true` 从另一端起算。`weldPitch` 为起点间距，非零时必须大于单段长度。只建立能完整落在两面的焊段，最多 128 段，焊脚跨孔或越界会拒绝。该例得到三段共 30 mm。`inspect {"what":"cut_list"}` 使用 `weldLengthMm` 单独汇总。用下列 `manage_feature` 参数改为连续焊，从距端部 2 mm 处焊到另一端。
+每段为直线三角截面实体。`weldOffset` 为起端留空，`weldEndOffset` 为末端留空，`reverse:true` 从另一端起算。`weldPitch` 为起点间距，非零时必须大于单段长度。只建立能完整落在两面的焊段，最多 128 段，焊脚跨孔或越界会拒绝。该例得到三段共 30 mm。`inspect {"what":"cut_list"}` 使用 `weldLengthMm` 单独汇总。用下列 `manage_feature` 参数改为连续焊，从距端部 2 mm 处焊到另一端。
 
 ```json
 {"action":"update","featureId":"f6","params":{"weldment":{"weldLeg":3,"weldLength":0,"weldPitch":0,"weldOffset":2}}}
 ```
+
+`weldLeg` 沿第一个选面，`weldLeg2` 沿第二个选面，后者省略或为 0 时采用等焊脚。指定 `weldThroat` 则按实际夹角求两个相等的焊脚，此时不能同时指定非零焊脚。切换尺寸方式时请将原方式的字段设为 0。以下两组 `manage_feature` 参数可在样件上依次应用。
+
+```json
+{"action":"update","featureId":"f6","params":{"weldment":{"weldLeg":3,"weldLeg2":4,"weldThroat":0,"weldLength":0,"weldPitch":0,"weldOffset":3,"weldEndOffset":7}}}
+```
+
+```json
+{"action":"update","featureId":"f6","params":{"weldment":{"weldLeg":0,"weldLeg2":0,"weldThroat":3,"weldOffset":3,"weldEndOffset":6,"weldLength":10,"weldPitch":18}}}
+```
+
+用 `inspect {"what":"cut_list"}` 查看焊缝行的 `weldSection`。`leg1`、`leg2`、`throat` 以 mm 计，`areaMm2` 为截面积，`angleDeg` 为截面夹角。第一组的喉厚为 2.4 mm、焊长 40 mm。第二组共两段，截面积 9 mm²、焊长 20 mm。几何喉厚按根部到两焊趾连线段的最短距离计算，不含熔深。
 
 #### 塑料件与壁厚
 

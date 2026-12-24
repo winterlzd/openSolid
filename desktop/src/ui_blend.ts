@@ -1,7 +1,8 @@
 import { Vector3 } from "three";
 import type { FeatureInput, Snapshot } from "./mygo";
 import type { SurfaceBlendEnd } from "./cad_transport";
-import { escapeHTML, type FeatureDraft, type FeaturePanelHandlers } from "./ui";
+import { escapeHTML } from "./ui_values";
+import type { FeatureDraft, FeaturePanelHandlers } from "./ui";
 
 // Replay only the input availability up to the edited feature. Downstream
 // knits may have consumed both original sheets by the end of the history.

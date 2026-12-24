@@ -8,7 +8,7 @@ import type {
   WeldmentFeature,
 } from "./mygo";
 import type { CommandGroupSpec, UnitSystem } from "./ui";
-import { fromUserUnit, unitLabel } from "./ui";
+import { escapeHTML, fromUserUnit, unitLabel } from "./ui_values";
 
 // W3-A: SolidWorks-style Weldments (焊件) Icons, CommandManager, PropertyManagers & Drawing Table SVG.
 
@@ -74,7 +74,11 @@ export interface WeldmentDraft {
   editId?: string;
   original?: WeldmentFeature;
   previewVisible: boolean;
+  weldMode: "equal" | "unequal" | "throat";
   weldLeg: number;
+  weldLeg2: number;
+  weldThroat: number;
+  weldEndOffset: number;
   weldLength: number;
   weldPitch: number;
   weldOffset: number;
@@ -148,7 +152,11 @@ export function defaultWeldmentDraft(
   return {
     kind,
     previewVisible: true,
+    weldMode: "equal",
     weldLeg: 3,
+    weldLeg2: 3,
+    weldThroat: 2,
+    weldEndOffset: 0,
     weldLength: 0,
     weldPitch: 0,
     weldOffset: 0,
@@ -192,10 +200,6 @@ export function defaultWeldmentDraft(
     location: "mid",
     locationOffset: 0,
   };
-}
-
-function escapeHTML(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c] || c));
 }
 
 export function renderWeldmentPropertyManager(
@@ -425,16 +429,33 @@ export function renderWeldmentPropertyManager(
   } else if (draft.kind === "weldBead") {
     bodyHTML = `${supports}
       <div class="pm-group">
-        <div class="pm-group-title">等脚角焊缝</div>
-        <label class="pm-row"><span>焊脚 (${uLbl})</span><input id="wm-leg" type="number" min="0.01" value="${toU(draft.weldLeg)}"/></label>
+        <div class="pm-group-title">角焊缝截面</div>
+        <label class="pm-row"><span>尺寸方式</span>
+          <select id="wm-mode">
+            <option value="equal" ${draft.weldMode==="equal"?"selected":""}>等焊脚</option>
+            <option value="unequal" ${draft.weldMode==="unequal"?"selected":""}>不等焊脚</option>
+            <option value="throat" ${draft.weldMode==="throat"?"selected":""}>等脚喉厚</option>
+          </select>
+        </label>
+        ${draft.weldMode==="throat"?
+          `<label class="pm-row"><span>喉厚 a (${uLbl})</span><input id="wm-throat" type="number" min="0.01" value="${toU(draft.weldThroat)}"/></label>`:
+          `<label class="pm-row"><span>${draft.weldMode==="unequal"?"面 1 焊脚":"焊脚"} (${uLbl})</span><input id="wm-leg" type="number" min="0.01" value="${toU(draft.weldLeg)}"/></label>`}
+        ${draft.weldMode==="unequal"?
+          `<label class="pm-row"><span>面 2 焊脚 (${uLbl})</span><input id="wm-leg2" type="number" min="0.01" value="${toU(draft.weldLeg2)}"/></label>
+           <button class="relbtn" id="wm-swap" type="button">交换焊脚</button>`:""}
+        <div class="pm-hint" id="wm-section" role="status"></div>
+      </div>
+      <div class="pm-group">
+        <div class="pm-group-title">焊缝范围</div>
         <label class="pm-row"><span>起始偏移 (${uLbl})</span><input id="wm-offset" type="number" min="0" value="${toU(draft.weldOffset)}"/></label>
+        <label class="pm-row"><span>末端偏移 (${uLbl})</span><input id="wm-end-offset" type="number" min="0" value="${toU(draft.weldEndOffset)}"/></label>
         <label class="pm-check"><input id="wm-reverse" type="checkbox" ${draft.reverse?"checked":""}/> 反向焊接</label>
       </div>
       <div class="pm-group">
         <div class="pm-group-title">焊段分布</div>
         <label class="pm-row"><span>焊段长度 (${uLbl})</span><input id="wm-length" type="number" min="0" value="${toU(draft.weldLength)}"/></label>
         <label class="pm-row"><span>节距 (${uLbl})</span><input id="wm-pitch" type="number" min="0" value="${toU(draft.weldPitch)}"/></label>
-        <div class="pm-hint">长度为 0 时焊至末端。节距为 0 时只焊一段。断续焊仅保留完整焊段，节距须大于焊段长度。</div>
+        <div class="pm-hint">长度为 0 时焊至末端偏移处。节距为 0 时只焊一段。断续焊仅保留完整焊段，节距须大于焊段长度。</div>
       </div>`;
   } else if (draft.kind === "gusset") {
     bodyHTML = `${supports}
@@ -552,11 +573,21 @@ export function renderWeldmentPropertyManager(
       handlers.update({gussetFaces:list});
     });
   }
+  panel.querySelector<HTMLSelectElement>("#wm-mode")?.addEventListener("change",e=>{
+    handlers.update({weldMode:(e.target as HTMLSelectElement).value as WeldmentDraft["weldMode"]});
+  });
+  panel.querySelector("#wm-swap")?.addEventListener("click",()=>{
+    // Numeric edits keep this form mounted, so read the live fields.
+    const first=panel.querySelector<HTMLInputElement>("#wm-leg")!;
+    const second=panel.querySelector<HTMLInputElement>("#wm-leg2")!;
+    if(first.reportValidity()&&second.reportValidity())
+      handlers.update({weldLeg:fromU(second.valueAsNumber),weldLeg2:fromU(first.valueAsNumber)});
+  });
   const numeric:Record<string,keyof WeldmentDraft> = {
     "gap":"weldGap", "rot":"rotationDeg", "locate-x":"locateOffsetX", "locate-y":"locateOffsetY",
     "cap-thick":"capThickness", "cap-ratio":"thicknessRatio", "cap-inset":"insetOffset", "cap-csize":"cornerSize",
     "gus-d1":"d1", "gus-d2":"d2", "gus-d3":"d3", "gus-d4":"d4", "gus-thick":"gussetThickness", "gus-off":"locationOffset",
-    "leg":"weldLeg", "length":"weldLength", "pitch":"weldPitch", "offset":"weldOffset",
+    "leg":"weldLeg", "leg2":"weldLeg2", "throat":"weldThroat", "end-offset":"weldEndOffset", "length":"weldLength", "pitch":"weldPitch", "offset":"weldOffset",
   };
   panel.querySelectorAll<HTMLInputElement>('input[type="number"]').forEach(el => {
     const key = numeric[el.id.slice(3)];

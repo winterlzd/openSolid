@@ -824,7 +824,7 @@ export interface Curve3DView {
 export interface CutListItem {
   itemNo: number;
   folderName: string;
-  /** "structural_member"|"end_cap"|"gusset" */
+  /** "structural_member"|"end_cap"|"gusset"|"weld_bead" */
   kind: string;
   quantity: number;
   standard?: string;
@@ -842,6 +842,7 @@ export interface CutListItem {
   bodyIndices: number[];
   memberIds: string[];
   featureIds: string[];
+  weldSection?: WeldSection;
 }
 
 /**
@@ -2172,6 +2173,7 @@ export type FeatureKind = "extrude" | "revolve" | "hole" | "pattern" | "chamfer"
 
 /** FeaturePreview is the non-mutating live preview mesh for PropertyManager. */
 export interface FeaturePreview {
+  weldBead?: WeldBeadPreview;
   plasticFrame?: Plane;
   plasticRules?: PlasticRules;
   normalWall?: NormalWallReport;
@@ -4225,6 +4227,30 @@ export interface WallReport {
   thick: number;
 }
 
+/**
+ * WeldBeadPreview summarizes only the feature being edited. The full cut
+ * list may contain other welds grouped with the same section.
+ */
+export interface WeldBeadPreview {
+  section: WeldSection;
+  segments: number;
+  lengthMm: number;
+  volumeMm3: number;
+}
+
+/**
+ * WeldSection describes the nominal triangular section without penetration.
+ * Leg1 follows the first picked support and Leg2 follows the second. Throat
+ * is the shortest distance from the root to the finite segment joining the toes.
+ */
+export interface WeldSection {
+  leg1: number;
+  leg2: number;
+  throat: number;
+  angleDeg: number;
+  areaMm2: number;
+}
+
 export interface WeldmentBar {
   number: number;
   profile: string;
@@ -4280,13 +4306,18 @@ export interface WeldmentFeature {
   locateOffset?: Vec2;
   /** optional material ID override */
   material?: string;
-  /** Equal-leg fillet weld. The two support references are Feature.Faces. */
+  /** Straight fillet weld. Feature.Faces order defines the two leg directions. */
   weldLeg?: number;
+  /** 0 = same as first leg */
+  weldLeg2?: number;
+  /** equal legs calculated from actual angle, exclusive with weldLeg */
+  weldThroat?: number;
   /** zero = remaining span */
   weldLength?: number;
   /** zero = one bead */
   weldPitch?: number;
   weldOffset?: number;
+  weldEndOffset?: number;
   /** Trim / Extend parameters */
   trimType?: string;
   /** member IDs or body IDs ("wm1", "body1") */
@@ -4349,13 +4380,13 @@ export interface WeldmentFeature {
   locationOffset?: number;
 }
 
-/** WeldmentMemberRecord tracks one generated structural member, end cap, or gusset body. */
+/** WeldmentMemberRecord tracks one generated structural member, end cap, gusset or weld body. */
 export interface WeldmentMemberRecord {
   id: string;
   featureId: string;
   bodyIndex: number;
   bodyId: string;
-  /** "structural_member"|"end_cap"|"gusset" */
+  /** "structural_member"|"end_cap"|"gusset"|"weld_bead" */
   kind: string;
   standard?: string;
   profileType?: string;
@@ -4393,6 +4424,7 @@ export interface WeldmentMemberRecord {
   outerHeight?: number;
   outerRadius?: number;
   innerRadius?: number;
+  weldSection?: WeldSection;
 }
 
 /**

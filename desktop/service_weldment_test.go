@@ -293,3 +293,92 @@ func TestWeldBeadOCCT(t *testing.T) {
 		}
 	}
 }
+
+func TestWeldBeadDimensionsPreviewAndUndo(t *testing.T) {
+	s := newSolid()
+	in := weldmentCorner(t, s)
+	in.Weldment = &cad.WeldmentFeature{WeldLeg: 3, WeldLeg2: 4, WeldOffset: 3, WeldEndOffset: 7}
+	start := s.State()
+	prev, err := s.PreviewFeature(in)
+	p := prev.WeldBead
+	if err != nil || prev.Error != "" || p == nil || p.Segments != 1 || math.Abs(p.LengthMM-40) > 1e-6 || math.Abs(p.Section.Throat-2.4) > 1e-7 ||
+		math.Abs(p.VolumeMM3-240) > 1e-6 || s.State().Revision != start.Revision {
+		t.Fatal(prev.Error, p, err)
+	}
+	saved, err := s.AddFeature(in)
+	if err != nil || len(saved.Bodies) != 3 {
+		t.Fatal(err)
+	}
+	id := saved.Created
+	saved.Weldment.Members[2].WeldSection.Throat = 99
+	if math.Abs(s.State().Weldment.Members[2].WeldSection.Throat-2.4) > 1e-8 {
+		t.Fatal("snapshot aliases section")
+	}
+	in, err = s.GetFeature(id)
+	if err != nil || in.Weldment.WeldLeg2 != 4 || in.Weldment.WeldEndOffset != 7 {
+		t.Fatal(err)
+	}
+	in.Weldment = &cad.WeldmentFeature{WeldThroat: 3, WeldLength: 10, WeldPitch: 18, WeldOffset: 3, WeldEndOffset: 6}
+	in.EditID = id
+	prev, err = s.PreviewFeature(in)
+	p = prev.WeldBead
+	if err != nil || prev.Error != "" || p == nil || p.Segments != 2 || math.Abs(p.Section.Leg1-3*math.Sqrt2) > 1e-6 ||
+		math.Abs(p.LengthMM-20) > 1e-7 || math.Abs(p.VolumeMM3-180) > 1e-6 {
+		t.Fatal(prev.Error, p, err)
+	}
+	next, err := s.UpdateFeature(id, in)
+	if err != nil || next.Weldment.CutList.WeldLengthMM != 20 {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "section.osd")
+	if err = s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	copyService := newSolid()
+	reopened, err := copyService.OpenPath(path)
+	if err != nil || math.Abs(reopened.Weldment.Members[2].WeldSection.AreaMM2-9) > 1e-7 {
+		t.Fatal(err)
+	}
+	def, err := copyService.GetFeature(id)
+	if err != nil || def.Weldment.WeldThroat != 3 || def.Weldment.WeldEndOffset != 6 {
+		t.Fatal(err)
+	}
+	def.Weldment.WeldEndOffset = 0
+	extended, err := copyService.UpdateFeature(id, def)
+	if err != nil || extended.Weldment.CutList.WeldLengthMM != 30 {
+		t.Fatal("reopened edit", err)
+	}
+	if old := s.Undo(); old.Weldment.CutList.WeldLengthMM != 40 || old.Weldment.Members[2].WeldSection.Leg2 != 4 {
+		t.Fatal("undo changed section")
+	}
+}
+
+func TestWeldBeadAdvancedOCCT(t *testing.T) {
+	requireOCCT(t)
+	for name, tc := range map[string]struct {
+		w      cad.WeldmentFeature
+		count  uint32
+		volume float64
+	}{
+		"unequal": {cad.WeldmentFeature{WeldLeg: 3, WeldLeg2: 5, WeldOffset: 3, WeldEndOffset: 7}, 1, 300},
+		"throat":  {cad.WeldmentFeature{WeldThroat: 3, WeldOffset: 3, WeldEndOffset: 6, WeldLength: 10, WeldPitch: 18}, 2, 180},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSolid()
+			in := weldmentCorner(t, s)
+			in.Weldment = &tc.w
+			if _, err := s.AddFeature(in); err != nil {
+				t.Fatal(err)
+			}
+			report, err := s.exportExact("step-exact", filepath.Join(t.TempDir(), "weld.step"))
+			if err != nil || report.Readback == nil {
+				t.Fatal(err)
+			}
+			for _, m := range []cad.ExactMetrics{report.Model, *report.Readback} {
+				if m.Solids != 2+tc.count || math.Abs(m.Volume-(368000+tc.volume)) > 1e-4 {
+					t.Fatal(m)
+				}
+			}
+		})
+	}
+}

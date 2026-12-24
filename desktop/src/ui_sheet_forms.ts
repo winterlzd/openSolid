@@ -2,7 +2,8 @@ import type { BodyView, SheetForm, SheetSpec } from "./mygo";
 import { availableSheetEdges, changeSheetTarget, isOccupied, setFormEdge, sheetEdgeNames,
   supportsSideFlange, toggleSheetTarget, transverse, type SheetTarget } from "./sheet_selection";
 import type { FeatureHandleSpec } from "./viewport";
-import { fromUserUnit, unitLabel, type FeaturePanelHandlers, type UnitSystem } from "./ui";
+import { fromUserUnit, unitLabel, type UnitSystem } from "./ui_values";
+import type { FeaturePanelHandlers } from "./ui";
 
 export const sheetForms = {
   flange: "边线法兰", miter: "斜接法兰", hem: "卷边", curl: "圆卷边", jog: "转折",

@@ -12,6 +12,34 @@ import (
 
 // W3-A: SolidWorks-style Weldments (焊件) RPC service methods & snapshot builders.
 
+// WeldBeadPreview summarizes only the feature being edited. The full cut
+// list may contain other welds grouped with the same section.
+type WeldBeadPreview struct {
+	Section   cad.WeldSection `json:"section"`
+	Segments  int             `json:"segments"`
+	LengthMM  float64         `json:"lengthMm"`
+	VolumeMM3 float64         `json:"volumeMm3"`
+}
+
+func weldBeadPreview(f *cad.Feature, res *cad.BuildResult) *WeldBeadPreview {
+	if f.Kind != cad.FeatWeldBead || res == nil || res.Weldment == nil || res.Error != "" {
+		return nil
+	}
+	var p WeldBeadPreview
+	for _, m := range res.Weldment.Members {
+		if m.FeatureID == f.ID && m.Kind == "weld_bead" {
+			p.Section = m.WeldSection
+			p.Segments++
+			p.LengthMM += m.CutLength
+			p.VolumeMM3 += m.VolumeMM3
+		}
+	}
+	if p.Segments == 0 {
+		return nil
+	}
+	return &p
+}
+
 // WeldmentView carries structural member records and auto-grouped cut list inside Snapshot.
 type WeldmentView struct {
 	Members []cad.WeldmentMemberRecord `json:"members"`
@@ -596,6 +624,15 @@ func buildWeldmentFeatureFromMCP(kind cad.FeatureKind, a *mcpFeatureArgs, fi *Fe
 	case cad.FeatWeldBead:
 		if a.WeldLeg != 0 {
 			wf.WeldLeg = a.WeldLeg
+		}
+		if a.WeldLeg2 != 0 {
+			wf.WeldLeg2 = a.WeldLeg2
+		}
+		if a.WeldThroat != 0 {
+			wf.WeldThroat = a.WeldThroat
+		}
+		if a.WeldEndOffset != 0 {
+			wf.WeldEndOffset = a.WeldEndOffset
 		}
 		if a.WeldLength != 0 {
 			wf.WeldLength = a.WeldLength

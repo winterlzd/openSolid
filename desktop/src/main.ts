@@ -349,6 +349,7 @@ let profileResult: ProfileReport | null = null;
 
 let draft: FeatureDraft | null = null;
 let wmDraft: WeldmentDraft | null = null; // port-weldments
+let weldProfile: { draft:WeldmentDraft; section:import("./mygo").WeldSection } | undefined;
 let weldmentCatalogCache: StructuralProfileSpec[] = []; // port-weldments
 let editFeatureId = "";
 let confirmAtCursor: { x: number; y: number } | null = null;
@@ -1017,6 +1018,12 @@ const vp = new Viewport(canvas, overlay, {
       if (el) el.value=String(toUserUnit(value,currentUnits()));
     }
     schedulePreview();
+  },
+
+  featureHandleValue(id) {
+    if (id==="sheet-length") return draft?.sheetForm?.length;
+    if (id==="plastic-height") return draft?.plastic?.height;
+    if (id==="extrude-depth") return draft?.depth;
   },
 
   onFeatureHandleDrag(handleId, value, committed) {
@@ -2309,6 +2316,7 @@ function resetTransientWorkspaceState() {
   hideQuickMatesBar();
   draft = null;
   wmDraft = null; // port-weldments
+  weldProfile=undefined;
   activeSketchAdvPM = null;
   curve3DDraft = null;
   draftAnalysisResult = null;
@@ -4764,6 +4772,10 @@ function schedulePreview() {
     const summary = document.querySelector<HTMLElement>("#sheet-flat-summary");
     if (summary) summary.textContent = "实时预览已关闭";
   }
+  if(wmDraft?.kind==="weldBead"){
+    const section=document.querySelector<HTMLElement>("#wm-section");
+    if(section)section.textContent=!wmDraft.previewVisible?"预览已关闭":weldmentReady(wmDraft)?"正在计算截面…":"";
+  }
   if (wmDraft ? !weldmentReady(wmDraft) || !wmDraft.previewVisible :
       !draft || missingRegion(draft) || draft.sheetInvalid || draft.surfaceInvalid || !parameterPreviewReady(draft)) {
     if (previewTimer !== null) clearTimeout(previewTimer);
@@ -4810,7 +4822,6 @@ async function runLivePreview() {
     if (isSurfaceTool(current.kind) || current.kind === "loft") refreshSurfacePreview(prev.bodies[0], currentUnits(),
       prev.error ? current.kind==="thicken" ? prev.error : "无有效预览" : undefined, prev.normalWall);
     if (current.kind === "pipe") refreshPipePreview(prev.pipe, current, currentUnits());
-    if (current.kind === "sheet") refreshSheetPreview(prev.flat, currentUnits());
     if (current.plastic) showPlasticReport(ruleSummary(prev.plasticRules,currentUnits()),!!prev.plasticRules?.hints?.length);
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
     const grid = current.kind==="surfaceNurbs" ? current.net?.points : current.network?.points;
@@ -4818,6 +4829,7 @@ async function runLivePreview() {
       {points:grid,u:current.poleU??1,v:current.poleV??1,axis:current.poleAxis??2} : undefined;
     if (prev.bodies.length === 0 && prev.error && !controls && !prev.blendBoundaries?.length) {
       vp.clearGhostPreview();
+      if (current.kind === "sheet") refreshSheetPreview(undefined, currentUnits());
     } else {
       const replaced = !!current.plastic || current.kind === "fillet" || current.kind === "chamfer" || current.kind === "shell" || (current.kind==="sheet" && !!current.editingFeatureId);
       const op = replaced ? "detail" : prev.op === "surface" ? "surface" : prev.op === "cut" ? "cut" : prev.op === "detail" ? "detail" : "boss";
@@ -4832,6 +4844,9 @@ async function runLivePreview() {
           ? pickableProfiles(snap.sketches, current.sketchId, current.profileSketchIds) : undefined,
         handle: current.sheetForm ? sheetLengthHandle(current.sheetForm,prev.bodies)
           : current.plastic ? plasticHandle(prev.plasticFrame,current.plastic) : buildHandleForDraft(current),
+        onDrawn: current.kind==="sheet" ? () => {
+          if (seq===previewReqSeq && current===draft) refreshSheetPreview(prev.flat, currentUnits());
+        } : undefined,
       });
     }
     const pmHost = nativeCanvas?null:document.querySelector<HTMLElement>("#panel-props");
@@ -4880,7 +4895,11 @@ export async function openEditFeature(featureId: string, formKind?:string) {
         editId: featureId,
         original: wf,
         reverse: params.reverse,
-        weldLeg: wf?.weldLeg ?? base.weldLeg,
+        weldMode: wf?.weldThroat?"throat":wf?.weldLeg2?"unequal":"equal",
+        weldLeg: wf?.weldLeg || base.weldLeg,
+        weldLeg2: wf?.weldLeg2 || wf?.weldLeg || base.weldLeg2,
+        weldThroat: wf?.weldThroat || base.weldThroat,
+        weldEndOffset: wf?.weldEndOffset ?? 0,
         weldLength: wf?.weldLength ?? base.weldLength,
         weldPitch: wf?.weldPitch ?? base.weldPitch,
         weldOffset: wf?.weldOffset ?? base.weldOffset,
@@ -4939,6 +4958,7 @@ export async function openEditFeature(featureId: string, formKind?:string) {
       ? sheetTargets(params.sheet,vpSelection.map(i=>i.topoId??i.id)).filter(t=>t.edge!==sheetForm.edge) : undefined;
     editFeatureId = featureId;
     wmDraft=null;
+    weldProfile=undefined;
     evalPanel = null;
     vpSelection = [];
     selectedTreeKeys = [];
@@ -4984,6 +5004,7 @@ function cancelFeaturePM() {
   if (previewTimer!==null) {clearTimeout(previewTimer);previewTimer=null;}
   draft = null;
   wmDraft = null; // port-weldments
+  weldProfile=undefined;
   editFeatureId = "";
   confirmAtCursor = null;
   vp.clearGhostPreview();
@@ -9513,6 +9534,7 @@ function highlightWeldment(d:WeldmentDraft) {
 
 function showWeldmentPM() {
   if (!wmDraft) return;
+  weldProfile=undefined;
   draft = null;
   editFeatureId = "";
   evalPanel = null;
@@ -9546,6 +9568,15 @@ async function openWeldmentPM(kind: WeldmentCommandKind) {
 
 function updateWeldmentDraft(patch: Partial<WeldmentDraft>, keepForm = false) {
   if (!wmDraft || rebuilding) return;
+  if(wmDraft.kind==="weldBead" && patch.weldMode && patch.weldMode!==wmDraft.weldMode){
+    // Preserve geometry on a simple leg ↔ throat conversion. Derive sizes
+    // from this exact preview, never from an older pair of support faces.
+    const section=weldProfile?.draft===wmDraft ? weldProfile.section : undefined;
+    if(patch.weldMode==="throat" && section)patch.weldThroat=section.throat;
+    if(wmDraft.weldMode==="throat" && section)patch.weldLeg=section.leg1;
+    if(patch.weldMode==="unequal")patch.weldLeg2=section?.leg2??wmDraft.weldLeg;
+  }
+  weldProfile=undefined;
   wmDraft = {...wmDraft,...patch};
   if (patch.gussetFaces || patch.capFaces || patch.toolFaces || patch.toolKind) {
     highlightWeldment(wmDraft);
@@ -9576,6 +9607,8 @@ function weldmentReady(d: WeldmentDraft, report=false) {
   if (!validMechanicalFields(report)) return false;
   let message="";
   if ((d.kind==="gusset"||d.kind==="weldBead") && d.gussetFaces.length!==2) message="请依次选择两个相邻平面";
+  else if(d.kind==="weldBead" && d.weldMode==="unequal" && !(d.weldLeg2>=.01))message="请填写第二焊脚尺寸";
+  else if(d.kind==="weldBead" && d.weldMode==="throat" && !(d.weldThroat>=.01))message="请填写喉厚尺寸";
   else if (d.kind==="weldmentTrim") {
     if (!d.targetBodyIds.length) message="请选择要剪裁的构件";
     else if (d.toolKind==="body" && !d.toolBodyIds.length || d.toolKind==="face" && !d.toolFaces.length) message="请选择剪裁边界";
@@ -9591,6 +9624,23 @@ async function previewWeldment(d:WeldmentDraft,seq:number) {
     if (prev.error || !prev.bodies.length) vp.clearGhostPreview();
     else vp.setGhostPreview({op:"detail",detailId:d.editId||"preview",bodies:prev.bodies});
     parameterError(prev.error??"");
+    if(d.kind==="weldBead"){
+      const bead=prev.weldBead;
+      let info="";
+      if(bead && !prev.error) {
+        const s=bead.section;
+        weldProfile={draft:d,section:s};
+        const unit=nativeCanvas?"mm":unitLabel(currentUnits());
+        const scale=nativeCanvas?1:fromUserUnit(1,currentUnits());
+        const val=(n:number,power=1)=>String(Number((n/scale**power).toPrecision(6)));
+        info=`焊脚 ${val(s.leg1)} × ${val(s.leg2)} ${unit} · 夹角 ${Number(s.angleDeg.toFixed(2))}°\n`+
+          `喉厚 ${val(s.throat)} ${unit} · 截面 ${val(s.areaMm2,2)} ${unit}²\n`+
+          `${bead.segments} 段 · 焊长 ${val(bead.lengthMm)} ${unit} · 体积 ${val(bead.volumeMm3,3)} ${unit}³`;
+      }
+      const el=document.querySelector<HTMLElement>("#wm-section");
+      if(el)el.textContent=info;
+      if(nativeCanvas&&info){nativePreview=info;scheduleNative()}
+    }
   } catch (err) {
     if (seq!==previewReqSeq || wmDraft!==d) return;
     vp.clearGhostPreview();
@@ -9614,6 +9664,7 @@ async function commitWeldmentDraft() {
     if (rebuilding!==task || snap?.docId!==task.docId || next.revision<snap.revision) return;
     beforeSupportPick=null;
     wmDraft=null;
+    weldProfile=undefined;
     managerTab="tree";
     confirmAtCursor=null;
     selectedTreeKeys=[];
@@ -9699,6 +9750,7 @@ function panelState(){
   if(wmDraft?.kind==="cutList") {
     actions.splice(0,actions.length,{id:"cancel",label:"关闭"});
   }
+  if(wmDraft?.kind==="weldBead" && wmDraft.weldMode==="unequal")actions.push({id:"swapLegs",label:"交换焊脚"});
   if(kind==="bom")actions.unshift({id:"insertBOM",label:"插入明细表"});
   if (draft?.kind==="sheet" && !draft.editingFeatureId && !draft.sheetForm) {
     actions.push({id:"stock:plate",label:"平板"},{id:"stock:channel",label:"槽形"},{id:"stock:z",label:"Z 形"},{id:"stock:box",label:"箱形"},{id:"stock:tray",label:"托盘"});
@@ -9933,7 +9985,9 @@ async function nativeAction({kind,id,value}:NativeAction){
         else if(id==="remove")await motionEditor.remove();
         break;
       }
-      if(id.startsWith("stock:")&&draft?.sheet&&!draft.editingFeatureId) nativeHandlers.update({sheet:sheetPreset(draft.sheet,id.slice(6))});
+      if(id==="swapLegs"&&wmDraft?.kind==="weldBead"&&wmDraft.weldMode==="unequal")
+        updateWeldmentDraft({weldLeg:wmDraft.weldLeg2,weldLeg2:wmDraft.weldLeg});
+      else if(id.startsWith("stock:")&&draft?.sheet&&!draft.editingFeatureId) nativeHandlers.update({sheet:sheetPreset(draft.sheet,id.slice(6))});
       else if(id==="acceptEditor")await (controlEditor||modelItems||pmiEditor||datumEditor)?.accept();
       else if(id==="commit"&&evalPanel==="curve3d")await nativeHandlers.commit(curve3DDraft);
       else if(id==="insert"&&asmPanel==="toolbox")await nativeHandlers.insert({...toolboxDraft,standard:toolboxCatalogCache.find(a=>a.kind===toolboxDraft.kind)?.standard});

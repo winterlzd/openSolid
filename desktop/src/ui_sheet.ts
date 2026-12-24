@@ -1,7 +1,8 @@
 import { Solid, type FlatPattern, type SheetSpec } from "./mygo";
 import { bendModeLabel, bendRows, openBendImport } from "./ui_bend";
 import { bendRule } from "./cad_transport";
-import { fromUserUnit, unitLabel, type FeaturePanelHandlers, type UnitSystem } from "./ui";
+import { fromUserUnit, unitLabel, type UnitSystem } from "./ui_values";
+import type { FeaturePanelHandlers } from "./ui";
 
 // The bend allowance, directions and centre positions are produced in Go.
 // Only screen placement and conversion to the displayed units belong here.
