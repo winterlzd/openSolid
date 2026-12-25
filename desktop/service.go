@@ -575,6 +575,7 @@ type Solid struct {
 	importCache     exchange.ImportCache
 	activatePart    partActivator
 	recoveryDir     string
+	recentMu        sync.Mutex
 	recoveryMinutes int
 	backupDisabled  bool
 	recoveryChanged chan struct{}
@@ -582,6 +583,7 @@ type Solid struct {
 	saveDialog      func(mygo.SaveDialogOptions) (string, error)
 	saveUI          sync.Mutex
 	saveDisk        sync.Mutex
+	renderLock      sync.Mutex
 	slicerDetect    func() []SlicerInfo
 	slicerLaunch    func(SlicerInfo, string) error
 	mu              sync.Mutex
@@ -592,8 +594,18 @@ type Solid struct {
 }
 
 func newSolid() *Solid {
+	// CLI and headless MCP callers can start modeling immediately.
+	s := newDesktopSolid()
+	s.ws.allowEmpty = false
+	s.ws.startPart()
+	return s
+}
+
+func newDesktopSolid() *Solid {
+	ws := newWorkspaceManager()
+	ws.allowEmpty = true
 	return &Solid{
-		ws:              newWorkspaceManager(),
+		ws:              ws,
 		recoveryMinutes: 1,
 		recoveryChanged: make(chan struct{}, 1),
 	}
@@ -712,6 +724,10 @@ func (s *Solid) StateFor(knownBodyRev int) Snapshot {
 // New replaces the active tab with a fresh empty part (preserving legacy single-tab semantics).
 func (s *Solid) New() Snapshot {
 	s.mu.Lock()
+	if len(s.ws.tabs) == 0 {
+		s.ws.startPart().last = "已新建零件"
+		return s.unlockAndNotify(false)
+	}
 	t := s.ws.activeTab()
 	doc := cad.NewDocument()
 	raw, _ := doc.Marshal()
@@ -760,12 +776,17 @@ func (s *Solid) Open() (Snapshot, error) {
 
 // PickDocumentPath lets the workspace show progress after the native picker closes.
 func (s *Solid) PickDocumentPath() (string, error) {
+	return s.pickDocumentIn("")
+}
+
+func (s *Solid) pickDocumentIn(dir string) (string, error) {
 	if !s.gui {
 		return "", fmt.Errorf("无头模式请使用 OpenPath")
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent: mygo.FocusedWindow(),
-		Title:  "打开文档",
+		DefaultPath: dir,
+		Parent:      mygo.FocusedWindow(),
+		Title:       "打开文档",
 		Filters: []mygo.FileFilter{
 			{Name: "所有支持的文档", Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs", "fcstd", "sldprt", "sldasm", "slddrw", "f3d"}},
 			{Name: "FreeCAD 零件", Extensions: []string{"fcstd"}},
@@ -829,6 +850,10 @@ func (s *Solid) saveDocument(choosePath bool) (string, error) {
 	s.mu.Lock()
 	t := s.ws.activeTab()
 	docID, rev, path := t.id, t.rev, t.path
+	if docID == "" {
+		s.mu.Unlock()
+		return "", fmt.Errorf("请先新建或打开文档")
+	}
 	title := t.saveSuggestion()
 	kind := t.kind
 	gui, dialog := s.gui, s.saveDialog
@@ -980,6 +1005,7 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 }
 
 func (s *Solid) finishSaveLocked(t *docTab, path, previousPath string, relative bool, data []byte, backupErr error) {
+	s.rememberDocument(path, t.kind)
 	t.path = path
 	t.relativeSources = relative
 	if !t.markImportedBaseline() {
@@ -1681,6 +1707,10 @@ func (s *Solid) SetUnits(unit string) (Snapshot, error) {
 	}
 	s.mu.Lock()
 	t := s.ws.activeTab()
+	if t.kind == "home" {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("请先新建或打开文档")
+	}
 	t.pushUndo("更改单位")
 	switch t.kind {
 	case DocKindPart:
@@ -4368,6 +4398,8 @@ func (s *Solid) rollbackIndexLocked(t *docTab) int {
 func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	t := s.ws.activeTab()
 	switch t.kind {
+	case "home":
+		return Snapshot{DocType: "home", Mode: "home", Tabs: []DocTabSummary{}, Revision: t.rev, Platform: platformName(), LocalSolidWorks: exchange.CanReadSolidWorksLocally()}
 	case DocKindAssembly:
 		p := s.assemblySnapshotLocked(t, omitBodies)
 		p.LocalSolidWorks = exchange.CanReadSolidWorksLocally()

@@ -393,6 +393,15 @@ type mcpBuildPartArgs struct {
 	Ops             []json.RawMessage `json:"ops"`
 }
 
+// A new-part batch can start from Home. Its preview guard still rejects a
+// later commit if a document has opened or the empty workspace has changed.
+func (a mcpBuildPartArgs) conflictLocked(t *docTab) *mcp.ToolResult {
+	if a.NewPart && t != nil && t.kind == "home" && a.DocID == "" && (a.IfRevision == nil || *a.IfRevision == t.rev) {
+		return nil
+	}
+	return a.mcpRevisionGuard.conflictLocked(t)
+}
+
 // --- Tool Handlers ---
 
 // Stage edits on an independent document under the workspace lock. During
@@ -776,6 +785,8 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 				a.svc.ws.activeID = prevActiveID
 			} else if len(a.svc.ws.tabs) > 0 {
 				a.svc.ws.activeID = a.svc.ws.tabs[0].id
+			} else {
+				a.svc.ws.activeID = ""
 			}
 			return
 		}
@@ -1292,8 +1303,8 @@ type mcpRevisionGuard struct {
 }
 
 func (g mcpRevisionGuard) conflictLocked(t *docTab) *mcp.ToolResult {
-	if t == nil {
-		return mcp.ErrorResult("revision conflict: no active document")
+	if t == nil || t.kind == "home" {
+		return mcp.ErrorResult("No active document. Use workspace action=new, open or recover first.")
 	}
 	if (g.DocID != "" && t.id != g.DocID) || (g.IfRevision != nil && *g.IfRevision != t.rev) {
 		return mcp.JSONErrorResult("revision_conflict", "Active document or revision changed. Inspect summary before retrying.", map[string]any{"docId": t.id, "actualRevision": t.rev})
@@ -4228,6 +4239,8 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	out := make(map[string]any, 12)
 	keys := []string{"platform", "arch", "occt", "workspaceUI", "canvasOnly", "viewport", "boot", "visible", "width", "height", "dpr", "revision", "docId", "docType"}
 	switch info["docType"] {
+	case "home":
+		keys = append(keys, "homeVisible")
 	case "drawing":
 		keys = append(keys, "views", "rasterViews", "dimensions", "controls", "finishes")
 	case "assembly":

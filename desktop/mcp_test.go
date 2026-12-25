@@ -1132,6 +1132,144 @@ func TestMCPSystemSettings(t *testing.T) {
 	}
 }
 
+func TestMCPDesktopHome(t *testing.T) {
+	s := newDesktopSolid()
+	s.recoveryDir = t.TempDir()
+	c := referenceClient(t, s)
+	checkHome := func() {
+		t.Helper()
+		if status := c.mustTool("workspace", objMap{"action": "status"}); status["docType"] != "home" || status["activeDocId"] != "" {
+			t.Fatal(status)
+		}
+		if page := c.mustTool("inspect", objMap{"what": "summary", "start": 0}); page["docType"] != "home" {
+			t.Fatal(page)
+		}
+		if _, failed, _ := c.callTool("create_primitive", objMap{"kind": "box", "width": 10, "height": 10, "depth": 10}); !failed {
+			t.Fatal("modeled on Home")
+		}
+		state := c.mustTool("inspect", map[string]any{"what": "summary"})
+		if state["docType"] != "home" || state["docId"] != "" || len(s.ListOpenDocs()) != 0 || s.IsDirty() {
+			t.Fatal(state)
+		}
+	}
+	checkHome()
+	if entries, ok := c.mustTool("workspace", objMap{"action": "recent"})["entries"].([]any); !ok || len(entries) != 0 {
+		t.Fatal("expected empty recent list")
+	}
+	batch := objMap{"newPart": true, "dryRun": true, "ops": []any{objMap{"type": "primitive", "kind": "box", "width": 10, "height": 10, "depth": 10}}}
+	trial := c.mustTool("build_part", batch)
+	checkHome()
+	batch["dryRun"] = false
+	guard := trial["commitGuard"].(objMap)
+	batch["ifRevision"] = guard["ifRevision"]
+	c.mustTool("build_part", batch)
+	if len(s.ListOpenDocs()) != 1 || s.State().Volume < 999 {
+		t.Fatal("new part batch failed from Home")
+	}
+	c.mustTool("workspace", objMap{"action": "close"})
+	checkHome()
+	if _, failed, _ := c.callTool("build_part", batch); !failed {
+		t.Fatal("accepted stale Home preview")
+	}
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "assembly"})
+	if state := s.State(); state.DocType != "assembly" || len(state.Tabs) != 1 {
+		t.Fatal(state.Tabs)
+	}
+	path := filepath.Join(t.TempDir(), "case.osa")
+	c.mustTool("workspace", map[string]any{"action": "save", "path": path})
+	c.mustTool("workspace", map[string]any{"action": "close"})
+	checkHome()
+	entries := c.mustTool("workspace", map[string]any{"action": "recent"})["entries"].([]any)
+	if len(entries) != 1 || entries[0].(map[string]any)["path"] != path {
+		t.Fatal(entries)
+	}
+	c.mustTool("workspace", map[string]any{"action": "open", "path": path})
+	if state := s.State(); state.DocType != "assembly" || len(state.Tabs) != 1 {
+		t.Fatal(state.Tabs)
+	}
+}
+
+func TestMCPRenderImages(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	buildPlateInActivePart(t, s, 12)
+	part := s.State()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "plate.png")
+	opts := objMap{"width": 192, "height": 144, "samples": 4, "view": "front", "background": "transparent"}
+	params := objMap{"render": opts, "docId": part.DocID, "ifRevision": part.Revision}
+	args := objMap{"format": "render", "path": path, "params": params}
+	read := func() image.Image {
+		t.Helper()
+		out := c.mustTool("export", args)
+		data, err := os.ReadFile(args["path"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds() != image.Rect(0, 0, 192, 144) || num(out, "width") != 192 || out["renderer"] != "cpu-raytrace" {
+			t.Fatal(out, img.Bounds())
+		}
+		return img
+	}
+	img := read()
+	alpha := func(x, y int) uint32 { _, _, _, a := img.At(x, y).RGBA(); return a }
+	if alpha(0, 0) != 0 || alpha(96, 72) != 0 || alpha(46, 72) != 65535 {
+		t.Fatal("front view lost silhouette or central through hole")
+	}
+	opts["appearances"] = objMap{"": "brass", "body1": "copper"}
+	red, _, blue, _ := read().At(46, 72).RGBA()
+	if red <= blue || s.State().Material != nil {
+		t.Fatal("expected copper only in output", red, blue)
+	}
+	opts["appearances"] = objMap{"": "missing-material"}
+	if r := c.rpc("tools/call", objMap{"name": "export", "arguments": args}); r.Error == nil || r.Error.Code != mcp.ErrCodeInvalidParams {
+		t.Fatal("accepted missing material")
+	}
+	delete(opts, "appearances")
+	if s.State().Revision != part.Revision {
+		t.Fatal("render edited the part")
+	}
+	before, _ := os.ReadFile(path)
+	params["ifRevision"] = part.Revision + 1
+	if _, failed, _ := c.callTool("export", args); !failed {
+		t.Fatal("stale revision rendered")
+	}
+	params["ifRevision"] = part.Revision
+	opts["only"] = "missing"
+	if _, failed, _ := c.callTool("export", args); !failed {
+		t.Fatal("missing selection rendered")
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("failed export replaced image")
+	}
+	delete(opts, "only")
+	delete(params, "ifRevision")
+	delete(params, "docId")
+	c.mustTool("workspace", objMap{"action": "new", "docKind": "assembly"})
+	for _, x := range []int{-52, 52} {
+		c.mustTool("assembly", objMap{"action": "insert", "sourceDocId": part.DocID, "pos": []int{x, 0, 0}})
+	}
+	img = read()
+	if alpha(20, 72) != 65535 || alpha(172, 72) != 65535 || alpha(96, 72) != 0 {
+		t.Fatal("assembly instance poses not applied")
+	}
+	args["path"] = filepath.Join(dir, "assembly.jpg")
+	if _, failed, _ := c.callTool("export", args); !failed {
+		t.Fatal("transparent JPEG was accepted")
+	}
+	opts["background"] = "solid"
+	opts["color"] = "#fa4010"
+	opts["ground"] = false
+	red, green, blue, _ := read().At(0, 0).RGBA()
+	if red < 60000 || green > 19000 || blue > 7000 {
+		t.Fatal(red, green, blue)
+	}
+}
+
 func TestMCPRecoveryCopies(t *testing.T) {
 	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
 	svc := newSolid()

@@ -55,6 +55,7 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
         // outbound panel model here. Geometry and edits still use the Go RPC.
         if (method === "Solid.WorkspaceSync" && location.pathname === "/canvas.html") {
           if (args[0] === "state") window.nativeState = JSON.parse(args[1]);
+          if (args[0] === "renderCamera") window.renderShot = JSON.parse(args[1]);
           if (args[0] === "catalog") window.nativeCatalog = JSON.parse(args[1]);
           if (args[0] === "dialog") window.nativeDialog = JSON.parse(args[1]);
           if (args[0] === "restartSoftwareRendering") window.softwareRestartRequested = true;
@@ -3767,6 +3768,42 @@ async function linearTravel() {
   } finally { await canvas.close(); }
 }
 
+async function nativeRenderControls() {
+  await reset();
+  const {sketchId} = await rpc("BeginSketch", "Front");
+  await rpc("AddRectangle", {x:10,y:20}, {x:70,y:60});
+  await rpc("FinishSketch");
+  const doc = await rpc("AddFeature", {kind:"extrude",sketchId,op:"boss",depth:30});
+  const page = await open("darwin", 1, "/canvas.html");
+  const input = (kind,id) => page.evaluate(a => window.trigger("workspace:input",JSON.stringify(a)),{kind,id});
+  try {
+    const canvas = page.locator("#canvas");
+    const before = await canvas.screenshot();
+    await input("tab","render");
+    await page.waitForFunction(()=>window.nativeState?.tab==="render");
+    const panel = await page.evaluate(()=>window.nativeState);
+    assert.deepEqual(panel.renderItems.map(item=>item.id),doc.bodies.map(body=>body.id));
+    assert.ok(!panel.disabled["render:start"]);
+    assert.equal(await page.evaluate(()=>!!window.renderShot),false);
+    assert.ok(before.equals(await canvas.screenshot()),"render tab changed the modeling preview");
+    await input("renderCamera","capture");
+    await page.waitForFunction(()=>window.renderShot?.action==="capture");
+    const saved = await page.evaluate(()=>window.renderShot);
+    assert.equal(saved.docID,doc.docId);
+    assert.equal(saved.revision,doc.revision);
+    assert.ok(saved.camera.distance>0);
+    assert.deepEqual(saved.camera.target,{x:40,y:40,z:15});
+    await page.evaluate(()=>window.triggerAsync("command","view:front"));
+    await page.waitForSelector("#canvas:not([data-camera-transition])");
+    await input("renderCamera","start");
+    await page.waitForFunction(()=>window.renderShot?.action==="start");
+    const shot = await page.evaluate(()=>window.renderShot);
+    assert.notDeepEqual(shot.camera.rotation,saved.camera.rotation);
+    assert.equal((await state()).revision,doc.revision);
+    console.log("PASS native Render tab preserves viewport pixels and captures the current camera only on request");
+  } finally { await page.close(); }
+}
+
 async function materialDisplay() {
   await reset();
   const plate = await rpc("BeginSketch", "Front");
@@ -4441,6 +4478,7 @@ async function coreInteractions() {
   await networkControls();
   await nurbsControls();
   await openPart();
+  await nativeRenderControls();
   await materialDisplay();
   await boreShadow();
   await settings();
@@ -4560,6 +4598,8 @@ try {
     await assemblyDraw();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "navigation") {
     await navigate(process.env.OPEN_SOLID_NAV_PLATFORM);
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "render") {
+    await nativeRenderControls();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "materials") {
     await materialDisplay();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "travel") {

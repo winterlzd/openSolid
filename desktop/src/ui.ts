@@ -45,6 +45,7 @@ export type Tab =
   | "weldments" // port-weldments
   | "surfaces"
   | "view"
+  | "render"
   | "assembly"
   | "transmission"
   | "drawingLayout"
@@ -136,6 +137,13 @@ export interface CommandGroupSpec {
 // ---- Multi-Tone SolidWorks CAD SVG Icons ----------------------------------
 
 export const ICON_SVG: Record<string, string> = {
+  renderCamera: `<path d="M2 7h5l2-3h6l2 3h5v13H2Z" fill="#c5d7e8" stroke="#4c6885" stroke-width="1.4" stroke-linejoin="round"/><circle cx="12" cy="13" r="5" fill="#316cb4" stroke="#244a74"/><circle cx="12" cy="13" r="3.1" fill="#76c4f4"/><circle cx="11" cy="12" r="1.4" fill="#fff"/>`,
+  renderLight: `<path d="M9 17c0-4-4-4-4-9a7 7 0 1 1 14 0c0 5-4 5-4 9Z" fill="#ffcf55" stroke="#ac761f" stroke-width="1.3"/><path d="m9 8 3 3 3-3m-3 3v6" fill="none" stroke="#fff7d2" stroke-width="1.6"/><path d="M9 19h6m-5 3h4" stroke="#7895b0" stroke-linecap="round" stroke-width="2"/>`,
+  renderImage: `<rect x="2" y="3" width="20" height="18" rx="2.5" fill="#def0ff" stroke="#477498" stroke-width="1.4"/><path d="m3 17 6-7 5 5 3-3 4 4v4H3Z" fill="#478dd6"/><circle cx="16" cy="8" r="2.5" fill="#efa823"/>`,
+  renderStart: `<circle cx="12" cy="12" r="10" fill="#2589eb" stroke="#11569d" stroke-width="1.2"/><path d="M9 6.5 18 12l-9 5.5Z" fill="#fff"/><path d="M18 1v6m-3-3h6" stroke="#fbc546" stroke-width="1.8" stroke-linecap="round"/>`,
+  renderFloor: `<path d="m1 16 11-5 11 5-11 6Z" fill="#a3bfd9" stroke="#526b89"/><ellipse cx="14" cy="16" rx="6" ry="2" fill="#577493"/><circle cx="10" cy="9" r="6" fill="#e4eaf2" stroke="#5b728c"/><path d="M6 11a6 6 0 0 0 9-5 6 6 0 0 1-9 5" fill="#809cbb"/>`,
+  home: `<path d="M2 11 12 3l10 8M5 10v11h5v-7h4v7h5V10" fill="none" stroke="#4799df" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`,
+  historyEmpty: `<g stroke="#7796b5" stroke-width=".7" stroke-linejoin="round"><path fill="#d9e5f2" d="M3 6h7l2 2h9v12H3Z"/><path fill="#f7fbff" d="M7 12V3h8l3 3v6M15 3v3h3"/><path fill="none" d="M9 7h4M9 9h6"/><path fill="#c2dcf6" d="M3 20l2-9h18l-2 9Z"/></g>`,
   selectLoop: `<path d="M3 9l10-5 8 4v9l-10 5-8-4Z" fill="#e5eef9" stroke="#647d92" stroke-width="1.3"/><path d="m3 9 8 4 10-5-8-4Z" fill="#c2dcf4" stroke="#1062ae" stroke-width="2"/><path d="M11 14v7" stroke="#647d92"/><path d="M12 1l3 3-3 3" stroke="#1062ae" stroke-width="1.7" fill="none"/>`,
   selectTangent: `<path d="M3 4h6a11 11 0 0 1 11 11v6" stroke="#1062ae" stroke-width="2" fill="none"/><circle cx="9" cy="4" r="2.1" fill="#d98519"/><circle cx="20" cy="15" r="2.1" fill="#d98519"/>`,
   flipLoop: `<path d="M3 10a9 9 0 0 1 16-4l2 4m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-4m0 6v-6h6" fill="none" stroke="#1062ae" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`,
@@ -310,6 +318,7 @@ export const TAB_LABELS: Record<Tab, string> = {
   weldments: "焊件", // port-weldments
   surfaces: "曲面",
   view: "视图",
+  render: "渲染",
   assembly: "装配体",
   transmission:"传动与运动",
   drawingLayout: "视图布局",
@@ -318,6 +327,26 @@ export const TAB_LABELS: Record<Tab, string> = {
 };
 
 export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
+  render: [
+    { id:"render-scene", label:"场景", items:[
+      {id:"render:model", label:"模型", icon:"viewOrient", keywords:"渲染范围 实体 零部件"},
+      {id:"render:material", label:"外观", icon:"material", keywords:"材质 金属 玻璃 粗糙度 折射 PBR"},
+      {id:"render:environment", label:"环境", icon:"scene", keywords:"HDR 背景 背板 环境图"},
+      {id:"render:light", label:"灯光", icon:"renderLight", keywords:"光源 主光 补光 轮廓光"},
+      {id:"render:floor", label:"地面", icon:"renderFloor", keywords:"阴影 反射 遮蔽"},
+      {id:"render:library", label:"库", icon:"library", keywords:"环境预设 场景库"},
+    ]},
+    { id:"render-camera", label:"相机与镜头", items:[
+      {id:"render:camera", label:"相机", icon:"renderCamera", keywords:"透视 正交 焦距 视角"},
+      {id:"render:lens", label:"景深", icon:"viewFit", keywords:"光圈 对焦 立体"},
+      {id:"render:filter", label:"滤镜", icon:"appearance", keywords:"曝光 饱和度 暗角"},
+    ]},
+    { id:"render-file", label:"图像输出", items:[
+      {id:"render:output", label:"输出设置", icon:"renderImage", keywords:"分辨率 采样 PNG JPEG"},
+      {id:"render:reset", label:"重置设置", icon:"undo"},
+      {id:"render:start", label:"开始渲染", icon:"renderStart", keywords:"render 保存图片 光线追踪"},
+    ]},
+  ],
   features: [
     {
       id: "fg-base",
@@ -1027,6 +1056,7 @@ export const COMMANDS: Record<Tab, CommandSpec[]> = {
   weldments: flattenTab("weldments"), // port-weldments
   surfaces: flattenTab("surfaces"),
   view: flattenTab("view"),
+  render: flattenTab("render"),
   assembly: flattenTab("assembly"),
   transmission: flattenTab("transmission"),
   drawingLayout: flattenTab("drawingLayout"),
@@ -1046,9 +1076,9 @@ function flattenTab(tab: Tab): CommandSpec[] {
 }
 
 function commandTabs(type:string|undefined):Tab[] {
-  return type==="assembly" ? ["assembly","transmission","evaluate","view"]
+  return type==="assembly" ? ["assembly","transmission","evaluate","view","render"]
     : type==="drawing" ? ["drawingLayout","annotation","sheetFormat"]
-    : ["features","sketch","sheetMetal","weldments","plastics","evaluate","dimxpert","surfaces","view"];
+    : ["features","sketch","sheetMetal","weldments","plastics","evaluate","dimxpert","surfaces","view","render"];
 }
 
 function allSearchableCommands(tabs:Tab[]): { tab: Tab; spec: CommandSpec }[] {
@@ -1680,6 +1710,15 @@ export function renderCommandBar(
 }
 
 export function resolveCommandDisabled(spec: CommandSpec, opts: UIOptions): { disabled: boolean; reason?: string } {
+  if (spec.id.startsWith("render:")) {
+    const s = opts.snapshot;
+    const visible = s.assembly ? s.assembly.components.some(c=>!c.hidden&&!c.suppressed) :
+      s.bodies?.some(b=>!b.hidden) || s.surfaces?.some(b=>!b.hidden);
+    const reason = !nativeCanvas ? "请在桌面版原生工作区渲染" :
+      s.sketch || s.sketch3d || opts.propertyPanel === "motion" ? "请先完成当前编辑" :
+      !visible && spec.id === "render:start" ? "请先显示实体、曲面或零部件" : "";
+    return {disabled:!!reason, reason};
+  }
   if (spec.id==="asm:motion") {
     const a=opts.snapshot.assembly;
     const reason=!a || !motorChoices(a).length?"请先建立有效的机械配合并解除输入端固定":

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"image/png"
 	"io/fs"
 	"math"
 	"net"
@@ -401,6 +402,21 @@ func testPackagedDesktop(t *testing.T, progressSource string) {
 		}
 	}
 	awaitFrame := func(n int) { t.Helper(); awaitDisplay("part", "webgl2", map[string]int{"features": n}) }
+	if start := c.mustTool("workspace", map[string]any{"action": "status"}); start["docType"] != "home" || start["activeDocId"] != "" {
+		t.Fatalf("expected Home without a document: %v", start)
+	}
+	deadline = time.Now().Add(40 * time.Second)
+	for {
+		status := c.mustTool("inspect", map[string]any{"what": "runtime"})
+		if status["docType"] == "home" && status["workspaceUI"] == "mygo" && status["homeVisible"] == true && status["boot"] == "ready" {
+			break
+		}
+		if status["boot"] == "error" || time.Now().After(deadline) {
+			t.Fatalf("native Home not ready: %v", status)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
 	awaitFrame(0)
 	if software {
 		status := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "workspace"})
@@ -433,6 +449,20 @@ func testPackagedDesktop(t *testing.T, progressSource string) {
 	}
 	result := c.mustTool("create_primitive", map[string]any{"kind": "cylinder", "radius": 10, "depth": 32})
 	awaitFrame(1)
+	imagePath := filepath.Join(work, "cylinder.png")
+	c.mustTool("export", map[string]any{"format": "render", "path": imagePath, "params": map[string]any{"render": map[string]any{"width": 160, "height": 100, "background": "transparent"}}})
+	f, err := os.Open(imagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(f)
+	f.Close()
+	if err != nil || img.Bounds().Dx() != 160 || img.Bounds().Dy() != 100 {
+		t.Fatalf("invalid packaged render: %v", err)
+	}
+	if _, _, _, alpha := img.At(80, 50).RGBA(); alpha != 65535 {
+		t.Fatal("missing cylinder at center of rendered image")
+	}
 	if runtime.GOOS == "darwin" {
 		sampleWebKitPan(t, c, "native", 0)
 	}

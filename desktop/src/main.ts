@@ -2313,6 +2313,12 @@ async function boot() {
   };
 
   document.documentElement.dataset.boot = "ready";
+  // A native Home dialog owns recovery and file choices on desktop. Catch an
+  // OS/MCP open between the first state request and listener registration.
+  if (nativeCanvas) {
+    if (snap.docType === "home") await syncDocumentFromBackend();
+    return;
+  }
   const recovery = await Solid.listRecovery().catch(() => []);
   if (recovery.some((entry) => !entry.backup)) {
     showToast("发现自动恢复副本，可在「文件 → 恢复文档」中打开");
@@ -2599,6 +2605,15 @@ function currentUIOptions() {
 
 function render() {
   if (!snap) return;
+  if (snap.docType === "home") {
+    vp.releaseDisplay();
+    drawingCanvas?.dispose();
+    drawingCanvas = null;
+    $("#drawing-stage").hidden = true;
+    Object.assign(canvas.dataset, { kind: "home", doc: "", revision: snap.revision, features: 0, components: 0 });
+    scheduleNative();
+    return;
+  }
   if (asmPanel !== "motion") disposeStudy();
   pages.bind(snap,displayPolicy());
   if (snap.drawing) vp.releaseDisplay();
@@ -5432,6 +5447,8 @@ let savingDocument = false;
 
 async function runCommand(id: string) {
   if (openingDocument || externalOpens) return;
+  if (snap?.docType === "home" && !["open", "new", "newDialog", "recover", "app:settings", "refresh"].includes(id)) return;
+  if (nativeCanvas && id.startsWith("render:")) { await syncNative("renderCommand", id.slice(7)); return; }
   if (id!=="sheet:unfold" && id!=="sheet:flat" && !id.startsWith("view:") && !id.startsWith("export:")) {
     ++flatViewSequence;
     closeFlatView?.();
@@ -6604,6 +6621,7 @@ function dismissOpenPopups() {
 function onKey(e: KeyboardEvent) {
   if (openingDocument || externalOpens) return;
   if (!snap || e.defaultPrevented) return;
+  if (snap.docType === "home") return;
   if (isNewDocDialogOpen() || document.querySelector("dialog[open]")) return;
   if (motionEditor && !hasOpenPopup() && motionEditor.key(e)) return;
   if (closeFlatView && e.key==="Escape" && !e.isComposing) {
@@ -9906,14 +9924,38 @@ function panelState(){
 }
 let queued=false;
 let sending=false;
+let nativeFrame=0;
+let publishedRevision=-1;
+// A WebView with zero bounds on Home, or one under a native sheet, can stop
+// delivering animation frames. Document changes must still reach MyGo so it
+// can mount the workspace and give the canvas its bounds again.
+function flushNative() {
+  if (!queued || sending || !snap) return;
+  if (document.hidden || snap.revision !== publishedRevision || snap.docType === "home") {
+    if (nativeFrame) cancelAnimationFrame(nativeFrame);
+    nativeFrame=0;
+    queueMicrotask(()=>{ if (queued && !sending) void sendNativeState(); });
+  } else if (!nativeFrame) {
+    nativeFrame=requestAnimationFrame(()=>{ nativeFrame=0; void sendNativeState(); });
+  }
+}
+if (nativeCanvas) document.addEventListener("visibilitychange",flushNative);
 function scheduleNative(){
-  if(!nativeCanvas||!snap||queued)return;
+  if(!nativeCanvas||!snap)return;
+  if (queued && !nativeFrame) return;
   queued=true;
-  if(!sending)requestAnimationFrame(sendNativeState);
+  flushNative();
 }
 async function sendNativeState(){
   queued=false;
   if(!snap)return;
+  publishedRevision=snap.revision;
+  if (snap.docType === "home") {
+    sending=true;
+    try { await syncNative("state", {docType:"home", revision:snap.revision, platform:snap.platform, tabs:[]}); }
+    finally { sending=false; flushNative(); }
+    return;
+  }
   const opts=currentUIOptions();
   const disabled:Record<string,string>={},active:Record<string,boolean>={};
   for(const groups of Object.values(COMMAND_GROUPS))for(const g of groups)for(const item of g.items){
@@ -9957,7 +9999,9 @@ async function sendNativeState(){
     sketchIssues:(sk?.conflictingIds?.length??0)+(sk?.redundantIds?.length??0)+(sk?.partialIds?.length??0)});
   const filters=activeFilterSet();
   const dimensions=snap.sketches?.flatMap(sketch=>constraintsOf(sketch).filter(isSketchDimension).map(d=>({id:d.id,kind:sketch.id,label:sketch.name+" · "+d.id+"  "+d.value})))??[];
+  const renderItems = tab !== "render" ? [] : visibleRenderItems(snap);
   const state={
+    renderItems,
     filters:filterBarOpen?filters?.kinds.map(id=>({id,label:filterLabels[id],selected:filters.has(id)})):[],
     configs:snap.design?.configurations?.map(a=>({id:a.id,label:a.name,selected:a.id===snap?.design?.activeId})),
     dimensions:[...dimensions,...(snap.modelDimensions??[]).map(a=>({id:a.spec.id,kind:"model",label:a.label}))],
@@ -9969,12 +10013,28 @@ async function sendNativeState(){
     revision:snap.revision,status:snap.exactReadiness?.summary||snap.message,tool:sk?.name||"",
     editorID:editFeatureId || wmDraft?.editId || "", ...panelState()};
   sending=true;
-  try{await syncNative("state",state)}finally{sending=false;if(queued)requestAnimationFrame(sendNativeState)}
+  try{await syncNative("state",state)}finally{sending=false;flushNative()}
+}
+function visibleRenderItems(doc:SnapshotEx) {
+  if (doc.assembly) {
+    const roots = doc.assembly.components.filter(c=>!c.hidden && !c.suppressed);
+    const ids = new Set(roots.map(c=>c.id));
+    const leaves = (doc.assembly.leaves??[]).filter(c=>!c.hidden && !c.suppressed && ids.has(c.ownerId??""));
+    const parents = new Set(leaves.map(c=>c.ownerId));
+    return [...roots.filter(c=>!parents.has(c.id)), ...leaves].map(c=>({id:c.id,label:c.name||c.id}));
+  }
+  return [...(doc.bodies??[]), ...(doc.surfaces??[])].filter(b=>!b.hidden).map(b=>({id:b.id,label:b.name||b.id}));
 }
 async function nativeAction({kind,id,value}:NativeAction){
   if(kind === "settings") { applySettingsEdits(value); return; }
   if(!snap||openingDocument||externalOpens)return;
   switch(kind){
+    case "renderCamera": {
+      const {x,y,z,w}=vp.quat;
+      await syncNative("renderCamera", {action:id,docID:snap.docId,revision:snap.revision,colors:bodyAppearances,
+        camera:{target:vp.target,rotation:{x,y,z,w},distance:vp.distance,perspective:"fov" in vp.camera}});
+      return;
+    }
     case "tab":tab=id as Tab;break;
     case "filter":{const f=activeFilterSet();const k=f?.kinds.find(k=>k===id);if(k)f?.toggle(k);else f?.clear();refreshFilters();break}
     case "config":apply(await Solid.configure({action:"activate",id},snap.docId,snap.revision));break;

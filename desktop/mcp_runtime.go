@@ -29,6 +29,7 @@ func (a *mcpAdapter) runtimeInfo(ctx context.Context) map[string]any {
 	}
 	if item, ok := workspaces.Load(w); ok && item.(*nativeWorkspace).ready.Load() {
 		info["workspaceUI"] = "mygo"
+		info["homeVisible"] = item.(*nativeWorkspace).homeVisible.Load()
 	}
 	// Leave the native event loop free to install the initial scripts.
 	// Bound the gate so a failed navigation still has diagnostics.

@@ -67,7 +67,7 @@ func main() {
 		}
 	}
 
-	svc := newSolid()
+	svc := newDesktopSolid()
 	stopRecovery := svc.startRecovery()
 	defer stopRecovery()
 	appReg.svc = svc
@@ -172,6 +172,7 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
 		{Label: "文件", Submenu: []*mygo.MenuItem{
+			{Label: "主页…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "home") }},
 			{Label: "新建…", Accelerator: "CmdOrCtrl+N", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new") }},
 			{Label: "新建零件", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new:part") }},
 			{Label: "新建装配体", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new:assembly") }},
@@ -402,6 +403,9 @@ func activeWindow() *mygo.Window {
 }
 
 func windowTitle(snap Snapshot) string {
+	if snap.DocType == "home" {
+		return "openSolid"
+	}
 	name := snap.Title
 	if name == "" {
 		name = "*零件"
@@ -471,7 +475,7 @@ func run(w *mygo.Window, command string) {
 		}
 		return
 	}
-	if value, ok := workspaces.Load(w); ok && (command == "app:settings" || command == "newDialog") {
+	if value, ok := workspaces.Load(w); ok && (command == "app:settings" || command == "newDialog" || command == "home" || strings.HasPrefix(command, "new:") || command == "new" || command == "open") {
 		w.Update(func() { value.(*nativeWorkspace).run(command) })
 		return
 	}

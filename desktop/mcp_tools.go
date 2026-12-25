@@ -12,6 +12,7 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 	"github.com/winterlzd/openSolid/desktop/internal/mcp"
+	"github.com/winterlzd/openSolid/desktop/internal/studio"
 )
 
 // --- 1. workspace ---
@@ -69,6 +70,9 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 		return nil, mcp.InvalidParamsError("sketchMode or configurationId requires action=open and a .sldprt path")
 	}
 	switch action {
+	case "recent":
+		items, _ := a.svc.recentDocuments()
+		return mcp.JSONResult(map[string]any{"entries": items, "limit": recentLimit}), nil
 	case "configure":
 		if args.Params.Action == "import_csv" && args.Path != "" {
 			if args.Params.CSV != "" {
@@ -3283,7 +3287,8 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 // --- 9. export ---
 
 type mcpExportArgs struct {
-	Stock *cad.WeldmentStockOptions `json:"stock,omitempty"`
+	Render json.RawMessage           `json:"render,omitempty"`
+	Stock  *cad.WeldmentStockOptions `json:"stock,omitempty"`
 	mcpRevisionGuard
 	BodyIndex   *int           `json:"bodyIndex,omitempty"`
 	BodyIndices mcpBodyIndices `json:"bodyIndices,omitempty"`
@@ -3303,6 +3308,47 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 	path := strings.TrimSpace(args.Path)
 	if format == "" || path == "" {
 		return nil, mcp.InvalidParamsError("format and path are required")
+	}
+	if format == "render" {
+		if args.FrameID != "" || args.SketchID != "" || args.Stock != nil || args.BodyIndex != nil || args.BodyIndices != nil {
+			return nil, mcp.InvalidParamsError("use params.render.only for render selection")
+		}
+		o := studio.DefaultOptions()
+		if len(args.Render) > 0 {
+			var settings struct {
+				*studio.Options
+				Presets map[string]string `json:"appearances"`
+			}
+			settings.Options = &o
+			dec := json.NewDecoder(bytes.NewReader(args.Render))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&settings); err != nil {
+				return nil, mcp.InvalidParamsError("params.render: %v", err)
+			}
+			o.Appearances = make(map[string]cad.MaterialSpec, len(settings.Presets))
+			for id, preset := range settings.Presets {
+				m, ok := cad.ExactMaterial(preset)
+				if !ok {
+					return nil, mcp.InvalidParamsError("unknown appearance %q", preset)
+				}
+				o.Appearances[id] = m
+			}
+		}
+		a.svc.mu.Lock()
+		t := a.svc.ws.activeTab()
+		if conflict := args.conflictLocked(t); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		req := renderRequest{DocID: t.id, Revision: t.rev, Options: o}
+		a.svc.mu.Unlock()
+		if err := a.svc.renderImage(ctx, path, req); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{"docId": req.DocID, "revision": req.Revision, "path": path, "width": o.Width, "height": o.Height, "samples": o.Samples, "renderer": "cpu-raytrace"}), nil
+	}
+	if len(args.Render) > 0 {
+		return nil, mcp.InvalidParamsError("params.render requires format=render")
 	}
 
 	indices, err := exactBodySelection(raw, args.BodyIndex, args.BodyIndices)

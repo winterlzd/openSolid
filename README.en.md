@@ -16,7 +16,13 @@ openSolid is a cross-platform parametric CAD prototype that preserves **SolidWor
 
 [MCP Guide & Tool Reference](desktop/MCP.md) · [Running Desktop](#running--project-structure)
 
+The native MyGo [Home dialog](docs/images/desktop-home.png) opens at startup. Create a part, assembly or drawing, or browse recent files and folders. The ten most recent entries include recovery copies, which open as unsaved documents.
+
 ## Materials and rendering
+
+Use the [Render tab](desktop/README.md#材质与渲染) in a part or assembly to frame the shot in the regular viewport, then choose appearances, lighting, camera settings and resolution. Select **Start rendering** to save a CPU ray-traced PNG or JPEG. This image uses the [gear pair sample](desktop/testdata/r5/gear-pair.osa) with brushed steel and copper finishes.
+
+![Rendered gear pair](docs/images/render-gears.jpg)
 
 Assign metal, plastic, glass or other materials to a part or an individual body. Compare reflections, highlights and transmission in the viewport. Material density contributes to mass and center of mass. Assembly instances can inherit or override the part appearance.
 

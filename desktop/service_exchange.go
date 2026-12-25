@@ -165,6 +165,7 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (o
 	}
 	s.mu.Lock()
 	s.ws.attachPartIdentity(t)
+	s.rememberDocument(path, t.kind)
 	s.attachOpenedTabLocked(t)
 	opened := s.unlockAndNotify(false)
 	opened.ImportCacheHit = cacheHit
@@ -495,6 +496,7 @@ func (s *Solid) openSolidWorksDrawing(path string, reportOnly bool) (out Snapsho
 	t.dirty = true
 	t.savedJSON = ""
 	t.last = fmt.Sprintf("已导入 %s · %d/%d 张缓存图纸 · 无模型关联，不可据此量测", report.File, report.Available, len(report.Sheets))
+	s.rememberDocument(path, t.kind)
 	s.attachOpenedTabLocked(t)
 	return s.unlockAndNotify(false), report, nil
 }
@@ -524,6 +526,7 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 	}
 	s.ws.asmSeq++
 	t := s.ws.assemblyTab(doc, "", nil, build)
+	s.rememberDocument(path, t.kind)
 	t.dirty = true
 	count := len(build.Components)
 	if report != nil {

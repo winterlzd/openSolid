@@ -419,7 +419,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"action":"repair","featureId":"sk2","params":{"docId":"p1","revision":5,"replacements":{"old":"new"},"preview":true}}`,
 	},
 	"workspace": {
-		Tool: "workspace", Kind: "workspace", Summary: "Open, switch and save native tabs. Check status before editing.",
+		Tool: "workspace", Kind: "workspace", Summary: "Open, switch and save native tabs. On home use recent, new, open or recover. Recent lists up to ten files and recovery copies.",
 		Required: []string{"action"}, Optional: map[string]any{"docKind": "part|assembly|drawing", "path": "absolute .osd, .osa or .osdrw path", "docId": "target for switch, active tab guard on save", "ifRevision": "current revision on save", "params.relativeSources": "save .osa and .osdrw with ./filename links to sibling .osd and .osa files. Other directories stay absolute"},
 		Notes:   "Save increments revision. Read docId and revision from the response before the next guarded operation. For a movable folder save parts first, then assembly and drawing with relativeSources:true. For formulas see configure and design_intent.",
 		Example: `{"action":"save","path":"/path/to/shaft.osd","docId":"p1","ifRevision":5}`,
@@ -444,6 +444,12 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"create_from_doc": "sourceDocId, paperSize, orientation, includeIso, projectionMethod, scale", "docId|revision": "active drawing guards", "inspect": "viewId returns circlePicks, rimPicks and boltCirclePicks when available. includeAnnotations:true lists note and balloon bounds. start from 0, limit 1..64", "add_dimension": "dimension {kind,viewId,componentId?,p1,p2,textPos} or {kind:diameter|radius,center,modelDiameter|modelRadius,textPos}", "dimension.boltCircleFeatureId": "linear, componentId and featureId from boltCirclePicks.patterns. Omit p1,p2. Tracks the opposite hole of an even full pattern after count edits", "update_note": "id,docId,revision and note {text?,pos?} from inspect includeAnnotations:true", "requireLinkedDimensions": "reject local linear picks", "auto_balloon|add_bom": "requireExact:true integrates and stores product volumes", "validate_drawing": "requireLinkedDimensions, requireBom, requireInsideFrame, requireExact, expectedDimensions"},
 		Notes:    "Paper mm from bottom left, [x,y] or {x,y}. Use modelDiameter:26 or modelRadius:13 at any scale. Legacy radius is paper mm (6.5 at 1:2). Local radius needs allowLocalRadius:true. Inspect by dimensionId for labelBounds. Confirm componentIds and status. For add_view use viewKind:section, parentViewId, pos and sectionLine:{start,end,label,flipDir}. Verify hatchLineCount.",
 		Example:  `{"action":"add_dimension","docId":"d1","revision":5,"viewId":"dv3","params":{"dimension":{"kind":"diameter","center":[117.4,214.9635],"modelDiameter":26,"componentId":"c6","textPos":[62,190]}}}`,
+	},
+	"render": {
+		Tool: "export", Kind: "render", Summary: "Ray trace the visible part or assembly to a PNG or JPEG file.", Required: []string{"format=render", "path"},
+		Optional: map[string]any{"params.render": "width, height (64..8192, <=34MP), samples (1/4/9/16/36/64), quality, only (body or component ID), view (iso/front/back/top/bottom/left/right), projection (auto/orthographic/perspective), fov, zoom, roll, aperture, focus, stereo, environment (studio/daylight/sunset/night/panorama), panorama (HDR/JPG/PNG path), brightness, rotation, background (gradient/solid/transparent/environment/backplate), color, backplate (path), ground, reflection, shadows, occlusion, key, fill, rim, lightColor, azimuth, elevation, softness, exposure, saturation, vignette, filter (natural/warm/cool/mono/film)"},
+		Notes:    "params.render.appearances maps body/component IDs to material IDs (empty key for all). Only affects the image. Use PNG for transparency. Guard with params.docId and params.ifRevision.",
+		Example:  `{"format":"render","path":"/path/to/part.png","params":{"render":{"width":1280,"height":720,"samples":4,"environment":"daylight"}}}`,
 	},
 	"export": {
 		Tool: "export", Kind: "export", Summary: "Export the active document and check the returned path, size and exact readback when available.", Required: []string{"format", "path"},
@@ -1317,7 +1323,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   mcpFeatureKinds,
 		"profiles":   profs,
 		"inspection": []string{"flat", "wall", "measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "motion_study", "cam_curve", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
-		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "sldprt", "sldasm", "slddrw"},
+		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "render", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,

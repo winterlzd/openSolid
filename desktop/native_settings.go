@@ -165,7 +165,7 @@ func (s *nativeWorkspace) modals() {
 			ui.Show(func() bool { return s.state.Get().DocType == "part" }, func() {
 				ui.Button("从当前零件生成装配体").OnClick(func() { s.newOpen.Set(false); s.run("doc:makeAssembly") })
 			})
-			ui.Show(func() bool { return s.state.Get().DocType != "drawing" }, func() {
+			ui.Show(func() bool { return s.state.Get().DocType == "part" || s.state.Get().DocType == "assembly" }, func() {
 				ui.Button("从当前文档生成工程图").OnClick(func() { s.newOpen.Set(false); s.run("doc:makeDrawing") })
 			})
 			ui.Button("取消").OnClick(func() {
