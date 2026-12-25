@@ -252,16 +252,17 @@ async function mechanicalMotion() {
   const motor=key=>page.locator(`[data-motor="motor${key}"]`);
   const ms=id=>page.locator("#ms-"+id);
   const belt=page.locator('.node[data-kind="mate"]').filter({hasText:"皮带1"});
+  const menuItem=name=>page.locator(".ctx-list").getByRole("button",{name,exact:true});
   try{
     await page.setViewportSize({width:1170,height:760});
     await button("传动与运动").click();
     await belt.click({button:"right"});
-    await button("驱动配合…").click();
+    await menuItem("驱动配合…").click();
     await page.locator(".drive-dialog output").filter({hasText:/294\.4\d* mm/}).waitFor();
     await page.keyboard.press("Escape");
     await page.locator(".drive-dialog").waitFor({state:"detached"});
     await belt.click({button:"right"});
-    await button("运动研究…").click();
+    await menuItem("运动研究…").click();
     const graph=ms("frame");
     const slider=()=>graph.inputValue().then(Number);
     const ready=()=>ms("summary").filter({hasText:"61 帧"}).waitFor();
