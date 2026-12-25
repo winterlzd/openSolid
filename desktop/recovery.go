@@ -82,14 +82,14 @@ func (s *Solid) recoveryPath(id string) string {
 	return filepath.Join(s.recoveryDir, id+".osrec")
 }
 
-func (s *Solid) writeRecovery(t *docTab, id string, write func(io.Writer) error) error {
+func (s *Solid) writeRecovery(title string, kind DocKind, id string, write func(io.Writer) error) error {
 	if !recoveryID.MatchString(id) {
 		return fmt.Errorf("恢复编号无效")
 	}
 	if err := os.MkdirAll(s.recoveryDir, 0700); err != nil {
 		return err
 	}
-	entry := RecoveryEntry{ID: id, Title: t.title(), Kind: t.kind, SavedAt: time.Now().UTC().Format(time.RFC3339), Backup: strings.HasPrefix(id, "backup-")}
+	entry := RecoveryEntry{ID: id, Title: title, Kind: kind, SavedAt: time.Now().UTC().Format(time.RFC3339), Backup: strings.HasPrefix(id, "backup-")}
 	return replaceFile(s.recoveryPath(id), func(f *os.File) error {
 		if err := json.NewEncoder(f).Encode(entry); err != nil {
 			return err
@@ -123,7 +123,7 @@ func (s *Solid) checkpoint() error {
 		}
 		data, err := t.marshalDoc()
 		if err == nil {
-			err = s.writeRecovery(t, t.id, func(w io.Writer) error {
+			err = s.writeRecovery(t.title(), t.kind, t.id, func(w io.Writer) error {
 				_, err := w.Write(data)
 				return err
 			})
@@ -135,26 +135,29 @@ func (s *Solid) checkpoint() error {
 	return errors.Join(problems...)
 }
 
-func (s *Solid) backupPrevious(t *docTab, path string) error {
+// Capture only the immutable saved baseline while holding the workspace lock.
+func (s *Solid) prepareBackup(t *docTab, path string) func() error {
 	if s.backupDisabled || s.recoveryDir == "" || !sameFilePath(path, t.path) {
 		return nil
 	}
-	full, err := filepath.Abs(path)
-	if err != nil {
+	title, kind, previous := t.title(), t.kind, t.savedJSON
+	write := func(w io.Writer) error {
+		_, err := io.WriteString(w, previous)
 		return err
 	}
-	hash := sha256.Sum256([]byte(full))
-	id := fmt.Sprintf("backup-%x", hash[:16])
 	if t.savedPart != nil {
-		return s.writeRecovery(t, id, t.savedPart.WriteBackup)
+		write = t.savedPart.WriteBackup
+	} else if t.savedAssembly != nil {
+		write = t.savedAssembly.WriteBackup
 	}
-	if t.savedAssembly != nil {
-		return s.writeRecovery(t, id, t.savedAssembly.WriteBackup)
+	return func() error {
+		full, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		hash := sha256.Sum256([]byte(full))
+		return s.writeRecovery(title, kind, fmt.Sprintf("backup-%x", hash[:16]), write)
 	}
-	return s.writeRecovery(t, id, func(w io.Writer) error {
-		_, err := io.WriteString(w, t.savedJSON)
-		return err
-	})
 }
 
 func (s *Solid) readRecovery(id string, withDoc bool) (RecoveryEntry, []byte, error) {

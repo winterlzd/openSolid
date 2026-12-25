@@ -184,7 +184,7 @@ func sketchContactTargets(sk *cad.Sketch, c *cad.Constraint) (cad.Vec2, *cad.Ent
 		return cad.Vec2{}, nil, fmt.Errorf("请选择可编辑的草图点")
 	}
 	point := source.Pts[c.A.Point]
-	if c.Kind == cad.Fixed && len(c.Refs) == 0 {
+	if len(c.Refs) == 0 && (c.Kind == cad.Fixed || c.Kind == cad.Coincident && c.B == (cad.PointRef{})) {
 		return point, nil, nil
 	}
 	if c.Kind == cad.Coincident && c.B.Entity != c.A.Entity {
@@ -207,9 +207,10 @@ func sketchContactTargets(sk *cad.Sketch, c *cad.Constraint) (cad.Vec2, *cad.Ent
 }
 
 func sketchContactDistance(point cad.Vec2, target *cad.Entity, c *cad.Constraint) float64 {
-	switch c.Kind {
-	case cad.Fixed:
+	if target == nil {
 		return point.Len()
+	}
+	switch c.Kind {
 	case cad.Coincident:
 		return point.Dist(target.Pts[c.B.Point])
 	case cad.Midpoint:

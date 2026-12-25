@@ -8,6 +8,7 @@ import "./macos.css";
 import { filterKeys, filterLabels, renderFilterBar } from "./selection_filters";
 import { cellAt, defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
 import "./windows.css";
+import "./cad-popups.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
 import { initWindowsUI } from "./windows_ui";
 import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
@@ -205,6 +206,7 @@ import {
   renderRefPlanePanel,
   renderSectionPanel,
   renderSketchPanel,
+  renderSketchMirrorPanel,
   syncQuickSnapControls,
   renderStatusBar,
   renderTaskPane,
@@ -218,6 +220,7 @@ import {
   showError,
   showExactReadinessDialog,
   showInlineDimensionInput,
+  relationChoicesForSelection,
   showMouseGestureWheel,
   showShortcutBar,
   showViewOrientationPopup,
@@ -851,8 +854,8 @@ const vp = new Viewport(canvas, overlay, {
       modelClick = null;
       if (down?.docId === snap.docId && down.revision === snap.revision &&
           down.sketchId === snap.sketch.id && sketch.tool === "select" && ev.button === 0) {
-        const hit = vp.pickAt(ev.x,ev.y,"edge") ?? vp.pickAt(ev.x,ev.y,"face");
-        if (hit?.topoId) selectSketchSource(hit,ev);
+        const hit = vp.pickSketchModel(ev.x,ev.y);
+        if (hit) selectSketchSource(hit,ev);
       }
       void sketch.onUp(ev).catch(error => showToast(error, true));
       return;
@@ -1190,8 +1193,8 @@ const sketch = new SketchController(vp, {
 
 
 
-  async addDimension(kind, refs, a, b, value, dir, pos) {
-    const input: DimensionInput = { kind, refs, a, b, value, dir, pos };
+  async addDimension(kind, refs, a, b, value, dir, pos, model) {
+    const input: DimensionInput = { kind, refs, a, b, value, dir, pos, ...model };
     apply(await Solid.addDimension(input));
   },
 
@@ -1287,8 +1290,12 @@ const sketch = new SketchController(vp, {
     }
   },
 
-  onSelectionChange() {
+  onSelectionChange(items) {
     syncSketchSelectionToState();
+    if (snap?.sketch && items.length >= 2 && managerTab !== "props") {
+      managerTab = "props";
+      renderManagerTabsOnly();
+    }
     renderProps();
     renderBreadcrumbBar();
   },
@@ -1301,6 +1308,7 @@ const sketch = new SketchController(vp, {
     syncFilterBar();
     if (t !== "convert") projectionPick = "";
     vp.setProjectionPicking(t === "convert");
+    vp.updateSketchModelHover();
     activeTool = t;
     if (t !== "select" && snap?.sketch) {
       managerTab = "props";
@@ -1350,6 +1358,7 @@ function syncSketchSelectionToState() {
     })),
     ...sketch.selectedPoints.map((pt): SelectionItem => ({
       kind: "sketchPoint", id: `${pt.entity}:${pt.point}`, sketchId, entityId: pt.entity, pointIndex: pt.point,
+      label: pt.entity === "" ? "草图原点" : undefined,
     })),
   ];
 }
@@ -1464,7 +1473,9 @@ function pickToSelectionItem(hit: ViewportPick): SelectionItem | null {
       id: hit.id,
       bodyId: hit.bodyId,
       point: hit.vertex ?? hit.point,
-      label: "实体顶点",
+      edgeRef: hit.edgeRef,
+      sketchId: hit.curveCenter ? snap?.sketch?.id : undefined,
+      label: hit.curveCenter ? "实体圆心" : "实体顶点",
     };
   }
   if (hit.kind === "plane") {
@@ -1528,7 +1539,8 @@ async function selectConnected(hit: ViewportPick, kind: ConnectedKind, x: number
     if (!current()) return;
     const body = snap.bodies.find(b => b.id === hit.bodyId);
     if (!body) throw Error("未找到边线所属实体");
-    const members = connectedItems(body,kind,result);
+    const connected = connectedItems(body,kind,result);
+    const members = sketchId ? connected.filter(item => vp.sketchModelItemInPlane(item)) : connected;
     const items = mergeModelSelection(original,members);
     applyModelGroup(items);
     const next = result.otherFaceTopoId;
@@ -1561,11 +1573,12 @@ function selectSketchSource(hit: ViewportPick, ev: CanvasEvent) {
   if (selectFaceLoop(hit,ev)) return;
   const item = pickToSelectionItem(hit);
   if (!item) return;
-  const prior = ev.ctrl || ev.shift ? vpSelection.filter(i=>i.kind==="edge" || i.kind==="face") : [];
-  const items = prior.some(i=>i.kind===item.kind && i.id===item.id)
-    ? prior.filter(i=>i.kind!==item.kind || i.id!==item.id) : [...prior,item];
+  const prior = ev.ctrl || ev.shift ? vpSelection.filter(i=>i.kind==="edge" || i.kind==="face" || i.kind==="vertex") : [];
+  const same = (i: SelectionItem) => i.kind===item.kind && i.bodyId===item.bodyId && i.id===item.id;
+  const items = prior.some(same) ? prior.filter(i=>!same(i)) : [...prior,item];
   applyModelGroup(items);
-  if (items.length) showConnectedToolbar(ev.clientX,ev.clientY,items.length);
+  const sources = items.filter(i => i.edgeRef || i.faceRef);
+  if (sources.length) showConnectedToolbar(ev.clientX,ev.clientY,sources.length);
 }
 
 function handlePartViewportPick(hit: ViewportPick | null, ev: CanvasEvent) {
@@ -1856,16 +1869,16 @@ function openSelectOther(clientX: number, clientY: number) {
   if (snap.sketch) {
     const sk = snap.sketch;
     const candidates = sketch.pickOthers(sk,x,y);
-    if (!candidates.length) { showToast("指针下没有草图线段或端点",false); return; }
-    const choices = candidates.map(({entity:e,point}) => ({
+    if (!candidates.length) { showToast("指针下没有草图线段或点",false); return; }
+    const choices = candidates.map(({entity:e,point}) => e ? ({
       label: entityKindLabel(e.kind) + (point === undefined ? "" : " · 点 " + (point+1)),
       icon: point === undefined ? e.kind : "point",
       detail: (e.construction ? "构造 · " : "") + e.id,
-    }));
+    }) : { label: "草图原点", icon: "point", detail: "(0, 0)" });
     showSelectOther(choices,canvas,clientX,clientY,{
       preview(i) {
         const c = candidates[i]!;
-        vp.setHighlightSketchEntities(sketch.selection,c.entity.id,sk,c.point);
+        vp.setHighlightSketchEntities(sketch.selection,c.entity?.id ?? "",sk,c.point);
       },
       select(i,add) { if (valid()) sketch.selectOther(candidates[i]!,add); },
       close() { vp.setHighlightSketchEntities(sketch.selection,null); },
@@ -1933,7 +1946,7 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
     items.push(
       { id: "sketch:finish", label: "退出并保存草图", icon: "exitSketch" },
       { id: "sketch:cancel", label: "放弃草图修改", icon: "cancel" },
-      { separator: true },
+      { heading: "草图工具" },
       { id: "sketch:dimension", label: "智能尺寸", icon: "dimension", shortcut: "D" },
       { id: "sketch:trim", label: "强力剪裁", icon: "trim" },
       { id: "sketch:offset", label: "等距实体", icon: "offset" },
@@ -1941,7 +1954,7 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
     );
     if (sketch.selection.length > 0) {
       items.push(
-        { separator: true },
+        { heading: "所选实体" },
         { id: "sketch:construction", label: "切换构造几何体", icon: "construction" },
         { id: "edit:delete", label: "删除所选实体", icon: "trash", shortcut: "Del", danger: true },
       );
@@ -2455,6 +2468,9 @@ function apply(nextRaw: Snapshot) {
     }
   }
   snap = next;
+  if (wasSketch && wasSketch !== next.sketch?.id) {
+    vpSelection = vpSelection.filter(item => item.sketchId !== wasSketch);
+  }
   if (!wasSketch && next.sketch && lastDocType === "part") {
     tab = "sketch";
     evalPanel = null;
@@ -3457,6 +3473,9 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
   }
   if (items.length === 0) return;
 
+  if (["feature", "sketch", "sketch3d"].includes(kind)) {
+    items.unshift({ heading: `特征 (${currentLabelForNode(id, kind)})` });
+  }
   showContextMenu(items, clientX, clientY, (act) => {
     if (act === "tree:surfaceEdit") void openEditFeature(id);
     else if (act === "tree:surfaceKnit") {
@@ -4124,6 +4143,16 @@ function renderProps() {
     // Respect a manual switch to the design tree. The sketch and tool entry
     // handlers already select the PropertyManager when it is needed.
     if (managerTab !== "props" && !activeSketchAdvPM) return;
+    const mirror = sketch.mirrorState;
+    if (mirror) {
+      bindProperties(renderSketchMirrorPanel, panel, mirror, {
+        mirrorSources: () => sketch.setMirrorPick("sources"),
+        mirrorAxis: () => sketch.setMirrorPick("axis"),
+        mirrorConfirm: () => sketch.confirmMirror(),
+        mirrorCancel: () => sketch.cancelMirror(),
+      });
+      return;
+    }
     if (activeSketchAdvPM && managerTab !== "props") {
       managerTab = "props";
       renderManagerTabsOnly();
@@ -5399,6 +5428,8 @@ async function openFlatView() {
   bar.querySelector("[data-plan]")!.addEventListener("click",()=>void runCommand("sheet:flat"));
 }
 
+let savingDocument = false;
+
 async function runCommand(id: string) {
   if (openingDocument || externalOpens) return;
   if (id!=="sheet:unfold" && id!=="sheet:flat" && !id.startsWith("view:") && !id.startsWith("export:")) {
@@ -5609,13 +5640,18 @@ async function runCommand(id: string) {
       }
 
       case "save":
-        await Solid.save();
-        apply(await Solid.stateFor(lastBodyRev));
-        break;
-
       case "saveAs":
-        await Solid.saveAs();
-        apply(await Solid.stateFor(lastBodyRev));
+        if (savingDocument) return;
+        savingDocument = true;
+        try {
+          const path = await (id === "save" ? Solid.save() : Solid.saveAs());
+          if (path) {
+            const next = await Solid.stateFor(lastBodyRev);
+            if (next.docId !== snap?.docId || next.revision !== snap.revision) apply(next);
+          }
+        } finally {
+          savingDocument = false;
+        }
         break;
 
       case "exportStl":
@@ -5892,7 +5928,7 @@ async function runCommand(id: string) {
           return;
         }
         const edges = vpSelection
-          .filter((s) => s.kind === "edge" && s.edgeRef)
+          .filter((s) => (s.kind === "edge" || s.kind === "vertex") && s.edgeRef)
           .map((s) => edgeRefWithTopo(s.edgeRef!, s.topoId));
         const faces = vpSelection.filter((s) => s.kind === "face" && s.faceRef).map((s) => ({ ...s.faceRef!, topoId: s.topoId }));
         if (edges.length > 0 || faces.length > 0) {
@@ -6247,6 +6283,7 @@ async function runCommand(id: string) {
             return;
           }
           evalPanel = null;
+          if (mapped === "mirror") activeSketchAdvPM = null;
           sketch.setTool(mapped);
         }
         break;
@@ -6521,8 +6558,12 @@ async function handleDeleteAction() {
     // A selected endpoint belongs to its segment. Never fall through to
     // a stale FeatureManager node when deleting in sketch edit mode.
     if (sketch.selectedPoints.length) {
-      const points = sketch.selectedPoints.filter(pt => snap?.sketch?.entities.some(e => e?.id === pt.entity && e.kind === "point"));
-      if (points.length !== sketch.selectedPoints.length) {
+      const points = sketch.selectedPoints.filter(pt => pt.entity !== "");
+      if (points.length === 0) {
+        showToast("草图原点不能删除", false);
+        return;
+      }
+      if (points.some(pt => !snap?.sketch?.entities.some(e => e?.id === pt.entity && e.kind === "point"))) {
         showToast("端点不能单独删除，请选择所属草图线段",false);
         return;
       }
@@ -6770,6 +6811,8 @@ function onKey(e: KeyboardEvent) {
         renderTopCommandBar();
         renderProps();
         renderBreadcrumbBar();
+      } else if (vpSelection.length) {
+        applyModelGroup([]);
       }
       return;
     }
@@ -9765,6 +9808,19 @@ const nativeActions:Record<string,string>={
   repairGaps:"修复草图轮廓…",cancel:"取消",close:"关闭"
 };
 function panelState(){
+  const mirror=sketch.mirrorState;
+  if(snap?.sketch && mirror) {
+    const actions = mirror.busy ? [] : [
+      ...(mirror.canConfirm ? [{id:"mirrorConfirm",label:"确定"}] : []),
+      {id:"mirrorCancel",label:"取消"},
+      {id:"mirrorSources",label:`待镜像实体 (${mirror.count})`},
+      {id:"mirrorAxis",label:mirror.axisId ? "镜像轴 (已选)" : "镜像轴"},
+    ];
+    const preview = mirror.busy ? "正在镜像…" : mirror.pick === "axis"
+      ? "在视口中选择一条直线或中心线作为镜像轴。"
+      : "在视口中单击图元以添加或移除，支持选择多个图元。";
+    return {panel:"镜像实体",fields:{},actions,preview};
+  }
   if(motionEditor) {
     const props=motionEditor.nativeProps();
     return {...props,fields:props.fields as Record<string,unknown>};
@@ -9823,7 +9879,14 @@ function panelState(){
   if(kind==="sheetFormat"||kind==="material")actions.unshift({id:"apply",label:"应用"});
   if(kind==="material")actions.splice(1,0,{id:"clear",label:"清除"});
   if(kind==="pickPlane"||kind==="relinkPlane")actions.push({id:"dismiss",label:"取消"});
-  if(kind==="草图"&&snap?.sketch)actions.push({id:"diagnose",label:"诊断"});
+  if(kind==="草图"&&snap?.sketch){
+    actions.push({id:"diagnose",label:"诊断"});
+    if (nativeHandlers.relation && (sketch.selection.length || sketch.selectedPoints.length)) {
+      for (const choice of relationChoicesForSelection(snap.sketch, sketch.selection, sketch.selectedPoints)) {
+        actions.push({id:`relation:${choice.kind}`, label:choice.label});
+      }
+    }
+  }
   if(kind&&!actions.length)actions.push({id:"dismiss",label:"关闭"});
   const result=({mass:massResult,asmMass:asmMassResult,check:checkResult,measure:measureResult,exact:exactResult?.massProperties} as Record<string,unknown>)[kind];
   const currentPanel=currentUIOptions().propertyPanel;
@@ -10064,6 +10127,7 @@ async function nativeAction({kind,id,value}:NativeAction){
       else if(id==="apply"&&evalPanel==="material")await nativeHandlers.apply(selectedMaterialId||materialsCache?.[0]?.id,materialTargetBodyId);
       else if(id==="clear"&&evalPanel==="material")await nativeHandlers.clear(materialTargetBodyId);
       else if(id==="dismiss"){if(asmPanel)closeAssemblyPanel(true);drwPanel=null;evalPanel=null;managerTab="tree";render()}
+      else if(id.startsWith("relation:")) nativeHandlers.relation?.(id.slice(9));
       else await nativeHandlers[id]?.();
       break;
   }

@@ -2554,7 +2554,7 @@ type mcpSketchArgs struct {
 	Selection       string                 `json:"selection,omitempty"`
 	Start           int                    `json:"start,omitempty"`
 	Limit           int                    `json:"limit,omitempty"`
-	Contacts        []SketchAnchor         `json:"contacts,omitempty"`
+	Contacts        []SketchAnchor         `json:"contacts,omitempty"` // a coincident contact with no targetEntity references the sketch origin
 	PointIndex      int                    `json:"pointIndex,omitempty"`
 	Delta           []float64              `json:"delta,omitempty"`
 	Preview         bool                   `json:"preview,omitempty"`
@@ -2791,6 +2791,7 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		}
 		return mcp.JSONResult(r), nil
 	case "convert":
+		// The topology IDs select projection sources independently of viewport picks.
 		var guard mcpRevisionGuard
 		if err := json.Unmarshal(flattenMCPParams(raw), &guard); err != nil {
 			return nil, sketchInvalidParams("bad docId or ifRevision")
@@ -2903,7 +2904,7 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 
 	case "add_entities":
 		if len(args.Entities) == 0 {
-			return nil, sketchInvalidParams("entities array is required. Use inspect what=schema kind=sketch for pts, tangentArc and anchors.")
+			return nil, sketchInvalidParams("entities array is required. Use inspect what=schema kind=sketch for pts, tangentArc and point or rectangle edge anchors.")
 		}
 		var guard mcpRevisionGuard
 		if err := json.Unmarshal(flattenMCPParams(raw), &guard); err != nil {
@@ -3007,11 +3008,26 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 
 	case "mirror":
-		cp := true
-		if args.Copy != nil {
-			cp = *args.Copy
+		if len(args.EntityIDs) == 0 || args.AxisID == "" {
+			return nil, sketchInvalidParams("mirror requires entityIds and axisId (line or centerline)")
 		}
-		if _, err := a.svc.MirrorSketch(args.EntityIDs, args.AxisID, cp); err != nil {
+		a.svc.mu.Lock()
+		t, err := a.svc.requirePartTab()
+		if err != nil {
+			a.svc.mu.Unlock()
+			return sketchErr(err), nil
+		}
+		sk := t.partDoc.Sketch(t.editID)
+		if sk == nil {
+			a.svc.mu.Unlock()
+			return sketchErr(fmt.Errorf("请先开始或编辑草图")), nil
+		}
+		ids, axisID, err := args.resolveMirrorRefs(sk)
+		if err != nil {
+			a.svc.mu.Unlock()
+			return sketchErr(err), nil
+		}
+		if _, err := a.svc.mirrorSketchLocked(ids, axisID, args.Copy == nil || *args.Copy); err != nil {
 			return sketchErr(err), nil
 		}
 		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil

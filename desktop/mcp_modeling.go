@@ -3993,7 +3993,7 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 		}
 		for i := range in.Anchors {
 			if err := resolveEntityRef(sk, &in.Anchors[i].TargetEntity, ""); err != nil {
-				return nil, fmt.Errorf("entities[%d]: %w", index, err)
+				return nil, fmt.Errorf("entities[%d].anchors[%d].targetEntity: %w", index, i, err)
 			}
 		}
 		if isCompoundSketchEntity(in.Kind) {
@@ -4039,7 +4039,7 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 				return nil, err
 			}
 			if r.A.Entity != e.ID && r.B.Entity != e.ID && !slices.Contains(r.Refs, e.ID) && !slices.ContainsFunc(r.Points, func(p cad.PointRef) bool { return p.Entity == e.ID }) {
-				return nil, fmt.Errorf("entities[%d]: inferred 必须引用 __new__，固定起点可用 anchors:[{kind:fixed,point:0}]", index)
+				return nil, fmt.Errorf("entities[%d]: inferred 必须引用 __new__，起点与原点重合可用 anchors:[{kind:coincident,point:0}]", index)
 			}
 		}
 		if len(anchors)+len(entry.Inferred) > 0 {
@@ -4062,6 +4062,8 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 }
 
 func (args mcpSketchArgs) projectSelection(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) ([]string, error) {
+	// Explicit topology references may lie off the sketch plane. Desktop
+	// coplanarity filtering applies only to interactive preselection.
 	kind := strings.ToLower(strings.TrimSpace(args.Selection))
 	if kind == "" {
 		edges, faces := projectionSelection(args)
@@ -4296,6 +4298,9 @@ func resolveSketchRefs(sk *cad.Sketch, args *mcpSketchArgs, newID string) error 
 		}
 	}
 	for _, id := range ids {
+		if args.Dimension != nil && slices.ContainsFunc(args.Dimension.ModelRefs, func(ref DimensionModelRef) bool { return ref.ID == *id }) {
+			continue
+		}
 		if err := resolveEntityRef(sk, id, newID); err != nil {
 			return err
 		}
@@ -4323,6 +4328,20 @@ func resolveEntityRef(sk *cad.Sketch, id *string, newID string) error {
 		return fmt.Errorf("找不到草图图元 %q", *id)
 	}
 	return nil
+}
+
+func (args mcpSketchArgs) resolveMirrorRefs(sk *cad.Sketch) ([]string, string, error) {
+	axisID := args.AxisID
+	if err := resolveEntityRef(sk, &axisID, ""); err != nil {
+		return nil, "", fmt.Errorf("axisId: %w", err)
+	}
+	ids := slices.Clone(args.EntityIDs)
+	for i := range ids {
+		if err := resolveEntityRef(sk, &ids[i], ""); err != nil {
+			return nil, "", fmt.Errorf("entityIds[%d]: %w", i, err)
+		}
+	}
+	return ids, axisID, nil
 }
 
 func (args mcpSketchArgs) cornerInput() SketchCornerInput {
@@ -4394,6 +4413,9 @@ func sketchMoveReport(in SketchMoveInput, e *cad.Entity, dof int, preview bool, 
 	}
 	if in.Mode == "point" {
 		result["solvedPoint"] = vec2Arr(e.Pts[in.PointIndex])
+		if len(in.Contacts) == 1 && in.Contacts[0].Kind == "midpoint" && len(in.Contacts[0].Refs) == 1 {
+			result["midpointEntity"] = in.Contacts[0].Refs[0]
+		}
 	}
 	if e.Kind == cad.EntityCircle {
 		result["radius"] = round4(e.Radius)
@@ -4601,7 +4623,11 @@ func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
 		if args.Dimension == nil {
 			return "", fmt.Errorf("缺少 dimension")
 		}
-		c, _, err := addSketchDimension(t.partDoc, sk, *args.Dimension)
+		in, err := t.dimensionModelRefs(sk, t.partDoc, *args.Dimension)
+		if err != nil {
+			return "", err
+		}
+		c, _, err := addSketchDimension(t.partDoc, sk, in)
 		if err != nil {
 			return "", err
 		}

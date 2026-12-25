@@ -83,6 +83,7 @@ type EdgeGroup struct {
 	// generator or rim arc on an intact plane, the branch and both end
 	// supports are hashed into ID. This proof is rebuilt, never decoded.
 	branchWall   TopoID
+	planarBranch bool
 	rimEnds      *[2]Vec3
 	CylinderRoot bool      `json:"cylinderRoot,omitempty"`
 	Ambiguous    bool      `json:"ambiguous,omitempty"`
@@ -685,6 +686,20 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 		}
 		return b.String()
 	}
+	branchID := func(base TopoID, start, end int) TopoID {
+		a, b := endpoint(start), endpoint(end)
+		if a > b {
+			a, b = b, a
+		}
+		hash := sha256.Sum256([]byte(fmt.Sprintf("%d:%s%s", len(a), a, b)))
+		return TopoID(fmt.Sprintf("%s@%x", base, hash[:12]))
+	}
+	planeAtEnd := func(v int, dir Vec3) bool {
+		return slices.ContainsFunc(incidentAt(v), func(id TopoID) bool {
+			f := m.Faces[id]
+			return f.Planar && math.Abs(f.Normal.Unit().Dot(dir)) > 1e-6
+		})
+	}
 	var split map[TopoID]bool
 	for _, f := range out.FaceGroups {
 		if f.Disconnected {
@@ -704,12 +719,7 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 		if len(chains) > 1 {
 			counts = map[TopoID]int{}
 			for _, ch := range chains {
-				a, b := endpoint(ch.verts[0]), endpoint(ch.verts[len(ch.verts)-1])
-				if a > b {
-					a, b = b, a
-				}
-				hash := sha256.Sum256([]byte(fmt.Sprintf("%d:%s%s", len(a), a, b)))
-				key := TopoID(fmt.Sprintf("%s@%x", makeEdgeID(pk.f1, pk.f2, 0), hash[:12]))
+				key := branchID(makeEdgeID(pk.f1, pk.f2, 0), ch.verts[0], ch.verts[len(ch.verts)-1])
 				counts[key]++
 				keys = append(keys, key)
 			}
@@ -751,8 +761,17 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 				featID = sf.FeatureID
 			}
 			var branchWall TopoID
+			planarBranch := false
 			cylinderRoot := false
-			if kind == "line" && !ch.convex && !ambiguous {
+			if kind == "line" && !ambiguous && first.Planar && second.Planar && (split[pk.f1] || split[pk.f2]) {
+				// A transverse plane fixes each end of the intersection, even if either side covers several regions.
+				start, end := ch.verts[0], ch.verts[len(ch.verts)-1]
+				dir := first.Normal.Cross(second.Normal).Unit()
+				planarBranch = pk.f1 != pk.f2 && planeAtEnd(start, dir) && planeAtEnd(end, dir)
+				if planarBranch && len(chains) == 1 {
+					id = branchID(id, start, end)
+				}
+			} else if kind == "line" && !ch.convex && !ambiguous {
 				wall, sign := cylinderGenerator(first, second, pts, split)
 				cylinderRoot = wall != "" && (!split[wall] || len(chains) == 1)
 				if cylinderRoot && split[wall] {
@@ -785,7 +804,7 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 				}
 			}
 			groups = append(groups, EdgeGroup{
-				ID: id, Ambiguous: ambiguous, branchWall: branchWall, CylinderRoot: cylinderRoot, rimEnds: rimEnds,
+				ID: id, Ambiguous: ambiguous, branchWall: branchWall, planarBranch: planarBranch, CylinderRoot: cylinderRoot, rimEnds: rimEnds,
 				FeatureID: featID,
 				CurveKind: kind,
 				Points:    pts,

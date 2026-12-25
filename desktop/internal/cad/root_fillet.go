@@ -305,9 +305,13 @@ func cylinderGenerator(flat, wall FaceSurface, pts []Vec3, split map[TopoID]bool
 	return wall.ID, sign
 }
 
+func (e EdgeGroup) dependsOnWholeFace(id TopoID) bool {
+	return (id == e.FaceIDs[0] || id == e.FaceIDs[1]) && !e.planarBranch && (e.branchWall == "" || e.branchWall != id)
+}
+
 func (e EdgeGroup) hasSplitSupport(split map[TopoID]bool) bool {
 	for _, id := range e.FaceIDs {
-		if split[id] && (e.branchWall == "" || e.branchWall != id) {
+		if split[id] && e.dependsOnWholeFace(id) {
 			return true
 		}
 	}

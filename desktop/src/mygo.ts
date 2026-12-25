@@ -1025,6 +1025,10 @@ export interface DimensionInput {
   dir: string;
   pos: Vec2;
   reference?: boolean;
+  modelRefs?: DimensionModelRef[];
+  docId?: string;
+  sketchId?: string;
+  ifRevision?: number;
 }
 
 /**
@@ -1056,6 +1060,11 @@ export interface DimensionLink {
   localRadius?: number;
   labelOffset: Vec2;
   placed?: boolean;
+}
+
+export interface DimensionModelRef {
+  id: string;
+  edge: EdgeRef;
 }
 
 /**

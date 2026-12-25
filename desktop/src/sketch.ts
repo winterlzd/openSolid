@@ -1,3 +1,4 @@
+import { Vector3 } from "three";
 import { arcAngles, closestArcAngle, curveIntersections, isSnapLine, onSweep, quickSnapNames, radialPoint,
   sketchArc, tangentContacts, type QuickSnap } from "./sketch_snaps";
 import { ArcTransition, ArcSweep, ArcIntent, squareCorner, squareThird, type SketchPointer } from "./sketch_input";
@@ -7,7 +8,7 @@ import { SketchIndex, pickWindow } from "./sketch_index";
 import { sampleSpline } from "./spline";
 import { SketchLines } from "./sketch_lines";
 import { pickSketchCorner, normalWitness } from "./sketch_corner";
-import type { SketchMoveInput, SketchAnchor, SketchCornerInput, SketchCornerPreview, SketchView, Entity, Vec2, Constraint, RelationInput, EdgeRef, FaceRef } from "./mygo";
+import type { DimensionInput, SketchMoveInput, SketchAnchor, SketchCornerInput, SketchCornerPreview, SketchView, Entity, Vec2, Vec3, Constraint, RelationInput, EdgeRef, FaceRef } from "./mygo";
 import { constraintsOf, entitiesOf } from "./doc";
 import {
   Viewport,
@@ -15,6 +16,7 @@ import {
   type RelationGlyphSpec,
   type SelectionItem,
   type SketchViewEx,
+  type ViewportPick,
 } from "./viewport";
 import { sampleAdvanced2DEntity, sampleParabola2D, sampleConic2D, samplePartialEllipse2D } from "./sketch3d"; // port-sketch3d
 
@@ -74,7 +76,8 @@ export interface AskDimensionRequest {
   driving?: boolean;
 }
 
-interface SketchPick { entity: Entity; point?: number; d: number }
+type SketchPick = { entity: Entity; point?: number; d: number } | { entity: null; point: 0; d: number };
+type CurvePick = { entity: Entity; d: number; segment?: readonly [Vec2, Vec2] };
 
 type ChainLink = { id?: string; start: number; end: number };
 
@@ -102,6 +105,7 @@ export interface SketchHost {
     value: number,
     dir: string,
     pos: Vec2,
+    model?: Pick<DimensionInput, "modelRefs" | "reference" | "docId" | "sketchId" | "ifRevision">,
   ): Promise<void>;
   previewDrag(input: SketchMoveInput): Promise<SketchView>;
   showDragPreview(sketch: SketchView | null): void;
@@ -150,12 +154,14 @@ interface SnapResult {
   symbol: string;
   guidelines: SnapGuideline[];
   inferred: InferredConstraintSpec[];
+  modelKind?: "edge" | "vertex";
 }
 
-type DimTarget =
+type DimTarget = (
   | { kind: "origin"; pt: Vec2 }
   | { kind: "point"; entity: string; point: number; pt: Vec2 }
-  | { kind: "entity"; entity: string };
+  | { kind: "entity"; entity: string }
+) & { model?: { shape: Entity; edge: EdgeRef } };
 
 const arcDimensionKinds = ["radius", "diameter", "arcLength"] as const;
 type ArcDimensionKind = typeof arcDimensionKinds[number];
@@ -266,7 +272,7 @@ export class SketchController {
   private cornerTicket = 0;
   private docId = "";
   private revision = 0;
-  private mirrorSourceIds: string[] = [];
+  private mirrorDraft: { pick: "sources" | "axis"; axisId: string; busy: boolean } | null = null;
 
   private snapHint = "";
   private snapSymbol = "";
@@ -358,7 +364,16 @@ export class SketchController {
     this.trimActive = false;
     this.trimTrail = [];
     this.resetCorner();
-    this.mirrorSourceIds = tool === "mirror" ? [...this.selection] : [];
+    this.mirrorDraft = null;
+    if (tool === "mirror") {
+      const points = this.currentSketch ? this.index(this.currentSketch).byId : undefined;
+      this.selection = [...new Set([...this.selection, ...this.selectedPoints
+        .filter(p => points?.get(p.entity)?.kind === "point").map(p => p.entity)])];
+      this.selectedPoints = [];
+      this.selectedDimId = this.selectedRelId = null;
+      this.mirrorDraft = { pick: this.selection.length ? "axis" : "sources", axisId: "", busy: false };
+      this.syncViewportSelection();
+    }
     this.hoverEntity = null;
     this.hoverPoint = null;
     this.vp.setHighlightSketchEntities(this.selection, null);
@@ -367,6 +382,40 @@ export class SketchController {
     this.clearCursorSnap();
     this.renderPreview(this.currentSketch);
     this.host.onToolChange?.(tool);
+  }
+
+  get mirrorState() {
+    const draft = this.mirrorDraft;
+    if (!draft) return null;
+    const count = this.selection.length;
+    return { ...draft, count, canConfirm: !!draft.axisId && count > 0 && !draft.busy };
+  }
+
+  setMirrorPick(pick: "sources" | "axis") {
+    if (!this.mirrorDraft || this.mirrorDraft.busy) return;
+    this.mirrorDraft.pick = pick;
+    this.syncViewportSelection();
+  }
+
+  async confirmMirror() {
+    const draft = this.mirrorDraft;
+    if (!draft || !this.mirrorState?.canConfirm || !this.host.mirrorEntities) return;
+    draft.busy = true;
+    this.syncViewportSelection();
+    try {
+      await this.host.mirrorEntities([...this.selection], draft.axisId, true);
+      if (this.mirrorDraft === draft) this.setTool("select");
+    } catch (error) {
+      if (this.mirrorDraft === draft) {
+        draft.busy = false;
+        this.syncViewportSelection();
+        this.host.reportError(error);
+      }
+    }
+  }
+
+  cancelMirror() {
+    if (this.mirrorDraft && !this.mirrorDraft.busy) this.setTool("select");
   }
 
   setConstruction(v: boolean) {
@@ -403,6 +452,10 @@ export class SketchController {
 
   // Esc releases the drawing tool. Double-click and End Chain keep it armed.
   handleEscape(): boolean {
+    if (this.mirrorDraft) {
+      this.cancelMirror();
+      return true;
+    }
     if (this.dragging) {
       void this.cancelPointer();
       return true;
@@ -473,6 +526,11 @@ export class SketchController {
       this.hoverPoint = null;
       this.revealCircleCenter(null);
       this.dragging = null;
+      if (this.mirrorDraft) this.setTool("select");
+    } else if (this.mirrorDraft) {
+      const { byId } = this.index(sk);
+      this.selection = this.selection.filter(id => byId.has(id));
+      if (!byId.has(this.mirrorDraft.axisId)) this.mirrorDraft.axisId = "";
     }
     if (!sk) {
       this.vp.setHighlightSketchEntities([], null);
@@ -528,7 +586,7 @@ export class SketchController {
     const glyphs: RelationGlyphSpec[] = [];
     const pointOffsets = new Map<string, number>();
     for (const c of constraintsOf(sk)) {
-      if (isSketchDimensionKind(c.kind) || c.kind === "coincident") continue;
+      if (isSketchDimensionKind(c.kind)) continue;
       if (c.kind === "pointOnLine" && sharpIds.has(c.a.entity)) continue;
       const meta = relationBadgeMeta(c);
       if (!meta) continue;
@@ -724,7 +782,7 @@ export class SketchController {
         alignedStart = horizontal ? {x:lineStart.x,y:contact.p.y} : {x:contact.p.x,y:lineStart.y};
       }
       return {
-        alignedStart, p: contact.p,
+        ...contact, alignedStart,
         hint: (horizontal ? "水平 · " : "竖直 · ") + contact.hint,
         symbol: (horizontal ? "H" : "V") + contact.symbol,
         guidelines: [{a: alignedStart, b: contact.p, color: "#d4a615"}],
@@ -732,10 +790,15 @@ export class SketchController {
       };
     };
     const found = bestPt as { p: Vec2; hint: string; symbol: string; d: number; rel: InferredConstraintSpec } | null;
+    const model = this.canQuickSnap || excludeEntity ? this.modelSnap(sk, p, filter) : null;
     const originDistance = Math.hypot(p.x, p.y);
+    if (model?.modelKind === "vertex") {
+      const d = Math.sqrt(dist2(model.p,p));
+      if ((!found || d < found.d - 1e-8) && (!allow("endpoint") || d < originDistance - 1e-8)) return withDirection(model);
+    }
     if (allow("endpoint") && originDistance < ptTol && !(found && (found.d < originDistance ||
         (found.d <= originDistance+wpp && entities.some(e => e.projection && e.id === found.rel.targetEntity))))) {
-      return withDirection({ p: { x: 0, y: 0 }, hint: "原点", symbol: "◎", guidelines, inferred: [{ kind: "fixed" }] });
+      return withDirection({ p: { x: 0, y: 0 }, hint: "原点", symbol: "⌖", guidelines, inferred: [{ kind: "coincident", targetEntity: "" }] });
     }
     if (found) {
       return withDirection({ p: found.p, hint: found.hint, symbol: found.symbol, guidelines, inferred: [found.rel] });
@@ -779,6 +842,7 @@ export class SketchController {
       if (closest) return withDirection(closest);
     }
     if (projectedCurve && !lineStart) return projectedCurve;
+    if (model?.modelKind === "edge" && !curveSnap(entities,p,edgeTol)) return withDirection(model);
 
     let snapped = { x: p.x, y: p.y };
     const hints: string[] = [];
@@ -885,6 +949,10 @@ export class SketchController {
         snapped.y = bestY.ref.y;
         guidelines.push({ a: bestY.ref, b: snapped, color: "#4f8dd4" });
         if (!hints.includes("水平对齐")) { hints.push("水平对齐"); symbols.push("┄"); }
+      }
+      if ((this.tool === "rect" || (this.tool === "centerRect" && anchor)) &&
+          (bestX?.ref.x === 0 && bestX.ref.y === 0 || bestY?.ref.x === 0 && bestY.ref.y === 0)) {
+        inferred.push({ kind: "pointOnLine" });
       }
     }
 
@@ -1099,7 +1167,7 @@ export class SketchController {
         dist2(anchor,next.p) > 1e-12 && !next.inferred.some(r=>r.kind==="coincident")) {
       return plain(anchor,"闭合轮廓","◎");
     }
-    if (mods.shift && a && !this.quickSnap && !this.tangentArcMode && ["line","centerline","midpointLine"].includes(this.tool) &&
+    if (mods.shift && a && !next.modelKind && !this.quickSnap && !this.tangentArcMode && ["line","centerline","midpointLine"].includes(this.tool) &&
         next.inferred.every(r=>["horizontal","vertical","parallel","perpendicular"].includes(r.kind))) {
       const dx = next.p.x - a.x, dy = next.p.y - a.y, length = Math.hypot(dx,dy);
       const step = adaptiveGridStep(this.worldPerPixel(sk));
@@ -1220,16 +1288,36 @@ export class SketchController {
       return;
     }
 
+    const mirror = this.mirrorDraft;
+    if (mirror) {
+      if (mirror.busy) return;
+      const hit = this.pickEntity(sk, ev.x, ev.y, 9);
+      if (!hit) return;
+      if (mirror.pick === "axis") {
+        const entity = this.index(sk).byId.get(hit);
+        if (!entity || !isSnapLine(entity) || entity.pts.length !== 2 || dist2(entity.pts[0]!, entity.pts[1]!) < 1e-24) {
+          this.host.reportError("请选择一条有效的直线或中心线作为镜像轴");
+          return;
+        }
+        mirror.axisId = mirror.axisId === hit ? "" : hit;
+        this.selection = this.selection.filter(id => id !== hit);
+      } else if (hit !== mirror.axisId) {
+        this.selection = this.selection.includes(hit) ? this.selection.filter(id => id !== hit) : [...this.selection, hit];
+      }
+      this.syncViewportSelection();
+      return;
+    }
+
     if (this.tool === "select") {
       this.clearCursorSnap();
       this.selectedRelId = this.selectedDimId = null;
-      // 1) Pick point (endpoints, arc centers, circle centers, spline points, sketch points)
+      // Pick a point before testing curves or starting a marquee.
       const nearPt = this.pickPoint(sk, ev.x, ev.y);
       if (nearPt) {
         this.selectedPoints = ev.shift || ev.ctrl ? togglePoint(this.selectedPoints, nearPt) : [nearPt];
         if (!ev.shift && !ev.ctrl) this.selection = [];
         this.syncViewportSelection();
-        if (ev.shift || ev.ctrl || this.index(sk).byId.get(nearPt.entity)?.projection) return;
+        if (ev.shift || ev.ctrl || nearPt.entity === "" || this.index(sk).byId.get(nearPt.entity)?.projection) return;
         this.dragging = {
           mode: "point",
           entity: nearPt.entity,
@@ -1323,6 +1411,7 @@ export class SketchController {
 
     if (this.dragging && ev.sketch) {
       const drag = this.dragging;
+      if (drag.mode === "point" && !ev.ctrl) this.vp.updateSketchModelHover?.(ev.x,ev.y,true);
       const snapped = this.dragTarget(sk, drag, ev.sketch, !!ev.ctrl);
       if (!this.dragging.moved && Math.hypot(ev.sketch.x - this.dragging.startSketch.x, ev.sketch.y - this.dragging.startSketch.y) > this.worldPerPixel(sk) * 2) {
         this.dragging.moved = true;
@@ -1366,6 +1455,10 @@ export class SketchController {
     const hoveredEntity = this.pickEntity(sk, ev.x, ev.y);
     const hoveredCurve = hoveredEntity ? this.index(sk).byId.get(hoveredEntity) : null;
     if (hoveredCurve?.kind === "arc" || hoveredCurve?.kind === "circle") this.revealCircleCenter(hoveredCurve.id);
+    if (this.tool === "select" || this.canQuickSnap || this.tool === "dimension") {
+      if (!hoveredEntity && !this.pickPoint(sk,ev.x,ev.y)) this.vp.updateSketchModelHover?.(ev.x,ev.y,this.tool !== "select");
+      else this.vp.updateSketchModelHover?.();
+    }
 
     // Hover highlight in Select / Dimension / Offset / Mirror modes
     if (this.tool === "select" || this.tool === "dimension" || this.tool === "offset" || this.tool === "mirror" || this.tool === "extend") {
@@ -1374,7 +1467,8 @@ export class SketchController {
       if (he !== this.hoverEntity || hp?.entity !== this.hoverPoint?.entity || hp?.point !== this.hoverPoint?.point) {
         this.hoverEntity = he;
         this.hoverPoint = hp;
-        this.vp.setHighlightSketchEntities(this.selection, he);
+        const axis = this.mirrorDraft?.axisId;
+        this.vp.setHighlightSketchEntities(axis ? [...this.selection, axis] : this.selection, hp?.entity === "" ? "" : he, sk, hp?.entity === "" ? 0 : undefined);
         this.host.onHoverChange?.(he, hp);
       }
     }
@@ -1391,7 +1485,7 @@ export class SketchController {
     }
     const next = this.snap(sk, p, drag.entity);
     const line = this.index(sk).byId.get(drag.entity);
-    if ((!this.quickSnap || this.quickSnap === "axis") && !next.inferred.length && line && isSnapLine(line)) {
+    if ((!this.quickSnap || this.quickSnap === "axis") && !next.modelKind && !next.inferred.length && line && isSnapLine(line)) {
       const other = line.pts[1-drag.point];
       if (other) {
         const dx=Math.abs(other.x-p.x), dy=Math.abs(other.y-p.y), tol=this.worldPerPixel(sk)*5;
@@ -1913,15 +2007,6 @@ export class SketchController {
         break;
       }
 
-      case "mirror": {
-        const hit = this.pickEntity(sk, this.cursorScreen.x, this.cursorScreen.y, 9);
-        if (hit && this.mirrorSourceIds.length > 0 && !this.mirrorSourceIds.includes(hit)) {
-          void this.host.mirrorEntities?.(this.mirrorSourceIds, hit, true);
-          this.mirrorSourceIds = [];
-        }
-        break;
-      }
-
       default:
         break;
     }
@@ -2008,7 +2093,7 @@ export class SketchController {
   private pendingArc(sk: SketchView): boolean {
     const target = this.dimPending;
     return !this.dimSecond && target?.kind === "entity" &&
-      entitiesOf(sk).some((e) => e.id === target.entity && e.kind === "arc");
+      (target.model?.shape ?? this.index(sk).byId.get(target.entity))?.kind === "arc";
   }
 
   private async onDimensionClick(sk: SketchViewEx, sx: number, sy: number, skPos: Vec2) {
@@ -2035,12 +2120,20 @@ export class SketchController {
 
     // Clicked empty space (or already have 2 targets) -> place dimension at skPos & open inline Modify box!
     const spec = this.computeSmartDimSpec(sk, this.dimPending, this.dimSecond, skPos);
+    const targets = this.dimSecond ? [this.dimPending,this.dimSecond] : [this.dimPending];
+    const modelRefs = targets.flatMap(t => t.model ? [{id:t.model.shape.id,edge:t.model.edge}] : []);
+    const reference = modelRefs.length > 0 && targets.every(t => t.model || t.kind === "origin" || this.index(sk).byId.get(t.entity)?.projection);
+    const model = modelRefs.length ? { modelRefs, reference, docId:this.docId, sketchId:sk.id, ifRevision:this.revision } : undefined;
     this.dimPending = null;
     this.dimSecond = null;
     this.dimDirLock = "auto";
     this.clearCursorSnap();
     this.renderPreview(sk);
     if (!spec) return;
+    if (reference) {
+      await this.host.addDimension(spec.kind, spec.refs, spec.a, spec.b, spec.value, spec.dir, skPos, model);
+      return;
+    }
 
     // Defer mounting `.dim-popover` until the current canvas pointerdown finishes bubbling
     // so document-level outside-click handlers do not immediately close it.
@@ -2064,7 +2157,7 @@ export class SketchController {
       val = await this.host.askNumber("智能尺寸", spec.label, round2(spec.value));
     }
     if (val !== null && val > 0) {
-      await this.host.addDimension(spec.kind, spec.refs, spec.a, spec.b, val, spec.dir, skPos);
+      await this.host.addDimension(spec.kind, spec.refs, spec.a, spec.b, val, spec.dir, skPos, model);
     }
   }
 
@@ -2084,11 +2177,38 @@ export class SketchController {
     // 3) Entity
     const eid = this.pickEntity(sk, x, y, 9);
     if (eid) return { kind: "entity", entity: eid };
-    return null;
+    const hit = this.vp.pickSketchModel?.(x,y,false,"reference");
+    return hit ? this.modelDimensionTarget(sk,hit) : null;
+  }
+
+  private modelDimensionTarget(sk: SketchView, hit: ViewportPick): DimTarget | null {
+    const edge = hit.sketchEdge;
+    const entity = `@model:${hit.bodyId}:${hit.id}`;
+    const local = (p: Vec3) => this.vp.toSketch(sk,p);
+    if (hit.kind === "vertex" && hit.edgeRef?.endpoint) {
+      const pt = local(hit.point);
+      return { kind:"point", entity, point:0, pt, model:{shape:{id:entity,kind:"point",pts:[pt]},edge:hit.edgeRef} };
+    }
+    if (!edge?.topoId) return null;
+    let shape: Entity;
+    if (edge.curveKind === "line") {
+      shape = {id:entity,kind:"line",pts:[local(edge.a),local(edge.b)]};
+    } else if (hit.curveCenter && edge.curveKind === "circle") {
+      shape = {id:entity,kind:"circle",pts:[local(hit.curveCenter)],radius:edge.radius};
+    } else if (hit.curveCenter && edge.curveKind === "arc" && hit.edgeRef) {
+      const c = local(hit.curveCenter), p = local(hit.edgeRef.a), q = local(hit.edgeRef.b);
+      const cw = (p.x-c.x)*(q.y-c.y)-(p.y-c.y)*(q.x-c.x) < 0;
+      shape = {id:entity,kind:"arc",pts:[c,local(edge.a),local(edge.b)],cw};
+    } else if (hit.kind === "vertex" && hit.curveCenter && edge.curveKind === "arc") {
+      // Only the center coordinate is needed when dimensioning the center as a point.
+      shape = {id:entity,kind:"arc",pts:[local(hit.curveCenter),local(edge.a),local(edge.b)]};
+    } else return null;
+    const model = {shape,edge:{a:edge.a,b:edge.b,topoId:edge.topoId}};
+    return hit.kind === "vertex" ? {kind:"point",entity,point:0,pt:shape.pts[0]!,model} : {kind:"entity",entity,model};
   }
 
   private computeSmartDimSpec(sk: SketchView, t1: DimTarget, t2: DimTarget | null, cursor: Vec2): DimSpec | null {
-    const getEntity = (id: string) => this.index(sk).byId.get(id);
+    const getEntity = (id: string) => [t1.model?.shape,t2?.model?.shape].find(e=>e?.id===id) ?? this.index(sk).byId.get(id);
 
     // 1-entity dimensions
     if (!t2) {
@@ -2245,17 +2365,34 @@ export class SketchController {
     return this.revealedCenter === id || this.selectedPoints.some((p) => p.entity === id && p.point === 0);
   }
 
+  private modelSnap(sk: SketchView, p: Vec2, filter: QuickSnap | null): SnapResult | null {
+    if (filter && filter !== "endpoint" && filter !== "center" && filter !== "nearest") return null;
+    const {x,y,behind} = this.vp.project(this.vp.toWorld(sk,p));
+    const hit = behind ? null : this.vp.pickSketchModel?.(x,y,false,filter ?? "reference");
+    if (!hit || (hit.kind !== "vertex" && hit.kind !== "edge")) return null;
+    const contact = this.vp.toSketch(sk,hit.point);
+    if (hit.kind === "vertex") {
+      return { p:contact, hint:hit.curveCenter ? "实体圆心" : "实体顶点", symbol:hit.curveCenter ? "◎" : "●",
+        guidelines:[], inferred:[], modelKind:"vertex" };
+    }
+    const center = hit.curveCenter && this.vp.toSketch(sk,hit.curveCenter);
+    const radius = hit.sketchEdge?.radius;
+    const closest = center && radius ? radialPoint(center,radius,Math.atan2(contact.y-center.y,contact.x-center.x)) : contact;
+    return { p:closest, hint:"实体边线", symbol:"◊", guidelines:[], inferred:[], modelKind:"edge" };
+  }
+
   pickOthers(sk: SketchView, x: number, y: number): SketchPick[] {
     const points: SketchPick[] = [], segments: SketchPick[] = [];
     this.pickPoint(sk,x,y,points);
-    this.pickEntity(sk,x,y,7,segments);
-    return [...points.sort((a,b)=>a.d-b.d), ...segments.sort((a,b)=>a.d-b.d)];
+    const first = this.pickEntity(sk,x,y,7,segments);
+    segments.sort((a,b) => Number(b.entity?.id === first) - Number(a.entity?.id === first) || a.d - b.d);
+    return [...points.sort((a,b)=>a.d-b.d), ...segments];
   }
 
   selectOther(pick: SketchPick, additive = false) {
     if (!this.currentSketch || this.tool !== "select" ||
-        this.index(this.currentSketch).byId.get(pick.entity.id) !== pick.entity) return;
-    const id = pick.entity.id;
+        (pick.entity && this.index(this.currentSketch).byId.get(pick.entity.id) !== pick.entity)) return;
+    const id = pick.entity?.id ?? "";
     this.selectedRelId = this.selectedDimId = null;
     if (!additive) {
       this.selection = [];
@@ -2285,13 +2422,23 @@ export class SketchController {
         }
       }
     }
+    if (this.tool === "select") {
+      const origin = this.vp.project(this.vp.toWorld(sk, { x: 0, y: 0 }));
+      const d = Math.hypot(origin.x - x, origin.y - y);
+      if (!origin.behind && d < 8) {
+        others?.push({ entity: null, point: 0, d });
+        // The solver uses an empty entity ID for the sketch origin.
+        // Keep an endpoint editable when it lies exactly on the origin.
+        if (!best || d < best.d) best = { entity: "", point: 0, d };
+      }
+    }
     return best ? { entity: best.entity, point: best.point } : null;
   }
 
   pickEntity(sk: SketchView, x: number, y: number, tol = 7, others?: SketchPick[]): string | null {
     const filtered = this.tool === "select" && this.vp.sketchFilters?.active;
     if (filtered && !this.vp.sketchFilters.has("sketchEntity")) return null;
-    let best: { id: string; d: number } | null = null;
+    let best: CurvePick | null = null;
     const cursor = { x,y };
     for (const e of this.pickCandidates(sk,x,y,tol+2)) {
       if (e.kind === "point") {
@@ -2299,13 +2446,14 @@ export class SketchController {
         const pr = this.vp.project(this.vp.toWorld(sk, e.pts[0]!));
         if (pr.behind) continue;
         const d = Math.hypot(pr.x - x, pr.y - y);
-        if (d < tol + 2 && (!best || d < best.d)) best = { id: e.id, d };
+        if (d < tol + 2 && (!best || d < best.d)) best = { entity: e, d };
         continue;
       }
       const pts = this.index(sk).polyline(e);
       if (pts.length < 2) continue;
       let nearest = tol;
-      let a = this.vp.project(this.vp.toWorld(sk, pts[0]!));
+      const start = this.vp.project(this.vp.toWorld(sk, pts[0]!));
+      let a = start;
       for (let i = 1; i < pts.length; i++) {
         const b = this.vp.project(this.vp.toWorld(sk, pts[i]!));
         if (!a.behind || !b.behind) {
@@ -2316,10 +2464,12 @@ export class SketchController {
       }
       if (nearest < tol) {
         others?.push({entity:e, d:nearest});
-        if (!best || nearest < best.d) best = {id:e.id, d:nearest};
+        const segment = isSnapLine(e) && !start.behind && !a.behind ? [start, a] as const : undefined;
+        const hit = {entity:e, d:nearest, segment};
+        if (!best || preferCurvePick(hit, best)) best = hit;
       }
     }
-    return best?.id ?? null;
+    return best?.entity.id ?? null;
   }
 
   // ---- Interactive Previews (Curves, Guidelines, Smart Dim, Power Trim) ----
@@ -2379,7 +2529,9 @@ export class SketchController {
           id: "preview", kind: spec.kind, a: spec.a, b: spec.b,
           refs: spec.refs, value: spec.value, dir: spec.dir, driving: true, pos: this.cursor,
         };
-        const lines = computeConstraintDimGeometry(sk, tempConstraint) ?? (spec.witnessA && spec.witnessB ? [
+        const sources = [this.dimPending.model?.shape,this.dimSecond?.model?.shape].filter((e): e is Entity=>!!e);
+        const preview = sources.length ? {...sk,entities:[...entitiesOf(sk),...sources]} : sk;
+        const lines = computeConstraintDimGeometry(preview, tempConstraint) ?? (spec.witnessA && spec.witnessB ? [
           { a: spec.witnessA, b: this.cursor }, { a: spec.witnessB, b: this.cursor },
         ] : []);
         for (const l of lines) addPolyline([l.a, l.b], "#1f74d1", true, 1.5);
@@ -2655,6 +2807,7 @@ export class SketchController {
         })),
       ];
       this.vp.setSelection(items);
+      if (this.mirrorDraft?.axisId) this.vp.setHighlightSketchEntities([...this.selection, this.mirrorDraft.axisId], null);
       this.drawMobility(this.currentSketch);
       this.host.onSelectionChange?.(items);
     }
@@ -2994,7 +3147,7 @@ function pointPairDimSpec(
 function resolveTargetPoint(sk: SketchView, t: DimTarget): { entity: string; point: number; pt: Vec2 } | null {
   if (t.kind === "origin") return { entity: "", point: 0, pt: { x: 0, y: 0 } };
   if (t.kind === "point") return { entity: t.entity, point: t.point, pt: t.pt };
-  const e = entitiesOf(sk).find((x) => x.id === t.entity);
+  const e = t.model?.shape ?? entitiesOf(sk).find((x) => x.id === t.entity);
   if (!e || !e.pts[0]) return null;
   if (e.kind === "point" || e.kind === "circle" || e.kind === "arc") {
     return { entity: e.id, point: 0, pt: e.pts[0] };
@@ -3175,6 +3328,12 @@ export function computeConstraintDimGeometry(sk: SketchView, c: Constraint,
 }
 
 function relationBadgeMeta(c: Constraint): { symbol: string; title: string } | null {
+  if (c.kind === "coincident") {
+    return c.a.entity === "" || c.b.entity === "" ? { symbol: "⌖", title: "与草图原点重合" } : null;
+  }
+  if (c.kind === "pointOnLine" && c.a.entity === "") {
+    return { symbol: "⏀", title: "草图原点在线上" };
+  }
   const map: Record<string, { symbol: string; title: string }> = {
     horizontal: { symbol: "H", title: "水平" },
     vertical: { symbol: "V", title: "竖直" },
@@ -3195,6 +3354,7 @@ function relationBadgeMeta(c: Constraint): { symbol: string; title: string } | n
 }
 
 function relationAnchor(c: Constraint, find: FindEntity): Vec2 | null {
+  if (c.kind === "coincident" || (c.kind === "pointOnLine" && c.a.entity === "")) return { x: 0, y: 0 };
   if (c.a.entity) {
     const ea = find(c.a.entity);
     if (ea?.pts[c.a.point]) return ea.pts[c.a.point]!;
@@ -3293,6 +3453,18 @@ function pointSegDist(p: { x: number; y: number }, a: { x: number; y: number }, 
   return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 }
 
+function preferCurvePick(hit: CurvePick, current: CurvePick): boolean {
+  const eps = 1e-6; // CSS pixels, to account for projection rounding on coincident lines.
+  if (hit.segment && current.segment && Math.abs(hit.d - current.d) <= eps) {
+    const [a, b] = hit.segment, [c, d] = current.segment;
+    const inside = pointSegDist(a, c, d) <= eps && pointSegDist(b, c, d) <= eps;
+    const contains = pointSegDist(c, a, b) <= eps && pointSegDist(d, a, b) <= eps;
+    if (inside !== contains) return inside;
+    if (inside) return !hit.entity.projection && !!current.entity.projection;
+  }
+  return hit.d < current.d;
+}
+
 export function segDist(p: Vec2, a: Vec2, b: Vec2) {
   return pointSegDist(p, a, b);
 }
@@ -3308,7 +3480,7 @@ export function toRelationInputs(inferred: InferredConstraintSpec[]): RelationIn
     } else if (r.kind === "coincident" && r.targetEntity !== undefined) {
       out.push({
         kind: "coincident",
-        refs: ["__new__", r.targetEntity],
+        refs: r.targetEntity === "" ? [] : ["__new__", r.targetEntity],
         a: { entity: "__new__", point: r.selfPoint ?? 0 },
         b: { entity: r.targetEntity, point: r.targetPoint ?? 0 },
       });

@@ -306,6 +306,8 @@ type solver struct {
 	lineCircleJoint map[string]int
 	arcArcJoint     map[[2]string][2]int // shared arc endpoints, keyed by the ordered entity pair
 	lineArcJoint    map[string][2]int    // "lineID|arcID" -> line/spline and arc endpoint indices
+	arcChords       map[string]bool      // both ends of this line are joined to opposite ends of the arc
+	lineAxes        map[string]ConstraintKind
 	entities        map[string]*Entity
 	varEntity       []*Entity
 	varKind         []int
@@ -329,6 +331,14 @@ func newSolver(s *Sketch) *solver {
 	// Cache endpoint-coincident line-arc joints so Tangent uses full-rank radial dot product
 	// instead of dist(center, line) - |center - pt|, whose derivative vanishes at tangency.
 	for _, c := range s.Constraints {
+		if (c.Kind == Horizontal || c.Kind == Vertical) && len(c.Refs) == 1 && c.A.Entity == "" && c.B.Entity == "" {
+			if e := sol.entity(c.Refs[0]); e != nil && (e.Kind == EntityLine || e.Kind == EntityCenterline) {
+				if sol.lineAxes == nil {
+					sol.lineAxes = make(map[string]ConstraintKind)
+				}
+				sol.lineAxes[e.ID] = c.Kind
+			}
+		}
 		if c.Kind != Coincident || c.A.Entity == "" || c.B.Entity == "" {
 			continue
 		}
@@ -345,10 +355,19 @@ func newSolver(s *Sketch) *solver {
 			sol.arcArcJoint[[2]string{eb.ID, ea.ID}] = [2]int{c.B.Point, c.A.Point}
 			continue
 		}
-		if !isCurveCircle(ea) && eb.Kind == EntityArc && (c.B.Point == 1 || c.B.Point == 2) {
-			sol.lineArcJoint[ea.ID+"|"+eb.ID] = [2]int{c.A.Point, c.B.Point}
-		} else if !isCurveCircle(eb) && ea.Kind == EntityArc && (c.A.Point == 1 || c.A.Point == 2) {
-			sol.lineArcJoint[eb.ID+"|"+ea.ID] = [2]int{c.B.Point, c.A.Point}
+		line, arc := c.A, c.B
+		if ea.Kind == EntityArc {
+			ea, eb, line, arc = eb, ea, c.B, c.A
+		}
+		if !isCurveCircle(ea) && eb.Kind == EntityArc && (arc.Point == 1 || arc.Point == 2) {
+			key := ea.ID + "|" + eb.ID
+			if prev, ok := sol.lineArcJoint[key]; ok && (ea.Kind == EntityLine || ea.Kind == EntityCenterline) && prev[0] != line.Point && prev[1] != arc.Point {
+				if sol.arcChords == nil {
+					sol.arcChords = make(map[string]bool)
+				}
+				sol.arcChords[key] = true
+			}
+			sol.lineArcJoint[key] = [2]int{line.Point, arc.Point}
 		}
 	}
 	n := 0
@@ -758,12 +777,30 @@ func (sol *solver) residualsInto(includeDrag bool, out []float64, withSpans bool
 			} else {
 				mid = e.Pts[0].Add(e.Pts[len(e.Pts)-1]).Scale(0.5)
 			}
-			emit(c.ID, m.X-mid.X, m.Y-mid.Y)
+			// Equal arc radii already place the center on the perpendicular
+			// bisector. Only its signed distance to the chord is independent.
+			if c.A.Point == 0 && sol.arcChords[e.ID+"|"+c.A.Entity] {
+				emit(c.ID, e.Pts[1].Sub(e.Pts[0]).Unit().Cross(m.Sub(mid)))
+			} else {
+				emit(c.ID, m.X-mid.X, m.Y-mid.Y)
+			}
 		case PointOnLine:
 			p := sol.point(c.A)
 			e := sol.entity(first(c.Refs))
 			if e == nil || len(e.Pts) < 2 {
 				continue
+			}
+			// Use the constrained axis to keep the origin contact well defined
+			// even when a drag temporarily brings the endpoints together.
+			if c.A.Entity == "" {
+				switch sol.lineAxes[e.ID] {
+				case Horizontal:
+					emit(c.ID, (e.Pts[0].Y+e.Pts[1].Y)*0.5)
+					continue
+				case Vertical:
+					emit(c.ID, (e.Pts[0].X+e.Pts[1].X)*0.5)
+					continue
+				}
 			}
 			dir := e.Pts[1].Sub(e.Pts[0]).Unit()
 			emit(c.ID, dir.Cross(p.Sub(e.Pts[0])))

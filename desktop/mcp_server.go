@@ -152,6 +152,8 @@ func flattenMCPParams(raw json.RawMessage) json.RawMessage {
 
 var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "boundary", "hole", "fillet", "chamfer", "shell", "draft", "moveFace", "deleteFace", "replaceFace", "rib", "pattern", "circularPattern", "curvePattern", "sketchPattern", "mirror", "scale", "combine", "splitLine", "thread", "dome", "wrap", "splitBody", "moveCopyBody", "deleteKeepBody", "sheet", "plastic", "surfaceExtrude", "surfaceLoft", "surfaceTrim", "surfaceExtend", "surfaceOffset", "surfaceUntrim", "surfaceFill", "surfaceBoundary", "surfaceBlend", "surfaceNurbs", "surfaceKnit", "thicken", "structuralMember", "weldmentTrim", "endCap", "gusset", "weldBead"}
 
+var mcpSketchActions = []string{"begin", "edit", "reattach", "check_profile", "repair_profile", "select_chain", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "move", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}
+
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
 	mut := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(false), OpenWorldHint: mcp.BoolPtr(false)}
@@ -181,7 +183,7 @@ func (a *mcpAdapter) registerTools() {
 				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing", "driveTrain"}},
 				"docId":      strT,
 				"ifRevision": intT,
-				"path":       strT,
+				"path":       map[string]any{"type": "string", "description": "Required for first save. On busy or changed document, check status before retrying."},
 				"units":      map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
 				"recoveryId": strT,
 				"replace":    boolT,
@@ -345,23 +347,24 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "Sketch/constrain",
+		Description: "Sketch/constrain/project",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"begin", "edit", "reattach", "check_profile", "repair_profile", "select_chain", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "move", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}},
-				"sketchId":   strT,
-				"plane":      strT,
-				"faceTopoId": strT,
-				"edgeTopoId": strT,
-				"entities":   objArr,
-				"entityIds":  strArr,
-				"cascade":    boolT,
-				"relation":   objT,
-				"dimension":  objT,
-				"params":     objT,
+				"action":       map[string]any{"type": "string", "description": "See inspect schema sketch."},
+				"sketchId":     strT,
+				"plane":        strT,
+				"faceTopoId":   strT,
+				"edgeTopoId":   strT,
+				"edgeEndpoint": map[string]any{"enum": []string{"start", "end"}},
+				"entities":     objArr,
+				"entityIds":    strArr,
+				"cascade":      boolT,
+				"relation":     objT,
+				"dimension":    objT,
+				"params":       objT,
 			},
 		},
 	}, a.handleSketch)

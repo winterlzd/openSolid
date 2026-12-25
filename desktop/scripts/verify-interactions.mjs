@@ -2185,6 +2185,267 @@ async function settings() {
   console.log("PASS side-view settings, persistence, shortcuts and saved plane");
 }
 
+async function sketchMirror(native) {
+  await reset();
+  await rpc("BeginSketch", "Front");
+  const page = await open(native ? "darwin" : "linux", 1, native ? "/canvas.html" : "");
+  const send = (kind,id) => page.evaluate(action => window.triggerAsync("workspace:input",JSON.stringify(action)), {kind,id});
+  const command = id => native ? send("command",id) : page.evaluate(id => window.triggerAsync("command",id),id);
+  const box = await page.locator("#canvas").boundingBox();
+  const click = (dx,dy) => page.mouse.click(box.x+box.width/2+dx,box.y+box.height/2+dy);
+  const count = n => waitForDocument(page,d => d.sketch?.entities.length === n);
+  const enter = () => native ? command("sketch:mirror") : page.locator('[data-command="sketch:mirror"]').click();
+  const panel = (sources,axis) => native
+    ? page.waitForFunction(({sources,axis}) => window.nativeState?.panel === "镜像实体" &&
+      window.nativeState.actions.some(a => a.id === "mirrorSources" && a.label.includes(`(${sources})`)) &&
+      window.nativeState.actions.some(a => a.id === "mirrorAxis" && a.label.includes("已选") === axis), {sources,axis})
+    : page.waitForFunction(({sources,axis}) => document.querySelector('[data-mirror="sources"]')?.textContent.includes(`(${sources})`) &&
+      document.querySelector('[data-mirror="axis"]')?.textContent.includes("已选") === axis, {sources,axis});
+  const action = (id,nativeID) => native ? send("action",nativeID) : page.locator(`[data-mirror="${id}"]`).click();
+
+  await command("sketch:centerline");
+  await click(0,-130); await click(0,130);
+  await count(1);
+  await command("sketch:circle");
+  await click(95,-45); await click(122,-45);
+  await count(2);
+  await command("sketch:line");
+  await click(70,75); await click(150,75);
+  const before = await count(3);
+  await page.keyboard.press("Escape");
+
+  await enter();
+  await panel(0,false);
+  await click(122,-45);
+  await panel(1,false);
+  await action("cancel","mirrorCancel");
+  assert.equal((await state()).revision,before.revision);
+
+  await enter();
+  await panel(1,false);
+  await action("sources","mirrorSources");
+  await click(108,75);
+  await panel(2,false);
+  await action("axis","mirrorAxis");
+  await click(122,-45);
+  await panel(2,false);
+  await click(0,95);
+  await panel(2,true);
+  assert.equal((await state()).revision,before.revision);
+  await action("confirm","mirrorConfirm");
+  const after = await count(5);
+  assert.equal(after.revision,before.revision+1);
+  assert.deepEqual(after.sketch.entities.slice(3).map(e=>e.kind),["circle","line"]);
+  for (const [i, e] of after.sketch.entities.slice(3).entries()) {
+    const source = before.sketch.entities[i+1];
+    for (const [j, p] of e.pts.entries()) {
+      assert.ok(Math.abs(source.pts[j].x+p.x)<1e-6 && Math.abs(source.pts[j].y-p.y)<1e-6);
+    }
+  }
+  assert.equal(after.sketch.constraints.filter(c=>c.kind==="symmetric").length,2);
+  await page.keyboard.press("Control+z");
+  await count(3);
+  console.log(`PASS ${native ? "native panel bridge" : "web PropertyManager"} sketch mirror selection, cancel, confirmation and undo`);
+  await page.close();
+}
+
+async function nativeSketchControls() {
+  await reset();
+  await rpc("BeginSketch", "Front");
+  const page = await open("darwin", 1, "/canvas.html");
+  const send = (kind,id) => page.evaluate(action => window.trigger("workspace:input",JSON.stringify(action)), {kind,id});
+  const click = (x,y) => page.mouse.click(760+x,494-y);
+  try {
+    await send("command","sketch:line");
+    await click(0,0);
+    await click(150,0);
+    await click(180,100);
+    await waitForDocument(page,d=>d.sketch.entities.length===2);
+    await send("command","sketch:select");
+    await send("manager","tree");
+    await click(70,0);
+    await page.keyboard.down("Shift");
+    await click(165,50);
+    await page.keyboard.up("Shift");
+    await page.waitForFunction(()=>window.nativeState?.manager==="props" && window.nativeState.actions.some(a=>a.id==="relation:perpendicular"));
+    await send("action","relation:perpendicular");
+    await waitForDocument(page,d=>d.sketch.constraints.some(c=>c.kind==="perpendicular"));
+    await send("command","sketch:dimension");
+    const input = page.locator("#dp-val");
+    for (const action of ["Escape", "#dp-cancel", "#dp-ok"]) {
+      await click(70,0);
+      await click(70,-80);
+      await input.waitFor();
+      const rect = await input.boundingBox();
+      assert.ok(Math.abs(rect.x-830)<32 && Math.abs(rect.y-574)<32);
+      assert.ok(await input.evaluate(el=>document.activeElement===el && !window.nativeDialog));
+      await input.fill("42");
+      if (action === "Escape") await input.press(action);
+      else await page.locator(action).click();
+      await input.waitFor({state:"detached"});
+      if (action !== "#dp-ok") assert.ok(!(await state()).sketch.constraints.some(c=>c.value===42));
+    }
+    await waitForDocument(page,d=>d.sketch.constraints.some(c=>c.value===42));
+    console.log("PASS native sketch relation actions and pointer-local dimension cancel/confirm");
+    await send("command","sketch:line");
+    await click(-430,200);
+    await click(-130,200);
+    await waitForDocument(page,d=>d.sketch.entities.length===3);
+    await send("command","sketch:arc3pt");
+    await click(-430,200);
+    await click(-130,200);
+    await click(-280,10);
+    const before = await waitForDocument(page,d=>d.sketch.entities.length===4);
+    const [line,arc] = before.sketch.entities.slice(2);
+    assert.equal(before.sketch.constraints.filter(c=>c.kind==="coincident" && [c.a.entity,c.b.entity].includes(arc.id)).length,2);
+    await send("command","sketch:select");
+    await page.mouse.move(480,484);
+    await page.mouse.move(480,330,{steps:8});
+    await page.mouse.down();
+    await page.mouse.move(480,294,{steps:8});
+    await page.mouse.up();
+    const after = await waitForDocument(page,d=>d.sketch.constraints.some(c=>c.kind==="midpoint" && c.a.entity===arc.id));
+    const center = after.sketch.entities[3].pts[0];
+    for (const k of ["x","y"]) assert.ok(Math.abs(center[k]-(line.pts[0][k]+line.pts[1][k])/2)<1e-6);
+    console.log("PASS drag three-point arc center onto chord midpoint");
+  } finally { await page.close(); }
+}
+
+async function faceSketchVisibility() {
+  await reset();
+  const {sketchId} = await rpc("BeginSketch", "Front");
+  await rpc("AddRectangle", {x:-45,y:-34}, {x:45,y:34});
+  await rpc("FinishSketch");
+  const block = await rpc("AddFeature", {kind:"extrude",sketchId,op:"boss",depth:25});
+  const face = block.bodies[0].faceGroups.find(f=>f.planar && f.normal.z>.999);
+  const editing = await rpc("BeginSketchOnPlane", {kind:"face",topoId:face.topoId});
+  await rpc("AddEntity", {kind:"circle",pts:[{x:0,y:0}],radius:15});
+
+  const page = await open();
+  const command = id => page.evaluate(c=>window.triggerAsync("command",c),id);
+  const ink = async () => page.evaluate(async png=>{
+    const bytes = Uint8Array.from(atob(png), c=>c.charCodeAt(0));
+    const image = await createImageBitmap(new Blob([bytes], {type:"image/png"}));
+    const ctx = new OffscreenCanvas(image.width, image.height).getContext("2d");
+    ctx.drawImage(image,0,0);
+    const rgba = ctx.getImageData(0,0,image.width,image.height).data;
+    let count = 0;
+    for (let i=0;i<rgba.length;i+=4) {
+      if (Math.abs(rgba[i]-20)<4 && Math.abs(rgba[i+1]-85)<4 && Math.abs(rgba[i+2]-121)<4) count++;
+    }
+    return count;
+  }, (await page.locator("#canvas").screenshot()).toString("base64"));
+  try {
+    await command("sketch:finish");
+    const finished = await waitForDocument(page,d=>!d.sketch);
+    assert.equal(finished.sketches.find(s=>s.id===editing.sketchId).visible,true);
+    for (const view of ["front", "iso", "back"]) {
+      await command(`view:${view}`);
+      await ready(page);
+      const pixels = await ink();
+      if (view === "back") assert.equal(pixels,0,"the solid should hide the far-side sketch");
+      else assert.ok(pixels>100,`the completed face sketch should be legible in ${view} view (${pixels} pixels)`);
+    }
+    await command("view:front");
+    await ready(page);
+    await command(`vis:toggle:sketch:${editing.sketchId}`);
+    await waitForDocument(page,d=>d.sketches.find(s=>s.id===editing.sketchId).visible===false);
+    assert.equal(await ink(),0,"a hidden sketch should leave no strokes");
+    console.log("PASS finished face sketch in front and isometric views, solid occlusion and sketch visibility");
+  } finally { await page.close(); }
+}
+
+async function overlappingFaceSketchLines() {
+  await reset();
+  const {sketchId} = await rpc("BeginSketch", "Front");
+  await rpc("AddRectangle", {x:-40,y:-30}, {x:40,y:30});
+  await rpc("FinishSketch");
+  const block = await rpc("AddFeature", {kind:"extrude",sketchId,op:"boss",depth:24});
+  const face = block.bodies[0].faceGroups.find(f=>f.planar && f.normal.z>.999);
+  const {sketch: {plane}} = await rpc("BeginSketchOnPlane", {kind:"face",topoId:face.topoId});
+  const onSketch = (x,y) => {
+    const dx = x-plane.origin.x, dy = y-plane.origin.y;
+    return {x:dx*plane.xdir.x+dy*plane.xdir.y,y:dx*plane.ydir.x+dy*plane.ydir.y};
+  };
+  await rpc("AddEntity", {kind:"line",pts:[onSketch(-33,30),onSketch(27,30)]});
+  const {sketch: {entities: [outer, inner]}} = await rpc("AddEntity", {
+    kind:"line",pts:[onSketch(-21,30),onSketch(-5,30)],
+  });
+
+  const page = await open();
+  try {
+    await page.keyboard.press("Control+1");
+    await page.keyboard.press("f");
+    await ready(page);
+    const canvas = page.locator("#canvas");
+    const bb = await canvas.boundingBox();
+    const scale = Math.min(bb.width/80,bb.height/60)/1.28;
+    const x = bb.width/2 - 13*scale, y = bb.height/2 - 30*scale;
+    const png = await canvas.screenshot();
+    const hasSketchInk = await page.evaluate(async ({png,x,y}) => {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(png),c=>c.charCodeAt(0))], {type:"image/png"}));
+      const ctx = new OffscreenCanvas(bitmap.width,bitmap.height).getContext("2d");
+      ctx.drawImage(bitmap,0,0);
+      const pixels = ctx.getImageData(Math.round(x)-4,Math.round(y)-2,9,5).data;
+      for (let i=0;i<pixels.length;i+=4) {
+        if ([13,106,194].every((channel,j)=>Math.abs(channel-pixels[i+j])<10)) return true;
+      }
+      return false;
+    }, {png:png.toString("base64"),x,y});
+    assert.ok(hasSketchInk,"the unselected sketch stroke should be visible on the solid edge");
+
+    await page.mouse.click(bb.x+x,bb.y+y);
+    await page.keyboard.press("Delete");
+    const deleted = await waitForDocument(page,d=>d.sketch.entities.length===1);
+    assert.equal(deleted.sketch.entities[0].id,outer.id,"click should select the contained sketch line");
+    await page.keyboard.press("Control+z");
+    await waitForDocument(page,d=>d.sketch.entities.some(e=>e.id===inner.id));
+
+    await page.mouse.click(bb.x+bb.width/2+34*scale,bb.y+y);
+    await page.locator(".ct-btn", {hasText:"转换实体引用 (1)"}).waitFor();
+    console.log("PASS coincident solid edge shows sketch ink, the contained line wins, and the exposed solid edge stays selectable");
+  } finally { await page.close(); }
+}
+
+async function sketchOnOffsetFace() {
+  await reset();
+  const extrude = async (a,b,op) => {
+    const {sketchId} = await rpc("BeginSketch", "Front");
+    await rpc("AddRectangle", a, b);
+    await rpc("FinishSketch");
+    return rpc("AddFeature", {kind:"extrude",sketchId,op,depth:10,through:op==="cut"});
+  };
+  await extrude({x:100,y:110},{x:140,y:140},"boss");
+  const cut = await extrude({x:98,y:122},{x:108,y:128},"cut");
+  const corner = cut.bodies[0].edgeGroups.find(e=>e.curveKind==="line" &&
+    [e.a,e.b].every(p=>Math.abs(p.x-100)<1e-6 && Math.abs(p.y-140)<1e-6));
+  assert.ok(corner,"expected a surviving corner next to the cut");
+
+  const page = await open();
+  try {
+    await page.keyboard.press("Control+5");
+    await page.keyboard.press("f");
+    await ready(page);
+    const bb = await page.locator("#canvas").boundingBox();
+    const x = bb.x+bb.width/2, y = bb.y+bb.height/2;
+    const scale = Math.min(bb.width/40,bb.height/10)/1.28;
+    const command = id => page.evaluate(c=>window.triggerAsync("command",c),id);
+    await page.mouse.click(x,y);
+    await command("sketch:new");
+    const edit = await waitForDocument(page,d=>!!d.sketch);
+    assert.ok(Math.abs(edit.sketch.plane.origin.y-140)<1e-6);
+    assert.equal(edit.sketch.plane.origin.x,0);
+    await ready(page);
+
+    // The model sits far from the origin. Its edge should still be under the same pixel.
+    await command("sketch:convert");
+    await page.mouse.click(x-20*scale,y);
+    const converted = await waitForDocument(page,d=>d.sketch?.entities.length===1);
+    assert.equal(converted.sketch.entities[0].projection.edgeTopoId,corner.topoId);
+    console.log("PASS creating a sketch preserves the offset view and converts the corner beside a split face");
+  } finally { await page.close(); }
+}
+
 async function sketch() {
   await reset();
   const page = await open();
@@ -2206,7 +2467,7 @@ async function sketch() {
   await click(150, 100);
   const corner = await count(2);
   assert.deepEqual(corner.sketch.entities.map(e => e.kind), ["line", "line"]);
-  assert.deepEqual(corner.sketch.constraints.map(c => c.kind).sort(), ["coincident", "fixed", "horizontal", "vertical"]);
+  assert.deepEqual(corner.sketch.constraints.map(c => c.kind).sort(), ["coincident", "coincident", "horizontal", "vertical"]);
   await page.keyboard.press("a");
   await move(195, 145);
   await click(195, 145);
@@ -2243,7 +2504,7 @@ async function sketch() {
   assert.equal(normal.sketch.entities[2].kind, "arc");
   assert.equal(normal.sketch.solved, true);
   assert.ok(normal.sketch.constraints.some(c => c.kind === "perpendicular"));
-  assert.equal(normal.sketch.constraints.filter(c => c.kind === "coincident").length, 2);
+  assert.equal(normal.sketch.constraints.filter(c => c.kind === "coincident" && c.a.entity && c.b.entity).length, 2);
   assert.ok(!normal.sketch.constraints.some(c => c.kind === "tangent"));
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+z");
@@ -2463,11 +2724,11 @@ async function selectOther() {
   };
   let [x,y] = await middle();
   const rows = page.locator(".other-list [role=option]");
-  const openAt = async (x,y) => {
+  const openAt = async (x,y,expected = 2) => {
     await page.mouse.click(x,y,{button:"right"});
     await page.locator(".ctx-item", {hasText:"选择其他"}).click();
     await rows.first().waitFor();
-    assert.equal(await rows.count(), 2);
+    assert.equal(await rows.count(), expected);
   };
   await openAt(x+45,y-28);
   assert.match(await rows.nth(0).innerText(), /24 mm/);
@@ -2516,7 +2777,10 @@ async function selectOther() {
   };
   const a = await segment(120,30,1);
   const b = await segment(0,100,2);
-  await openAt(x,y);
+  await openAt(x,y,3);
+  await rows.filter({hasText:"草图原点"}).click();
+  await page.locator("#sk-sel-chips .pm-chip",{hasText:"草图原点"}).waitFor();
+  await openAt(x,y,3);
   await page.locator(".other-list [role=option]",{hasText:b}).click();
   await page.keyboard.press("Delete");
   const deleted = await waitForDocument(page,d=>d.sketch.entities.length===1);
@@ -2554,10 +2818,11 @@ async function loops() {
   await reset();
   const { sketchId } = await rpc("BeginSketch", "Front");
   await rpc("AddRectangle", {x:-40,y:-30}, {x:40,y:30});
-  await rpc("AddEntity", {kind:"circle",pts:[{x:0,y:0}],radius:10});
+  await rpc("AddEntity", {kind:"circle",pts:[{x:-12,y:5}],radius:10});
   await rpc("FinishSketch");
-  await rpc("AddFeature", {kind:"extrude",sketchId,op:"boss",depth:18});
-  const source = await rpc("BeginSketch","Front");
+  const block = await rpc("AddFeature", {kind:"extrude",sketchId,op:"boss",depth:18});
+  const face = block.bodies[0].faceGroups.find(f=>f.planar && f.normal.z>.999);
+  const source = await rpc("BeginSketchOnPlane",{kind:"face",topoId:face.topoId});
   const page = await open();
   // From isometric, immediately fit and right-click the final front-view
   // edge. This must work without a delay between camera commands.
@@ -2569,13 +2834,14 @@ async function loops() {
   const x = bb.x+bb.width/2, y = bb.y+bb.height/2;
   const s = Math.min(bb.width/80,bb.height/60)/1.28;
   const convert = n => page.locator(".ct-btn", {hasText:"转换实体引用 ("+n+")"});
+  const command = id => page.evaluate(c=>window.triggerAsync("command",c),id);
   const switchFace = page.locator(".ct-btn", {hasText:"切换相邻面"});
   const context = label => page.locator(".ctx-item",{hasText:label}).first();
   await page.mouse.click(x+40*s,y+8*s,{button:"right"});
   await context("选择环").click();
   await convert(4).waitFor();
   await switchFace.click();
-  await switchFace.waitFor();
+  await convert(1).waitFor(); // the adjacent wall contributes only its on-plane edge
   await switchFace.click();
   await convert(4).click();
   const outer = await waitForDocument(page,d=>d.sketch.entities.length===4);
@@ -2586,7 +2852,7 @@ async function loops() {
   await page.mouse.click(x+22*s,y-5*s);
   await convert(1).waitFor();
   await page.keyboard.down("Control");
-  await page.mouse.click(x+10*s,y);
+  await page.mouse.click(x-2*s,y-5*s);
   await page.keyboard.up("Control");
   await switchFace.waitFor();
   await convert(1).click();
@@ -2595,7 +2861,7 @@ async function loops() {
   assert.ok(Math.abs(inner.sketch.entities[0].radius-10)<1e-6);
   await page.keyboard.press("Control+z");
   await waitForDocument(page,d=>d.sketch.entities.length===0);
-  await page.mouse.click(x-10*s,y,{button:"right"});
+  await page.mouse.click(x-22*s,y-5*s,{button:"right"});
   await context("选择相切").click();
   await convert(1).click();
   const single = await waitForDocument(page,d=>d.sketch.entities.length===1);
@@ -2606,7 +2872,86 @@ async function loops() {
   await page.mouse.up();
   assert.equal(await page.locator(".ct-btn").count(),0);
   assert.equal((await state()).revision,single.revision);
-  console.log("PASS Select Loop, opposite face, Ctrl-edge inner rim, tangency, conversion and undo");
+  await page.keyboard.press("Control+z");
+  await waitForDocument(page,d=>d.sketch.entities.length===0);
+  await page.mouse.click(x+40*s,y-30*s);
+  await convert(1).click();
+  const vertex = await waitForDocument(page,d=>d.sketch.entities.length===1);
+  assert.equal(vertex.sketch.entities[0].kind,"point");
+  assert.match(vertex.sketch.entities[0].projection.endpoint,/^(start|end)$/);
+  await page.keyboard.press("Control+z");
+  await waitForDocument(page,d=>d.sketch.entities.length===0);
+
+  const centerX = x-12*s, centerY = y-5*s;
+  const centerColor = async color => {
+    const clip = {x:Math.floor(centerX)-5,y:Math.floor(centerY)-5,width:10,height:10};
+    const png = await page.screenshot({clip});
+    return page.evaluate(async ({png,color})=>{
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(png),c=>c.charCodeAt(0))]));
+      const ctx = new OffscreenCanvas(bitmap.width,bitmap.height).getContext("2d");
+      ctx.drawImage(bitmap,0,0);
+      const pixels = ctx.getImageData(0,0,bitmap.width,bitmap.height).data;
+      for (let i=0;i<pixels.length;i+=4) {
+        if (color.every((channel,j)=>Math.abs(channel-pixels[i+j])<8)) return true;
+      }
+      return false;
+    },{png:png.toString("base64"),color});
+  };
+  const orange = [255,139,26], blue = [43,124,255];
+  assert.equal(await centerColor(orange),false);
+  await page.mouse.move(x-22*s,centerY);
+  await page.waitForTimeout(100);
+  assert.equal(await centerColor(orange),true,"hovering the rim should reveal its center");
+  await page.mouse.click(centerX,centerY);
+  await page.mouse.move(x+5*s,y+5*s);
+  assert.equal(await centerColor(blue),true,"the revealed center should be selectable");
+  assert.equal((await state()).sketch.entities.length,0);
+
+  await command("sketch:point");
+  await page.mouse.click(x+40*s-4,y-30*s+3);
+  await waitForDocument(page,d=>d.sketch.entities.length===1);
+  await page.mouse.click(x+40*s-4,y+10*s);
+  await waitForDocument(page,d=>d.sketch.entities.length===2);
+  await page.mouse.move(x-22*s,centerY);
+  await page.waitForTimeout(100);
+  assert.equal(await centerColor(orange),true,"the active point tool should reveal model rim centers");
+  await page.mouse.click(centerX+3,centerY+2);
+  const snapped = await waitForDocument(page,d=>d.sketch.entities.length===3);
+  const {origin,xdir,ydir} = snapped.sketch.plane;
+  const world = ({x:u,y:v}) => ({x:origin.x+u*xdir.x+v*ydir.x,y:origin.y+u*xdir.y+v*ydir.y});
+  const [atVertex,atEdge,atCenter] = snapped.sketch.entities.map(e=>world(e.pts[0]));
+  assert.ok(Math.hypot(atVertex.x-40,atVertex.y-30)<1e-6,JSON.stringify(atVertex));
+  assert.ok(Math.abs(atEdge.x-40)<1e-6,JSON.stringify(atEdge));
+  assert.ok(Math.hypot(atCenter.x+12,atCenter.y-5)<1e-6,JSON.stringify(atCenter));
+  await page.keyboard.press("Escape");
+  for (const n of [2,1,0]) {
+    await page.keyboard.press("Control+z");
+    await waitForDocument(page,d=>d.sketch.entities.length===n);
+  }
+
+  await command("sketch:dimension");
+  await page.mouse.click(x+40*s,y+10*s);
+  await page.mouse.click(x+40*s+25,y+10*s);
+  const measured = await waitForDocument(page,d=>d.sketch.constraints?.some(c=>c.kind==="distance"));
+  const dimension = measured.sketch.constraints.find(c=>c.kind==="distance");
+  assert.equal(dimension.driving,false);
+  assert.ok(Math.abs(dimension.value-60)<1e-6);
+  assert.equal(measured.sketch.entities[0].construction,true);
+  assert.ok(measured.sketch.entities[0].projection?.edgeTopoId);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+z");
+  await waitForDocument(page,d=>d.sketch.entities.length===0);
+
+  await command("view:back");
+  await ready(page);
+  await page.mouse.click(x+40*s,y+8*s);
+  assert.equal(await page.locator(".ct-btn").count(),0,"offset parallel edge should not be selected");
+  await command("sketch:convert");
+  await page.mouse.click(x+40*s,y+8*s);
+  const back = await waitForDocument(page,d=>d.sketch.entities.length===1);
+  const rearSources = block.bodies[0].edgeGroups.filter(e=>e.a.z===0 && e.b.z===0).map(e=>e.topoId);
+  assert.ok(rearSources.includes(back.sketch.entities[0].projection.edgeTopoId));
+  console.log("PASS coplanar face sketch picks, active-tool snaps and reference dimension, filtered loops and explicit rear-edge projection");
   await page.close();
 }
 
@@ -2642,6 +2987,38 @@ async function filters() {
   assert.equal(await active(),null);
   const box = await canvas.boundingBox();
   const x = box.x+box.width/2, y = box.y+box.height/2;
+  await page.evaluate(() => window.trigger("command","sketch:point"));
+  await page.mouse.click(x+2,y-3);
+  const anchored = await waitForDocument(page,d => d.sketch.entities.length === 1);
+  assert.equal(anchored.sketch.entities[0].kind,"point");
+  assert.deepEqual(anchored.sketch.entities[0].pts,[{x:0,y:0}]);
+  assert.deepEqual(anchored.sketch.constraints.map(c => [c.kind,c.a.entity,c.b?.entity ?? ""]),
+    [["coincident",anchored.sketch.entities[0].id,""]]);
+  await page.locator('.rel-glyph[title="与草图原点重合"]').waitFor();
+  await press("Escape");
+  await press("Control+z");
+  await waitForDocument(page,d => d.sketch.entities.length === 0);
+  await press("r");
+  await page.mouse.click(x-108,y+2);
+  await page.mouse.click(x+108,y+65);
+  const rect = await waitForDocument(page,d => d.sketch.entities.length === 4);
+  const edge = rect.sketch.entities[0];
+  const contact = rect.sketch.constraints.find(c => c.kind === "pointOnLine" && c.a.entity === "");
+  assert.deepEqual(contact?.refs,[edge.id]);
+  await page.locator('.rel-glyph[title="草图原点在线上"]').waitFor();
+  await press("Escape");
+  await page.mouse.move(x-108,y);
+  await page.mouse.down();
+  await page.mouse.move(x-88,y-25,{steps:8});
+  await page.mouse.up();
+  const dragged = await waitForDocument(page,d => d.revision > rect.revision);
+  const [start,end] = dragged.sketch.entities.find(e => e.id === edge.id).pts;
+  assert.ok(start.x > edge.pts[0].x && start.x < 0 && end.x > 0);
+  assert.ok(Math.abs(start.y) < 1e-6 && Math.abs(end.y) < 1e-6);
+  await press("Control+z");
+  await waitForDocument(page,d => d.sketch.entities[0]?.pts[0].x === edge.pts[0].x);
+  await press("Control+z");
+  await waitForDocument(page,d => d.sketch.entities.length === 0);
   await filter("sketchEntity");
   await press("l");
   assert.equal(await active(),null,"a drawing command uses its own snapping");
@@ -2655,6 +3032,17 @@ async function filters() {
   assert.match(await chips.first().innerText(),/直线/);
   await filter("clear");
   await filter("sketchPoint");
+  await page.mouse.click(x,y);
+  await count(1);
+  assert.equal(await chips.first().innerText(),"草图原点");
+  await press("Delete");
+  await page.locator("#toast",{hasText:"草图原点不能删除"}).waitFor();
+  assert.equal((await state()).revision,line.revision);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(x+108,y);
+  await page.keyboard.up("Shift");
+  await count(2);
+  await page.getByRole("button",{name:/重合/}).first().waitFor();
   await page.mouse.click(x+108,y);
   await count(1);
   assert.match(await chips.first().innerText(),/#1/);
@@ -4056,6 +4444,10 @@ async function coreInteractions() {
   await materialDisplay();
   await boreShadow();
   await settings();
+  await nativeSketchControls();
+  await faceSketchVisibility();
+  await overlappingFaceSketchLines();
+  await sketchOnOffsetFace();
   await sketch();
   await numericSketch();
   await profileRecovery();
@@ -4073,7 +4465,21 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-mirror") {
+    await sketchMirror(false);
+    await sketchMirror(true);
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-controls") {
+    await nativeSketchControls();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "selection") {
+    await sketch();
+    await selectOther();
+    await filters();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "face-sketch") {
+    await faceSketchVisibility();
+    await overlappingFaceSketchLines();
+    await sketchOnOffsetFace();
+    await loops();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {
     await windowsGraphicsStartup();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "shortcuts") {
     await mechanicalShortcuts();

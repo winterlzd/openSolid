@@ -119,6 +119,52 @@ func TestProjectionAnalyticCurves(t *testing.T) {
 	}
 }
 
+func TestProjectionOfCornerBesideSplitPlanarFace(t *testing.T) {
+	d := NewDocument()
+	base := BoxMesh(V3(0, 0, 0), V3(40, 30, 10))
+	cut := BoxMesh(V3(-2, 12, -2), V3(8, 18, 12))
+	retagMeshFeature(cut, "slot", "")
+	trimmed := Subtract(base, cut)
+	set := sourceTopology([]*Mesh{trimmed})
+	var corner EdgeGroup
+	for _, e := range set[0].EdgeGroups {
+		if e.CurveKind == "line" && e.Start.X == 0 && e.End.X == 0 && e.Start.Y == 30 && e.End.Y == 30 {
+			corner = e
+			break
+		}
+	}
+	if corner.ID == "" {
+		t.Fatal("missing surviving corner")
+	}
+	if !slices.ContainsFunc(set[0].FaceGroups, func(f FaceGroup) bool {
+		return f.Disconnected && (f.ID == corner.FaceIDs[0] || f.ID == corner.FaceIDs[1])
+	}) {
+		t.Fatal("cut did not disconnect a support of the corner")
+	}
+	s := &Sketch{ID: "s", Plane: PlaneXZ()}
+	ids, err := d.ProjectEntities(s, []*Mesh{trimmed}, []EdgeRef{{TopoID: corner.ID}}, nil)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("project surviving corner %s: %v, %v", corner.ID, ids, err)
+	}
+	line := s.Entity(ids[0])
+	if line.Projection == nil || line.Pts[0].Dist(line.Pts[1]) != 10 {
+		t.Fatalf("expected an associative 10 mm line: %+v", line)
+	}
+	if err := s.refreshProjectionsAt(set, &BuildResult{}); err != nil {
+		t.Fatalf("rebuild lost the projected corner: %v", err)
+	}
+	deeper := Subtract(BoxMesh(V3(0, 0, 0), V3(40, 30, 11)), cut)
+	if err := s.refreshProjectionsAt(sourceTopology([]*Mesh{deeper}), &BuildResult{}); err != nil {
+		t.Fatalf("changed depth lost the projected corner: %v", err)
+	}
+	if p := s.Entity(ids[0]).Pts; p[0].Dist(p[1]) != 11 {
+		t.Fatalf("corner projection did not follow changed depth: %v", p)
+	}
+	if err := s.refreshProjections(sourceTopology([]*Mesh{base})); err == nil {
+		t.Fatal("the branch reference silently rebound to the uncut source")
+	}
+}
+
 func TestProjectionChangedFaceAndCopies(t *testing.T) {
 	d := NewDocument()
 	s := &Sketch{ID: "s", Plane: PlaneXY()}

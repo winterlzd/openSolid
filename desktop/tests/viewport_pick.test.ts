@@ -164,3 +164,51 @@ test("filters apply in priority order, pause without clearing and yield to expli
   const sketch = new SelectionFilters(sketchKinds);
   expect(sketch.active).toBeFalse();
 });
+
+test("sketch picking checks entire model edges and exposes only coplanar arc centers", () => {
+  const {view,state,body} = scene(0);
+  state.sketchPlane = new THREE.Plane(new THREE.Vector3(0,0,1),0);
+  state.sketchFilters = new SelectionFilters(sketchKinds);
+  const point = (x: number, y: number, z = 0) => ({ x,y,z });
+  const arc = {
+    topoId:"rim", curveKind:"arc", a:point(45,0), b:point(35,10),
+    pts:[point(45,0),point(42,7),point(35,10)], center:point(35,0), normal:point(0,0,-1), radius:10,
+  };
+  const crossing = { topoId:"crossing", a:point(-20,0,-5), b:point(-10,0,5) };
+  const offset = { topoId:"offset", a:point(5,15,5), b:point(20,15,5) };
+  const bent = { topoId:"bent", a:point(55,0), b:point(75,0), pts:[point(55,0),point(65,0),point(70,0,2),point(75,0)] };
+  Object.assign(body, {
+    projectionEdges: [arc,crossing,offset,bent],
+    vertices:[arc.a,arc.b,crossing.a,crossing.b,offset.a,offset.b,bent.a,bent.b],
+    edgeSegments: [arc,crossing,offset,bent].flatMap(edge => {
+      const points = "pts" in edge ? edge.pts : [edge.a,edge.b];
+      return points.slice(1).map((b,i) => ({a:points[i]!,b,topoId:edge.topoId,edgeGroup:edge}));
+    }),
+  });
+  const at = (p: ReturnType<typeof point>) => {
+    const {x,y} = view.project(new THREE.Vector3().copy(p));
+    return [x,y] as const;
+  };
+  for (const p of [point(-15,0),offset.a,point(60,0)]) {
+    expect(view.pickSketchModel(...at(p),false)).toBeNull();
+    expect(view.pickProjectionSource(...at(p))).not.toBeNull();
+  }
+  expect(view.pickSketchModel(...at(arc.a),false)).toMatchObject({kind:"vertex",edgeRef:{topoId:"rim",endpoint:"start"}});
+  expect(view.pickSketchModel(...at(arc.center),false)).toBeNull();
+  const rim = at(arc.pts[1]!);
+  expect(view.pickSketchModel(...rim,false)).toMatchObject({kind:"edge",id:"rim",curveCenter:arc.center});
+
+  state.activePointer = null;
+  state.sketchModelCenterMarker = new THREE.Points(new THREE.BufferGeometry());
+  state.invalidate = () => {};
+  state.showHover = () => {};
+  view.updateSketchModelHover(...rim);
+  expect(state.sketchModelCenterMarker.visible).toBeTrue();
+  expect(view.pickSketchModel(...at(arc.center),false)).toMatchObject({kind:"vertex",id:"rim:center",point:arc.center});
+  state.clearSketchModelCenter();
+  expect(view.pickSketchModel(...at(arc.center),false)).toBeNull();
+  state.sketchFilters.toggle("sketchPoint");
+  expect(view.pickSketchModel(...rim,false)).toBeNull();
+  expect(view.pickSketchModel(...rim,false,"reference")?.id).toBe("rim");
+  expect(view.pickProjectionSource(...rim)?.id).toBe("rim");
+});

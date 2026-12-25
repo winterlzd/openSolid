@@ -95,6 +95,7 @@ export interface ContextAction {
 }
 
 export interface ContextMenuItem {
+  heading?: string;
   reason?: string;
   id?: string;
   label?: string;
@@ -592,8 +593,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
               label: "镜像实体",
               icon: "mirror",
               size: "small",
-              disabled: true,
-              reason: "草图镜像正在接入内核",
+              keywords: "mirror sketch entities",
               flyout: [
                 { id: "sketch:mirror", label: "镜像实体", icon: "mirror" },
                 { id: "sketch:dynamicMirror", label: "动态镜像实体", icon: "mirror" }, // port-sketch3d
@@ -3096,6 +3096,44 @@ export interface SketchPanelHandlers {
   units?: UnitSystem;
 }
 
+export function renderSketchMirrorPanel(host: HTMLElement, mirror: {
+  count: number; axisId: string; pick: "sources" | "axis"; busy: boolean; canConfirm: boolean;
+}, actions: { mirrorSources(): void; mirrorAxis(): void; mirrorConfirm(): void; mirrorCancel(): void }) {
+  const panel = document.createElement("div");
+  panel.className = "property";
+  panel.innerHTML = `
+    <div class="pm-head"><div class="pm-title-row">
+      <strong>${icon("mirror")} 镜像实体</strong>
+      <div class="pm-actions">
+        <button type="button" class="iconbtn ok" data-mirror="confirm" title="确定镜像" aria-label="确定镜像">✓</button>
+        <button type="button" class="iconbtn cancel" data-mirror="cancel" title="取消镜像" aria-label="取消镜像">✕</button>
+      </div>
+    </div></div>
+    <div class="pm-body">
+      <div class="pm-seg" role="group" aria-label="拾取目标">
+        <button type="button" data-mirror="sources">待镜像实体 (${mirror.count})</button>
+        <button type="button" data-mirror="axis">镜像轴${mirror.axisId ? " (已选)" : ""}</button>
+      </div>
+      <p class="pm-note" role="status">${mirror.busy ? "正在镜像…" : mirror.pick === "axis"
+        ? "在视口中选择一条直线或中心线作为镜像轴。"
+        : "在视口中单击图元以添加或移除，支持选择多个图元。"}</p>
+    </div>`;
+  const bind = (id: string, action: () => void, disabled: boolean) => {
+    const button = panel.querySelector<HTMLButtonElement>(`[data-mirror="${id}"]`)!;
+    button.disabled = disabled;
+    button.onclick = action;
+    if (id === "sources" || id === "axis") {
+      button.classList.toggle("on", id === mirror.pick);
+      button.setAttribute("aria-pressed", String(id === mirror.pick));
+    }
+  };
+  bind("sources", actions.mirrorSources, mirror.busy);
+  bind("axis", actions.mirrorAxis, mirror.busy);
+  bind("confirm", actions.mirrorConfirm, !mirror.canConfirm);
+  bind("cancel", actions.mirrorCancel, mirror.busy);
+  host.replaceChildren(panel);
+}
+
 export function syncQuickSnapControls(mode: QuickSnap | null, locked: boolean, container: ParentNode = document) {
   const details = container.querySelector<HTMLDetailsElement>(".sk-quick-snaps");
   if (!details) return;
@@ -3296,7 +3334,7 @@ export function renderSketchPanel(
     for (const pt of selectedPts) {
       const chip = document.createElement("span");
       chip.className = "pm-chip";
-      chip.textContent = `点(${pt.entity.slice(0, 4)}#${pt.point})`;
+      chip.textContent = pt.entity === "" ? "草图原点" : `点(${pt.entity.slice(0, 4)}#${pt.point})`;
       chipBox.appendChild(chip);
     }
   }
@@ -3704,7 +3742,7 @@ export function constraintLabel(c: Constraint): string {
   return names[c.kind] ?? c.kind;
 }
 
-function relationChoicesForSelection(
+export function relationChoicesForSelection(
   sk: SketchView,
   selectedIds: string[],
   selectedPts: { entity: string; point: number }[],
@@ -3729,7 +3767,7 @@ function relationChoicesForSelection(
       add("horizontal", "水平");
       add("vertical", "竖直");
     }
-    add("fixed", "固定");
+    if (selectedPts[0]?.entity !== "") add("fixed", "固定");
     return out;
   }
   if (picked.length >= 2) {
@@ -3747,9 +3785,11 @@ function relationChoicesForSelection(
       add("tangent", "相切");
       add("equalRadius", "等半径");
     }
-    add("fixed", "固定");
+    if (selectedPts[0]?.entity !== "") add("fixed", "固定");
     return out;
   }
+
+  if (selectedPts.length) return out;
 
   // Fallback when controller hasn't synced sketch selection yet
   const allKinds = new Set(entities.map((e) => e.kind));
@@ -5156,29 +5196,24 @@ export function dimensionInputValue(value: number): string {
 }
 
 export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ value: number; flip?: boolean } | null> {
-  if(nativeCanvas){return nativeDialog(opts.label,opts.unit??"",opts.allowFlip?[{id:"ok",label:"确定"},{id:"flip",label:"反向"}]:undefined,String(opts.value)).then(r=>r.id&&r.value.trim()&&Number.isFinite(+r.value)?{value:+r.value,flip:r.id==="flip"}:null);}
   return new Promise((resolve) => {
     hideAllPopups();
     const box = document.createElement("div");
     box.className = "dim-popover";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "修改尺寸");
     let flipped = false;
     box.innerHTML = `
-      <div class="dim-pop-hd" id="dp-drag">
-        <span>修改 · ${escapeHTML(opts.label)}</span>
-        <div class="pm-actions">
-          <button type="button" class="iconbtn ok" id="dp-ok" title="确定 (Enter)">✓</button>
-          <button type="button" class="iconbtn cancel" id="dp-cancel" title="取消 (Esc)">✕</button>
-        </div>
+      <div class="dim-title">修改</div>
+      <div class="dim-actions">
+        <button type="button" class="ok" id="dp-ok" title="确定 (Enter)" aria-label="确定"><svg viewBox="0 0 20 20"><path d="M2 10l5 5L18 4" fill="none" stroke="currentColor" stroke-width="3"/></svg></button>
+        <button type="button" id="dp-cancel" title="取消 (Esc)" aria-label="取消">${icon("cancel")}</button>
+        ${opts.allowFlip ? `<button type="button" id="dp-flip" title="反向" aria-label="反向" aria-pressed="false">⇄</button>` : ""}
+        <button type="button" id="dp-reset" title="恢复初始值" aria-label="恢复初始值">${icon("undo")}</button>
       </div>
-      <div class="dim-pop-row">
-        <input class="dim-pop-input" id="dp-val" type="number" step="0.01" value="${dimensionInputValue(opts.value)}" />
-        <span class="dim-pop-unit">${escapeHTML(opts.unit ?? (opts.isAngle ? "°" : "mm"))}</span>
-      </div>
-      <div class="dim-pop-tools">
-        <button type="button" class="dim-mini-btn" id="dp-half">÷2</button>
-        <button type="button" class="dim-mini-btn" id="dp-dbl">×2</button>
-        ${opts.allowFlip ? `<button type="button" class="dim-mini-btn" id="dp-flip">⇄ 反向</button>` : ""}
-      </div>`;
+      <label class="dim-name" for="dp-val" title="${escapeHTML(opts.label)}">${escapeHTML(opts.label)}</label>
+      <input class="dim-pop-input" id="dp-val" aria-label="${escapeHTML(opts.label)}" type="number" step="any" value="${dimensionInputValue(opts.value)}" />
+      <div class="dim-pop-unit">单位<span>${escapeHTML(opts.unit ?? (opts.isAngle ? "°" : "mm"))}</span></div>`;
 
     let settled = false;
     const finish = (res: { value: number; flip?: boolean } | null) => {
@@ -5190,8 +5225,9 @@ export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ v
       resolve(res);
     };
 
-    mountPopup(box, opts.x + 12, opts.y - 36, 8, () => finish(null));
     const input = box.querySelector<HTMLInputElement>("#dp-val")!;
+    mountPopup(box, opts.x + 12, opts.y + 12, 8, () => finish(null));
+    positionCadPopup(box, input, opts.x + 12, opts.y + 12);
     const focusInput = () => {
       if (settled || !box.isConnected) return;
       if (document.activeElement !== input) {
@@ -5208,57 +5244,34 @@ export function showInlineDimensionInput(opts: InlineDimensionOpts): Promise<{ v
     const commit = () => {
       const v = Number(input.value);
       if (input.value!=="" && Number.isFinite(v) && (opts.axisAngle ? Math.abs(v)<=360 : v>0)) finish({ value: v, flip: flipped });
-      else finish(null);
+      else {
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+        input.select();
+      }
     };
+    input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
 
     box.querySelector("#dp-ok")!.addEventListener("click", commit);
     box.querySelector("#dp-cancel")!.addEventListener("click", () => finish(null));
-    box.querySelector("#dp-half")!.addEventListener("click", () => {
-      const v = Number(input.value);
-      if (Number.isFinite(v) && v > 0) input.value = dimensionInputValue(v / 2);
+    box.querySelector("#dp-reset")!.addEventListener("click", () => {
+      input.value = input.defaultValue;
+      input.removeAttribute("aria-invalid");
       input.focus();
+      input.select();
     });
-    box.querySelector("#dp-dbl")!.addEventListener("click", () => {
-      const v = Number(input.value);
-      if (Number.isFinite(v) && v > 0) input.value = dimensionInputValue(v * 2);
-      input.focus();
-    });
-    box.querySelector("#dp-flip")?.addEventListener("click", () => {
+    const flip = box.querySelector("#dp-flip");
+    flip?.addEventListener("click", () => {
       flipped = !flipped;
+      flip.setAttribute("aria-pressed", String(flipped));
       input.focus();
     });
 
-    input.addEventListener("keydown", (e) => {
-      e.stopPropagation();
-      if (e.key === "Enter") { e.preventDefault(); commit(); }
-      if (e.key === "Escape") { e.preventDefault(); finish(null); }
-    });
     box.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(null); }
-      if (e.key === "Enter" && (e.target as HTMLElement)?.id !== "dp-cancel") {
-        e.preventDefault();
-        e.stopPropagation();
-        commit();
-      }
+      e.stopPropagation();
+      if (e.key === "Escape") { e.preventDefault(); finish(null); }
+      if (e.key === "Enter" && e.target === input && !e.isComposing) { e.preventDefault(); commit(); }
     });
-
-    // Draggable header
-    const hd = box.querySelector<HTMLElement>("#dp-drag")!;
-    let dragging = false, dx = 0, dy = 0;
-    hd.addEventListener("pointerdown", (e) => {
-      if ((e.target as HTMLElement).closest("button")) return;
-      dragging = true;
-      const r = box.getBoundingClientRect();
-      dx = e.clientX - r.left;
-      dy = e.clientY - r.top;
-      hd.setPointerCapture(e.pointerId);
-    });
-    hd.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      box.style.left = `${e.clientX - dx}px`;
-      box.style.top = `${e.clientY - dy}px`;
-    });
-    hd.addEventListener("pointerup", () => { dragging = false; });
   });
 }
 
@@ -5555,6 +5568,17 @@ export function showSelectOther(choices: OtherChoice[], canvas: HTMLCanvasElemen
   highlight(0);
 }
 
+// Anchor the editable row or command list at the pointer, keeping the tools above it.
+function positionCadPopup(menu: HTMLElement, anchor: HTMLElement, x: number, y: number) {
+  const area = nativeCanvas ? document.getElementById("viewport")!.getBoundingClientRect() : new DOMRect(0, 0, innerWidth, innerHeight);
+  menu.style.maxHeight = Math.max(1, area.height - 16) + "px";
+  menu.style.maxWidth = Math.max(1, area.width - 16) + "px";
+  const tools = menu.querySelector<HTMLElement>(".ctx-tools");
+  if (tools && tools.offsetHeight + 80 > area.height) tools.remove();
+  menu.style.left = Math.max(area.left + 8, Math.min(x, area.right - menu.offsetWidth - 8)) + "px";
+  menu.style.top = Math.max(area.top + 8, Math.min(y - anchor.offsetTop, area.bottom - menu.offsetHeight - 8)) + "px";
+}
+
 export function showContextMenu(
   items: ContextMenuItem[],
   x: number,
@@ -5565,11 +5589,26 @@ export function showContextMenu(
   hideAllPopups();
   const menu = document.createElement("div");
   menu.className = extraCls;
+  const context = extraCls === "ctx-menu";
+  const list = context ? document.createElement("div") : menu;
+  const tools = document.createElement("div");
+  if (context) {
+    list.className = "ctx-list";
+    tools.className = "ctx-tools";
+    menu.append(list);
+  }
   for (const it of items) {
+    if (it.heading) {
+      const heading = document.createElement("div");
+      heading.className = "ctx-heading";
+      heading.textContent = heading.title = it.heading;
+      list.append(heading);
+      continue;
+    }
     if (it.separator) {
       const sep = document.createElement("div");
       sep.className = "ctx-sep";
-      menu.appendChild(sep);
+      list.appendChild(sep);
       continue;
     }
     const b = document.createElement("button");
@@ -5585,6 +5624,16 @@ export function showContextMenu(
       if (it.id) onAction(it.id, e);
     };
     b.addEventListener("click", choose);
+    if (context && it.icon && !it.danger && it.checked === undefined && !it.id?.startsWith("select:") && items.length >= 3) {
+      const tool = document.createElement("button");
+      tool.type = "button";
+      tool.title = it.reason ?? it.label ?? "";
+      tool.setAttribute("aria-label", it.label ?? "");
+      tool.disabled = b.disabled;
+      tool.innerHTML = icon(it.icon);
+      tool.onclick = choose;
+      tools.append(tool);
+    }
     // On macOS Ctrl + primary button sends contextmenu instead of click.
     // Honor the additive selection gesture only on selection menu items.
     if (it.id?.startsWith("select:")) {
@@ -5594,18 +5643,11 @@ export function showContextMenu(
         choose(e);
       });
     }
-    menu.appendChild(b);
+    list.appendChild(b);
   }
+  if (tools.childElementCount) menu.prepend(tools);
   mountPopup(menu, x, y);
-  // A web context menu must remain inside the exposed canvas, including
-  // when it was requested from the native feature tree.
-  if (extraCls === "ctx-menu" && nativeCanvas) {
-    const area = document.getElementById("viewport")!.getBoundingClientRect();
-    menu.style.maxHeight = Math.max(1, area.height - 12) + "px";
-    menu.style.overflowY = "auto";
-    menu.style.left = Math.max(area.left, Math.min(x, area.right - menu.offsetWidth)) + "px";
-    menu.style.top = Math.max(area.top, Math.min(y, area.bottom - menu.offsetHeight)) + "px";
-  }
+  if (context) positionCadPopup(menu, list, x, y);
 }
 
 // ---- Right Task Pane ------------------------------------------------------

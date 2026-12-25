@@ -697,7 +697,11 @@ func (s *nativeWorkspace) properties() {
 		if len(st.Actions) > 0 {
 			// Keep longer actions (edit keyframes, confirm deletion) reachable
 			// even in a narrow Linux property manager.
-			for actions := range slices.Chunk(st.Actions, 3) {
+			regular, relations := st.Actions, []commandSpec(nil)
+			if i := slices.IndexFunc(st.Actions, func(a commandSpec) bool { return strings.HasPrefix(a.ID, "relation:") }); i >= 0 {
+				regular, relations = st.Actions[:i], st.Actions[i:]
+			}
+			for actions := range slices.Chunk(regular, 3) {
 				row().Style(style.Gap(6)).Children(func() {
 					for _, a := range actions {
 						if a.Label == "确定" || a.Label == "完成" || a.Label == "取消" {
@@ -718,6 +722,17 @@ func (s *nativeWorkspace) properties() {
 						}
 					}
 				})
+			}
+			if len(relations) > 0 {
+				line()
+				ui.Text("添加几何关系").Style(style.FontWeight(style.Bold))
+				for group := range slices.Chunk(relations, 2) {
+					row().Style(style.Gap(6)).Children(func() {
+						for _, a := range group {
+							ui.Button(a.Label).OnClick(func() { s.send("action", a.ID, nil) })
+						}
+					})
+				}
 			}
 			line()
 		}

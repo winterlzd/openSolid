@@ -1838,6 +1838,38 @@ func TestMCPProjectedEdgesAndBatch(t *testing.T) {
 	}
 }
 
+func TestMCPConvertCornerBesideSplitFace(t *testing.T) {
+	t.Setenv("OPEN_SOLID_OCCT_WORKER", filepath.Join(t.TempDir(), "absent"))
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_feature", objMap{
+		"kind": "extrude", "plane": "front", "depth": 10,
+		"profile": objMap{"kind": "rect", "a": []int{0, 0}, "b": []int{40, 30}},
+	})
+	c.mustTool("create_feature", objMap{
+		"kind": "extrude", "op": "cut", "plane": "front", "through": true,
+		"profile": objMap{"kind": "rect", "a": []int{-2, 12}, "b": []int{8, 18}},
+	})
+	var source string
+	for _, edge := range c.mustTool("inspect", objMap{"what": "edges", "limit": 80})["edges"].([]any) {
+		item := edge.(objMap)
+		a, b := item["start"].([]any), item["end"].([]any)
+		if item["kind"] == "line" && a[0] == 0.0 && b[0] == 0.0 && a[1] == 30.0 && b[1] == 30.0 {
+			source = str(item, "topoId")
+			break
+		}
+	}
+	if source == "" {
+		t.Fatal("missing the corner beside the cut")
+	}
+	c.mustTool("sketch", objMap{"action": "begin", "plane": "top"})
+	c.mustTool("sketch", objMap{"action": "convert", "edgeTopoId": source})
+	if e := s.State().Sketch.Entities[0]; e.Projection == nil || string(e.Projection.EdgeID) != source || math.Abs(e.Pts[0].Dist(e.Pts[1])-10) > 1e-8 {
+		t.Fatalf("wrong linked segment: %+v", e)
+	}
+	c.mustTool("sketch", objMap{"action": "finish"})
+}
+
 func TestMCPFaceSketchProjectsVertexAndSnapsDrawing(t *testing.T) {
 	type obj = map[string]any
 	s := newSolid()
@@ -1873,6 +1905,21 @@ func TestMCPFaceSketchProjectsVertexAndSnapsDrawing(t *testing.T) {
 		math.Abs(n.Sketch.Entities[len(n.Sketch.Entities)-1].Radius-5) > 1e-8 {
 		t.Fatalf("circle snap failed: %v, %+v", err, n.Sketch)
 	}
+	var rearEdge string
+	for _, raw := range c.mustTool("inspect", obj{"what": "edges"})["edges"].([]any) {
+		e := raw.(obj)
+		if e["start"].([]any)[2] == float64(0) && e["end"].([]any)[2] == float64(0) {
+			rearEdge = str(e, "topoId")
+			break
+		}
+	}
+	if rearEdge == "" {
+		t.Fatal("missing edge parallel to and behind sketch support")
+	}
+	c.mustTool("sketch", obj{"action": "convert", "edgeTopoId": rearEdge})
+	if p := s.State().Sketch.Entities[len(n.Sketch.Entities)].Projection; p == nil || string(p.EdgeID) != rearEdge {
+		t.Fatalf("explicit conversion lost the off-plane source: %+v", p)
+	}
 	c.mustTool("sketch", obj{"action": "finish"})
 	path := filepath.Join(t.TempDir(), "face-projection.osd")
 	if err := s.SavePath(path); err != nil {
@@ -1881,6 +1928,44 @@ func TestMCPFaceSketchProjectsVertexAndSnapsDrawing(t *testing.T) {
 	opened, err := newSolid().OpenPath(path)
 	if err != nil || opened.Sketches[1].Entities[4].Projection.Endpoint != "start" {
 		t.Fatalf("vertex projection did not survive reopening: %v", err)
+	}
+}
+
+func TestMCPDimensionUsesModelEdgeWithoutPreconverting(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "plane": "Front", "width": 40, "height": 25, "depth": 12})
+	top := c.mustTool("inspect", obj{"what": "faces", "normal": []float64{0, 0, 1}})["faces"].([]any)[0].(obj)
+	var edge obj
+	for _, raw := range c.mustTool("inspect", obj{"what": "edges"})["edges"].([]any) {
+		e := raw.(obj)
+		if e["start"].([]any)[2] == float64(12) && e["end"].([]any)[2] == float64(12) {
+			edge = e
+			break
+		}
+	}
+	if edge == nil {
+		t.Fatal("missing support edge")
+	}
+	c.mustTool("sketch", obj{"action": "begin", "faceTopoId": top["topoId"]})
+	in := obj{"kind": "distance", "reference": true, "value": edge["length"], "dir": "aligned",
+		"a": obj{"entity": "@edge", "point": 0}, "b": obj{"entity": "@edge", "point": 1},
+		"modelRefs": []obj{{"id": "@edge", "edge": obj{"topoId": edge["topoId"]}}}}
+	in["b"] = obj{"entity": "@edge", "point": 50}
+	if _, failed, _ := c.callTool("sketch", obj{"action": "add_dimension", "dimension": in}); !failed || len(s.State().Sketch.Entities) != 0 {
+		t.Fatal("invalid dimension left a projected entity behind")
+	}
+	in["b"] = obj{"entity": "@edge", "point": 1}
+	c.mustTool("sketch", obj{"action": "add_dimension", "dimension": in})
+	sk := s.State().Sketch
+	if len(sk.Entities) != 1 || len(sk.Constraints) != 1 || !sk.Entities[0].Construction || sk.Constraints[0].Driving ||
+		sk.Constraints[0].A.Entity != sk.Entities[0].ID || sk.Constraints[0].B.Entity != sk.Entities[0].ID {
+		t.Fatalf("unexpected reference dimension or source: %+v", sk)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if restored := s.State().Sketch; len(restored.Entities) != 0 || len(restored.Constraints) != 0 {
+		t.Fatal("undo must remove both reference and dimension")
 	}
 }
 
@@ -2966,6 +3051,149 @@ func TestMCPSketchAxisRelationsAndArcDimensions(t *testing.T) {
 	if len(dims) != 2 || dims[0].(obj)["arcId"] != arc.ID || dims[1].(obj)["arcId"] != arc.ID ||
 		dims[1].(obj)["kind"] != "arcLength" || math.Abs(num(dims[1].(obj), "value")-10*math.Pi/3) > 1e-4 {
 		t.Fatalf("unexpected arc dimension report: %v", dims)
+	}
+}
+
+func TestMCPSketchOriginCoincidence(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("build_part", obj{"ops": []obj{
+		{"type": "sketch", "action": "begin", "plane": "front"},
+		{"type": "sketch", "action": "add_entities", "entities": []obj{
+			{"kind": "line", "a": []float64{4, 7}, "b": []float64{12, 19}},
+		}},
+		{"type": "sketch", "action": "add_relation", "relation": obj{
+			"kind": "coincident", "a": obj{"entity": "", "point": 0}, "b": obj{"entity": "$1", "point": 0},
+		}},
+	}})
+	sk := s.State().Sketch
+	if len(sk.Entities) != 1 || len(sk.Constraints) != 1 || sk.Constraints[0].A != (cad.PointRef{}) ||
+		sk.Constraints[0].B.Entity != sk.Entities[0].ID || sk.Entities[0].Pts[0].Len() > 1e-7 {
+		t.Fatalf("expected the line endpoint to be constrained to the sketch origin: %+v", sk)
+	}
+}
+
+func TestMCPSketchOriginSnap(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("build_part", obj{"ops": []obj{
+		{"type": "sketch", "action": "begin", "plane": "front"},
+		{"type": "sketch", "action": "add_entities", "entities": []obj{
+			{"kind": "rect", "pts": []cad.Vec2{{}, cad.V2(30, 25)}, "anchors": []obj{{"kind": "coincident", "point": 0}}},
+		}},
+	}})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{
+		{"kind": "point", "pts": []cad.Vec2{cad.V2(-20, -20)}},
+	}})
+	before := s.State()
+	move := obj{"action": "move", "entityId": "$last", "point": []int{0, 0}, "contacts": []obj{{"kind": "coincident"}}}
+	c.mustTool("sketch", move)
+	sk := s.State().Sketch
+	var originRefs []cad.PointRef
+	for _, constraint := range sk.Constraints {
+		if constraint.Kind == cad.Coincident && constraint.B == (cad.PointRef{}) && constraint.Inferred {
+			originRefs = append(originRefs, constraint.A)
+		}
+	}
+	last := sk.Entities[len(sk.Entities)-1]
+	if len(originRefs) != 2 || originRefs[0].Entity != sk.Entities[0].ID || originRefs[1] != (cad.PointRef{Entity: last.ID}) || last.Pts[0].Len() > 1e-7 {
+		t.Fatalf("expected inferred origin references for the rectangle corner and the dragged point: %v, %v", originRefs, last.Pts)
+	}
+	if undone := s.Undo(); !reflect.DeepEqual(undone.Sketch.Entities, before.Sketch.Entities) || len(undone.Sketch.Constraints) != len(before.Sketch.Constraints) {
+		t.Fatal("undo must remove the origin relation and restore the moved point")
+	}
+}
+
+func TestMCPSketchMirrorCopiesAndRejectsCurvedAxis(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{
+		{"kind": "centerline", "pts": []cad.Vec2{cad.V2(0, -20), cad.V2(0, 20)}},
+		{"kind": "line", "pts": []cad.Vec2{cad.V2(10, 5), cad.V2(16, 12)}},
+		{"kind": "arc", "pts": []cad.Vec2{cad.V2(25, 10), cad.V2(29, 10), cad.V2(25, 14)}},
+	}})
+	before := s.State().Sketch
+	unchangedSketch(t, s, func() {
+		if _, bad, _ := c.callTool("sketch", obj{"action": "mirror", "axisId": "$3", "entityIds": []string{"$2"}}); !bad {
+			t.Fatal("accepted an arc as the mirror axis")
+		}
+	})
+	c.mustTool("sketch", obj{"action": "mirror", "axisId": "$1", "entityIds": []string{"$2", "$3"}})
+	after := s.State().Sketch
+	if len(after.Entities) != 5 || len(after.Constraints) != 2 || !after.Solved ||
+		!reflect.DeepEqual(after.Entities[:3], before.Entities) {
+		t.Fatalf("mirror failed to copy both sources with symmetry: %+v", after)
+	}
+	for i, e := range after.Entities[3:] {
+		for j, p := range e.Pts {
+			source := before.Entities[i+1].Pts[j]
+			if p.Dist(cad.V2(-source.X, source.Y)) > 1e-7 {
+				t.Fatalf("mirror returned %v for %v", p, source)
+			}
+		}
+	}
+	if undone := s.Undo().Sketch; !reflect.DeepEqual(undone.Entities, before.Entities) || len(undone.Constraints) != 0 {
+		t.Fatal("mirror must undo as one transaction")
+	}
+}
+
+func TestMCPRectangleOriginEdgeSnap(t *testing.T) {
+	type obj = map[string]any
+	for _, tc := range []struct {
+		name, mode string
+		a, b       cad.Vec2
+		point      int
+		want       bool
+	}{
+		{"horizontal", "corner", cad.V2(-40, 0), cad.V2(48, -25), 0, true},
+		{"vertical", "corner", cad.V2(-40, -25), cad.V2(0, 45), 1, true},
+		{"center", "center", cad.V2(10, 35), cad.V2(35, 0), 1, true},
+		{"extension", "corner", cad.V2(20, 0), cad.V2(48, -25), 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSolid()
+			c := referenceClient(t, s)
+			c.mustTool("build_part", obj{"ops": []obj{
+				{"type": "sketch", "action": "begin", "plane": "front"},
+				{"type": "sketch", "action": "add_entities", "entities": []obj{
+					{"kind": "rect", "mode": tc.mode, "pts": []cad.Vec2{tc.a, tc.b},
+						"anchors": []obj{{"kind": "pointOnLine", "point": tc.point}}},
+				}},
+			}})
+			sk := s.State().Sketch
+			var edgeID string
+			for _, rel := range sk.Constraints {
+				if rel.Kind == cad.PointOnLine && rel.A == (cad.PointRef{}) && rel.Inferred {
+					if edgeID != "" {
+						t.Fatal("duplicate origin contact")
+					}
+					edgeID = rel.Refs[0]
+				}
+			}
+			if (edgeID != "") != tc.want || !sk.Solved || len(sk.RedundantIDs) != 0 {
+				t.Fatalf("incorrect origin contact: %+v", sk)
+			}
+			if !tc.want {
+				return
+			}
+			for _, edge := range sk.Entities {
+				if edge.ID != edgeID {
+					continue
+				}
+				p := edge.Pts[0].Add(cad.V2(5, 5))
+				c.mustTool("sketch", obj{"action": "move", "entityId": edgeID, "pointIndex": 0, "point": []float64{p.X, p.Y}})
+				break
+			}
+			for _, edge := range s.State().Sketch.Entities {
+				if edge.ID == edgeID && math.Abs(edge.Pts[0].Cross(edge.Pts[1]))/edge.Pts[0].Dist(edge.Pts[1]) > 1e-6 {
+					t.Fatalf("edge moved away from the origin: %v", edge.Pts)
+				}
+			}
+		})
 	}
 }
 
@@ -6095,6 +6323,40 @@ func TestMCPBuildPartDryRunSketchAndMidpoint(t *testing.T) {
 	}
 }
 
+func TestMCPArcCenterToChordMidpoint(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	a, b, center, mid := cad.V2(-30, 20), cad.V2(30, 20), cad.V2(0, 14), cad.V2(0, 20)
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{
+		{"kind": "line", "pts": []cad.Vec2{a, b}},
+		{"kind": "arc", "pts": []cad.Vec2{center, a, b}, "anchors": []obj{
+			{"kind": "coincident", "point": 1, "targetEntity": "$1", "targetPoint": 0},
+			{"kind": "coincident", "point": 2, "targetEntity": "$1", "targetPoint": 1},
+		}},
+	}})
+	move := obj{"action": "move", "entityId": "$2", "point": []int{0, 20}, "preview": true, "contacts": []obj{{"kind": "midpoint", "targetEntity": "$1"}}}
+	lineID := s.State().Sketch.Entities[0].ID
+	checkMove := func() {
+		r := c.mustTool("sketch", move)
+		if r["midpointEntity"] != lineID || !reflect.DeepEqual(r["solvedPoint"], []any{0., 20.}) {
+			t.Fatalf("midpoint result: %v", r)
+		}
+	}
+	unchangedSketch(t, s, checkMove)
+	delete(move, "preview")
+	checkMove()
+	sk := s.State().Sketch
+	if sk.Entities[1].Pts[0].Dist(mid) > 1e-6 || sk.Entities[0].Pts[0].Dist(a) > 1e-6 || sk.Entities[0].Pts[1].Dist(b) > 1e-6 ||
+		len(sk.Constraints) != 3 || sk.Constraints[2].Kind != cad.Midpoint || len(sk.PartialIDs)+len(sk.RedundantIDs) != 0 {
+		t.Fatalf("chord snap %+v %+v", sk.Entities[0], sk.Entities[1])
+	}
+	if s.Undo().Sketch.Entities[1].Pts[0].Dist(center) > 1e-6 {
+		t.Fatal("undo lost center")
+	}
+}
+
 func TestMCPSketchMoveContacts(t *testing.T) {
 	type obj = map[string]any
 	s := newSolid()
@@ -7531,6 +7793,12 @@ func TestMCPPartNamingAndSave(t *testing.T) {
 	}
 	c.mustTool("create_primitive", map[string]any{"kind": "box", "width": 8, "height": 10, "depth": 2})
 	path := filepath.Join(dir, "支板.osd")
+	s.saveDisk.Lock()
+	_, busy, _ := c.callTool("workspace", map[string]any{"action": "save", "path": path})
+	s.saveDisk.Unlock()
+	if !busy || s.State().Path != "" {
+		t.Fatal("overlapping save did not return an error")
+	}
 	c.mustTool("workspace", map[string]any{"action": "save", "path": path})
 	if s.Undo().Title != "支板" || s.Redo().Title != "支板" {
 		t.Fatal("history restored the unnamed placeholder")

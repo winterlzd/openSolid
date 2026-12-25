@@ -79,14 +79,23 @@ type RelationInput struct {
 
 // DimensionInput adds a driving or driven reference dimension.
 type DimensionInput struct {
-	Kind      string       `json:"kind"`
-	Refs      []string     `json:"refs"`
-	A         cad.PointRef `json:"a"`
-	B         cad.PointRef `json:"b"`
-	Value     float64      `json:"value"`
-	Dir       string       `json:"dir"`
-	Pos       cad.Vec2     `json:"pos"`
-	Reference bool         `json:"reference,omitempty"`
+	Kind       string              `json:"kind"`
+	Refs       []string            `json:"refs"`
+	A          cad.PointRef        `json:"a"`
+	B          cad.PointRef        `json:"b"`
+	Value      float64             `json:"value"`
+	Dir        string              `json:"dir"`
+	Pos        cad.Vec2            `json:"pos"`
+	Reference  bool                `json:"reference,omitempty"`
+	ModelRefs  []DimensionModelRef `json:"modelRefs,omitempty"`
+	DocID      string              `json:"docId,omitempty"`
+	SketchID   string              `json:"sketchId,omitempty"`
+	IfRevision int                 `json:"ifRevision,omitempty"`
+}
+
+type DimensionModelRef struct {
+	ID   string      `json:"id"`
+	Edge cad.EdgeRef `json:"edge"`
 }
 
 // FeatureInput describes a feature to add, edit, or preview.
@@ -571,6 +580,8 @@ type Solid struct {
 	recoveryChanged chan struct{}
 	slicerDir       string
 	saveDialog      func(mygo.SaveDialogOptions) (string, error)
+	saveUI          sync.Mutex
+	saveDisk        sync.Mutex
 	slicerDetect    func() []SlicerInfo
 	slicerLaunch    func(SlicerInfo, string) error
 	mu              sync.Mutex
@@ -793,13 +804,7 @@ func (s *Solid) OpenPath(path string) (Snapshot, error) {
 
 // Save writes the active document, asking for a path when it has none.
 func (s *Solid) Save() (string, error) {
-	s.mu.Lock()
-	path := s.ws.activeTab().path
-	s.mu.Unlock()
-	if path == "" {
-		return s.SaveAs()
-	}
-	return path, s.SavePath(path)
+	return s.saveDocument(false)
 }
 
 func (t *docTab) saveSuggestion() string {
@@ -811,14 +816,32 @@ func (t *docTab) saveSuggestion() string {
 
 // SaveAs asks for a path and writes the active document there (.osd, .osa, or .osdrw).
 func (s *Solid) SaveAs() (string, error) {
-	if !s.gui {
-		return "", fmt.Errorf("无头模式请使用 SavePath")
+	return s.saveDocument(true)
+}
+
+func (s *Solid) saveDocument(choosePath bool) (string, error) {
+	// Menu accelerators, canvas shortcuts and close prompts can overlap. Never
+	// queue another sheet or let a second close prompt assume a save succeeded.
+	if !s.saveUI.TryLock() {
+		return "", fmt.Errorf("正在保存文档，请先完成当前保存")
 	}
+	defer s.saveUI.Unlock()
 	s.mu.Lock()
 	t := s.ws.activeTab()
+	docID, rev, path := t.id, t.rev, t.path
 	title := t.saveSuggestion()
 	kind := t.kind
+	gui, dialog := s.gui, s.saveDialog
 	s.mu.Unlock()
+	if !choosePath && path != "" {
+		return path, s.savePathGuarded(path, docID, &rev, nil)
+	}
+	if !gui && dialog == nil {
+		return "", fmt.Errorf("无头模式请使用 SavePath")
+	}
+	if dialog == nil {
+		dialog = saveDialogFunc
+	}
 
 	ext := "osd"
 	filterName := "openSolid 零件"
@@ -830,14 +853,22 @@ func (s *Solid) SaveAs() (string, error) {
 		ext = "osdrw"
 		filterName = "openSolid 工程图"
 	}
-	if title != "" {
-		title += "." + ext
+	// An empty default lets the system reopen a disconnected cloud folder.
+	// A bare filename can make the panel start in the app's working directory.
+	dir, _ := mygo.App.Path(mygo.PathDocuments)
+	if path != "" {
+		dir = filepath.Dir(path)
 	}
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-		Parent:      mygo.FocusedWindow(),
-		Title:       "另存为",
-		DefaultPath: title,
-		Filters:     []mygo.FileFilter{{Name: filterName, Extensions: []string{ext}}},
+	suggestion := dir
+	if title != "" {
+		suggestion = filepath.Join(dir, filepath.Base(title)+"."+ext)
+	}
+	path, err := dialog(mygo.SaveDialogOptions{
+		Parent:            activeWindow(),
+		Title:             "另存为",
+		CreateDirectories: true,
+		DefaultPath:       suggestion,
+		Filters:           []mygo.FileFilter{{Name: filterName, Extensions: []string{ext}}},
 	})
 	if err != nil {
 		return "", err
@@ -845,7 +876,16 @@ func (s *Solid) SaveAs() (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	return path, s.SavePath(path)
+	if filepath.Ext(path) == "" {
+		path += "." + ext
+		// The picker only confirmed the extensionless name.
+		if _, err := os.Lstat(path); err == nil {
+			return "", fmt.Errorf("文件 %s 已存在，请在另存为中选择完整文件名以确认替换", filepath.Base(path))
+		} else if !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return path, s.savePathGuarded(path, docID, &rev, nil)
 }
 
 // SavePath writes the active document (.osd, .osa, or .osdrw) to path.
@@ -854,6 +894,10 @@ func (s *Solid) SavePath(path string) error {
 }
 
 func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSources *bool) error {
+	if !s.saveDisk.TryLock() {
+		return fmt.Errorf("正在写入文件，请稍后重新保存")
+	}
+	defer s.saveDisk.Unlock()
 	progress := s.startProgress("保存文档", "正在整理文档数据…")
 	defer progress.finish()
 	if err := unsupportedCADPath(path); err != nil {
@@ -896,17 +940,46 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 	if err == nil && relative {
 		diskData, err = t.marshalRelativeSources(path, s.ws)
 	}
-	var backupErr error
-	if err == nil {
-		progress.stage("正在备份并写入文件…")
-		backupErr = s.backupPrevious(t, path)
-		err = replaceFile(path, func(f *os.File) error { _, err := f.Write(diskData); return err })
-	}
+	// The proposed title belongs to the serialized copy until publication.
+	t.setTitle(previousTitle)
+	savedRev := t.rev
+	backup := s.prepareBackup(t, path)
+	s.mu.Unlock()
 	if err != nil {
-		t.setTitle(previousTitle)
-		s.mu.Unlock()
 		return err
 	}
+	progress.stage("正在备份并写入文件…")
+	var backupErr error
+	if backup != nil {
+		backupErr = backup()
+	}
+	return stageFile(path, func(f *os.File) error {
+		_, err := f.Write(diskData)
+		return err
+	}, func(temp, dst string) error {
+		s.mu.Lock()
+		if s.ws.activeTab() != t || t.rev != savedRev || t.path != previousPath {
+			s.mu.Unlock()
+			return fmt.Errorf("保存期间文档已更改，请重新保存")
+		}
+		if other := s.ws.findTabByPath(path); other != nil && other != t {
+			s.mu.Unlock()
+			return fmt.Errorf("目标文件已在其他标签中打开")
+		}
+		if err := os.Rename(temp, dst); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		if name := titleFromPath(path); name != "" {
+			t.setTitle(name)
+		}
+		s.finishSaveLocked(t, path, previousPath, relative, data, backupErr)
+		s.unlockAndNotify(true)
+		return nil
+	})
+}
+
+func (s *Solid) finishSaveLocked(t *docTab, path, previousPath string, relative bool, data []byte, backupErr error) {
 	t.path = path
 	t.relativeSources = relative
 	if !t.markImportedBaseline() {
@@ -961,8 +1034,6 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 			}
 		}
 	}
-	s.unlockAndNotify(false)
-	return nil
 }
 
 // ExportSTL asks for a path and writes the bodies as binary STL.
@@ -2223,7 +2294,12 @@ func (s *Solid) ConvertEntities(edges []cad.EdgeRef, faces []cad.FaceRef) (Snaps
 
 // MirrorSketch mirrors selected entities across a centerline/line axis.
 func (s *Solid) MirrorSketch(entityIDs []string, axisID string, copy bool) (Snapshot, error) {
-	return s.mutateActiveSketch("镜像草图实体", func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
+	s.mu.Lock()
+	return s.mirrorSketchLocked(entityIDs, axisID, copy)
+}
+
+func (s *Solid) mirrorSketchLocked(entityIDs []string, axisID string, copy bool) (Snapshot, error) {
+	return s.changeSketchLocked("镜像草图实体", false, func(doc *cad.Document, sk *cad.Sketch, _ []*cad.Mesh) (string, error) {
 		ids, err := cad.MirrorSketchEntities(sk, entityIDs, axisID, copy, doc.NewID)
 		if err != nil {
 			return "", err
@@ -2505,7 +2581,11 @@ func (s *Solid) AddDimension(in DimensionInput) (Snapshot, error) {
 // Called under the service lock by both interactive and MCP clients.
 func (t *docTab) addDimension(in DimensionInput) (string, bool, error) {
 	sk := t.partDoc.Sketch(t.editID)
-	trial, seq := sk.Clone(), cad.Document{NextID: t.partDoc.NextID}
+	trial, seq := sk.Clone(), *t.partDoc
+	in, err := t.dimensionModelRefs(trial, &seq, in)
+	if err != nil {
+		return "", false, err
+	}
 	c, res, err := addSketchDimension(&seq, trial, in)
 	if err == nil {
 		err = sk.CheckCornerProfile(trial)
@@ -2520,6 +2600,59 @@ func (t *docTab) addDimension(in DimensionInput) (string, bool, error) {
 	t.sketchRev++
 	t.last = "已添加尺寸 " + formatDimension(c.Kind, in.Value)
 	return c.ID, true, nil
+}
+
+// Materialize model sources on the dimension's trial sketch so cancelling
+// or rejecting the dimension leaves no new references in the document.
+func (t *docTab) dimensionModelRefs(sk *cad.Sketch, doc *cad.Document, in DimensionInput) (DimensionInput, error) {
+	if len(in.ModelRefs) == 0 {
+		return in, nil
+	}
+	if sk == nil || (in.DocID != "" && in.DocID != t.id) || (in.SketchID != "" && in.SketchID != sk.ID) || (in.IfRevision != 0 && in.IfRevision != t.rev) {
+		return in, fmt.Errorf("草图已变化，请重新选择尺寸参考")
+	}
+	if len(in.ModelRefs) > 2 {
+		return in, fmt.Errorf("尺寸最多可引用两个实体对象")
+	}
+	var bodies []*cad.Mesh
+	if t.partBuild != nil {
+		bodies = t.partBuild.Bodies
+	}
+	aliases := map[string]string{}
+	for _, ref := range in.ModelRefs {
+		if ref.ID == "" || ref.Edge.TopoID == "" || sk.Entity(ref.ID) != nil || aliases[ref.ID] != "" ||
+			(ref.ID != in.A.Entity && ref.ID != in.B.Entity && !slices.Contains(in.Refs, ref.ID)) {
+			return in, fmt.Errorf("无效的实体尺寸参考")
+		}
+		for _, e := range sk.Entities {
+			if p := e.Projection; p != nil && p.EdgeID == ref.Edge.TopoID && p.Endpoint == ref.Edge.Endpoint {
+				aliases[ref.ID] = e.ID
+				break
+			}
+		}
+		if aliases[ref.ID] == "" {
+			ids, err := doc.ProjectEntities(sk, bodies, []cad.EdgeRef{ref.Edge}, nil)
+			if err != nil {
+				return in, err
+			}
+			id := ids[0]
+			sk.Entity(id).Construction = true
+			aliases[ref.ID] = id
+		}
+	}
+	if id := aliases[in.A.Entity]; id != "" {
+		in.A.Entity = id
+	}
+	if id := aliases[in.B.Entity]; id != "" {
+		in.B.Entity = id
+	}
+	in.Refs = slices.Clone(in.Refs)
+	for i, ref := range in.Refs {
+		if id := aliases[ref]; id != "" {
+			in.Refs[i] = id
+		}
+	}
+	return in, nil
 }
 
 func addSketchDimension(d *cad.Document, sk *cad.Sketch, in DimensionInput) (*cad.Constraint, cad.SolveResult, error) {

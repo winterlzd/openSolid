@@ -64,12 +64,13 @@ test("arc dimension witnesses follow the real sweep even when the label is insid
   expect(length.some(({ b }) => b.y < -119)).toBeTrue();
 });
 
-function controllerViewport(sk: SketchView, markers = new Points()): Viewport {
+function controllerViewport(sk: SketchView, markers = new Points(), hoverMarkers = new Points()): Viewport {
   return Object.assign(Object.create(Viewport.prototype) as Viewport, {
-    scene: new Group(), snap: { sketch: sk }, sketchSelectPts: markers, sketchHoverPts: new Points(),
+    scene: new Group(), snap: { sketch: sk }, sketchSelectPts: markers, sketchHoverPts: hoverMarkers,
     selectedSketchIds: [], selectedItems: [],
     sketchSelectedLines: new LineSegments2(), sketchHoverLines: new LineSegments2(), selectedVertices: {}, selectedFaceMesh: {},
     setLineOverlay() {}, syncPlaneAndAxisVisibility() {}, setCursorBadge() {}, onSnapshot() {}, invalidate() {},
+    updateSketchModelHover() {},
     isAssemblyMode: () => false,
     toWorld: (_sk: SketchView, p: { x: number; y: number }) => new Vector3(p.x, p.y, 0),
     project: (p: Vector3) => ({ x: p.x, y: p.y, behind: false }),
@@ -117,6 +118,53 @@ test("Command-click adds and removes individual endpoint highlights in the viewp
   expect(Array.from(markers.geometry.getAttribute("position").array)).toEqual([10, 30, 0, 70, 40, 0]);
   await click(10, 30, true);
   expect(Array.from(markers.geometry.getAttribute("position").array)).toEqual([70, 40, 0]);
+  expect(controller.handleEscape()).toBeTrue();
+  expect(markers.visible).toBeFalse();
+});
+
+test("the projected sketch origin can be hovered and selected as a fixed reference point", async () => {
+  const endpoint = { x: 40, y: 30 };
+  const sk = sketchView([{ id: "line", kind: "line", pts: [endpoint, { x: 70, y: 40 }] }]);
+  const markers = new Points();
+  const hoverMarkers = new Points();
+  const vp = controllerViewport(sk, markers, hoverMarkers);
+  vp.toWorld = (_sk, p) => new Vector3(p.x + 100, p.y + 60, 25);
+  let dragCalls = 0;
+  const controller = new SketchController(vp, {
+    previewDrag: async () => { dragCalls++; return sk; },
+    commitDrag: async () => { dragCalls++; },
+  } as SketchHost);
+  const pointer = (x: number, y: number, ctrl = false) => ({
+    x: x + 100, y: y + 60, sketch: { x, y }, shift: false, ctrl,
+  });
+  const originRef = { entity: "", point: 0 };
+
+  controller.onMove(pointer(0, 0), sk);
+  expect(hoverMarkers.visible).toBeTrue();
+  expect(Array.from(hoverMarkers.geometry.getAttribute("position").array)).toEqual([100, 60, 25]);
+  controller.onDown(pointer(0, 0), sk);
+  controller.onMove(pointer(20, 20), sk);
+  await controller.onUp(pointer(20, 20));
+  expect(hoverMarkers.visible).toBeFalse();
+  expect(dragCalls).toBe(0);
+  expect(controller.selectedPoints).toEqual([originRef]);
+  expect(markers.visible).toBeTrue();
+  expect(Array.from(markers.geometry.getAttribute("position").array)).toEqual([100, 60, 25]);
+
+  controller.onDown(pointer(endpoint.x, endpoint.y, true), sk);
+  const endRef = { entity: "line", point: 0 };
+  expect(coincidenceForSelection(sk, controller.selection, controller.selectedPoints)).toEqual({
+    kind: "coincident", refs: [], a: originRef, b: endRef,
+  });
+  controller.onDown(pointer(0, 0, true), sk);
+  expect(controller.selectedPoints).toEqual([endRef]);
+
+  const overlapping = sketchView([{ id: "line", kind: "line", pts: [origin, endpoint] }]);
+  controller.onMove(pointer(0, 0), overlapping);
+  expect(controller.pickPoint(overlapping, 100, 60)).toEqual(endRef);
+  const originPick = controller.pickOthers(overlapping, 100, 60).find(pick => pick.entity === null)!;
+  controller.selectOther(originPick);
+  expect(controller.selectedPoints).toEqual([originRef]);
   expect(controller.handleEscape()).toBeTrue();
   expect(markers.visible).toBeFalse();
 });
@@ -305,12 +353,12 @@ test("projected edges outrank alignment and a circle through a projected vertex 
 test("circle and arc centers are pickable after hovering the rim, and stay visible when selected", async () => {
   const sk = sketchView([arc, { id: "circle", kind: "circle", pts: [{ x: 180, y: 0 }], radius: 50 }]);
   const controller = new SketchController(controllerViewport(sk), {} as SketchHost);
-  expect(controller.pickPoint(sk, 0, 0)).toBeNull();
+  expect(controller.pickPoint(sk, 0, 0)).toEqual({ entity: "", point: 0 });
   const hover = (x: number, y: number) => controller.onMove({ x, y, sketch: { x, y } }, sk);
   hover(Math.SQRT1_2 * 100, Math.SQRT1_2 * 100);
   expect(controller.pickPoint(sk, 0, 0)).toEqual({ entity: arc.id, point: 0 });
   hover(230, 0);
-  expect(controller.pickPoint(sk, 0, 0)).toBeNull();
+  expect(controller.pickPoint(sk, 0, 0)).toEqual({ entity: "", point: 0 });
   expect(controller.pickPoint(sk, 180, 0)).toEqual({ entity: "circle", point: 0 });
   const ev = { x: 180, y: 0, sketch: { x: 180, y: 0 }, shift: false, ctrl: false };
   controller.onDown(ev, sk);
@@ -385,7 +433,8 @@ test("a nearby endpoint can align a free first click but never moves the origin"
   anchored.click(0,0);
   anchored.click(100,0);
   expect(anchored.lines[0]!.pts).toEqual([{x:0,y:0},{x:100,y:2}]);
-  expect(anchored.lines[0]!.relations.map(r=>r.kind).sort()).toEqual(["coincident","fixed"]);
+  expect(anchored.lines[0]!.relations).toHaveLength(2);
+  expect(anchored.lines[0]!.relations.map(r=>[r.kind,r.b.entity])).toContainEqual(["coincident",""]);
 });
 
 test("angular witnesses use the actual line intersection and the opposite sector closest to the label", () => {

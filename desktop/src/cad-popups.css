@@ -1,0 +1,116 @@
+/* Keep the two CAD popups consistent across platform chrome. */
+:root .sw-popover:is(.ctx-menu, .dim-popover) {
+  --panel: #f7f7f7;
+  --field: #fff;
+  --edge: #929292;
+  --rule: #ccc;
+  --text: #161616;
+  --shadow: 3px 3px 2px #0005;
+  color: var(--text);
+  font-size: 13px;
+  border-radius: 0;
+  padding: 0;
+}
+:root[data-theme="dark"] .sw-popover:is(.ctx-menu, .dim-popover) {
+  --panel: #303236;
+  --field: #212326;
+  --edge: #80848a;
+  --rule: #55595e;
+  --text: #f2f2f2;
+}
+:root .ctx-menu.sw-popover {
+  width: 228px;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  gap: 9px;
+}
+.ctx-tools, .ctx-list, :root .dim-popover.sw-popover {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  box-shadow: var(--shadow);
+}
+.ctx-tools, .dim-actions { display: flex; flex-wrap: wrap; flex: none; padding: 3px; gap: 2px; }
+.ctx-tools button, .dim-actions button {
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 27px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0;
+}
+.ctx-tools button svg, .dim-actions button svg { width: 20px; height: 20px; }
+:is(.ctx-tools, .dim-actions) button:is(:hover:not(:disabled), [aria-pressed="true"]) {
+  border-color: var(--edge);
+  background: color-mix(in srgb, var(--edge) 35%, var(--panel));
+}
+.ctx-list { overflow: auto; overscroll-behavior: contain; padding: 3px 0; }
+.ctx-heading, .dim-name { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.ctx-heading { padding: 4px; font-weight: 700; border-block: 1px solid var(--rule); }
+.ctx-heading:first-child { border-top: none; }
+:root .ctx-list .ctx-sep { margin: 1px 0 1px 37px; background: var(--rule); }
+:root .ctx-list .ctx-item {
+  position: relative;
+  padding: 3px 8px 3px 35px;
+  margin: 0 3px;
+  width: calc(100% - 6px);
+  min-height: 24px;
+  border-radius: 0;
+  font: inherit;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.ctx-list .ctx-item :is(svg, .ctx-check) { position: absolute; left: 4px; width: 18px; height: 18px; }
+.ctx-list .ctx-check { line-height: 18px; font-size: 14px; }
+.ctx-list .ctx-check + svg { left: 13px; width: 15px; }
+.ctx-list .ctx-check:has(+ svg) { left: 0; width: 12px; }
+.ctx-list .danger svg { color: #d93621; }
+:root .ctx-list .ctx-item:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--rule);
+  color: var(--text);
+}
+:root .ctx-list .ctx-item:is(:hover, :focus-visible) :is(.ctx-key, .ctx-check) { color: inherit; }
+.ctx-list .ctx-key { font: inherit; font-size: 12px; }
+
+:root .dim-popover.sw-popover { display: block; width: 194px; overflow: auto; }
+.dim-title { padding: 9px; border-bottom: 1px solid var(--edge); }
+.dim-actions { padding: 1px; gap: 0; }
+.dim-actions .ok { color: #329515; }
+.dim-name, .dim-popover .dim-pop-unit { background: var(--field); padding: 4px 6px; border-block: 1px solid var(--rule); }
+.dim-name { display: block; }
+:root .dim-popover .dim-pop-input {
+  display: block;
+  width: 100%;
+  height: 26px;
+  margin-top: 2px;
+  padding: 0 2px;
+  border: 1px solid var(--edge);
+  border-radius: 0;
+  color: inherit;
+  background: var(--field);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  outline: none;
+  outline-offset: -2px;
+}
+.dim-popover input[aria-invalid] { outline: 2px solid #c43939; }
+.dim-pop-input::-webkit-inner-spin-button { opacity: 1; }
+.dim-popover .dim-pop-unit { display: flex; justify-content: space-between; font: inherit; color: inherit; border-bottom: 0; }
+.dim-popover .dim-pop-input + .dim-pop-unit { margin-top: 8px; position: relative; }
+.dim-popover .dim-pop-unit::before {
+  content: "";
+  display: block;
+  position: absolute;
+  inset: -9px 0 auto;
+  height: 7px;
+  background: repeating-linear-gradient(90deg, var(--edge) 0 1px, transparent 1px 6px), linear-gradient(var(--field), var(--rule));
+  border-bottom: 1px solid var(--edge);
+}

@@ -237,6 +237,21 @@ func appendSketchShape(doc *cad.Document, sk *cad.Sketch, in EntityInput) error 
 		if a.Point < 0 || a.Point >= len(in.Pts) {
 			return fmt.Errorf("无效的吸附点编号 %d", a.Point)
 		}
+		if a.Kind == "pointOnLine" && a.TargetEntity == "" && a.TargetPoint == 0 && in.Kind == "rect" &&
+			(in.Mode == "" || in.Mode == "corner" || in.Mode == "center" && a.Point == 1) {
+			// The alignment guide is captured before the final corners are known.
+			// Attach it only if the origin lies in the interior of the resulting edge.
+			p := in.Pts[a.Point]
+			for _, e := range ents[:4] {
+				x, y := e.Pts[0], e.Pts[1]
+				if (x.Dist(p) < 1e-6 || y.Dist(p) < 1e-6) && x.Dot(y) < 0 &&
+					math.Abs(x.Cross(y))/x.Dist(y) < 1e-6 {
+					rels = append(rels, RelationInput{Kind: "pointOnLine", Refs: []string{e.ID}})
+					break
+				}
+			}
+			continue
+		}
 		r, err := sketchAnchorRelation(sk, a)
 		if err != nil {
 			return err
@@ -332,6 +347,9 @@ func sketchAnchorRelation(sk *cad.Sketch, a SketchAnchor) (RelationInput, error)
 			return r, fmt.Errorf("固定点无需指定其他图元")
 		}
 	case cad.Coincident:
+		if a.TargetEntity == "" && a.TargetPoint == 0 {
+			return r, nil
+		}
 		if target == nil || a.TargetPoint < 0 || a.TargetPoint >= len(target.Pts) {
 			return r, fmt.Errorf("吸附目标点不存在")
 		}

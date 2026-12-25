@@ -6,7 +6,7 @@ import type { SizeBadge } from "./sketch_size";
 import { indexBodyForPicking } from "./body_picking";
 import * as THREE from "three";
 import { sampleSpline } from "./spline";
-import { buildBodyTopology, type DisplayFace as BodyFaceGroup } from "./body_topology";
+import { buildBodyTopology, type DisplayEdge, type DisplayFace as BodyFaceGroup } from "./body_topology";
 import { placeSketchLabel, placeRelationGlyph, type LabelObstacle } from "./sketch_labels";
 import { PMIOverlay, type PMIEvents } from "./pmi_overlay";
 import { BendOverlay } from "./viewport_sheet_stage";
@@ -138,6 +138,8 @@ export interface ViewportPick {
   edgeRef?: EdgeRef;
   faceRef?: FaceRef;
   vertex?: Vec3;
+  curveCenter?: Vec3;
+  sketchEdge?: EdgeGroupView;
   planeKey?: string;
   plane?: Plane;
   sketchId?: string;
@@ -343,13 +345,38 @@ interface BuiltBody {
   silhouetteAttr: THREE.BufferAttribute | null;
   faceGroups: BodyFaceGroup[];
   triToFace: Int32Array;
-  edgeSegments: { a: Vec3; b: Vec3; topoId?: string }[];
+  edgeSegments: DisplayEdge[];
   vertices: Vec3[];
   projectionEdges: EdgeGroupView[];
   smoothEdges: Silhouette;
   silhouetteDirection?: THREE.Vector3;
   appearance?: BodyViewEx["appearance"];
   hidden?: boolean;
+}
+
+const sketchPlaneTolerance = 1e-5; // mm
+
+function onSketchPlane(plane: THREE.Plane, p: Vec3) {
+  const n = plane.normal;
+  return Math.abs(n.x*p.x + n.y*p.y + n.z*p.z + plane.constant) <= sketchPlaneTolerance;
+}
+
+function sketchEdgeInPlane(plane: THREE.Plane, a: Vec3, b: Vec3, edge?: EdgeGroupView) {
+  if (!onSketchPlane(plane,a) || !onSketchPlane(plane,b)) return false;
+  const { curveKind, center, normal, radius } = edge ?? {};
+  if ((curveKind === "circle" || curveKind === "arc") && center && normal && radius) {
+    const axis = new THREE.Vector3().copy(normal).normalize();
+    return onSketchPlane(plane,center) && plane.normal.clone().cross(axis).length()*radius <= sketchPlaneTolerance && axis.lengthSq() > 0;
+  }
+  const points = edge?.pts ?? edge?.points ?? [];
+  if (typeof points[0] === "number") {
+    const xyz = points as number[];
+    for (let i=0; i+2<xyz.length; i+=3) {
+      if (!onSketchPlane(plane,{x:xyz[i]!,y:xyz[i+1]!,z:xyz[i+2]!})) return false;
+    }
+    return true;
+  }
+  return (points as Vec3[]).every(p => onSketchPlane(plane,p));
 }
 
 interface CameraPose {
@@ -571,6 +598,9 @@ export class Viewport {
   private selectedFaceMesh: THREE.Mesh;
   private selectedVertices: THREE.Points;
   private hoverVertex: THREE.Points;
+  private sketchModelCenterMarker: THREE.Points;
+  private sketchModelCenter: ViewportPick | null = null;
+  private sketchModelCenterTimer?: ReturnType<typeof setTimeout>;
   private orbitPivotMesh: THREE.Mesh;
   private sketchSelectedLines: LineSegments2;
   private sketchHoverLines: LineSegments2;
@@ -1107,6 +1137,11 @@ export class Viewport {
     this.hoverVertex.renderOrder = 13;
     this.hoverVertex.visible = false;
     this.scene.add(this.hoverVertex);
+    this.sketchModelCenterMarker = new THREE.Points(new THREE.BufferGeometry(), this.hoverVertex.material);
+    this.sketchModelCenterMarker.renderOrder = 13;
+    this.sketchModelCenterMarker.frustumCulled = false;
+    this.sketchModelCenterMarker.visible = false;
+    this.scene.add(this.sketchModelCenterMarker);
 
     // Sketch entity selection & hover overlays
     this.sketchSelectedLines = new LineSegments2(
@@ -1316,6 +1351,8 @@ export class Viewport {
   }
 
   dispose() {
+    clearTimeout(this.sketchModelCenterTimer);
+    this.sketchModelCenterMarker.geometry.dispose();
     this.hoverPreview.cancel();
     this.releaseContextListeners?.();
     this.navigationRaster?.dispose();
@@ -1667,6 +1704,9 @@ export class Viewport {
     Object.assign(this.visibility, patch, {
       hiddenIds: this.visibility.hiddenIds,
     });
+    if (this.sketchModelCenter && this.visibility.hiddenIds.has(this.sketchModelCenter.bodyId)) {
+      this.clearHover();
+    }
     this.grid.visible = !!this.snap?.sketch && this.visibility.grid;
     this.originGroup.visible = this.visibility.origin;
     this.syncPlaneAndAxisVisibility();
@@ -1974,7 +2014,7 @@ export class Viewport {
 
       // Right mouse button: Mouse Gesture Wheel vs Context Menu
       if (e.button === 2) {
-        const hit = this.pickAt(x, y);
+        const hit = this.snap?.sketch ? this.pickSketchModel(x, y) : this.pickAt(x, y);
         this.rmbDrag = { startX: x, startY: y, curX: x, curY: y, active: false, hit };
         return;
       }
@@ -3001,22 +3041,56 @@ export class Viewport {
   pickProjectionSource(x: number, y: number): ViewportPick | null {
     const vertex = this.pickVertexDetailed(x, y, 7);
     if (vertex) {
-      const body = this.bodyCache.find((b) => b.id === vertex.bodyId);
-      for (const edge of body?.projectionEdges ?? []) {
-        if (!edge.topoId || edge.closed || edge.curveKind === "circle") continue;
-        const { a, b } = edge;
-        const distance = (p: Vec3) => Math.hypot(p.x - vertex.point.x, p.y - vertex.point.y, p.z - vertex.point.z);
-        const endpoint = distance(a) < 1e-7 ? "start" : distance(b) < 1e-7 ? "end" : null;
-        if (endpoint) {
-          return {
-            kind: "vertex", id: vertex.id, point: vertex.point, vertex: vertex.point, bodyId: vertex.bodyId,
-            normal: { x: 0, y: 1, z: 0 }, distance: vertex.distance, screenX: x, screenY: y,
-            edgeRef: { a, b, topoId: edge.topoId, endpoint },
-          };
-        }
+      const edgeRef = this.vertexProjectionRef(vertex.bodyId, vertex.point);
+      if (edgeRef) {
+        return { ...vertex, kind: "vertex", vertex: vertex.point, edgeRef,
+          normal: { x: 0, y: 1, z: 0 }, screenX: x, screenY: y };
       }
     }
     return this.pickAt(x, y, "edge") ?? this.pickAt(x, y, "face");
+  }
+
+  private vertexProjectionRef(bodyId: string, point: Vec3): EdgeRef | undefined {
+    const body = this.bodyCache.find(b => b.id === bodyId);
+    const distance = (p: Vec3) => Math.hypot(p.x - point.x, p.y - point.y, p.z - point.z);
+    for (const edge of body?.projectionEdges ?? []) {
+      if (!edge.topoId || edge.closed || edge.curveKind === "circle") continue;
+      const { a, b, topoId } = edge;
+      const endpoint = distance(a) < 1e-7 ? "start" : distance(b) < 1e-7 ? "end" : null;
+      if (endpoint) return { a, b, topoId, endpoint };
+    }
+  }
+
+  pickSketchModel(x: number, y: number, includeFace = true, target?: "endpoint" | "center" | "nearest" | "reference"): ViewportPick | null {
+    const plane = this.sketchPlane;
+    if (!plane || !this.bodyCache.length || (!target && this.sketchFilters.active)) return null;
+    const vertex = target !== "center" && target !== "nearest" && this.pickAt(x, y, "vertex", plane);
+    if (vertex) return vertex;
+    const center = this.sketchModelCenter;
+    if (center && target !== "endpoint" && target !== "nearest") {
+      const p = this.project(this.pickVecPt.copy(center.point));
+      if (!p.behind && Math.hypot(p.x - x, p.y - y) <= 7 * viewControls().pickRadius / 100) {
+        return { ...center, screenX: x, screenY: y };
+      }
+    }
+    if (target === "endpoint" || target === "center") return null;
+    return this.pickAt(x, y, "edge", plane) ?? (includeFace ? this.pickAt(x, y, "face", plane) : null);
+  }
+
+  sketchModelItemInPlane(item: SelectionItem | ViewportPick): boolean {
+    const plane = this.sketchPlane;
+    const body = this.bodyCache.find(b => b.id === item.bodyId);
+    if (!plane || !body) return false;
+    if (item.kind === "vertex") return !!item.point && onSketchPlane(plane,item.point);
+    if (item.kind === "edge" && item.edgeRef) {
+      const edge = body.projectionEdges.find(e => e.topoId === item.topoId);
+      return sketchEdgeInPlane(plane, item.edgeRef.a, item.edgeRef.b, edge);
+    }
+    if (item.kind === "face" && item.faceId !== undefined) {
+      const face = body.faceGroups[item.faceId];
+      return !!face?.planar && onSketchPlane(plane,face.origin) && Math.abs(face.normal.dot(plane.normal)) >= 1 - 1e-10;
+    }
+    return false;
   }
 
   setProjectionPicking(active: boolean) {
@@ -3031,13 +3105,13 @@ export class Viewport {
     return this.pickFrame = pickFrame(this.pickFrame, this.camera, w, h, this.projScratch);
   }
 
-  private pickEdgeDetailed(x: number, y: number, tol = 9, others?: ViewportPick[]): { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number } | null {
+  private pickEdgeDetailed(x: number, y: number, tol = 9, others?: ViewportPick[], plane?: THREE.Plane): { edgeRef: EdgeRef; bodyId: string; id: string; topoId?: string; point: Vec3; distance: number; curveCenter?: Vec3; sketchEdge?: EdgeGroupView } | null {
     tol *= viewControls().pickRadius / 100;
     if (this.bodyCache.length === 0) return null;
     const frame = this.currentPickFrame();
     const opaque = this.isOpaqueStyle();
     const candidates: {
-      seg: { a: Vec3; b: Vec3; topoId?: string };
+      seg: DisplayEdge;
       bodyId: string;
       id: string;
       px: number;
@@ -3066,7 +3140,17 @@ export class Viewport {
     }
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => a.d - b.d);
+    const checked = plane ? new Map<EdgeGroupView, boolean>() : undefined;
     for (const c of candidates) {
+      const { a, b, edgeGroup } = c.seg;
+      if (plane) {
+        let inPlane = edgeGroup ? checked?.get(edgeGroup) : undefined;
+        if (inPlane === undefined) {
+          inPlane = sketchEdgeInPlane(plane,edgeGroup?.a ?? a,edgeGroup?.b ?? b,edgeGroup);
+          if (edgeGroup) checked?.set(edgeGroup,inPlane);
+        }
+        if (!inPlane) continue;
+      }
       const pt3 = this.pickVecPt.set(c.cx, c.cy, c.cz);
       if (this.sectionCfg?.enabled && this.sectionClipPlane.distanceToPoint(pt3) < 0) continue;
       if (!others && opaque && !this.isPointVisible(c.px, c.py, pt3)) continue;
@@ -3077,6 +3161,9 @@ export class Viewport {
         topoId: c.seg.topoId,
         point: { x: c.cx, y: c.cy, z: c.cz },
         distance: this.camera.position.distanceTo(pt3),
+        sketchEdge: plane ? edgeGroup : undefined,
+        curveCenter: plane && (edgeGroup?.curveKind === "arc" || edgeGroup?.curveKind === "circle") &&
+          (edgeGroup.radius ?? 0) > 0 && edgeGroup.center && onSketchPlane(plane,edgeGroup.center) ? edgeGroup.center : undefined,
       };
       if (!others) return edge;
       others.push({ ...edge, kind: "edge", normal: {x:0,y:1,z:0}, screenX:x, screenY:y });
@@ -3084,7 +3171,7 @@ export class Viewport {
     return null;
   }
 
-  private pickVertexDetailed(x: number, y: number, tol = 9, others?: ViewportPick[]): { bodyId: string; id: string; point: Vec3; distance: number } | null {
+  private pickVertexDetailed(x: number, y: number, tol = 9, others?: ViewportPick[], plane?: THREE.Plane): { bodyId: string; id: string; point: Vec3; distance: number } | null {
     tol *= viewControls().pickRadius / 100;
     const frame = this.currentPickFrame();
     const opaque = this.isOpaqueStyle();
@@ -3098,6 +3185,7 @@ export class Viewport {
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => a.d - b.d);
     for (const c of candidates) {
+      if (plane && !onSketchPlane(plane,c.point)) continue;
       const w = this.pickVecPt.set(c.point.x, c.point.y, c.point.z);
       if (this.sectionCfg?.enabled && this.sectionClipPlane.distanceToPoint(w) < 0) continue;
       if (!others && opaque && !this.isPointVisible(c.px, c.py, w)) continue;
@@ -3220,7 +3308,7 @@ export class Viewport {
     });
   }
 
-  pickAt(x: number, y: number, filter: SelectionFilter = this.selectionFilter): ViewportPick | null {
+  pickAt(x: number, y: number, filter: SelectionFilter = this.selectionFilter, plane?: THREE.Plane): ViewportPick | null {
     if (filter === "all" && this.modelFilters.active && !this.snap?.sketch) {
       for (const kind of modelKinds) {
         if (!this.modelFilters.has(kind)) continue;
@@ -3322,20 +3410,20 @@ export class Viewport {
     }
 
     if (allow("vertex")) {
-      const v = this.pickVertexDetailed(x, y, filter === "vertex" ? 11 : 7);
+      const v = this.pickVertexDetailed(x, y, !plane && filter === "vertex" ? 11 : 7, undefined, plane);
       if (v) {
         return {
           kind: "vertex", id: v.id, point: v.point, normal: { x: 0, y: 1, z: 0 },
           bodyId: v.bodyId, vertex: v.point, distance: v.distance, screenX: x, screenY: y,
+          edgeRef: plane ? this.vertexProjectionRef(v.bodyId,v.point) : undefined,
         };
       }
     }
     if (allow("edge")) {
-      const e = this.pickEdgeDetailed(x, y, filter === "edge" ? 11 : 8);
+      const e = this.pickEdgeDetailed(x, y, !plane && filter === "edge" ? 11 : 8, undefined, plane);
       if (e) {
         return {
-          kind: "edge", id: e.id, point: e.point, normal: { x: 0, y: 1, z: 0 },
-          bodyId: e.bodyId, topoId: e.topoId, edgeRef: e.edgeRef, distance: e.distance, screenX: x, screenY: y,
+          ...e, kind: "edge", normal: { x: 0, y: 1, z: 0 }, screenX: x, screenY: y,
         };
       }
     }
@@ -3345,7 +3433,8 @@ export class Viewport {
     }
     if (allow("face") || allow("body")) {
       const f = this.pick(x, y);
-      if (f) return this.partFacePick(f, x, y, filter);
+      const hit = f && this.partFacePick(f, x, y, filter);
+      if (hit && (!plane || this.sketchModelItemInPlane(hit))) return hit;
     }
     if (allow("plane")) {
       const visPlanes = this.planeEntries.filter((p) => p.mesh.visible).map((p) => p.mesh);
@@ -3411,6 +3500,7 @@ export class Viewport {
   }
 
   private clearHover() {
+    this.clearSketchModelCenter();
     this.hoverPreview.cancel();
     const hadHover =
       this.lastHoverKey !== "" ||
@@ -3445,22 +3535,47 @@ export class Viewport {
     return `${hit.kind}|${hit.componentId ?? ""}|${hit.bodyId}|${hit.id}|${hit.faceId ?? ""}|${hit.planeKey ?? ""}|${hit.topoId ?? ""}`;
   }
 
+  private clearSketchModelCenter() {
+    clearTimeout(this.sketchModelCenterTimer);
+    this.sketchModelCenter = null;
+    if (this.sketchModelCenterMarker.visible) {
+      this.sketchModelCenterMarker.visible = false;
+      this.invalidate();
+    }
+  }
+
+  updateSketchModelHover(x?: number, y?: number, forTool = false) {
+    if (this.projectionPicking) return;
+    const hit = x === undefined || y === undefined ? null : this.pickSketchModel(x,y,false,forTool ? "reference" : undefined);
+    const center = hit?.curveCenter;
+    if (center && hit.kind === "edge" &&
+        (!this.sectionCfg?.enabled || this.sectionClipPlane.distanceToPoint(this.pickVecPt.copy(center)) >= 0)) {
+      const id = `${hit.id}:center`;
+      if (this.sketchModelCenter?.id !== id || this.sketchModelCenter.bodyId !== hit.bodyId) {
+        this.sketchModelCenter = { ...hit, kind:"vertex", id, point:center, vertex:center, edgeRef:undefined, topoId:undefined };
+        this.sketchModelCenterMarker.geometry.setAttribute("position", new THREE.Float32BufferAttribute([center.x,center.y,center.z],3));
+        this.sketchModelCenterMarker.visible = true;
+        this.invalidate();
+      }
+    }
+    if (this.sketchModelCenter && (center || this.lastHoverPick?.curveCenter)) {
+      clearTimeout(this.sketchModelCenterTimer);
+      if (!(center && hit.kind === "vertex")) {
+        this.sketchModelCenterTimer = setTimeout(() => this.clearSketchModelCenter(), 1800);
+      }
+    }
+    this.lastHoverPick = hit;
+    const key = this.hoverIdentityKey(hit);
+    if (key === this.lastHoverKey) return;
+    this.lastHoverKey = key;
+    this.showHover(viewControls().highlight ? hit : null);
+  }
+
   private updateHover(x: number, y: number, _ev: CanvasEvent) {
     const defer = this.canRasterNavigate && !this.rasterReason && !this.activeHandle &&
       this.activePointer === null && !(this.isAssemblyMode() && this.assemblyLayer.hasExplodeTriad());
     if (!defer) this.hoverPreview.cancel();
-    if (this.snap?.sketch && !this.projectionPicking) {
-      if (this.hoverFaceMesh.visible || this.hoverEdge.visible || this.hoverVertex.visible || this.hoverPlaneKey !== null) {
-        this.lastHoverKey = "";
-        this.hoverFaceMesh.visible = false;
-        this.hoverEdge.visible = false;
-        this.hoverVertex.visible = false;
-        this.hoverPlaneKey = null;
-        this.syncPlaneAndAxisVisibility();
-        this.invalidate();
-      }
-      return;
-    }
+    if (this.snap?.sketch && !this.projectionPicking) return;
 
     // Handle hover cursor
     if (this.activeHandle && this.hitTestFeatureHandle(x, y)) {
@@ -3744,6 +3859,10 @@ export class Viewport {
   }
 
   setSelection(items: SelectionItem[]) {
+    const center = this.sketchModelCenter;
+    if (center && items.some(item => item.kind === "vertex" && item.id === center.id && item.bodyId === center.bodyId)) {
+      this.clearSketchModelCenter();
+    }
     this.selectedItems = [...items];
     const edges: { edgeRef: EdgeRef; bodyId?: string; topoId?: string }[] = [];
     const asmEdgeSegs: number[] = [];
@@ -3869,7 +3988,9 @@ export class Viewport {
       const entities = entitiesOf(sk);
       for (const item of items) {
         if (item.kind !== "sketchPoint" || item.sketchId !== sk.id || item.pointIndex === undefined) continue;
-        const p = entities.find((e) => e.id === item.entityId)?.pts[item.pointIndex];
+        const p = item.entityId === "" && item.pointIndex === 0
+          ? { x: 0, y: 0 }
+          : entities.find((e) => e.id === item.entityId)?.pts[item.pointIndex];
         if (!p) continue;
         const w = this.toWorld(sk, p);
         ptArr.push(w.x, w.y, w.z);
@@ -3916,7 +4037,7 @@ export class Viewport {
     const centerItems: SelectionItem[] = center ? [{
       kind: "sketchPoint", id: `${center}:0`, entityId: center, pointIndex: 0, sketchId: sk.id,
     }] : [];
-    if (hoverId && hoverPoint !== undefined) {
+    if (hoverId !== null && hoverPoint !== undefined) {
       centerItems.push({ kind: "sketchPoint", id:hoverId+":"+hoverPoint, entityId:hoverId, pointIndex:hoverPoint, sketchId:sk.id });
     }
     buildFor(hoverId ? [hoverId] : [], this.sketchHoverLines, this.sketchHoverPts, centerItems);
@@ -4360,6 +4481,7 @@ export class Viewport {
   }
 
   private rebuildBodies(snap: SnapshotEx) {
+    this.clearHover();
     const visible = [...snap.bodies, ...(snap.surfaces ?? [])].filter(b=>!b.deferred);
     const cached = this.clearBodies(new Set(visible));
     for (const b of visible) {
@@ -5293,6 +5415,7 @@ export class Viewport {
       if (!editing && (s.visible === false || s.hidden || this.visibility.hiddenIds.has(s.id) || this.visibility.hiddenIds.has(`sketch:${s.id}`))) {
         continue;
       }
+      const faceOverlay = !editing && s.supportRef?.kind === "face" && !s.supportError;
 
       // 1) Shaded Sketch Contours (active sketch closed loops)
       if (editing && this.visibility.shadedContours) {
@@ -5381,32 +5504,40 @@ export class Viewport {
         g.setPositions(arr);
         const m = new LineMaterial({
           color, linewidth: width, dashed, dashSize: 3, gapSize: 2.2,
-          transparent: opacity < 1, opacity, depthTest: !editing, resolution: this.resolution,
+          // Keep edit strokes in the overlay pass, after transparent model edges.
+          transparent: editing || faceOverlay || opacity < 1, opacity, depthTest: !editing,
+          // LineSegments2 uses triangles. Bias their depth on coplanar faces
+          // while still letting nearer solids occlude the sketch.
+          depthWrite: !editing && !faceOverlay,
+          polygonOffset: faceOverlay, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
+          resolution: this.resolution,
           clippingPlanes: sketchClip,
         });
         const l = new LineSegments2(g, m);
         l.userData.clipInactiveSketch = !editing;
         if (dashed) l.computeLineDistances();
-        l.renderOrder = editing ? 8 : 4;
+        l.renderOrder = editing ? 12 : 4;
         l.frustumCulled = false;
         this.sketchGroup.add(l);
       };
 
       const skPal = this.getSketchPalette();
-      emitSegs(buckets.inactive, skPal.inactive, 1.5, false, 0.55);
-      emitSegs(buckets.construction, skPal.construction, 1.5, true, editing ? 0.9 : 0.45);
+      const inactiveColor = faceOverlay ? (this.isNativeDark() ? "#54c6ef" : "#145579") : skPal.inactive;
+      emitSegs(buckets.inactive, inactiveColor, faceOverlay ? 2.5 : 1.5, false, faceOverlay ? 1 : 0.55);
+      emitSegs(buckets.construction, faceOverlay ? inactiveColor : skPal.construction, faceOverlay ? 2 : 1.5, true, editing || faceOverlay ? 0.9 : 0.45);
       emitSegs(buckets.under, skPal.under, 2.2, false, 1);
       emitSegs(buckets.fully, skPal.fully, 2.2, false, 1);
       emitSegs(buckets.over, skPal.over, 2.4, false, 1);
-      emitSegs(pointCrosses, editing ? skPal.under : skPal.inactive, 1.6, false, editing ? 0.95 : 0.55);
+      emitSegs(pointCrosses, editing ? skPal.under : inactiveColor, faceOverlay ? 2.5 : 1.6, false, faceOverlay ? 1 : editing ? 0.95 : 0.55);
 
       if (editing) {
         const emitPts = (arr: number[], color: string) => {
           if (arr.length < 3) return;
           const pg = new THREE.BufferGeometry();
           pg.setAttribute("position", new THREE.Float32BufferAttribute(arr, 3));
-          const ptsMesh = new THREE.Points(pg, new THREE.PointsMaterial({ color, size: 6.5, sizeAttenuation: false, depthTest: false }));
-          ptsMesh.renderOrder = 9;
+          const ptsMesh = new THREE.Points(pg, new THREE.PointsMaterial({ color, size: 6.5, sizeAttenuation: false,
+            transparent: true, depthTest: false, depthWrite: false }));
+          ptsMesh.renderOrder = 13;
           this.sketchGroup.add(ptsMesh);
         };
         emitPts(editPtsUnder, skPal.under);
@@ -5430,8 +5561,9 @@ export class Viewport {
           oy.x, oy.y, oy.z, oyR.x, oyR.y, oyR.z,
         ], "#d0432d", 1.8, false, 0.95);
         const og = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute([ow.x, ow.y, ow.z], 3));
-        const oPts = new THREE.Points(og, new THREE.PointsMaterial({ color: "#d0432d", size: 8, sizeAttenuation: false, depthTest: false }));
-        oPts.renderOrder = 9;
+        const oPts = new THREE.Points(og, new THREE.PointsMaterial({ color: "#d0432d", size: 8, sizeAttenuation: false,
+          transparent: true, depthTest: false, depthWrite: false }));
+        oPts.renderOrder = 13;
         this.sketchGroup.add(oPts);
       }
     }
@@ -5524,11 +5656,12 @@ export class Viewport {
     );
   }
 
-  toSketch(s: SketchView, w: THREE.Vector3): Vec2 {
-    const d = w.clone().sub(new THREE.Vector3(s.plane.origin.x, s.plane.origin.y, s.plane.origin.z));
+  toSketch(s: SketchView, w: Vec3): Vec2 {
+    const {origin,xdir,ydir} = s.plane;
+    const x = w.x-origin.x, y = w.y-origin.y, z = w.z-origin.z;
     return {
-      x: d.dot(new THREE.Vector3(s.plane.xdir.x, s.plane.xdir.y, s.plane.xdir.z)),
-      y: d.dot(new THREE.Vector3(s.plane.ydir.x, s.plane.ydir.y, s.plane.ydir.z)),
+      x: x*xdir.x + y*xdir.y + z*xdir.z,
+      y: x*ydir.x + y*ydir.y + z*ydir.z,
     };
   }
 
@@ -5580,14 +5713,19 @@ export class Viewport {
       y: yVec,
       n: nVec,
     };
-    this.sketchPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(nVec, this.sketchBasis.origin);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(nVec, this.sketchBasis.origin);
+    if (this.sketchPlane && !this.sketchPlane.equals(plane)) this.clearHover();
+    this.sketchPlane = plane;
     const basis = new THREE.Matrix4().makeBasis(xVec, yVec, nVec);
     this.grid.quaternion.setFromRotationMatrix(basis);
     this.grid.position.copy(this.sketchBasis.origin);
     this.grid.visible = this.visibility.grid;
     this.syncPlaneAndAxisVisibility();
     if (autoAlign && isNewSketch && sketchPreferences().normalTo) {
-      this.normalTo(sketch.plane, true);
+      this.flushNavigation();
+      // Keep the area under inspection centered when rotating into the sketch.
+      const center = plane.projectPoint(this.target, new THREE.Vector3());
+      this.viewToPlane(nVec, center, xVec, yVec);
     }
     this.invalidate();
   }

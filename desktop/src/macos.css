@@ -1314,16 +1314,6 @@ html[data-platform="darwin"][data-mac-vibrancy="none"] body {
   border-radius: 8px;
   box-shadow: var(--mac-shadow-popover);
 }
-:root[data-platform="darwin"] .dim-pop-hd {
-  color: var(--ink);
-}
-:root[data-platform="darwin"] .dim-pop-input {
-  background: var(--mac-input-bg);
-  color: var(--ink);
-  border-color: var(--mac-accent);
-  border-radius: 5px;
-}
-:root[data-platform="darwin"] .dim-mini-btn,
 :root[data-platform="darwin"] .sb-btn,
 :root[data-platform="darwin"] .orient-btn {
   background: var(--mac-btn-bg);
@@ -1331,7 +1321,6 @@ html[data-platform="darwin"][data-mac-vibrancy="none"] body {
   border-radius: 6px;
   color: var(--ink);
 }
-:root[data-platform="darwin"] .dim-mini-btn:hover,
 :root[data-platform="darwin"] .sb-btn:hover,
 :root[data-platform="darwin"] .orient-btn:hover,
 :root[data-platform="darwin"] .orient-btn.active {

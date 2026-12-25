@@ -4,6 +4,8 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 
 ## 新建和保存零件
 
+`workspace.save` 与桌面保存共用写入流程。已有写入任务时会返回忙碌错误。如果写入期间切换标签或文档版本改变，会放弃临时文件。重新读取 `workspace.status` 核对文档和修订号后再保存。
+
 未命名零件在工作区和摘要中统一显示为 `*零件`，请按 `docId` 区分同名标签。`dirty` 独立表示是否有未保存的编辑。可以通过 `workspace` 传入 `{"action":"new","docKind":"part","title":"支板"}`，或在 `build_part` 中同时指定 `newPart:true` 和 `title`。省略标题时不自动编号。
 
 首次保存必须提供带文件名的目标路径，例如 `{"action":"save","path":"/work/支板.osd"}`。标题可为桌面另存为对话框提供建议，保存后的标题以文件名为准。首次保存会拒绝空白名称、仅扩展名以及 `*零件` 占位名。后续保存可省略路径。
@@ -1530,16 +1532,20 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 - `fillet` 与 `chamfer` 接受图元 ID，或按当前草图图元顺序计数的 `$1`、`$2` 等，含构造几何体。批处理的 `add_dimension` 与 `add_relation` 也可用这些序号。矩形先生成四条边。每次处理拐角会追加连接图元和虚拟交点。两条边必须为可修剪的有限直线，倒角的 `d1` 作用于 `idA`，`d2` 作用于 `idB`。省略 `d2` 会按等距创建，两个距离后续可独立修改。
 - `add_relation` 的 `horizontal` 和 `vertical` 可通过 `refs` 传入一条直线或中心线，约束其两个端点。对齐两个已知点时用 `a` 与 `b`。`add_dimension` 的圆弧尺寸使用 `radius`、`diameter` 或 `arcLength`，在 `refs` 传入一个圆弧 ID，`value` 以毫米计。`inspect` 的草图尺寸摘要通过 `arcId` 返回标注所引用的圆弧。
+- 用 `add_relation` 的 `coincident` 将端点约束到二维草图原点时，将一个点引用设为 `{"entity":"","point":0}`，另一个设为端点引用。单步和 `build_part` 均支持。
 - `add_relation` 用 `pointOnLine` 关联线段，用 `pointOnCircle` 关联圆或圆弧。用 `a` 指定点，在 `refs` 传入目标 ID。`requireTouch: true` 验证接触在所选线段或弧段范围内并保持目标位置，可用 `snapTolerance` 指定接触前允许的最大间隙和端点最大修正距离，单位为毫米。已有约束已确定接触关系时，重复操作不会新增关系。单步和 `build_part` 均适用，批处理可用 `$1` 等图元序号。
 - `trim` 接受 `trail`，也可用 `entityId` 和二维 `point` 剪裁指定实体上的一段。批处理中可用 `$1` 等图元序号。剪裁圆弧时保留仍存在的端点关联及半径尺寸。未命中或切口被现有约束恢复时返回错误，草图和撤销记录保持当前状态。
 - 剪裁切口上已有的点在线上或圆上关系会转为端点重合，沿用原关系 ID。显式添加相同的重合不会重复提交。两个端点的重合关系可替代已经涵盖的点曲线关系。
 - `convert` 可用 `edgeTopoId` 配合 `edgeEndpoint: "start" | "end"` 关联投影实体顶点。省略 `edgeEndpoint` 时转换整条边。可用 `faceTopoId` 转换面边界。单步和 `build_part` 均支持，`inspect` 的草图图元包含所引用的顶点端。
+- 桌面视口编辑二维草图时，默认可直接选取与草图平面共面的实体顶点和边。MCP 通过 `sketch action=convert` 按拓扑 ID 显式投影，来源也可以位于草图平面之外。
+- `sketch action=add_dimension` 的 `dimension.modelRefs` 可声明最多两个 `{id,edge:{topoId,endpoint?}}`。在 `dimension.refs` 或 `dimension.a.entity`、`dimension.b.entity` 中使用这些 `id`。新引用以关联构造几何与标注一同提交，已有引用会复用。测量固定参考时设置 `dimension.reference:true`。单步和 `build_part` 均支持。
 - `inspect` 的 `what:"sketches"` 可按 `sketchId` 过滤。返回的 `corners` 含连接图元 `id`、虚拟交点 `vertex`、两条线及 `dimensionIds`。`dimensions` 给出尺寸类型、数值和可选参考标志。编辑草图时可单独或在批处理中使用 `update_dimension`，传入真实 `dimensionId` 和 `value`。单独调用 `delete_entities` 删除连接图元可还原尖角。关联尺寸会重新指向原直线。修剪冲突、尺寸过大和无效序号在默认批处理中整批回退。
 - `distance` 的 `a`、`b` 为点引用。没有 `refs` 时一个空点代表原点，`dir` 可选 `horizontal`、`vertical` 或 `aligned`。一个直线 `refs` 加 `a` 测垂距，两个平行直线 `refs` 测线间距。可传 `reference:true` 创建只读参考尺寸。零件窗口的 `inspect` 使用 `what:"runtime"` 时，`sketchCorners` 与 `cornerDimensions` 统计当前属性面板中的拐角和可编辑尺寸入口。
 
 #### 草图转换引用
 
 - `sketch` 的 `convert` 操作接受 `edgeTopoId` 或 `faceTopoId`。面会转换整组边界。单独调用返回 `createdIds`。可用 `inspect {"what":"sketches"}` 查询图元来源。重选一条边用 `rebind` 和 `entityIds:[id]`、`edgeTopoId`。解除关联用 `detach` 和 `entityIds`。
+- 相邻平面分离后，`convert` 可以关联投影两端仍能唯一确定的直边。使用 `inspect what=edges` 返回的完整 `topoId`，包括分支后缀。
 - `build_part` 可以按顺序执行 `sketch` 的 `begin`、`convert`、`check_profile`、`finish`，再执行 `feature`，其中 `sketchId:"$last"` 指向当前零件最后创建的草图。批处理失败按默认策略撤销整批。退出草图时如果重建失败，单独调用会保持编辑状态。
 - 不要在批处理中猜测拓扑标识。先用 `inspect` 选择已有的有效源边或面。
 
@@ -1944,17 +1950,21 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 ```json
 {"action":"add_entities","entities":[
   {"kind":"line","pts":[{"x":0,"y":0},{"x":6,"y":-6}],
-   "anchors":[{"kind":"fixed","point":0}],"dimensions":["length","angle"]},
+   "anchors":[{"kind":"coincident","point":0}],"dimensions":["length","angle"]},
   {"kind":"line","pts":[{"x":6,"y":-6},{"x":30,"y":10}],
    "anchors":[{"kind":"coincident","point":0,"targetEntity":"$1","targetPoint":1}]}
 ]}
 ```
 
-- 直接传 `pts` 的简单图元和复合图形支持 `anchors`。固定点用 `fixed`，连接已有点用 `coincident`，其余可用 `midpoint`、`pointOnLine`、`pointOnCircle` 加 `targetEntity`。仅保留能求解、减小自由度且不引入冗余的自动关系。用 `inspect` 的 `sketches` 复核。要强制施加约束，另用 `add_relation`。
+- 直接传 `pts` 的简单图元和复合图形支持 `anchors`。与原点重合用 `coincident`，省略 `targetEntity` 和 `targetPoint`。与已有点重合时，填写目标图元和点编号。固定点用 `fixed`，其他吸附可用 `midpoint`、`pointOnLine`、`pointOnCircle` 加 `targetEntity`。仅保留能求解、减小自由度且不引入冗余的自动关系。用 `inspect` 的 `sketches` 复核。要强制施加约束，另用 `add_relation`。
+- 对边角矩形的任一输入角点，或中心矩形的第二个输入角点，可用 `{"point":0,"kind":"pointOnLine"}` 省略 `targetEntity` 和 `targetPoint` 来请求「草图原点在线上」。`point` 指定输入角点。若生成的矩形边包含该角点且原点位于该边内部，才添加关系。中心矩形使用 `point:1`。
+- `sketch` 的 `mirror` 在活动二维草图中使用 `entityIds` 指定待镜像图元，`axisId` 指定直线或中心线。两者可使用真实 ID 或 `$1`、`$last` 等草图序号。默认 `copy:true`，一次提交所有图元的镜像副本。
 - `dimensions` 根据输入几何创建驱动尺寸。直线、中心线和中点线支持 `length` 和 `angle`。方向角在草图局部坐标系内从 +X 逆时针计，示例为 315°，单线角度约束带 `dir:"xAxis"`。圆和圆弧可指定 `diameter` 或 `radius`，矩形可指定 `width` 和 `height`。固定宽高的旋转矩形使用两条边的长度。正方形只需一个长度和一条相等关系。
 - `midpointline` 依次给中点、端点。`rect` 可选 `mode` 为 `corner`、`center`、`threePt`、`threePtCenter` 或 `parallelogram`。`slot` 可选 `straight`、`centerStraight` 或 `arc`，给定 `width`。圆弧槽使用圆心、起点、终点和 `cw`。完整示例和参数可按需请求 `{"what":"schema","kind":"sketch"}`。
 - 对上例的第二条线，`{"action":"move","params":{"entityId":"$last","pointIndex":1,"point":[32,15],"preview":true}}` 只求解预览，响应返回实际位置、自由度和版本。确认后去掉 `preview` 再提交。一次只能选择点移动、整体 `delta:[dx,dy]` 或圆的 `radius`。点移动允许最多两个 `contacts`，例如 `[{"kind":"midpoint","targetEntity":"$1"}]`。移动和吸附可一次撤销。`build_part` 内的移动预览统一用批次级 `dryRun`。
+- 圆弧两端分别与弦的两个端点有重合关系时，移动圆心（`pointIndex:0`）到弦中点并指定上述 `midpoint` 接触即可生成半圆。预览和提交都返回 `solvedPoint`，单个中点接触还会返回解析后的目标图元 ID `midpointEntity`。
 - 移动直线端点到水平或竖直位置时，单独传 `contacts:[{"kind":"horizontal"}]` 或 `contacts:[{"kind":"vertical"}]`，无需目标图元。试算与提交应使用相同的端点、坐标和 `contacts`。
+- 拖动端点到草图原点用 `point:[0,0]` 和 `contacts:[{"kind":"coincident"}]`，同时提交移动与重合关系。
 
 ### 画线组合吸附与关系去重
 
@@ -1966,7 +1976,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
   {"kind":"line","pts":[{"x":0,"y":0},{"x":40,"y":0}],"inferred":[
     {"kind":"horizontal","refs":["__new__"]},
     {"kind":"pointOnLine","refs":["$1"],"a":{"entity":"__new__","point":1}},
-    {"kind":"fixed","a":{"entity":"__new__","point":0}}
+    {"kind":"coincident","a":{"entity":"__new__","point":0},"b":{"entity":"","point":0}}
   ]}
 ]}
 ```

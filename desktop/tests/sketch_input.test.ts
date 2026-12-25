@@ -1,7 +1,7 @@
 import { SelectionFilters, sketchKinds } from "../src/selection_filters";
 import { expect, test } from "bun:test";
 import { Group, Vector3 } from "three";
-import { SketchController, type SketchHost, type Tool } from "../src/sketch";
+import { SketchController, toRelationInputs, type SketchHost, type Tool } from "../src/sketch";
 import type { Entity, SketchView, Vec2 } from "../src/mygo";
 import type { Viewport } from "../src/viewport";
 
@@ -76,10 +76,43 @@ test("Ctrl suppresses automatic relations on placement and release without losin
   const f = fixture("line");
   f.down(0,0); f.move(85,2,{ctrl:true}); await f.up(85,2,{ctrl:true});
   expect(f.edits[0]?.[1][1]).toEqual({x:85,y:2});
-  expect(f.edits[0]?.[3].map(r=>r.kind)).toEqual(["fixed"]);
+  expect(f.edits[0]?.[3]).toEqual([{ kind:"coincident", targetEntity:"", selfPoint:0 }]);
   await f.click(5,3,{ctrl:true}); await f.click(60,5,{ctrl:true});
   expect(f.edits[1]?.[1]).toEqual([{x:5,y:3},{x:60,y:5}]);
   expect(f.edits[1]?.[3]).toEqual([]);
+});
+
+test("the first point in an empty sketch snaps to the origin with a coincidence", async () => {
+  const f = fixture("point");
+  await f.click(2, 3);
+  expect(f.edits[0]![1]).toEqual([{x:0,y:0}]);
+  expect(toRelationInputs(f.edits[0]![3])).toEqual([{
+    kind:"coincident", refs:[], a:{entity:"__new__",point:0}, b:{entity:"",point:0},
+  }]);
+  await f.click(2, 3, {ctrl: true});
+  expect(f.edits[1]![1]).toEqual([{x:2,y:3}]);
+  expect(f.edits[1]![3]).toEqual([]);
+});
+
+test("an origin alignment on either rectangle click requests an edge contact", async () => {
+  const horizontal = fixture("rect");
+  horizontal.move(-40, 2);
+  expect(horizontal.ctrl.snapLabel()).toBe("水平对齐");
+  await horizontal.click(-40, 2);
+  await horizontal.click(48, -25);
+  expect(horizontal.edits[0]![1]).toEqual([{x:-40,y:0},{x:48,y:-25}]);
+  expect(horizontal.edits[0]![2].anchors).toEqual([{point:0,kind:"pointOnLine"}]);
+
+  const vertical = fixture("rect");
+  await vertical.click(-40, -25);
+  await vertical.click(2, 45);
+  expect(vertical.edits[0]![1]).toEqual([{x:-40,y:-25},{x:0,y:45}]);
+  expect(vertical.edits[0]![2].anchors).toEqual([{point:1,kind:"pointOnLine"}]);
+
+  const unsnapped = fixture("rect");
+  await unsnapped.click(-40, 0, {ctrl:true});
+  await unsnapped.click(48, -25);
+  expect(unsnapped.edits[0]![2].anchors).toEqual([]);
 });
 
 test("Esc releases the line tool in one step, double-click ends only the chain", async () => {
@@ -194,7 +227,7 @@ test("Shift locks a square and includes its origin contact in one shape call", a
   const f = fixture("rect");
   f.down(0,0); await f.up(44,-20,{shift:true});
   expect(f.edits[0]![1][1]).toEqual({x:44,y:-44});
-  expect(f.edits[0]![2]).toMatchObject({square:true,anchors:[{point:0,kind:"fixed"}]});
+  expect(f.edits[0]![2]).toMatchObject({square:true,anchors:[{point:0,kind:"coincident",targetEntity:""}]});
   f.ctrl.setTool("threePtCenterRect");
   await f.click(0,0); await f.click(30,40);
   await f.click(25,110,{shift:true});
@@ -218,7 +251,7 @@ test("midpoint line retains the midpoint snap and inferred direction as one oper
   await f.click(80,1);
   expect(f.edits[0]?.[0]).toBe("midpointline");
   expect(f.edits[0]?.[1]).toEqual([{x:0,y:0},{x:80,y:0}]);
-  expect(f.edits[0]?.[2]).toMatchObject({mode:"horizontal",anchors:[{point:0,kind:"fixed"}]});
+  expect(f.edits[0]?.[2]).toMatchObject({mode:"horizontal",anchors:[{point:0,kind:"coincident",targetEntity:""}]});
 });
 
 test("centerpoint arc slot waits for width, retains a major clockwise sweep and projects the end", async () => {
@@ -231,7 +264,7 @@ test("centerpoint arc slot waits for width, retains a major clockwise sweep and 
   await f.click(0,80);
   expect(f.edits[0]?.[0]).toBe("slot");
   expect(f.edits[0]?.[1][2]!.y).toBeCloseTo(70);
-  expect(f.edits[0]?.[2]).toMatchObject({mode:"arc",cw:true,width:20,anchors:[{point:0,kind:"fixed"}]});
+  expect(f.edits[0]?.[2]).toMatchObject({mode:"arc",cw:true,width:20,anchors:[{point:0,kind:"coincident",targetEntity:""}]});
 });
 
 test("three point arc slot can retry a collinear third point or zero width", async () => {
@@ -466,7 +499,7 @@ test("line PropertyManager uses the sketch X axis, full lengths and signed direc
   expect(f.edits[0]![1][1]!.x).toBeCloseTo(10*Math.sqrt(3));
   expect(f.edits[0]![1][1]!.y).toBeCloseTo(10);
   expect(f.edits[0]![2].dimensions).toEqual(["length","angle"]);
-  expect(f.edits[0]![3].map(r=>r.kind)).toEqual(["fixed"]);
+  expect(f.edits[0]![3]).toEqual([{ kind:"coincident", targetEntity:"", selfPoint:0 }]);
   const m = fixture("midpointLine");
   m.ctrl.setLineSettings({lineOrientation:"vertical",lineLength:80});
   await m.click(0,0); await m.click(150,-2);
@@ -550,13 +583,13 @@ test("segment, point and annotation filters also apply to Select Other without c
   ] as Entity[]);
   const filters = vp.sketchFilters;
   filters.toggle("sketchEntity");
-  expect(ctrl.pickOthers(sk,5,0).map(p => [p.entity.id,p.point])).toEqual([["line",undefined]]);
+  expect(ctrl.pickOthers(sk,5,0).map(p => [p.entity?.id,p.point])).toEqual([["line",undefined]]);
   expect(ctrl.pickPoint(sk,5,0)).toBeNull();
   filters.clear();
   filters.toggle("sketchPoint");
   expect(ctrl.pickEntity(sk,55,0)).toBeNull();
   expect(ctrl.pickPoint(sk,120,90)).toEqual({entity:"ring",point:0});
-  expect(ctrl.pickOthers(sk,5,0).map(p => p.entity.id)).toEqual(["line","free"]);
+  expect(ctrl.pickOthers(sk,5,0).map(p => p.entity?.id ?? "")).toEqual(["line","free",""]);
   filters.clear();
   filters.toggle("dimension");
   expect(ctrl.pickOthers(sk,5,0)).toEqual([]);

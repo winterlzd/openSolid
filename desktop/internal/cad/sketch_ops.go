@@ -591,7 +591,7 @@ func MirrorSketchEntities(s *Sketch, entityIDs []string, axisID string, copy boo
 		}
 	}
 	ax := s.Entity(axisID)
-	if ax == nil || len(ax.Pts) < 2 {
+	if ax == nil || (ax.Kind != EntityLine && ax.Kind != EntityCenterline) || len(ax.Pts) != 2 {
 		return nil, fmt.Errorf("镜像需要选择一条中心线或直线作为对称轴")
 	}
 	p0 := ax.Pts[0]
