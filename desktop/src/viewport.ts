@@ -3026,6 +3026,11 @@ export class Viewport {
     // Orthographic picking uses a different ray origin for each screen point.
     const depth = (worldPos.x - origin.x) * direction.x +
       (worldPos.y - origin.y) * direction.y + (worldPos.z - origin.z) * direction.z;
+    // Reprojecting a silhouette via CSS pixels can move the parallel ray a
+    // few ulps outside the solid. Anchor it to the actual edge or vertex.
+    if (this.camera instanceof THREE.OrthographicCamera) {
+      origin.copy(worldPos).addScaledVector(direction, -depth);
+    }
     const hits = this.raycaster.intersectObjects(this.bodies.children, false);
     const first = hits.find(h => h.object.visible && (!this.sectionCfg?.enabled || this.sectionClipPlane.distanceToPoint(h.point) >= 0));
     if (!first) return true;
