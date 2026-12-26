@@ -6314,13 +6314,13 @@ func TestMCPSketchMovePreviewAndBatch(t *testing.T) {
 	var preview obj
 	unchangedSketch(t, s, func() {
 		preview = c.mustTool("sketch", args)
-		if preview["preview"] != true || !reflect.DeepEqual(preview["solvedPoint"], []any{30.0, 24.0}) {
+		if _, missed := preview["targetErrorMm"]; missed || preview["preview"] != true || !reflect.DeepEqual(preview["solvedPoint"], []any{30.0, 24.0}) {
 			t.Fatal(preview)
 		}
 	})
 	params["preview"] = false
 	done := c.mustTool("sketch", args)
-	if done["preview"] != false || done["revision"] == preview["revision"] || !reflect.DeepEqual(done["pts"], preview["pts"]) {
+	if _, missed := done["targetErrorMm"]; missed || done["preview"] != false || done["revision"] == preview["revision"] || !reflect.DeepEqual(done["pts"], preview["pts"]) {
 		t.Fatal(done)
 	}
 	unchangedSketch(t, s, func() {
@@ -6348,6 +6348,40 @@ func TestMCPSketchMovePreviewAndBatch(t *testing.T) {
 	circle := result.Sketches[0].Entities[0]
 	if math.Abs(circle.Radius-10) > 1e-6 || circle.Pts[0].Dist(cad.V2(6, 8)) > 1e-6 || len(result.Bodies) != 1 {
 		t.Fatalf("wrong move %+v", circle)
+	}
+}
+
+func TestMCPSketchMoveAcrossFixedPivot(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{{
+		"kind": "line", "pts": []cad.Vec2{{}, cad.V2(10, 0)}, "dimensions": []string{"length"},
+		"anchors": []obj{{"kind": "coincident", "point": 0}},
+	}}})
+	before := s.State()
+	args := obj{"action": "move", "entityId": "$1", "pointIndex": 1, "point": []int{-7, 0}, "ifRevision": before.Revision}
+	check := func(preview bool) {
+		t.Helper()
+		args["preview"] = preview
+		got := c.mustTool("sketch", args)
+		if got["preview"] != preview || !reflect.DeepEqual(got["solvedPoint"], []any{-10., 0.}) || got["targetErrorMm"] != 3.0 {
+			t.Fatal(got)
+		}
+	}
+	unchangedSketch(t, s, func() { check(true) })
+	check(false)
+	sk := s.State().Sketch
+	if !sk.Solved || sk.Dof != 1 || sk.Entities[0].Pts[0].Len() > 1e-7 || sk.Entities[0].Pts[1].Dist(cad.V2(-10, 0)) > 1e-7 {
+		t.Fatalf("unexpected pivot move: %+v", sk)
+	}
+	undone := s.Undo().Sketch
+	// Undo round-trips through JSON, which omits empty constraint refs.
+	want, _ := json.Marshal(before.Sketch.Constraints)
+	got, _ := json.Marshal(undone.Constraints)
+	if !reflect.DeepEqual(undone.Entities, before.Sketch.Entities) || !bytes.Equal(got, want) {
+		t.Fatalf("undo did not restore the dimensioned line: %+v, %s (want %s)", undone.Entities, got, want)
 	}
 }
 

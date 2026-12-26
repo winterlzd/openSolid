@@ -126,8 +126,21 @@ func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchEditTrial
 			attached.Constraints = append(attached.Constraints, c)
 			solved := cad.Solve(attached, cad.SolveOptions{})
 			if solved.Solved && solved.DOF < move.solve.DOF && dependentCount(solved) <= dependentCount(move.solve) {
-				if attached.Entity(e.ID).Pts[in.PointIndex].Dist(in.Target) > r.SnapTolerance {
-					return nil, fmt.Errorf("端点偏离了吸附目标")
+				// An axis snap constrains direction. A fixed length can put the
+				// solved endpoint farther along that axis than the pointer. Permit
+				// that projection, but never a jump or a flip caused by attachment.
+				end := attached.Entity(e.ID).Pts[in.PointIndex]
+				if end.Dist(in.Target) > r.SnapTolerance {
+					anchor := attached.Entity(e.ID).Pts[1-in.PointIndex]
+					miss := end.Sub(in.Target)
+					across := math.Abs(miss.Y)
+					if r.Kind == "vertical" {
+						across = math.Abs(miss.X)
+					}
+					if across > r.SnapTolerance || end.Dist(e.Pts[in.PointIndex]) > r.SnapTolerance ||
+						end.Sub(anchor).Dot(in.Target.Sub(anchor)) <= 0 {
+						return nil, fmt.Errorf("端点偏离了吸附目标")
+					}
 				}
 				if err := sk.CheckCornerProfile(attached); err != nil {
 					return nil, err

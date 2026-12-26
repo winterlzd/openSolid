@@ -748,6 +748,7 @@ export class Viewport {
   private selectedItems: SelectionItem[] = [];
   private selectedSketchIds: string[] = [];
   private hoverSketchId: string | null = null;
+  private hoverSketchPoint?: number;
   private selectedPlaneKeys = new Set<string>();
   private hoverPlaneKey: string | null = null;
   private bodyAppearances = new Map<string, { color?: string; opacity?: number; visible?: boolean }>();
@@ -1065,6 +1066,7 @@ export class Viewport {
     this.marqueeEl = document.createElement("div");
     this.marqueeEl.style.cssText = "position:absolute;display:none;pointer-events:none;box-sizing:border-box;z-index:8";
     this.cursorBadgeEl = document.createElement("div");
+    this.cursorBadgeEl.className = "vp-cursor-badge";
     this.cursorBadgeEl.style.cssText =
       "position:absolute;display:none;pointer-events:none;z-index:10;background:#fffbe6;border:1px solid #d4a615;color:#2b2b2b;" +
       "border-radius:3px;padding:1px 5px;font-size:10.5px;font-weight:600;box-shadow:0 1px 4px rgba(0,0,0,.18);width:max-content;max-width:calc(100% - 12px);overflow-wrap:anywhere";
@@ -1165,7 +1167,7 @@ export class Viewport {
 
     this.sketchSelectPts = new THREE.Points(
       new THREE.BufferGeometry(),
-      new THREE.PointsMaterial({ color: COLOR_SKETCH_SELECT, size: 9, sizeAttenuation: false, depthTest: false }),
+      new THREE.PointsMaterial({ color: COLOR_SKETCH_SELECT, size: 9, sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true }),
     );
     this.sketchSelectPts.renderOrder = 16;
     this.sketchSelectPts.visible = false;
@@ -1173,7 +1175,7 @@ export class Viewport {
 
     this.sketchHoverPts = new THREE.Points(
       new THREE.BufferGeometry(),
-      new THREE.PointsMaterial({ color: COLOR_HOVER, size: 10, sizeAttenuation: false, depthTest: false }),
+      new THREE.PointsMaterial({ color: COLOR_HOVER, size: 10, sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true }),
     );
     this.sketchHoverPts.renderOrder = 17;
     this.sketchHoverPts.visible = false;
@@ -3949,7 +3951,7 @@ export class Viewport {
     this.setVertexOverlay(verts);
     this.selectedPlaneKeys = planeKeys;
     this.syncPlaneAndAxisVisibility();
-    this.setHighlightSketchEntities(sketchIds, this.hoverSketchId);
+    this.setHighlightSketchEntities(sketchIds, this.hoverSketchId, this.snap?.sketch, this.hoverSketchPoint);
     this.invalidate();
   }
 
@@ -3980,6 +3982,7 @@ export class Viewport {
   setHighlightSketchEntities(selectedIds: string[], hoverId: string | null, sk = this.snap?.sketch, hoverPoint?: number) {
     this.selectedSketchIds = selectedIds;
     this.hoverSketchId = hoverId;
+    this.hoverSketchPoint = hoverPoint;
     if (!sk) {
       this.sketchSelectedLines.visible = false;
       this.sketchHoverLines.visible = false;
@@ -4043,16 +4046,16 @@ export class Viewport {
     const centerItems: SelectionItem[] = center ? [{
       kind: "sketchPoint", id: `${center}:0`, entityId: center, pointIndex: 0, sketchId: sk.id,
     }] : [];
-    if (hoverId !== null && hoverPoint !== undefined) {
+    if (hoverId !== null && hoverPoint !== undefined && !(hoverId === center && hoverPoint === 0)) {
       centerItems.push({ kind: "sketchPoint", id:hoverId+":"+hoverPoint, entityId:hoverId, pointIndex:hoverPoint, sketchId:sk.id });
     }
-    buildFor(hoverId ? [hoverId] : [], this.sketchHoverLines, this.sketchHoverPts, centerItems);
+    buildFor(hoverId && hoverPoint === undefined ? [hoverId] : [], this.sketchHoverLines, this.sketchHoverPts, centerItems);
     this.invalidate();
   }
 
   setSketchCenterHint(id: string | null) {
     this.sketchCenterHint = id;
-    this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId);
+    this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId, this.snap?.sketch, this.hoverSketchPoint);
   }
 
   // ---- Snapshot & Scene Rebuilding ----
@@ -5578,8 +5581,8 @@ export class Viewport {
     renderSketches3DToGroup(this.sketchGroup, snap, this.resolution, this.visibility.hiddenIds);
 
     // Reapply highlight if any sketch entities are selected/hovered
-    if (this.selectedSketchIds.length > 0 || this.hoverSketchId || this.selectedItems.some(i => i.kind === "sketchPoint")) {
-      this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId, snap.sketch);
+    if (this.selectedSketchIds.length > 0 || this.hoverSketchId !== null || this.selectedItems.some(i => i.kind === "sketchPoint")) {
+      this.setHighlightSketchEntities(this.selectedSketchIds, this.hoverSketchId, snap.sketch, this.hoverSketchPoint);
     }
   }
 
@@ -6202,7 +6205,7 @@ export class Viewport {
       return;
     }
     if (this.cursorBadgeEl.style.display !== "block") this.cursorBadgeEl.style.display = "block";
-    const message = [badge.symbol, badge.hint, badge.readout].filter(Boolean).join(" · ");
+    const message = [badge.symbol, t(badge.hint), badge.readout].filter(Boolean).join(" · ");
     const el = this.cursorBadgeEl;
     if (badge.sizes) {
       if (el.childElementCount !== badge.sizes.length+1) {

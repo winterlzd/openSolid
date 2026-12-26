@@ -65,3 +65,90 @@ func TestSketchIndependentConflictAndRedundancy(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestSketchDragAcrossPivot(t *testing.T) {
+	check := func(t *testing.T, s *Sketch, p PointRef, center Vec2) {
+		t.Helper()
+		for _, tc := range []struct {
+			target, want Vec2
+		}{
+			{V2(-7, 0), V2(-10, 0)}, // The tangent gradient vanishes on the opposite diameter.
+			{V2(-9, 12), V2(-6, 8)},
+			{Vec2{}, V2(10, 0)}, // No preferred direction at the center.
+		} {
+			for _, preview := range []bool{false, true} {
+				trial := s.Clone()
+				r := Solve(trial, SolveOptions{Drag: &p, Target: center.Add(tc.target), SkipDiagnostics: preview})
+				got := trial.Entity(p.Entity).Pts[p.Point]
+				if !r.Solved || got.Dist(center.Add(tc.want)) > 1e-8 {
+					t.Errorf("drag toward %v (preview=%v): %v, want %v, result %+v", tc.target, preview, got, center.Add(tc.want), r)
+				}
+			}
+		}
+	}
+	t.Run("length anchored to origin", func(t *testing.T) {
+		s := sketchOnXY(line(Vec2{}, V2(10, 0)))
+		s.Constraints = []*Constraint{
+			{ID: "base", Kind: Coincident, A: PointRef{"l1", 0}},
+			{ID: "length", Kind: Distance, Driving: true, A: PointRef{"l1", 0}, B: PointRef{"l1", 1}, Value: 10},
+		}
+		check(t, s, PointRef{"l1", 1}, Vec2{})
+	})
+	t.Run("point dimension to origin", func(t *testing.T) {
+		p := PointRef{"p", 0}
+		for _, origin := range []PointRef{{}, {Entity: "__origin__"}} {
+			s := sketchOnXY(&Entity{ID: "p", Kind: EntityPoint, Pts: []Vec2{V2(10, 0)}})
+			s.Constraints = []*Constraint{{ID: "length", Kind: Distance, Driving: true, A: origin, B: p, Value: 10}}
+			check(t, s, p, Vec2{})
+		}
+	})
+	center := V2(7, -2)
+	t.Run("point on fixed circle", func(t *testing.T) {
+		p := &Entity{ID: "p", Kind: EntityPoint, Pts: []Vec2{center.Add(V2(10, 0))}}
+		s := sketchOnXY(p, circle(center, 10))
+		s.Constraints = []*Constraint{
+			{ID: "lock", Kind: Fixed, Refs: []string{"c1"}},
+			{ID: "contact", Kind: PointOnCircle, A: PointRef{"p", 0}, Refs: []string{"c1"}},
+		}
+		check(t, s, PointRef{"p", 0}, center)
+	})
+	t.Run("radius on centered arc", func(t *testing.T) {
+		s := sketchOnXY(&Entity{ID: "a", Kind: EntityArc, Pts: []Vec2{center, center.Add(V2(0, 10)), center.Add(V2(10, 0))}})
+		s.Constraints = []*Constraint{
+			{ID: "center", Kind: Fixed, A: PointRef{"a", 0}},
+			{ID: "radius", Kind: Radius, Refs: []string{"a"}, Value: 10, Driving: true},
+		}
+		check(t, s, PointRef{"a", 2}, center)
+	})
+}
+
+func TestSketchDragRespectsOtherDegreesOfFreedom(t *testing.T) {
+	p := PointRef{"p", 0}
+	s := sketchOnXY(&Entity{ID: "p", Kind: EntityPoint, Pts: []Vec2{V2(10, 0)}}, circle(Vec2{}, 10))
+	s.Constraints = []*Constraint{
+		{ID: "center", Kind: Fixed, A: PointRef{"c1", 0}},
+		{ID: "contact", Kind: PointOnCircle, A: p, Refs: []string{"c1"}},
+	}
+	// A fixed center alone does not lock the radius.
+	target := V2(17, 0)
+	if r := Solve(s, SolveOptions{Drag: &p, Target: target}); !r.Solved ||
+		s.Entity("p").Pts[0].Dist(target) > 1e-7 || math.Abs(s.Entity("c1").Radius-17) > 1e-7 {
+		t.Fatal(r, s.Entities)
+	}
+}
+
+func BenchmarkSketchDragAcrossPivot(b *testing.B) {
+	s := sketchOnXY(line(Vec2{}, V2(10, 0)))
+	s.Constraints = []*Constraint{
+		{ID: "base", Kind: Coincident, A: PointRef{"l1", 0}},
+		{ID: "length", Kind: Distance, Driving: true, A: PointRef{"l1", 0}, B: PointRef{"l1", 1}, Value: 10},
+	}
+	opts := SolveOptions{Drag: &PointRef{"l1", 1}, Target: V2(-9, 12), SkipDiagnostics: true}
+	b.ReportAllocs()
+	for b.Loop() {
+		s.Entities[0].Pts[0], s.Entities[0].Pts[1] = Vec2{}, V2(10, 0)
+		if r := Solve(s, opts); !r.Solved {
+			b.Fatal(r)
+		}
+	}
+}

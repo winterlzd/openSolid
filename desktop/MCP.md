@@ -1988,7 +1988,8 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 - `dimensions` 根据输入几何创建驱动尺寸。直线、中心线和中点线支持 `length` 和 `angle`。方向角在草图局部坐标系内从 +X 逆时针计，示例为 315°，单线角度约束带 `dir:"xAxis"`。圆和圆弧可指定 `diameter` 或 `radius`，矩形可指定 `width` 和 `height`。固定宽高的旋转矩形使用两条边的长度。正方形只需一个长度和一条相等关系。
 - `midpointline` 依次给中点、端点。`rect` 可选 `mode` 为 `corner`、`center`、`threePt`、`threePtCenter` 或 `parallelogram`。`slot` 可选 `straight`、`centerStraight` 或 `arc`，给定 `width`。圆弧槽使用圆心、起点、终点和 `cw`。完整示例和参数可按需请求 `{"what":"schema","kind":"sketch"}`。
 - 对上例的第二条线，`{"action":"move","params":{"entityId":"$last","pointIndex":1,"point":[32,15],"preview":true}}` 只求解预览，响应返回实际位置、自由度和版本。确认后去掉 `preview` 再提交。一次只能选择点移动、整体 `delta:[dx,dy]` 或圆的 `radius`。点移动允许最多两个 `contacts`，例如 `[{"kind":"midpoint","targetEntity":"$1"}]`。移动和吸附可一次撤销。`build_part` 内的移动预览统一用批次级 `dryRun`。
-- 圆弧两端分别与弦的两个端点有重合关系时，移动圆心（`pointIndex:0`）到弦中点并指定上述 `midpoint` 接触即可生成半圆。预览和提交都返回 `solvedPoint`，单个中点接触还会返回解析后的目标图元 ID `midpointEntity`。
+- 点移动的预览和提交都返回实际位置 `solvedPoint`。实际位置到请求点的直线距离以 mm 计，四舍五入到小数点后四位，非零时返回 `targetErrorMm`。例如一条长 10 mm 的直线，起点与原点重合，终点为 `[10,0]`，仅约束长度时，将终点拖向 `[-7,0]` 会得到 `solvedPoint:[-10,0]` 和 `targetErrorMm:3`。
+- 圆弧两端分别与弦的两个端点有重合关系时，移动圆心（`pointIndex:0`）到弦中点并指定上述 `midpoint` 接触即可生成半圆。单个中点接触还会返回解析后的目标图元 ID `midpointEntity`。
 - 移动直线端点到水平或竖直位置时，单独传 `contacts:[{"kind":"horizontal"}]` 或 `contacts:[{"kind":"vertical"}]`，无需目标图元。试算与提交应使用相同的端点、坐标和 `contacts`。
 - 拖动端点到草图原点用 `point:[0,0]` 和 `contacts:[{"kind":"coincident"}]`，同时提交移动与重合关系。
 

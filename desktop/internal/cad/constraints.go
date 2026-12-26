@@ -970,21 +970,26 @@ func (sol *solver) length(e *Entity) float64 {
 }
 
 func (sol *solver) linePoints(c *Constraint) (Vec2, Vec2) {
+	a, b := sol.linePointRefs(c)
+	return sol.point(a), sol.point(b)
+}
+
+func (sol *solver) linePointRefs(c *Constraint) (PointRef, PointRef) {
 	// Older desktop sketches also stored A as the first endpoint when the
 	// whole line was selected. The single entity ref still identifies the line.
 	if len(c.Refs) == 1 && c.A == (PointRef{c.Refs[0], 0}) && c.B.Entity == "" {
 		if e := sol.entity(c.Refs[0]); e != nil && (e.Kind == EntityLine || e.Kind == EntityCenterline) && len(e.Pts) >= 2 {
-			return e.Pts[0], e.Pts[1]
+			return c.A, PointRef{e.ID, 1}
 		}
 	}
 	if c.A.Entity != "" || c.B.Entity != "" {
-		return sol.point(c.A), sol.point(c.B)
+		return c.A, c.B
 	}
 	e := sol.entity(first(c.Refs))
 	if e == nil || len(e.Pts) < 2 {
-		return Vec2{}, Vec2{}
+		return PointRef{}, PointRef{}
 	}
-	return e.Pts[0], e.Pts[len(e.Pts)-1]
+	return PointRef{e.ID, 0}, PointRef{e.ID, len(e.Pts) - 1}
 }
 
 func (sol *solver) fixedVars() {
@@ -1129,9 +1134,9 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 	return iters, norm(rFinal)
 }
 
-// Solve moves the sketch's points until every driving constraint holds, using
-// damped Levenberg–Marquardt, soft manifold dragging, QR DOF/nullspace status,
-// and bounded conflict isolation.
+// Solve uses coordinate differences for supported linear blocks, otherwise
+// damped Levenberg–Marquardt with soft dragging and QR mobility analysis.
+// An infeasible trial restores the previous sketch after conflict analysis.
 func Solve(s *Sketch, opts SolveOptions) SolveResult {
 	if id, err := validateSolve(s, opts); err != nil {
 		r := SolveResult{Status: "conflict", Message: err.Error()}
@@ -1191,28 +1196,11 @@ func solveConstraints(s *Sketch, opts SolveOptions) SolveResult {
 	sol.captureBranches()
 	active := sol.activeIndices()
 
-	var iters int
 	sol.dragGoals(opts)
-	free := len(sol.pulls) > 0 && sol.acceptFreePull(opts.Tolerance)
-	if !free && len(sol.pulls) > 0 {
-		sol.filterRigidPulls(active)
-	}
-	if !free && len(sol.pulls) > 0 {
-		original := sol.readAll()
-		it1, _ := sol.runLM(active, true, opts.MaxIter, opts.Tolerance)
-		it2, hard := sol.runLM(active, false, opts.MaxIter, opts.Tolerance)
-		iters = it1 + it2
-		// A soft pull that left the current solution branch is never a
-		// reason to sacrifice a feasible set of hard dimensions.
-		if !isFinite(hard) || hard > sketchHardTolerance {
-			sol.writeAll(original)
-			if !sol.tryTangentPull(active, original) {
-				it, _ := sol.runLM(active, false, opts.MaxIter, opts.Tolerance)
-				iters += it
-			}
-		}
-	} else {
-		iters, _ = sol.runLM(active, false, opts.MaxIter, opts.Tolerance)
+	direct := sol.solveDifferences(active, opts.Tolerance)
+	iters := 0
+	if direct == nil {
+		iters = sol.solveIterative(active, opts)
 	}
 
 	rHard, spans := sol.residuals(false)
@@ -1237,8 +1225,34 @@ func solveConstraints(s *Sketch, opts SolveOptions) SolveResult {
 		res.updateStatus(true)
 		return res
 	}
-	sol.analyzeDOFAndStates(active, rHard, spans, &res)
+	sol.analyzeDOFAndStates(active, rHard, spans, &res, direct)
 	return res
+}
+
+func (sol *solver) solveIterative(active []int, opts SolveOptions) int {
+	var iters int
+	free := len(sol.pulls) > 0 && sol.acceptFreePull(opts.Tolerance)
+	if !free && len(sol.pulls) > 0 {
+		sol.resolveConstrainedPulls(active)
+	}
+	if !free && len(sol.pulls) > 0 {
+		original := sol.readAll()
+		it1, _ := sol.runLM(active, true, opts.MaxIter, opts.Tolerance)
+		it2, hard := sol.runLM(active, false, opts.MaxIter, opts.Tolerance)
+		iters = it1 + it2
+		// A soft pull that left the current solution branch is never a
+		// reason to sacrifice a feasible set of hard dimensions.
+		if !isFinite(hard) || hard > sketchHardTolerance {
+			sol.writeAll(original)
+			if !sol.tryTangentPull(active, original) {
+				it, _ := sol.runLM(active, false, opts.MaxIter, opts.Tolerance)
+				iters += it
+			}
+		}
+	} else {
+		iters, _ = sol.runLM(active, false, opts.MaxIter, opts.Tolerance)
+	}
+	return iters
 }
 
 func updateDrivenDimensions(s *Sketch, sol *solver) {
@@ -1297,13 +1311,22 @@ func updateDrivenDimensions(s *Sketch, sol *solver) {
 	}
 }
 
-func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []residualSpan, res *SolveResult) {
+func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []residualSpan, res *SolveResult, direct *sketchDifferences) {
 	nActive := len(active)
-	jac := sol.jacobian(active, rHard, false)
-	balanceSketchRows(jac, len(jac))
-	// Row space QR: transpose jac (m x nActive) -> jt (nActive x m) to get
-	// orthonormal basis Q(:, 0:rank) of rowspace(J) and redundant rows!
-	rank, rowOrder, qCols := pivotedQRRowSpace(jac, 1e-6)
+	var rank int
+	var qCols [][]float64
+	var keptRows []bool
+	if direct != nil {
+		rank, keptRows = nActive-direct.dof, direct.kept
+	} else {
+		jac := sol.jacobian(active, rHard, false)
+		balanceSketchRows(jac, len(jac))
+		var rowOrder []int
+		rank, rowOrder, qCols = pivotedQRRowSpace(jac, 1e-6)
+		if res.Solved && len(rHard) > rank {
+			keptRows = orderedIndependentRows(jac, rank, rowOrder)
+		}
+	}
 	res.DOF = nActive - rank
 	if res.DOF < 0 {
 		res.DOF = 0
@@ -1313,7 +1336,6 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 	// Determine redundant constraints (when solved and len(rHard) > rank).
 	redundantSet := make(map[string]bool)
 	if res.Solved && len(rHard) > rank {
-		keptRows := orderedIndependentRows(jac, rank, rowOrder)
 		for _, sp := range spans {
 			kept := 0
 			for r := sp.start; r < sp.start+sp.count; r++ {
@@ -1387,11 +1409,17 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 	res.updateStatus(false)
 
 	// Compute per-variable nullspace mobility: 1 - sum_j Q[var][j]^2.
-	activePos := make(map[int]int, len(active))
-	for ai, vi := range active {
-		activePos[vi] = ai
+	var activePos map[int]int
+	if direct == nil {
+		activePos = make(map[int]int, len(active))
+		for ai, vi := range active {
+			activePos[vi] = ai
+		}
 	}
 	varFree := func(vi int) bool {
+		if direct != nil {
+			return direct.parent[vi] != sol.n
+		}
 		ai, ok := activePos[vi]
 		if !ok {
 			return false // frozen
@@ -1439,7 +1467,7 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 			}
 			if axes != "" {
 				m := SketchMobility{Entity: e.ID, Point: i, Axes: axes}
-				if axes == "xy" && rank > 0 {
+				if axes == "xy" && direct == nil && rank > 0 {
 					// Restrict the nullspace projector I-QQᵀ to this point. A
 					// rank-one block gives the tangent even on a rotated line.
 					xx, xy, yy := 1., 0., 1.
@@ -1487,29 +1515,24 @@ func pivotedQRRowSpace(jac [][]float64, tol float64) (int, []int, [][]float64) {
 	if n == 0 {
 		return 0, nil, nil
 	}
-	rows := make([][]float64, m)
+	var rowBuf, qBuf sketchMatrixScratch
+	rows, qCols := rowBuf.reset(m, n), qBuf.reset(n, m)
 	order := make([]int, m)
-	for i := 0; i < m; i++ {
-		rows[i] = append([]float64{}, jac[i]...)
+	norms := make([]float64, m)
+	for i, row := range jac {
+		copy(rows[i], row)
+		norms[i] = squaredNorm(row)
 		order[i] = i
 	}
-	qCols := make([][]float64, n)
-	for c := 0; c < n; c++ {
-		qCols[c] = make([]float64, m)
-	}
-
+	columns := make([]int, 0, n)
 	rank := 0
 	for rank < m && rank < n {
 		// Pick row with maximum remaining L2 norm (pivot).
 		piv := -1
 		bestNorm2 := tol * tol
 		for i := rank; i < m; i++ {
-			var n2 float64
-			for c := 0; c < n; c++ {
-				n2 += rows[i][c] * rows[i][c]
-			}
-			if n2 > bestNorm2 {
-				bestNorm2 = n2
+			if norms[i] > bestNorm2 {
+				bestNorm2 = norms[i]
 				piv = i
 			}
 		}
@@ -1519,33 +1542,47 @@ func pivotedQRRowSpace(jac [][]float64, tol float64) (int, []int, [][]float64) {
 		rows[rank], rows[piv] = rows[piv], rows[rank]
 		order[rank], order[piv] = order[piv], order[rank]
 
+		norms[rank], norms[piv] = norms[piv], norms[rank]
 		rNorm := math.Sqrt(bestNorm2)
-		qVec := make([]float64, n)
-		for c := 0; c < n; c++ {
-			qVec[c] = rows[rank][c] / rNorm
-			qCols[c][rank] = qVec[c]
+		qVec := rows[rank]
+		columns = columns[:0]
+		for c, v := range qVec {
+			if v != 0 {
+				qVec[c] = v / rNorm
+				qCols[c][rank] = qVec[c]
+				columns = append(columns, c)
+			}
 		}
-		// Orthogonalize remaining rows against qVec.
+		// Sketch equations usually share few coordinates. Skip orthogonal
+		// rows and recompute norms exactly only for rows that changed. Using
+		// norm² - dot² instead would lose precision near the rank cutoff.
 		for i := rank + 1; i < m; i++ {
+			row := rows[i]
 			var dot float64
-			for c := 0; c < n; c++ {
-				dot += rows[i][c] * qVec[c]
+			for _, c := range columns {
+				dot += row[c] * qVec[c]
 			}
-			for c := 0; c < n; c++ {
-				rows[i][c] -= dot * qVec[c]
+			if dot == 0 {
+				continue
 			}
+			for _, c := range columns {
+				row[c] -= dot * qVec[c]
+			}
+			norms[i] = squaredNorm(row)
 		}
 		rank++
 	}
 	return rank, order, qCols
 }
 
-func norm(v []float64) float64 {
+func norm(v []float64) float64 { return math.Sqrt(squaredNorm(v)) }
+
+func squaredNorm(v []float64) float64 {
 	var s float64
 	for _, x := range v {
 		s += x * x
 	}
-	return math.Sqrt(s)
+	return s
 }
 
 func solveDense(a [][]float64, b []float64) ([]float64, bool) {

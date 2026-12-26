@@ -556,7 +556,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "sketch", Kind: "move", Summary: "Move a sketch point, translate an entity or resize a circle. Return solved positions in mm.",
 		Required: []string{"action=move", "entityId"},
 		Optional: map[string]any{"point": "[x,y]", "pointIndex": "0-based, default 0", "contacts": "at point, [{kind:midpoint|coincident|pointOnLine|pointOnCircle|fixed,targetEntity,targetPoint}]. Use [{kind:coincident}] at the origin. For intersections supply two curves. For an aligned line endpoint use just [{kind:horizontal}] or [{kind:vertical}].", "delta": "[dx,dy]", "radius": ">0", "preview": "bool, dry run outside build_part", "docId": "string", "ifRevision": "int"},
-		Notes:    "Choose exactly one of point, delta, radius. Use preview:true first. Commit with ifRevision from preview. Entity aliases $1 and $last accepted.",
+		Notes:    "Choose exactly one of point, delta, radius. Use preview:true first. Commit with ifRevision from preview. Entity aliases $1 and $last accepted. Point moves return solvedPoint and targetErrorMm (distance to the requested point in mm, omitted if zero at 4 decimal places).",
 		Example:  `{"action":"move","params":{"entityId":"$1","pointIndex":1,"point":[30,12],"preview":true}}`,
 	},
 	"views": {

@@ -2697,13 +2697,16 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			a.svc.mu.Unlock()
 			return sketchErr(err), nil
 		}
+		report := func(ent *cad.Entity, dof int) *mcp.ToolResult {
+			return mcp.JSONResult(sketchMoveReport(input, ent, dof, args.Preview, decodeRep.Warnings))
+		}
 		if args.Preview {
 			move, err := trialSketchMove(t, input, false)
 			a.svc.mu.Unlock()
 			if err != nil {
 				return sketchErr(err), nil
 			}
-			return mcp.JSONResult(sketchMoveReport(input, move.sketch.Entity(input.EntityID), move.solve.DOF, true, decodeRep.Warnings)), nil
+			return report(move.sketch.Entity(input.EntityID), move.solve.DOF), nil
 		}
 		a.svc.mu.Unlock()
 		after, err := a.svc.CommitSketchMove(input)
@@ -2713,7 +2716,7 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 		input.Revision = after.Revision
 		for _, ent := range after.Sketch.Entities {
 			if ent.ID == input.EntityID {
-				return mcp.JSONResult(sketchMoveReport(input, ent, after.Sketch.Dof, false, decodeRep.Warnings)), nil
+				return report(ent, after.Sketch.Dof), nil
 			}
 		}
 		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil

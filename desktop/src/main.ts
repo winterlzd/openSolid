@@ -1094,7 +1094,7 @@ const vp = new Viewport(canvas, overlay, {
   },
 
   onSketchCameraChange() {
-    sketch.refreshMobilityScale();
+    sketch.refreshOverlayScale();
   },
 
   onTriadClick(_axis, viewName) {

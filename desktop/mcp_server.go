@@ -353,7 +353,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":       map[string]any{"type": "string", "description": "See inspect schema sketch."},
+				"action":       map[string]any{"type": "string", "description": "See inspect schema sketch or move."},
 				"sketchId":     strT,
 				"plane":        strT,
 				"faceTopoId":   strT,

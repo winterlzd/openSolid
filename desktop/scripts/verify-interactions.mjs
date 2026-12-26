@@ -27,8 +27,9 @@ const rpc = async (name, ...args) => {
   return data.result;
 };
 const ready = async page => {
-  await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=webgl2]');
-  await page.waitForTimeout(380); // allow the 260ms Normal To / Fit transition to settle
+  // The final Normal To / Fit frame can arrive after the nominal duration
+  // on software WebGL. Only pick sketch geometry once that frame is drawn.
+  await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=webgl2]:not([data-camera-transition])');
 };
 async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "") {
   const page = await browser.newPage({ viewport: { width: 1520, height: 988 }, deviceScaleFactor: dpr });
@@ -2511,6 +2512,97 @@ async function sketchOnOffsetFace() {
   } finally { await page.close(); }
 }
 
+async function sketchFeedback() {
+  await reset();
+  await rpc("BeginSketch", "Front");
+  const page = await open();
+  try {
+    const box = await page.locator("#canvas").boundingBox();
+    const x = box.x + box.width/2, y = box.y + box.height/2;
+    const click = (a,b) => page.mouse.click(x+a,y-b);
+    const move = (a,b) => page.mouse.move(x+a,y-b);
+    const badge = page.locator(".vp-cursor-badge");
+    await page.keyboard.press("l");
+    await click(0,0);
+    await click(150,0);
+    const line = await waitForDocument(page,d => d.sketch.entities.length === 1);
+    await page.keyboard.press("Escape");
+    await page.locator('[data-command="sketch:dimension"]').first().click();
+    await click(75,0);
+    await move(215,80);
+    await badge.filter({hasText:"水平"}).waitFor();
+    await click(215,80);
+    const field = page.locator("#dp-val");
+    await field.fill("42");
+    await field.press("Enter");
+    const sized = await waitForDocument(page,d => d.sketch.constraints.some(c=>c.kind==="distance"));
+    assert.equal(sized.sketch.constraints.find(c=>c.kind==="distance").dir,"horizontal");
+    assert.ok(Math.abs(sized.sketch.entities[0].pts[1].x-42)<1e-6);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+z");
+    await waitForDocument(page,d => d.revision !== sized.revision && d.sketch.constraints.length === line.sketch.constraints.length);
+
+    // Keep the pointer still while the modifier changes. A preview cannot
+    // change the document or consume an undo step.
+    await page.keyboard.press("l");
+    await click(-250,-105);
+    await click(-112,-205);
+    const free = await waitForDocument(page,d=>d.sketch.entities.length===2);
+    await page.keyboard.press("Escape");
+    await move(-112,-205);
+    await page.mouse.down();
+    const preview = async action => {
+      const response = page.waitForResponse(r => r.url().endsWith("/Solid.PreviewSketchMove"));
+      await action();
+      const res = await response;
+      assert.ok(res.ok());
+      return (await res.json()).result.entities[1].pts;
+    };
+    const snapped = await preview(() => move(-90,-108));
+    assert.ok(Math.abs(snapped[0].y-snapped[1].y)<1e-6);
+    await badge.filter({hasText:"水平"}).waitFor();
+    const raw = await preview(() => page.keyboard.down("Control"));
+    assert.ok(Math.abs(raw[0].y-raw[1].y)>1e-3);
+    await badge.waitFor({state:"hidden"});
+    assert.deepEqual(await preview(() => page.keyboard.up("Control")),snapped);
+    assert.equal((await state()).revision,free.revision);
+    await page.mouse.up();
+    const drop = await waitForDocument(page,d=>d.revision!==free.revision);
+    assert.deepEqual(drop.sketch.entities[1].pts,snapped);
+    await page.keyboard.press("Control+z");
+    const undo = await waitForDocument(page,d=>d.revision!==drop.revision);
+    assert.deepEqual(undo.sketch.entities,free.sketch.entities);
+    console.log("PASS outlying Smart Dimension, Ctrl snap preview, drop and undo");
+
+    // A fixed length and automatic axis snap were individually feasible,
+    // but dropping inside the radius used to roll the whole gesture back.
+    await reset();
+    await rpc("BeginSketch","Front");
+    const pts = line.sketch.entities[0].pts;
+    const pivot = await rpc("AddEntityEx",{
+      kind:"line",pts,dimensions:["length"],anchors:[{kind:"coincident",point:0}],
+    },[]);
+    assert.equal(pivot.sketch.dof,1);
+    await page.reload();
+    await ready(page);
+    await move(150,0);
+    await page.mouse.down();
+    const projected = page.waitForResponse(r => r.url().endsWith("/Solid.PreviewSketchMove"));
+    await move(-100,1);
+    const result = (await (await projected).json()).result;
+    assert.ok(Math.abs(result.entities[0].pts[1].x + pts[1].x)<1e-6);
+    await page.mouse.up();
+    const rotated = await waitForDocument(page,d=>d.revision!==pivot.revision);
+    assert.equal(rotated.sketch.dof,0);
+    assert.deepEqual(rotated.sketch.entities[0].pts,result.entities[0].pts);
+    await page.keyboard.press("Control+z");
+    const original = await waitForDocument(page,d=>d.revision!==rotated.revision);
+    assert.equal(original.sketch.dof,1);
+    assert.deepEqual(original.sketch.entities[0].pts,pts);
+    console.log("PASS constrained endpoint across pivot with automatic horizontal relation");
+  } finally { await page.close(); }
+}
+
 async function sketch() {
   await reset();
   const page = await open();
@@ -4551,6 +4643,7 @@ async function coreInteractions() {
   await faceSketchVisibility();
   await overlappingFaceSketchLines();
   await sketchOnOffsetFace();
+  await sketchFeedback();
   await sketch();
   await numericSketch();
   await profileRecovery();
@@ -4568,7 +4661,9 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-mirror") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-feedback") {
+    await sketchFeedback();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-mirror") {
     await sketchMirror(false);
     await sketchMirror(true);
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-controls") {

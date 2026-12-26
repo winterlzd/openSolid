@@ -4425,7 +4425,11 @@ func sketchMoveReport(in SketchMoveInput, e *cad.Entity, dof int, preview bool, 
 		result["pointCount"] = len(e.Pts)
 	}
 	if in.Mode == "point" {
-		result["solvedPoint"] = vec2Arr(e.Pts[in.PointIndex])
+		solved := e.Pts[in.PointIndex]
+		result["solvedPoint"] = vec2Arr(solved)
+		if miss := round4(solved.Dist(in.Target)); miss > 0 {
+			result["targetErrorMm"] = miss
+		}
 		if len(in.Contacts) == 1 && in.Contacts[0].Kind == "midpoint" && len(in.Contacts[0].Refs) == 1 {
 			result["midpointEntity"] = in.Contacts[0].Refs[0]
 		}
