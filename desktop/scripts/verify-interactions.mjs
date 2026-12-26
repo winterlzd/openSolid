@@ -1802,6 +1802,16 @@ async function linuxRing() {
   return rpc("AddFeature",{kind:"extrude",sketchId,op:"boss",depth:40});
 }
 
+async function waitForFullDPI(page) {
+  // Startup layout and panel resizing can temporarily use the adaptive buffer.
+  await page.waitForFunction(()=>{
+    const canvas=document.querySelector('#canvas[data-renderer="webgl2"]:not([data-motion-backend])');
+    if (!canvas) return false;
+    const rect=canvas.getBoundingClientRect();
+    return Math.abs(canvas.width-2*rect.width)<2 && Math.abs(canvas.height-2*rect.height)<2;
+  });
+}
+
 // Sampling is a context creation option. Applying the preference must
 // leave the live document and WebGL context alone until the next startup.
 async function linuxSampling(){
@@ -1810,13 +1820,7 @@ async function linuxSampling(){
   const canvas=page.locator("#canvas");
   const screenshot=process.env.OPEN_SOLID_SAMPLING_SCREENSHOT;
   const observe=async id=>{
-    await canvas.waitFor();
-    await page.waitForSelector("#canvas[data-renderer=webgl2]:not([data-motion-backend])");
-    // Startup layout can temporarily use the adaptive navigation buffer.
-    await page.waitForFunction(()=>{
-      const c=document.getElementById("canvas"), rect=c.getBoundingClientRect();
-      return Math.abs(c.width-2*rect.width)<2 && Math.abs(c.height-2*rect.height)<2;
-    });
+    await waitForFullDPI(page);
     const r=await canvas.evaluate(c=>{
       const gl=c.getContext("webgl2"), rect=c.getBoundingClientRect();
       return {profile:c.dataset.webglProfile,samples:gl.getParameter(gl.SAMPLES),
@@ -1915,6 +1919,7 @@ async function linuxStudy() {
     await button("传动与运动").click();
     await button("运动研究").click();
     await page.locator("#ms-summary").filter({hasText:"61 帧"}).waitFor();
+    await waitForFullDPI(page);
     const count=Math.min(16,Math.max(1,Number(process.env.OPEN_SOLID_STUDY_TRIALS)||2));
     const reference=process.env.OPEN_SOLID_STUDY_REFERENCE==="1";
     const sample=await page.locator("#canvas").evaluate(async(c,count)=>{
@@ -1992,6 +1997,7 @@ async function linuxWheel() {
   const count=Math.min(16,Math.max(1,Number(process.env.OPEN_SOLID_WHEEL_TRIALS)||2));
   try {
     const canvas=page.locator("#canvas");
+    await waitForFullDPI(page);
     const sample=await canvas.evaluate(async (c,count)=>{
       const gl=c.getContext("webgl2");
       const ext=gl.getExtension("WEBGL_debug_renderer_info");
@@ -2030,13 +2036,12 @@ async function linuxWheel() {
         else await completed();
         const feedback=performance.now()-t;
         const backend=cpu?"canvas2d":"webgl2";
-        while(c.dataset.motionBackend){
+        while(c.dataset.motionBackend || c.width!==initial[0] || c.height!==initial[1]){
           if(performance.now()-t>16000)throw Error("wheel never restored WebGL");
           await next();
         }
         await completed();
         const total=performance.now()-t;
-        if(c.width!==initial[0]||c.height!==initial[1])throw Error("wrong backing size after wheel");
         results.push({backend,feedbackMs:Math.round(feedback*10)/10,fullMs:Math.round(total*10)/10});
       }
       return {driver,initial,msaa:gl.getContextAttributes()?.antialias,results,glError:gl.getError()};
@@ -2077,7 +2082,7 @@ async function linuxWheel() {
         results.push(await page.evaluate(()=>window.pressDraw));
         await page.mouse.move(x+12,y+8);
         await page.mouse.up({button:"middle"});
-        await page.waitForSelector("#canvas:not([data-motion-backend])");
+        await waitForFullDPI(page);
         await page.evaluate(async()=>{await new Promise(requestAnimationFrame);await window.waitSceneDraw()});
       }
       console.log("Linux middle press",JSON.stringify(results));
