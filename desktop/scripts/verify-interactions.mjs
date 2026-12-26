@@ -2310,9 +2310,9 @@ async function settings() {
   await ready(page);
   assert.ok(await has("Left"));
   await page.keyboard.press("Space");
-  const choices = await page.locator(".orient-popover").innerText();
-  assert.equal(choices.split("左视").length, 2);
-  assert.ok(!choices.includes("右视"));
+  const orientation = page.locator("#view-orientation-panel");
+  assert.equal(await orientation.getByRole("button", { name: "左视", exact: true }).getAttribute("title"), "左视 (Ctrl+3 / Ctrl+4)");
+  assert.equal(await orientation.getByRole("button", { name: "右视", exact: true }).getAttribute("title"), "右视");
   await page.keyboard.press("Escape");
   await page.locator('[data-key="plane:Left"]').first().dblclick();
   const doc = await waitForDocument(page, d => d.sketch);
