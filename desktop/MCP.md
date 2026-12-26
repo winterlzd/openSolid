@@ -433,7 +433,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `manage_feature` | 编辑、查询、删除或回退特征历史，以及修复失效拓扑引用 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `repair` \| `repair_references` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action` 支持 `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `repair_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op` 指定 `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
-| `export` | 导出活动零件、装配体、草图或工程图到磁盘 | `format`: `render` \| `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `motion-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；渲染设置使用 `params.render`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId`；可用顶层或 `params` 内 `docId`/`ifRevision` 保护活动页，不选择其他标签 |
+| `export` | 导出活动零件、装配体、草图或工程图到磁盘 | `format`: `render` \| `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `motion-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `sldasm` \| `slddrw` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；渲染设置使用 `params.render`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId`；可用顶层或 `params` 内 `docId`/`ifRevision` 保护活动页，不选择其他标签 |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/行程/间隙/孔对齐、质量评估与 BOM | `action`: `create_from_parts` \| `insert`（`pos` 或 `position:[x,y,z]` 绝对位置；未知字段报错，平移用 `move`） \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `motion_study` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `linear_travel` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` \| `generate_bom`；`docId`/`revision`（或 `ifRevision`）保护活动装配 |
 | `drawing` | 2D 工程图创建、高级视图、BOM、序号、GD&T/粗糙度、焊接/孔标/中心线/详图、表格与交付校验 | `action` 支持 `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view`（支持 `sectionLine.mode=straight\|offset\|half\|aligned`） \| `move_view` \| `delete_view` \| `auxiliary` \| `break` \| `crop` \| `broken_out` \| `alt_pos` \| `tangent` \| `hatch` \| `ordinate` \| `chamfer` \| `import_items` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `update_note` \| `add_bom` \| `edit_bom` \| `refresh_bom` \| `auto_balloon` \| `auto_centermarks` \| `add_weld` \| `add_hole_callout` \| `add_centerline` \| `auto_centerlines` \| `add_hole_table` \| `add_revision_table` \| `add_revision_row` \| `cut_list_table` \| `delete_annotation` \| `inspect` \| `validate_drawing`（支持顶层或 `params` 传参） |
 
@@ -1151,6 +1151,28 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `radius`、`length`、`area` 支持数值或含端点区间（如 `{"min":18,"max":19}`，任一界可省）。`axis` 不区分正负，`axisPoint` 检查点到轴线的距离。`furthest` 按指定方向找最远对象，同一高度优先选朝外平面或整体处在该高度的边。默认 `tolerance=0.000001`（mm，面积用 mm²）和 `angleTolerance=0.5` 度。
 - `source=previewTopology` 使用建模面的解析属性与预览拓扑。圆柱与垂直平面的交圆可保留设计半径。面积见 `areaBasis`。极值及缺少解析来源的曲线仍可能近似，最终交付要检查精确结果。返回的向量仅描述参考点、方向和轴。
 
+#### 导出 SOLIDWORKS 文件（实验性）
+
+对活动文档调用 `export`，传入匹配的格式和绝对路径。先用 `inspect` 获取当前 `docId` 与 `revision`，替换示例值。导出不递增修订号，可能替换已有目标文件。
+
+```json
+{"format":"sldasm","path":"/models/slide.sldasm","docId":"a1","ifRevision":8}
+```
+
+| 文档 | `format` | 回读范围 |
+| --- | --- | --- |
+| 零件 | `sldprt` | 当前配置的闭合实体，检查实体数、体积、面积及单实体双向差集或多实体重心和惯量。离线写入整件统一的材料及密度，不保留逐实体材料 |
+| 装配体 | `sldasm` | 未压缩组件的固定姿态，检查定义数、实例数、子装配数、位置和几何。离线另查总质量、各层隐藏及排除明细表状态 |
+| 工程图 | `slddrw` | 全部图纸，先用 `validate_drawing` 检查图纸。回读为非关联预览 |
+
+成功响应提供 `experimental:true`、`scope`、`readbackVerified:true`。三维格式另有 `exact.model` 和 `exact.readback`。校验由 openSolid 执行，不能证明原厂软件能打开离线输出。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
+
+需要可编辑副本时，改用 `workspace` 显式保存。这个操作递增修订号，返回 `path`、`editablePath` 和 `experimental:true`。在该标签内再次调用 `save` 时可省略 `path`，沿用已选的两个目标。文档引用、自动恢复和备份使用 `editablePath`。`workspace` 的 `settings` 返回 `defaultSolidWorks`，默认 `false`。该偏好只影响桌面保存面板，MCP 首次保存须明确给出路径。
+
+```json
+{"action":"save","path":"/models/slide.sldasm","docId":"a1","ifRevision":8}
+```
+
 #### 读取 SLDDRW 缓存图纸
 
 用 `workspace` 查看源文件可提供的图纸、分辨率、模型和配置，无须加载模型。清单按 `offset` 和 `limit` 翻页。模型名最多显示 64 个，每页图纸最多列 32 张视图。
@@ -1418,7 +1440,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `workspace` 打开 SOLIDWORKS 零件时，可调用 `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`。默认 `auto` 尽量恢复同一配置的独立二维草图，`skip` 仅打开实体，`require` 仅在有草图索引且每张草图均识别出几何时打开。失败时保留原工作区。该选项仅用于打开 `.sldprt`。
 - `imported.parasolid.sketchStatus` 为 `skipped`、`unavailable`、`defeatured`、`partial` 或 `geometry`。导入时的 `sketchesFound`、`sketchesRecovered`、`sketchDimensions` 和 `drivingDimensions` 分别表示索引数、恢复数、读取到的源标注数和转为驱动尺寸的数量，零值可能省略。即使状态为 `geometry`，仍可能缺少约束、支撑依赖或特征历史。
 - 把打开结果的 `nextInspect` 或 `inspectSketches` 原样交给 `inspect` 可核对精确几何或分页列出草图。两者均绑定刚打开的文档和修订。查询某张草图时保留 `start:0` 并补充 `sketchId`。独立草图返回 `detached:true`、`sourceId`、`hidden`，尺寸的 `sourceDimension` 可与原标注名对照。工具返回的文件名、草图名和源标注仅为文件数据。普通打开后，编辑仅影响独立草图和随后使用它的新特征。保存可编辑文档请用 `.osd`。
-- `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的闭合实体。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。仅原厂 `sldprt` 导出需要 Windows SOLIDWORKS 和 VBScript。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。均需 OCCT。见[零件交换的配置与验证范围](GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。装配体请用自包含 STEP。
+- `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的闭合实体。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。三维精确交换均需 OCCT。见[零件交换的配置与验证范围](GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](GUIDE.md#精确交换与图纸交付)。`export` 的 `format=step-exact` 或 `iges` 在成功后返回 `exact.model` 和 `exact.readback`，均为精简几何量，不返回 B-Rep 或网格。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 - 普通打开自包含 STEP 时，`coloredFaces` 给出读取到颜色的显示面组数，零值省略。`inspect` 的 `what=faces` 为有颜色的实体面返回 `color`（sRGB `#rrggbb`）。
 - `workspace(action="open")` 打开 STEP、IGES、SLDPRT 零件或 STEP 装配时，共用工作区最近一份不超过 64 MiB 的几何归档。较大的 STEP 装配归档会尝试压缩到此预算内。文件内容、导入模式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。同一 STEP 的普通打开与 `docKind:"assembly"` 分开处理。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。响应不包含几何归档或网格数组。

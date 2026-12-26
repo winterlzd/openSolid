@@ -49,8 +49,8 @@ Usage:
   opensolid-cli solidworks <file> [--out path] [--config-id id] [--config name] [--search-root directory] [--partial|--recover-mates] [--sketch-mode mode]
   opensolid-cli build <file> [--set name=val ...] [--config name] [--out path] [--json]
   opensolid-cli inspect <file> [--json] [--exact] [--density kg/m3]
-  opensolid-cli export <file> --format step|step-exact|iges|stl|obj|3mf|dxf|svg|pdf|pdf-all --out <path> [--config all|name] [--sketch id] [--json]
+  opensolid-cli export <file> --format step|step-exact|iges|sldprt|sldasm|slddrw|stl|obj|3mf|dxf|svg|pdf|pdf-all --out <path> [--config all|name] [--sketch id] [--json]
   opensolid-cli check <file> [--strict-exact] [--json]
-  opensolid-cli drawing <file.osdrw> --export pdf|pdf-all|svg|dxf --out <path> [--sheet id|name] [--json]
+  opensolid-cli drawing <file.osdrw> --export pdf|pdf-all|svg|dxf|slddrw --out <path> [--sheet id|name] [--json]
   opensolid-cli commands [--category part|sketch|assembly|drawing|evaluate]`)
 }

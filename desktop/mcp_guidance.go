@@ -420,7 +420,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	},
 	"workspace": {
 		Tool: "workspace", Kind: "workspace", Summary: "Open, switch and save native tabs. On home use recent, new, open or recover. Recent lists up to ten files and recovery copies.",
-		Required: []string{"action"}, Optional: map[string]any{"docKind": "part|assembly|drawing", "path": "absolute .osd, .osa or .osdrw path", "docId": "target for switch, active tab guard on save", "ifRevision": "current revision on save", "params.relativeSources": "save .osa and .osdrw with ./filename links to sibling .osd and .osa files. Other directories stay absolute"},
+		Required: []string{"action"}, Optional: map[string]any{"docKind": "part|assembly|drawing", "path": "absolute .osd, .osa or .osdrw path. Experimental .sldprt, .sldasm or .slddrw saves also return editablePath", "docId": "target for switch, active tab guard on save", "ifRevision": "current revision on save", "params.relativeSources": "save .osa and .osdrw with ./filename links to sibling .osd and .osa files. Other directories stay absolute"},
 		Notes:   "Save increments revision. Read docId and revision from the response before the next guarded operation. For a movable folder save parts first, then assembly and drawing with relativeSources:true. For formulas see configure and design_intent.",
 		Example: `{"action":"save","path":"/path/to/shaft.osd","docId":"p1","ifRevision":5}`,
 	},
@@ -454,7 +454,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"export": {
 		Tool: "export", Kind: "export", Summary: "Export the active document and check the returned path, size and exact readback when available.", Required: []string{"format", "path"},
 		Optional: map[string]any{"params.docId|ifRevision": "active tab guards", "frameId": "part output frame", "params.bodyIndex|bodyIndices": "zero-based part body selection for exact export"},
-		Notes:    "Save the editable original with workspace save first. Use step-exact for part or assembly STEP, iges for a part, pdf or pdf-all for drawing sheets. Verify validate_drawing before exporting. An existing path can be replaced.", Example: `{"format":"step-exact","path":"/path/to/hub.step","params":{"docId":"p1","ifRevision":6}}`,
+		Notes:    "Use step-exact for part or assembly STEP, iges for a part, pdf or pdf-all for drawings. Experimental SOLIDWORKS formats require matching extensions. sldprt stores solids, sldasm fixed occurrences, slddrw all sheets with non-associative previews. Readback checks openSolid only. workspace save with these extensions also writes an editable companion. Validate drawings before export. An existing path can be replaced.", Example: `{"format":"step-exact","path":"/path/to/hub.step","params":{"docId":"p1","ifRevision":6}}`,
 	},
 	"design_intent": {
 		Tool: "workspace", Kind: "design_intent", Summary: "Persist the engineering brief, assumptions, unresolved questions, parameter formulas and acceptance checks with the part.",

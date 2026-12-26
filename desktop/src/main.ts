@@ -2144,7 +2144,14 @@ async function boot() {
   if(nativeCanvas) await syncNative("settings",settingsPages());
   let preferredSide = sidePlane();
   await syncInitialViews();
+  let preferSolidWorks = getAppSettings().defaultSolidWorks;
+  await Solid.setDefaultSolidWorks(preferSolidWorks);
   onAppSettingsChange(() => {
+    const nextSave = getAppSettings().defaultSolidWorks;
+    if (preferSolidWorks !== nextSave) {
+      preferSolidWorks = nextSave;
+      void Solid.setDefaultSolidWorks(nextSave).catch(error => showToast(error, true));
+    }
     const nextPolicy=displayPolicy();
     if (JSON.stringify(policy)!==JSON.stringify(nextPolicy)) {
       policy=nextPolicy;
@@ -5724,6 +5731,16 @@ async function runCommand(id: string) {
         await exportModelFile("stl");
         break;
 
+      case "export:solidworks": {
+        if (!snap) break;
+        const format = snap.docType === "drawing" ? "slddrw" : snap.docType === "assembly" ? "sldasm" : "sldprt";
+        if (format === "slddrw") {
+          if (!await Solid.exportDrawingFile(format)) break;
+          apply(await Solid.stateFor(lastBodyRev));
+        } else if (!await exportModelFile(format)) break;
+        showToast(snap.message, false);
+        break;
+      }
       case "export:step-exact":
       case "export:fcstd":
       case "export:f3d":

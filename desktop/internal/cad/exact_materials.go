@@ -9,6 +9,7 @@ import (
 // of the geometry hash and capture the analytic supports before releasing
 // the document lock. An explicit uniform override needs no matching.
 type exactMaterial struct {
+	name     string
 	density  float64
 	supports []FaceSurface
 	problem  string
@@ -21,7 +22,13 @@ func (d *Document) exactMaterials(build *BuildResult) []exactMaterial {
 	rows := make([]exactMaterial, len(build.Bodies))
 	mixed := false
 	for i := range rows {
-		rows[i].density = d.EffectiveDensity(fmt.Sprintf("body%d", i+1))
+		id := fmt.Sprintf("body%d", i+1)
+		if spec, ok := d.MaterialForBody(id); ok {
+			rows[i].name = spec.Name
+		} else if d.SourceDensity > 0 && d.Imported != nil && d.Imported.Parasolid != nil {
+			rows[i].name = d.Imported.Parasolid.Material
+		}
+		rows[i].density = d.EffectiveDensity(id)
 		mixed = mixed || rows[i].density != rows[0].density
 	}
 	if mixed && len(rows) <= 256 {
@@ -34,6 +41,21 @@ func (d *Document) exactMaterials(build *BuildResult) []exactMaterial {
 		}
 	}
 	return rows
+}
+
+// UniformMaterial describes a single configuration-level assignment. A mixed
+// part has no such assignment, even if the materials have equal densities.
+func (p *ExactPlan) UniformMaterial() ProductStyle {
+	if p == nil || len(p.materials) == 0 {
+		return ProductStyle{}
+	}
+	first := p.materials[0]
+	for _, m := range p.materials[1:] {
+		if m.name != first.name || m.density != first.density {
+			return ProductStyle{}
+		}
+	}
+	return ProductStyle{Material: first.name, Density: first.density}
 }
 
 func (p *ExactPlan) transformMaterials(mat Mat4) {

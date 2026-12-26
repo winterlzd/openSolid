@@ -29,9 +29,23 @@ func (p *ProjectedViewResult) prepareShading(height float64) {
 // Scan convert in the same painter order as vector export. Pixel centres
 // and half-open spans give neighbouring triangles a common edge without gaps.
 func (p *ProjectedViewResult) shadePreview() string {
-	span := p.BoundsMax.Sub(p.BoundsMin)
-	if !isFiniteVec2(span) || span.X <= 0 || span.Y <= 0 {
+	img := p.ShadedImage()
+	if img == nil {
 		return ""
+	}
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, img); err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+// ShadedImage renders the view at its paper-space bounds, with transparent margins.
+func (p *ProjectedViewResult) ShadedImage() *image.NRGBA {
+	span := p.BoundsMax.Sub(p.BoundsMin)
+	if len(p.ShadedTris) == 0 || !isFiniteVec2(span) || span.X <= 0 || span.Y <= 0 {
+		return nil
 	}
 	scale := min(32.0, 2048/max(span.X, span.Y))
 	w, h := max(1, int(math.Ceil(span.X*scale))), max(1, int(math.Ceil(span.Y*scale)))
@@ -75,12 +89,7 @@ func (p *ProjectedViewResult) shadePreview() string {
 			}
 		}
 	}
-	var buf bytes.Buffer
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := enc.Encode(&buf, img); err != nil {
-		return ""
-	}
-	return base64.StdEncoding.EncodeToString(buf.Bytes())
+	return img
 }
 
 // A single non-zero winding path for all coplanar same-colour triangles

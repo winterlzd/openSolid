@@ -7572,6 +7572,119 @@ func TestMCPSolverMobilityAndConflictSets(t *testing.T) {
 	}
 }
 
+func TestMCPSolidWorksMultiBodySave(t *testing.T) {
+	requireSLDPRT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	if c.mustTool("workspace", obj{"action": "settings"})["defaultSolidWorks"] != false {
+		t.Fatal("experimental saves should be opt-in")
+	}
+	s.SetDefaultSolidWorks(true)
+	if c.mustTool("workspace", obj{"action": "settings"})["defaultSolidWorks"] != true {
+		t.Fatal("save preference not synchronized")
+	}
+	s.SetDefaultSolidWorks(false)
+	c.mustTool("build_part", obj{"ops": []obj{
+		{"type": "primitive", "params": obj{"kind": "cylinder", "plane": "front", "radius": 3, "depth": 7}},
+		{"type": "primitive", "params": obj{"kind": "box", "plane": "front", "center": []float64{20, 0}, "width": 5, "height": 4, "depth": 7, "merge": false}},
+	}})
+	file := filepath.Join(t.TempDir(), "双实体.sldprt")
+	before := s.State()
+	res := c.mustTool("workspace", obj{"action": "save", "path": file, "docId": before.DocID, "ifRevision": before.Revision})
+	if res["editablePath"] != file+".osd" || res["experimental"] != true || num(res, "revision") != float64(before.Revision+1) {
+		t.Fatal(res)
+	}
+	res = c.mustTool("workspace", obj{"action": "save", "docId": before.DocID, "ifRevision": before.Revision + 1})
+	if res["path"] != file || res["editablePath"] != file+".osd" {
+		t.Fatal(res)
+	}
+	other := newSolid()
+	if _, err := other.OpenPath(file); err != nil {
+		t.Fatal(err)
+	}
+	got, err := other.InspectExact()
+	volume := 63*math.Pi + 140
+	if err != nil || got.Model.Solids != 2 || math.Abs(got.Model.Volume-volume) > 1e-6 || got.MassProperties == nil || math.Abs(got.MassProperties.CenterOfMass.X-20*140/volume) > 1e-6 {
+		t.Fatalf("misplaced solids: %+v %v", got, err)
+	}
+}
+
+func TestMCPSolidWorksExportRoundTrip(t *testing.T) {
+	type obj = map[string]any
+	for _, tc := range []struct{ format, source string }{
+		{"sldprt", "testdata/r2/countersunk-plate.osd"},
+		{"sldasm", "testdata/mechanical/drive-train.osa"},
+		{"slddrw", "testdata/r6/inspection-plate.osdrw"},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			if tc.format != "slddrw" {
+				requireSLDPRT(t)
+			}
+			s := newSolid()
+			c := referenceClient(t, s)
+			before, err := s.OpenPath(tc.source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(t.TempDir(), "样件."+strings.ToUpper(tc.format))
+			guard := obj{"docId": before.DocID, "ifRevision": before.Revision}
+			res := c.mustTool("export", obj{"format": tc.format, "path": file, "params": guard})
+			if res["readbackVerified"] != true || res["experimental"] != true || num(res, "bytes") < 512 || s.State().Revision != before.Revision || s.State().Dirty != before.Dirty {
+				t.Fatal(res)
+			}
+			if tc.format != "slddrw" && res["exact"].(obj)["readback"] == nil {
+				t.Fatal(res)
+			}
+			raw, _ := json.Marshal(res)
+			if len(raw) > 4096 || bytes.Contains(raw, []byte("archive")) {
+				t.Fatalf("unexpected export response %d", len(raw))
+			}
+			other := newSolid()
+			reopen, err := other.OpenPath(file)
+			if err != nil || !reopen.Dirty || reopen.Path != "" || reopen.DocType != before.DocType {
+				t.Fatalf("roundtrip: %v", err)
+			}
+			switch tc.format {
+			case "sldprt":
+				if reopen.Imported == nil || reopen.Imported.Parasolid == nil {
+					t.Fatal("missing Parasolid body")
+				}
+				// The reader splits periodic faces at their seams. Check the actual
+				// 90° frusta, straight bores and 135° drill points, independent of face count.
+				hole := math.Pi * ((7*7 + 7*4 + 4*4) + 9*4*4 + 64*math.Tan(math.Pi/8)/3)
+				checkExactVolume(t, reopen.Imported.Metrics, 80*60*20-20*100*math.Pi-4*hole)
+			case "sldasm":
+				if len(other.ws.activeTab().asmBuild.Components) != 5 {
+					t.Fatal("missing occurrences")
+				}
+			case "slddrw":
+				bg := other.ws.activeTab().drwDoc.ActiveSheet().Background
+				if bg == nil || bg.SourceWidthMM != 420 || bg.SourceHeightMM != 297 || len(bg.Views) != 4 || bg.Views[3].Name != "等轴测" {
+					t.Fatal("missing sheet or views")
+				}
+			}
+			original, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = other.SavePath(file); err == nil {
+				t.Fatal("replaced import source")
+			}
+			guard["ifRevision"] = before.Revision + 1
+			if _, bad, _ := c.callTool("export", obj{"format": tc.format, "path": file, "params": guard}); !bad {
+				t.Fatal("accepted stale guard")
+			}
+			if err = s.ExportPath("step-exact", file); err == nil {
+				t.Fatal("incorrect suffix")
+			}
+			if b, err := os.ReadFile(file); err != nil || !bytes.Equal(b, original) {
+				t.Fatal("changed previous file", err)
+			}
+		})
+	}
+}
+
 func TestMCPSolidWorksAssemblyMateRecovery(t *testing.T) {
 	requireSLDPRT(t)
 	type obj = map[string]any

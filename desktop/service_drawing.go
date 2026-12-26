@@ -1516,9 +1516,9 @@ func (s *Solid) DeleteCentermark(cmID string) (Snapshot, error) {
 	return snap, fmt.Errorf("未找到中心符号线：%s", cmID)
 }
 
-// ExportDrawingFile prompts for a destination file in GUI mode and exports the active sheet as PDF, SVG or DXF.
+// ExportDrawingFile prompts for an active-sheet or full-book export destination.
 func (s *Solid) ExportDrawingFile(format string) (string, error) {
-	if !s.gui {
+	if !s.gui && s.saveDialog == nil {
 		return "", fmt.Errorf("无头模式请使用 ExportDrawingPath")
 	}
 	s.mu.Lock()
@@ -1528,6 +1528,11 @@ func (s *Solid) ExportDrawingFile(format string) (string, error) {
 		return "", err
 	}
 	title := strings.TrimSuffix(t.title(), ".osdrw")
+	target := exportTarget{id: t.id, rev: t.rev}
+	dialog := s.saveDialog
+	if dialog == nil {
+		dialog = saveDialogFunc
+	}
 	s.mu.Unlock()
 
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
@@ -1536,12 +1541,19 @@ func (s *Solid) ExportDrawingFile(format string) (string, error) {
 		ext = "pdf"
 		title += "-全部图纸"
 	}
-	if ext != "dxf" && ext != "pdf" {
+	if ext == "" {
 		ext = "svg"
 	}
-	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-		Parent:      mygo.FocusedWindow(),
-		Title:       tr("导出工程图 ") + strings.ToUpper(ext),
+	if ext != "dxf" && ext != "pdf" && ext != "svg" && ext != "slddrw" {
+		return "", fmt.Errorf("不支持的工程图导出格式 %s", ext)
+	}
+	dialogTitle := tr("导出工程图 ") + strings.ToUpper(ext)
+	if ext == "slddrw" {
+		dialogTitle = tr("导出 SOLIDWORKS 文件（实验性）")
+	}
+	path, err := dialog(mygo.SaveDialogOptions{
+		Parent:      activeWindow(),
+		Title:       dialogTitle,
 		DefaultPath: title + "." + ext,
 		Filters:     []mygo.FileFilter{{Name: strings.ToUpper(ext) + tr(" 文件"), Extensions: []string{ext}}},
 	})
@@ -1551,22 +1563,65 @@ func (s *Solid) ExportDrawingFile(format string) (string, error) {
 	if allSheets {
 		ext = "pdf-all"
 	}
-	if err := s.ExportDrawingPath(ext, path); err != nil {
+	if ext == "slddrw" {
+		if path, err = completeDialogPath(path, ext); err != nil {
+			return "", err
+		}
+	}
+	if err := s.exportDrawingPathTo(ext, path, target); err != nil {
 		return "", err
 	}
 	return path, nil
 }
 
-// ExportDrawingPath exports the active drawing sheet to path in "pdf", "svg" or "dxf" format. Use "pdf-all" for every sheet.
+// ExportDrawingPath exports the active sheet, or every sheet for pdf-all and slddrw.
 func (s *Solid) ExportDrawingPath(format, path string) error {
+	return s.exportDrawingPathTo(format, path, exportTarget{})
+}
+
+func (s *Solid) exportDrawingPathTo(format, path string, target exportTarget) error {
 	progress := s.startProgress("导出工程图", "正在检查图纸…")
 	defer progress.finish()
 	ext := strings.ToLower(strings.TrimPrefix(format, "."))
+	if err := validatePartExtension(ext, path); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	t, sh, err := s.requireDrawingTab()
 	if err != nil {
 		s.mu.Unlock()
 		return err
+	}
+	if err = target.validate(t); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if ext == "slddrw" {
+		if err := s.checkSWDestinationLocked(path, nil); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		target.id, target.rev = t.id, t.rev
+		s.mu.Unlock()
+		progress.stage("正在生成并回读所有图纸…")
+		return stageFile(path, func(f *os.File) error { return s.writeSolidWorks(f, ext, target, nil) }, func(temp, dst string) error {
+			s.mu.Lock()
+			if s.ws.activeTab() != t || t.rev != target.rev || extensionOf(dst) != ext {
+				s.mu.Unlock()
+				return fmt.Errorf("文档或目标已更改，请重新导出")
+			}
+			if err := s.checkSWDestinationLocked(dst, nil); err != nil {
+				s.mu.Unlock()
+				return err
+			}
+			if err := os.Rename(temp, dst); err != nil {
+				s.mu.Unlock()
+				return err
+			}
+			t.last = fmt.Sprintf("已导出并回读 %s · %d 张图纸（实验性，回读为非关联底图）", filepath.Base(dst), len(t.drwDoc.Sheets))
+			s.mu.Unlock()
+			return nil
+		})
 	}
 	if t.drwBuild == nil {
 		s.rebuildDrawingLocked(t, progress)

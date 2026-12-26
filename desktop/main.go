@@ -189,7 +189,7 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 			{Label: "导出精确 IGES…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "export:iges") }},
 			{Label: "导出 FreeCAD 零件…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "export:fcstd") }},
 			{Label: "导出 Autodesk Fusion（需加载项）…", Disabled: runtime.GOOS == "linux", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "export:f3d") }},
-			{Label: "导出 SOLIDWORKS 零件（需 Windows）…", Disabled: runtime.GOOS != "windows", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "export:sldprt") }},
+			{Label: "导出 SOLIDWORKS 文件（实验性）…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "export:solidworks") }},
 			{Label: "导出网格 STEP…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "exportStep") }},
 			{Label: "导出 STL…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "exportStl") }},
 			{Label: "导出 3MF…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "export3mf") }},

@@ -34,6 +34,86 @@ func requireOCCTWorker(t *testing.T) {
 	}
 }
 
+func TestCLISolidWorksExport(t *testing.T) {
+	for _, tc := range []struct {
+		src, ext string
+		volume   float64
+	}{
+		{"r2/countersunk-plate.osd", "sldprt", 86627.5414196},
+		{"advanced/loft.osd", "sldprt", 4696.23901815},
+		{"advanced/normal-wall.osd", "sldprt", 334.30796225},
+		{"r2/return-tube.osd", "sldprt", 18258.55207913},
+		{"mechanical/drive-train.osa", "sldasm", 0},
+		{"r6/inspection-plate.osdrw", "slddrw", 0},
+	} {
+		t.Run(tc.ext+"/"+filepath.Base(tc.src), func(t *testing.T) {
+			if tc.ext != "slddrw" {
+				requireOCCTWorker(t)
+			}
+			dir := t.TempDir()
+			path := filepath.Join(dir, "测试."+strings.ToUpper(tc.ext))
+			if code, out, msg := runCLI("export", testdataPath(tc.src), "--format", tc.ext, "--out", path, "--json"); code != 0 || !json.Valid([]byte(out)) {
+				t.Fatalf("export %d %s %s", code, out, msg)
+			}
+			reopened := path + filepath.Ext(tc.src)
+			if _, err := os.Stat(reopened); !os.IsNotExist(err) {
+				t.Fatal("unexpected companion", err)
+			}
+			if code, out, msg := runCLI("solidworks", path, "--out", reopened); code != 0 || !json.Valid([]byte(out)) {
+				t.Fatalf("reopen %d %s %s", code, out, msg)
+			}
+			d, err := loadDocument(reopened)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch tc.ext {
+			case "sldprt":
+				if d.part.Imported == nil {
+					t.Fatal("missing solid")
+				}
+				m, _, err := d.part.Imported.ExchangeData()
+				if err != nil || m.Solids != 1 || math.Abs(m.Volume-tc.volume) > 1e-5 {
+					t.Fatal("changed solid", m, err)
+				}
+			case "sldasm":
+				if len(d.assembly.Components) != 5 {
+					t.Fatal("lost instances")
+				}
+			case "slddrw":
+				bg := d.drawing.ActiveSheet().Background
+				if bg == nil || bg.SourceWidthMM != 420 || bg.SourceHeightMM != 297 || bg.PNG == "" {
+					t.Fatal("missing A3 sheet")
+				}
+			}
+		})
+	}
+}
+
+func TestCLISolidWorksExportPaths(t *testing.T) {
+	part, drw := testdataPath("r2/countersunk-plate.osd"), testdataPath("r6/inspection-plate.osdrw")
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"export", part, "--format", "step-exact", "--out", "other.sldasm"},
+		{"export", part, "--format", "sldprt", "--out", "other.osd"},
+		{"export", part, "--format", "sldasm", "--out", "other.sldasm"},
+		{"drawing", drw, "--export", "slddrw", "--out", "other.pdf"},
+		{"drawing", drw, "--export", "pdf", "--out", "other.SLDDRW"},
+		{"drawing", drw, "--export", "slddrw", "--sheet", "sh1", "--out", "other.slddrw"},
+	} {
+		path := filepath.Join(dir, args[len(args)-1])
+		args[len(args)-1] = path
+		if err := os.WriteFile(path, []byte("previous"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, msg := runCLI(args...); code == 0 || msg == "" {
+			t.Fatal("accepted invalid export", args)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != "previous" {
+			t.Fatal("destination changed", args, err)
+		}
+	}
+}
+
 func TestCLISiblingLinksStayWithTheirSource(t *testing.T) {
 	drawing, assembly := t.TempDir(), t.TempDir()
 	r := newDiskPartResolver(filepath.Join(drawing, "sheet.osdrw"))

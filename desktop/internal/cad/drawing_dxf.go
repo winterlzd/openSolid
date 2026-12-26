@@ -678,7 +678,23 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 
 	sw, shH := PaperDimensions(sh.PaperSize, sh.Orientation)
 	dw := newDrawingDXFWriter(sw, shH)
+	PlotDrawingSheet(sh, build, dw)
+	return dw.writeDocument(w)
+}
 
+// DrawingPlotter receives the sheet's visible vector content in paper mm.
+// Angles are in degrees, measured counterclockwise from the horizontal.
+type DrawingPlotter interface {
+	Line(string, Vec2, Vec2)
+	Rect(string, float64, float64, float64, float64)
+	Circle(string, Vec2, float64)
+	Triangle(string, Vec2, Vec2, Vec2)
+	Text(string, Vec2, float64, string)
+	TextAligned(string, Vec2, float64, string, float64, int, int)
+}
+
+// PlotDrawingSheet requires the rebuilt sheet to have passed CheckExport.
+func PlotDrawingSheet(sh *DrawingSheet, build *DrawingBuildResult, dw DrawingPlotter) {
 	frame := sh.LayoutFrame()
 	writeFrame := func(layer string, g SheetFrameGroup) {
 		for _, r := range g.Rects {
@@ -806,8 +822,6 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	}
 
 	// port-drawing-ext: Welds, Hole Callouts, Centerlines, Hole & Revision Tables, Extended Views/Detailing
-	writeDrawingExtAnnotationsDXF(sh, dw.Line, dw.Rect, dw.Circle, dw.Text)
+	plotDrawingAnnotations(sh, dw)
 	writeDrawingSheetExtDXF(build, dw.Line, dw.Circle, dw.Text)
-
-	return dw.writeDocument(w)
 }

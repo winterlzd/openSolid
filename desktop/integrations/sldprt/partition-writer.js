@@ -1,0 +1,268 @@
+// Translate only the OCCT worker's own millimetre STEP. The neutral binary
+// partition uses the public XT 13006 field layouts already in our reader.
+import { bases } from "sldprt/src/parasolid/xt.js";
+import { parse, readBrep } from "sldprt/src/step/read.js";
+import { curveRange, curvePoint, sub, dot, mul, norm, unit } from "sldprt/src/geom/eval.js";
+
+// Keep procedural faces in their native form. The profile, axis and offset
+// share the STEP reader's coordinate frame and its conversion to metres.
+function extraSurface(e, {get, curve, surface, pt, dir, L}) {
+  const a = e.args;
+  switch (e.type) {
+    case "OFFSET_SURFACE": return {type: "offset", basis: surface(a[1]), d: L(a[2])};
+    case "SURFACE_OF_LINEAR_EXTRUSION": return {type: "swept", curve: curve(a[1]), d: dir(get(a[2]).args[1])};
+    case "SURFACE_OF_REVOLUTION": {
+      const axis = get(a[2]);
+      if (axis.type !== "AXIS1_PLACEMENT") throw Error("Invalid revolution axis");
+      return {type: "spun", curve: curve(a[1]), c: pt(axis.args[1]), a: axis.args[2] ? dir(axis.args[2]) : [0,0,1]};
+    }
+    default: throw Error("STEP: unsupported surface " + e.type);
+  }
+}
+
+// Some OCCT STEP toroidal bends have the whole trimming wire reversed
+// relative to the neighbouring cylinders. Propagate winding from a cap,
+// keeping the surface normals and edge parameter directions unchanged.
+function orientShell(model) {
+  const uses = new Map(), neighbours = new Map();
+  for (const f of model.faces) {
+    neighbours.set(f, []);
+    for (const loop of f.loops) for (const c of loop.coedges) {
+      const other = uses.get(c.edge);
+      if (other === undefined) uses.set(c.edge, {face: f, sense: c.sense});
+      else {
+        if (!other) throw Error("Non-manifold edge");
+        const flip = c.sense === other.sense;
+        neighbours.get(f).push([other.face, flip]);
+        neighbours.get(other.face).push([f, flip]);
+        uses.set(c.edge, null);
+      }
+    }
+  }
+  const first = model.faces.find(f => f.surface.type === "plane") ?? model.faces[0];
+  const flips = new Map([[first, false]]);
+  for (const [f, reverse] of flips) {
+    for (const [g, flip] of neighbours.get(f)) {
+      const value = reverse !== flip;
+      if (flips.has(g) && flips.get(g) !== value) throw Error("Inconsistent shell orientation");
+      flips.set(g, value);
+    }
+    if (reverse) for (const l of f.loops) for (const c of l.coedges.reverse()) c.sense = !c.sense;
+  }
+  if (flips.size !== model.faces.length) throw Error("Disconnected shell");
+  return model;
+}
+
+function chain(items, next = "next", previous = "previous") {
+  for (let i = 0; i < items.length; i++) {
+    items[i][next] = items[i+1];
+    if (previous) items[i][previous] = items[i-1];
+  }
+  return items[0];
+}
+
+function solid(model, add, world) {
+  const body = add(12, { owner: world, body_type: 1, state: 1, nom_geom_state: 1, res_size: 1000, res_linear: 1e-8 });
+  // Each face bounds a material region on one side and the exterior on the other.
+  const outside = add(19, { body, type: "V" });
+  const inside = add(19, { body, type: "S" });
+  body.region = chain([outside, inside]);
+  const front = outside.shell = add(13, { region: outside });
+  const shell = body.shell = inside.shell = add(13, { region: inside, body });
+
+  function knots(values) {
+    const unique = [], counts = [];
+    for (const v of values) {
+      if (v === unique.at(-1)) counts[counts.length-1]++;
+      else { unique.push(v); counts.push(1); }
+    }
+    return [unique.length, add(127, { mult: counts }), add(128, { knots: unique })];
+  }
+  function spline(g, surface) {
+    const points = surface ? g.ctrl.flat() : g.ctrl;
+    const weights = surface ? g.weights?.flat() : g.weights;
+    const vertices = points.flatMap((p, i) => weights ? [...p.map(v => v * weights[i]), weights[i]] : p);
+    const common = { bspline_vertices: add(45, { vertices }), rational: !!weights, vertex_dim: weights ? 4 : 3 };
+    if (surface) {
+      const [n_u_knots, u_knot_mult, u_knots] = knots(g.ku);
+      const [n_v_knots, v_knot_mult, v_knots] = knots(g.kv);
+      return add(126, { ...common, u_degree: g.du, v_degree: g.dv, u_closed: g.uClosed, v_closed: g.vClosed,
+        n_u_vertices: g.ctrl.length, n_v_vertices: g.ctrl[0].length, n_u_knots, n_v_knots,
+        u_knot_mult, v_knot_mult, u_knots, v_knots });
+    }
+    const [n_knots, knot_mult, knotValues] = knots(g.knots);
+    return add(136, { ...common, degree: g.degree, closed: g.closed, n_vertices: points.length,
+      n_knots, knot_mult, knots: knotValues });
+  }
+  function geometry(g, owner, sense) {
+    const fields = { owner, sense, pvec: g.p, centre: g.c, axis: g.a, normal: g.n, x_axis: g.x, radius: g.r };
+    switch (g.type) {
+      case "line": return add(30, { ...fields, direction: g.d });
+      case "circle": return add(31, fields);
+      case "ellipse": return add(32, { ...fields, major_radius: g.r1, minor_radius: g.r2 });
+      case "plane": return add(50, fields);
+      case "cylinder": return add(51, fields);
+      case "cone": return add(52, { ...fields, sin_half_angle: Math.sin(g.angle), cos_half_angle: Math.cos(g.angle) });
+      case "sphere": return add(53, fields);
+      case "torus": return add(54, { ...fields, major_radius: g.R, minor_radius: g.r });
+      case "offset": {
+        const offset = add(60, { ...fields, check: "U", true_offset: true, offset: g.d, scale: 1 });
+        offset.surface = geometry(g.basis, offset, "+");
+        return offset;
+      }
+      case "swept": {
+        const sweep = add(67, { ...fields, sweep: g.d, scale: 1 });
+        sweep.section = geometry(g.curve, sweep, "+");
+        return sweep;
+      }
+      case "spun": {
+        const [t0, t1] = curveRange(g.curve);
+        if (!Number.isFinite(t0) || !Number.isFinite(t1)) throw Error("Unbounded revolution profile");
+        const start = curvePoint(g.curve, t0), end = curvePoint(g.curve, t1);
+        let x;
+        for (const p of [start, end, curvePoint(g.curve, (t0+t1)/2)]) {
+          const v = sub(p, g.c), radial = sub(v, mul(g.a, dot(v,g.a)));
+          if (norm(radial) > 1e-12) { x = unit(radial); break; }
+        }
+        if (!x) throw Error("Degenerate revolution profile");
+        const spun = add(68, { ...fields, base: g.c, x_axis: x, start, end, start_param: t0, end_param: t1, scale: 1 });
+        spun.profile = geometry(g.curve, spun, "+");
+        return spun;
+      }
+      case "bspline": {
+        const surface = g.ku !== undefined;
+        return add(surface ? 124 : 134, { ...fields, nurbs: spline(g, surface) });
+      }
+      default: throw Error("Unsupported STEP geometry: " + g.type);
+    }
+  }
+
+  const vertices = new Map(), edges = new Map();
+  for (const v of model.vertices.values()) {
+    const vertex = add(18, { owner: body, tolerance: null });
+    vertex.point = add(29, { owner: vertex, pvec: v.p });
+    vertices.set(v.id, vertex);
+  }
+  for (const e of model.edges.values()) {
+    const edge = add(16, { owner: body, tolerance: null });
+    edge.curve = geometry(e.curve, edge, e.sameSense ? "+" : "-");
+    edges.set(e.id, edge);
+  }
+  const faces = model.faces.map(f => {
+    const face = add(14, { shell, front_shell: front, sense: f.sameSense ? "+" : "-", tolerance: null });
+    face.surface = geometry(f.surface, face, "+");
+    face.loop = chain(f.loops.map(l => {
+      const loop = add(15, { face });
+      const fins = l.vertex ? [add(17, { loop, vertex: vertices.get(l.vertex), sense: "+" })] : l.coedges.map(c => {
+        const edge = edges.get(c.edge);
+        const vertex = vertices.get(model.edges.get(c.edge).v[c.sense ? 1 : 0]);
+        const fin = add(17, { loop, edge, vertex, sense: c.sense ? "+" : "-" });
+        if (edge.fin) {
+          if (edge.fin.other || edge.fin.sense === fin.sense) throw Error("Non-manifold or inconsistently oriented edge");
+          fin.other = edge.fin;
+          edge.fin.other = fin;
+        }
+        if (!edge.fin || c.sense) edge.fin = fin;
+        return fin;
+      });
+      for (let i = 0; i < fins.length; i++) {
+        const fin = fins[i];
+        fin.forward = fins[(i+1) % fins.length];
+        fin.backward = fins[(i+fins.length-1) % fins.length];
+        fin.next_at_vx = fin.vertex.fin;
+        fin.vertex.fin = fin;
+      }
+      loop.fin = fins[0];
+      return loop;
+    }), "next", null);
+    return face;
+  });
+  for (const edge of edges.values()) if (!edge.fin?.other) throw Error("Open solid edge");
+  shell.face = chain(faces);
+  front.front_face = chain(faces, "next_front", "previous_front");
+  body.vertex = chain([...vertices.values()]);
+  body.edge = chain([...edges.values()]);
+  body.boundary_point = chain([...vertices.values()].map(v => v.point));
+  body.boundary_curve = chain([...edges.values()].map(e => e.curve));
+  body.boundary_surface = chain(faces.map(f => f.surface));
+  return body;
+}
+
+// Neutral binary numbers are big endian. Pointers are one-based on disk,
+// with the high part carried by a second word for larger node tables.
+function encode(nodes) {
+  let buf = new Uint8Array(65536), view = new DataView(buf.buffer), pos = 0;
+  function put(kind, value) {
+    if (pos + 8 > buf.length) {
+      if (buf.length >= 128 << 20) throw Error("Partition too large");
+      const next = new Uint8Array(buf.length * 2);
+      next.set(buf); buf = next; view = new DataView(buf.buffer);
+    }
+    switch (kind) {
+      case "p": {
+        const index = (value?.index ?? 0) + 1;
+        if (index <= 32767) return put("n", index);
+        const high = Math.floor((index-1)/32767);
+        put("n", high*32767-index); put("n", high); break;
+      }
+      case "c": buf[pos++] = value.charCodeAt(0); break;
+      case "u": case "l": buf[pos++] = Number(value ?? 0); break;
+      case "n": view.setInt16(pos, value ?? 0); pos += 2; break;
+      case "d": view.setInt32(pos, value ?? 0); pos += 4; break;
+      case "f":
+        if (value !== null && !Number.isFinite(value)) throw Error("Invalid geometry value");
+        view.setFloat64(pos, value ?? -3.14158e13); pos += 8; break;
+      case "v":
+        if (value.length !== 3) throw Error("Invalid 3D vector");
+        for (const v of value) put("f", v);
+        break;
+      default: throw Error("Unsupported XT field " + kind);
+    }
+  }
+  const text = s => { for (const c of s) put("c", c); };
+  const description = ": TRANSMIT FILE (partition) created by modeller version 1300060";
+  const schema = "SCH_1300060_13006_13006";
+  text("PS\0\0"); put("n", description.length); text(description);
+  put("d", schema.length); text(schema); put("n", 136); put("d", 0);
+  // Declare the layout on first use for readers of self-describing streams.
+  const layouts = new Set();
+  for (const node of nodes) {
+    put("n", node.kind);
+    if (!layouts.has(node.kind)) { put("u", 255); layouts.add(node.kind); }
+    const fields = bases[node.kind];
+    const array = fields.find(f => f.count === "*");
+    if (array) put("d", node[array.name].length);
+    put("p", node);
+    for (const field of fields) {
+      const value = node[field.name];
+      if (field.count === "*") for (const v of value) put(field.kind, v);
+      else put(field.kind, value);
+    }
+  }
+  put("n", 1); put("p", null);
+  return buf.slice(0, pos);
+}
+
+export function encodePartition(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i+8192));
+  const entities = parse(text);
+  const solids = [...entities.values()].filter(e => e.type === "MANIFOLD_SOLID_BREP");
+  if (!solids.length || solids.length > 256) throw Error("Expected 1–256 closed solids");
+  const nodes = [];
+  const add = (kind, fields) => {
+    if (nodes.length >= 199999) throw Error("Too many Parasolid nodes");
+    const index = nodes.length + 1;
+    const n = { kind, index, node_id: index, ...fields };
+    nodes.push(n);
+    return n;
+  };
+  const world = add(101, { alive: true });
+  world.body = chain(solids.map(part => {
+    const body = solid(orientShell(readBrep(entities, part, extraSurface)), add, world);
+    body.highest_node_id = nodes.length;
+    return body;
+  }));
+  world.highest_id = world.current_id = nodes.length;
+  return encode(nodes);
+}

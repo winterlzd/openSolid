@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
 import { defaultSettings, normalizeSettings, settingsPages } from "../src/settings";
 
+test("experimental SOLIDWORKS saves require explicit opt-in and survive persisted settings", () => {
+  expect(defaultSettings().defaultSolidWorks).toBe(false);
+  expect(normalizeSettings({}).defaultSolidWorks).toBe(false);
+  expect(normalizeSettings(JSON.parse('{"defaultSolidWorks":"true"}')).defaultSolidWorks).toBe(false);
+  const on = normalizeSettings({}, {defaultSolidWorks:"true"});
+  expect(normalizeSettings(JSON.parse(JSON.stringify(on))).defaultSolidWorks).toBe(true);
+  const row = settingsPages(on).flatMap(p=>p.rows).find(r=>r.key==="defaultSolidWorks");
+  expect(row?.label).toContain("实验性");
+  expect(row?.reset).toBe("false");
+});
+
 test("each system setting has one control with a valid reset value", () => {
   const defaults = defaultSettings();
   const keys = Object.entries(defaults).flatMap(([k, v]) => typeof v === "object" ? Object.keys(v).map(f => `${k}.${f}`) : [k]);

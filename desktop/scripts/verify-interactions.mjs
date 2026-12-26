@@ -2194,7 +2194,7 @@ async function settings() {
   await page.waitForFunction(() => document.getElementById("view-name").innerText.includes("前视"));
   await page.locator("#tb-settings").click();
   await button("外观").waitFor();
-  assert.equal(await page.locator("#settings-modal nav button").count(),9);
+  assert.equal(await page.locator("#settings-modal nav button").count(),10);
   await page.locator("#set-windowBlur").uncheck();
   await page.locator("#set-controls-triad").uncheck();
   await button("工程图").click();
@@ -2249,6 +2249,55 @@ async function settings() {
   assert.equal((await state()).sketch.supportRef.id, "Left");
   await page.close();
   console.log("PASS side-view settings, persistence, shortcuts and saved plane");
+}
+
+async function solidWorksExport() {
+  const page = await open("darwin");
+  const option = page.getByLabel("默认保存为 SOLIDWORKS 文件（实验性）", {exact:true});
+  await openSettings(page, "保存");
+  assert.equal(await option.isChecked(), false);
+  await option.check();
+  const change = page.waitForResponse("**/rpc/Solid.SetDefaultSolidWorks");
+  await confirmSettings(page);
+  assert.deepEqual((await change).request().postDataJSON(),[true]);
+  await page.reload();
+  await ready(page);
+  await openSettings(page, "保存");
+  assert.ok(await option.isChecked());
+  await settingsButton(page,"取消").click();
+  for (const [file, ext] of [["r2/countersunk-plate.osd","sldprt"], ["r5/flanged-slide.osa","sldasm"], ["r6/inspection-plate.osdrw","slddrw"]]) {
+    const source = await rpc("OpenPath", "testdata/"+file);
+    const visible = () => ext === "slddrw" ? page.waitForSelector('html[data-boot=ready] #drawing-stage svg .drw-sheet-bg') : ready(page);
+    await page.reload();
+    await visible();
+    const method = ext === "slddrw" ? "ExportDrawingFile" : "ExportFileInFrame";
+    const reply = name => page.waitForResponse("**/rpc/Solid."+name, {timeout:60000}).then(r=>r.json());
+    const exported = reply(method);
+    await page.evaluate(()=>window.trigger("command", "export:solidworks"));
+    const output = await exported;
+    assert.ok(output.result?.endsWith("export."+ext), JSON.stringify(output));
+    assert.equal((await state()).revision,source.revision);
+    const saved = reply("SaveAs");
+    await page.evaluate(()=>window.trigger("command", "saveAs"));
+    const pair = await saved;
+    assert.ok(pair.result?.endsWith("save."+ext), JSON.stringify(pair));
+    assert.equal((await state()).path, pair.result+file.slice(file.lastIndexOf(".")));
+    const loaded = await rpc("OpenPath", output.result);
+    assert.equal(loaded.docType,source.docType);
+    assert.ok(loaded.dirty);
+    await page.reload();
+    await visible();
+    if (ext === "slddrw") await page.waitForSelector("#drawing-stage svg image");
+    console.log("PASS export and reopen", ext);
+  }
+  await openSettings(page,"保存");
+  await settingsButton(page,"重置本页").click();
+  assert.equal(await option.isChecked(),false);
+  const reset = page.waitForResponse("**/rpc/Solid.SetDefaultSolidWorks");
+  await confirmSettings(page);
+  assert.deepEqual((await reset).request().postDataJSON(),[false]);
+  await page.close();
+  console.log("PASS SOLIDWORKS export, reopen, paired save and default preference");
 }
 
 async function sketchMirror(native) {
@@ -4722,7 +4771,9 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-feedback") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "solidworks-export") {
+    await solidWorksExport();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-feedback") {
     await sketchFeedback();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-mirror") {
     await sketchMirror(false);

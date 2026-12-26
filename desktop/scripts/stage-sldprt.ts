@@ -12,6 +12,18 @@ export async function bundleReader() {
   const build = await Bun.build({
     entrypoints: [join(src, "reader.js")], target: "browser", format: "iife", outdir,
     plugins: [{ name: "offline-inflate", setup(b) {
+      // Reuse one parsed STEP table across all solids. Select each shell
+      // explicitly instead of the upstream single-solid convenience lookup.
+      b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]step[\\/]read\.js$/ }, args => {
+        const source = readFileSync(args.path, "utf8");
+        const start = "function readBrep(text){\n  const E=parse(text);";
+        const bodies = "const bodies=[...E.entries()].filter(([,e])=>e.type==='MANIFOLD_SOLID_BREP');";
+        const fallback = "throw Error('STEP: unsupported surface '+t);";
+        if (![start, bodies, fallback].every(s => source.split(s).length === 2)) throw new Error("STEP 实体读取接口已变化");
+        return { loader: "js", contents: source.replace(start, "function readBrep(E,selected,extraSurface){")
+          .replace(bodies, "const bodies=[[0,selected]];")
+          .replace(fallback, "return extraSurface(e, {get,curve,surface,pt,dir,L});") };
+      });
       b.onResolve({ filter: /^opensolid-bicubic$/ }, () => ({ path: join(src,"bicubic.js") }));
       b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]geom[\\/]eval\.js$/ }, args => {
         const source = readFileSync(args.path,"utf8");

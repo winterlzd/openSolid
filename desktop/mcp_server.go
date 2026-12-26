@@ -371,14 +371,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Export active tab.",
+		Description: "Export active tab. Experimental sldprt, sldasm and slddrw check openSolid readback only.",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
 				"params":   objT,
-				"format":   map[string]any{"enum": []string{"render", "design-csv", "cut-csv", "motion-csv", "cam-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"enum": []string{"render", "design-csv", "cut-csv", "motion-csv", "cam-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "sldasm", "slddrw", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,
 				"sketchId": strT,

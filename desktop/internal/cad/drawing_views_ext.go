@@ -2862,6 +2862,22 @@ type DrawingWeld struct {
 	Pos       Vec2   `json:"pos"` // reference line end in sheet mm
 }
 
+// Older sheets can have an elbow and no reference end. Draw the default
+// horizontal line without modifying the saved annotation.
+func (w *DrawingWeld) referenceLine() (Vec2, Vec2) {
+	elbow, end := w.Elbow, w.Pos
+	if elbow.Len() < 1e-6 {
+		elbow = V2(end.X-18, end.Y)
+		if end == (Vec2{}) {
+			elbow = w.Anchor.Add(V2(12, 12))
+		}
+	}
+	if end == (Vec2{}) || end.Dist(elbow) < 10 {
+		end = elbow.Add(V2(20, 0))
+	}
+	return elbow, end
+}
+
 // DrawingHoleCallout is a SolidWorks-style Hole Callout auto-extracted from circular edges & hole features.
 type DrawingHoleCallout struct {
 	ID               string  `json:"id"`
@@ -3582,14 +3598,7 @@ func writeDrawingExtAnnotationsSVG(bw *bufio.Writer, sh *DrawingSheet, fy func(f
 			if w == nil {
 				continue
 			}
-			elbow := w.Elbow
-			if elbow.Len() < 1e-6 {
-				elbow = V2(w.Pos.X-18, w.Pos.Y)
-			}
-			refEnd := w.Pos
-			if refEnd.Dist(elbow) < 10 {
-				refEnd = V2(elbow.X+20, elbow.Y)
-			}
+			elbow, refEnd := w.referenceLine()
 			fmt.Fprintf(bw, "    <polyline points=\"%.3f,%.3f %.3f,%.3f %.3f,%.3f\" stroke-width=\"0.28\"/>\n",
 				w.Anchor.X, fy(w.Anchor.Y), elbow.X, fy(elbow.Y), refEnd.X, fy(refEnd.Y))
 			writeSVGArrow(bw, elbow, w.Anchor, fy, 2.8, 0.9)
@@ -3831,15 +3840,22 @@ func writeDrawingExtAnnotationsSVG(bw *bufio.Writer, sh *DrawingSheet, fy func(f
 	writeCutListTablesSVG(bw, sh, fy) // port-weldments
 }
 
-func writeDrawingExtAnnotationsDXF(
-	sh *DrawingSheet,
-	dxfLine func(string, Vec2, Vec2),
-	dxfRect func(string, float64, float64, float64, float64),
-	dxfCircle func(string, Vec2, float64),
-	dxfText func(string, Vec2, float64, string),
-) {
+func plotDrawingAnnotations(sh *DrawingSheet, dw DrawingPlotter) {
 	if sh == nil {
 		return
+	}
+	dxfLine, dxfRect, dxfCircle, dxfText := dw.Line, dw.Rect, dw.Circle, dw.Text
+	arrow := func(layer string, from, tip Vec2, length, halfWidth float64) {
+		if tip.Dist(from) > 1e-6 {
+			pts := glyphArrowhead(tip, tip.Sub(from), length, halfWidth)
+			dw.Triangle(layer, pts[0], pts[1], pts[2])
+		}
+	}
+	columns := func(at Vec2, bottom float64, widths []float64) {
+		for i := 0; i+1 < len(widths); i++ {
+			at.X += widths[i]
+			dxfLine("TABLE", at, V2(at.X, bottom))
+		}
 	}
 	for _, cl := range sh.Centerlines {
 		if cl != nil {
@@ -3850,36 +3866,63 @@ func writeDrawingExtAnnotationsDXF(
 		if w == nil {
 			continue
 		}
-		elbow := w.Elbow
-		if elbow.Len() < 1e-6 {
-			elbow = V2(w.Pos.X-18, w.Pos.Y)
-		}
-		refEnd := w.Pos
-		if refEnd.Dist(elbow) < 10 {
-			refEnd = V2(elbow.X+20, elbow.Y)
-		}
+		elbow, refEnd := w.referenceLine()
 		dxfLine("SYMBOL", w.Anchor, elbow)
 		dxfLine("SYMBOL", elbow, refEnd)
+		arrow("SYMBOL", elbow, w.Anchor, 2.8, .9)
 		if w.AllAround {
 			dxfCircle("SYMBOL", elbow, 1.5)
 		}
 		if w.FieldWeld {
 			dxfLine("SYMBOL", elbow, V2(elbow.X, elbow.Y+5.5))
-			dxfLine("SYMBOL", V2(elbow.X, elbow.Y+5.5), V2(elbow.X+4.0, elbow.Y+4.2))
-			dxfLine("SYMBOL", V2(elbow.X+4.0, elbow.Y+4.2), V2(elbow.X, elbow.Y+3.0))
+			dw.Triangle("SYMBOL", elbow.Add(V2(0, 5.5)), elbow.Add(V2(4, 4.3)), elbow.Add(V2(0, 3)))
 		}
-		midX := (elbow.X + refEnd.X) * 0.5
-		sign := -1.0
-		if w.Side == "other" {
-			sign = 1.0
+		mid := V2((elbow.X+refEnd.X)*.5, elbow.Y)
+		side := func(sign float64) {
+			at := func(x, y float64) Vec2 { return mid.Add(V2(x, sign*y)) }
+			switch w.WeldType {
+			case "spot":
+				dxfCircle("SYMBOL", at(0, 1.8), 1.6)
+			case "plug":
+				dxfRect("SYMBOL", mid.X-2.2, mid.Y, mid.X+2.2, mid.Y+sign*3)
+			case "square":
+				dxfLine("SYMBOL", at(-1.2, 0), at(-1.2, 3.5))
+				dxfLine("SYMBOL", at(1.2, 0), at(1.2, 3.5))
+			case "v_groove":
+				dxfLine("SYMBOL", at(-2.5, 3.5), mid)
+				dxfLine("SYMBOL", mid, at(2.5, 3.5))
+			case "bevel":
+				dxfLine("SYMBOL", at(-1.5, 3.5), at(-1.5, 0))
+				dxfLine("SYMBOL", at(-1.5, 0), at(2.2, 3.5))
+			default:
+				dxfLine("SYMBOL", at(-2, 0), at(-2, 3.6))
+				dxfLine("SYMBOL", at(-2, 3.6), at(2, 0))
+			}
+			if w.Size != "" {
+				dw.TextAligned("SYMBOL", at(-3, 1.8), 2.8, w.Size, 0, 2, 2)
+			}
+			if w.Length != "" {
+				length := w.Length
+				if w.Pitch != "" {
+					length += "-" + w.Pitch
+				}
+				dw.TextAligned("SYMBOL", at(3.2, 1.8), 2.8, length, 0, 0, 2)
+			}
 		}
-		dxfLine("SYMBOL", V2(midX-2, elbow.Y), V2(midX-2, elbow.Y+sign*3.5))
-		dxfLine("SYMBOL", V2(midX-2, elbow.Y+sign*3.5), V2(midX+2, elbow.Y))
-		if w.Size != "" {
-			dxfText("SYMBOL", V2(midX-6, elbow.Y+sign*2.5), 2.6, w.Size)
+		if w.Side != "other" {
+			side(-1)
+		}
+		if w.Side == "other" || w.Side == "both" {
+			side(1)
 		}
 		if w.TailNote != "" {
-			dxfText("SYMBOL", V2(refEnd.X+2, refEnd.Y-1), 2.6, w.TailNote)
+			dir, align := 1., 0
+			if refEnd.X < elbow.X {
+				dir, align = -1, 2
+			}
+			dxfLine("SYMBOL", refEnd, refEnd.Add(V2(dir*3, 2.5)))
+			dxfLine("SYMBOL", refEnd, refEnd.Add(V2(dir*3, -2.5)))
+			dw.TextAligned("SYMBOL", refEnd.Add(V2(dir*3.6, 0)), 2.8, w.TailNote, 0, align, 2)
 		}
 	}
 	for _, hc := range sh.HoleCallouts {
@@ -3888,7 +3931,12 @@ func writeDrawingExtAnnotationsDXF(
 		}
 		dxfLine("DIMENSION", hc.Anchor, hc.Elbow)
 		dxfLine("DIMENSION", hc.Elbow, hc.TextPos)
-		dxfText("DIMENSION", hc.TextPos.Add(V2(1, 0.5)), 3.0, FormatHoleCalloutText(hc))
+		arrow("DIMENSION", hc.Elbow, hc.Anchor, 2.8, .9)
+		dir, align := 1., 0
+		if hc.TextPos.X < hc.Elbow.X {
+			dir, align = -1, 2
+		}
+		dw.TextAligned("DIMENSION", hc.TextPos.Add(V2(dir, .8)), 3.2, FormatHoleCalloutText(hc), 0, align, 0)
 	}
 	for _, ht := range sh.HoleTables {
 		if ht == nil {
@@ -3909,7 +3957,13 @@ func writeDrawingExtAnnotationsDXF(
 		botY := topY - float64(nRows)*rowH
 		dxfLine("TABLE", ht.Origin, V2(ht.Origin.X+10, ht.Origin.Y))
 		dxfLine("TABLE", ht.Origin, V2(ht.Origin.X, ht.Origin.Y+10))
+		arrow("TABLE", ht.Origin, ht.Origin.Add(V2(10, 0)), 2.5, .8)
+		arrow("TABLE", ht.Origin, ht.Origin.Add(V2(0, 10)), 2.5, .8)
+		if ht.OriginLabel != "" {
+			dxfText("TABLE", ht.Origin.Sub(V2(2, 3.2)), 2.6, ht.OriginLabel)
+		}
 		dxfRect("TABLE", ht.Pos.X, botY, ht.Pos.X+totalW, topY)
+		columns(ht.Pos, botY, colW)
 		curRow := 0
 		if ht.ShowHeader {
 			cx := ht.Pos.X
@@ -3952,6 +4006,7 @@ func writeDrawingExtAnnotationsDXF(
 		topY := rt.Pos.Y
 		botY := topY - float64(nRows)*rowH
 		dxfRect("TABLE", rt.Pos.X, botY, rt.Pos.X+totalW, topY)
+		columns(rt.Pos, botY, colW)
 		curRow := 0
 		if rt.ShowHeader {
 			cx := rt.Pos.X
@@ -3999,14 +4054,7 @@ func renderPDFExtAnnotations(c *pdfCanvas, sh *DrawingSheet) {
 		if w == nil {
 			continue
 		}
-		elbow := w.Elbow
-		if elbow.Len() < 1e-6 {
-			elbow = V2(w.Pos.X-18, w.Pos.Y)
-		}
-		refEnd := w.Pos
-		if refEnd.Dist(elbow) < 10 {
-			refEnd = V2(elbow.X+20, elbow.Y)
-		}
+		elbow, refEnd := w.referenceLine()
 		c.save()
 		c.setStrokeHex("#111111")
 		c.setFillHex("#111111")

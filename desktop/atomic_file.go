@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
 // Keep the previous file intact until the complete replacement has been
@@ -19,9 +21,15 @@ func stageFile(path string, write func(*os.File) error, publish func(temp, dst s
 	info, err := os.Lstat(path)
 	if err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
+			if exchange.IsSolidWorksFormat(extensionOf(path)) {
+				return fmt.Errorf("SOLIDWORKS 目标不能是符号链接：%s", path)
+			}
 			path, err = filepath.EvalSymlinks(path)
 			if err != nil {
 				return err
+			}
+			if exchange.IsSolidWorksFormat(extensionOf(path)) {
+				return fmt.Errorf("不能通过符号链接覆盖 SOLIDWORKS 文件：%s", path)
 			}
 			info, err = os.Stat(path)
 			if err != nil {

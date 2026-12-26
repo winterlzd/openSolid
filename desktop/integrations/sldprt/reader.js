@@ -13,6 +13,9 @@ import { joinSphereSeams } from "./sphere-seams.js";
 import { resolveEdgeBlends } from "./blends.js";
 import { orientTrims } from "./trim-charts.js";
 import { analyticIntersections } from "./conics.js";
+import { encodePartition } from "./partition-writer.js";
+
+globalThis.encodePartition = encodePartition;
 
 // Return bounded stream locations, never raw document data or filesystem
 // names. Go reads them from the same staged input and verifies CRC and size.

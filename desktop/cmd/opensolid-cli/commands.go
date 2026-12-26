@@ -802,7 +802,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 func cmdExport(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	formatFlag := fs.String("format", "", "Export format: step|step-exact|iges|stl|obj|3mf|glb|urdf|dxf|svg|pdf|pdf-all")
+	formatFlag := fs.String("format", "", "Export format: step|step-exact|iges|sldprt|sldasm|slddrw|stl|obj|3mf|glb|urdf|dxf|svg|pdf|pdf-all")
 	outFlag := fs.String("out", "", "Output file path (or directory/prefix for --config all / urdf)")
 	configFlag := fs.String("config", "", "Configuration name/ID or 'all' for batch export")
 	sketchIDFlag := fs.String("sketch", "", "Sketch ID for part DXF export")
@@ -813,13 +813,19 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if len(pos) != 1 || strings.TrimSpace(*formatFlag) == "" || strings.TrimSpace(*outFlag) == "" {
-		fmt.Fprintln(stderr, "usage: opensolid-cli export <file> --format step|step-exact|iges|stl|obj|3mf|glb|urdf|dxf|svg|pdf|pdf-all --out <path> [--config all|name]")
+		fmt.Fprintln(stderr, "usage: opensolid-cli export <file> --format step|step-exact|iges|sldprt|sldasm|slddrw|stl|obj|3mf|glb|urdf|dxf|svg|pdf|pdf-all --out <path> [--config all|name]")
 		return 2
 	}
 	inPath := pos[0]
 	format := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(*formatFlag), "."))
 	outPath := strings.TrimSpace(*outFlag)
 	configArg := strings.TrimSpace(*configFlag)
+	if !strings.EqualFold(configArg, "all") {
+		if err := exchange.ValidateSolidWorksExtension(format, outPath); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+	}
 
 	loaded, err := loadDocument(inPath)
 	if err != nil {
@@ -1030,7 +1036,7 @@ func exportPartSingle(doc *cad.Document, build *cad.BuildResult, format, outPath
 		if err := writeFileAtomic(outPath, func(f *os.File) error { return cad.WriteDXF(f, sk) }); err != nil {
 			return "", 0, err
 		}
-	case "iges", "step-exact":
+	case "iges", "step-exact", "sldprt":
 		exactFmt := format
 		if exactFmt == "step-exact" {
 			exactFmt = "step"
@@ -1044,6 +1050,9 @@ func exportPartSingle(doc *cad.Document, build *cad.BuildResult, format, outPath
 			return "", 0, err
 		}
 		mode = "exact"
+		if format == "sldprt" {
+			mode = "experimental-solidworks"
+		}
 		if err := writeFileAtomic(outPath, func(f *os.File) error {
 			_, err := exchange.Evaluate(plan, exactFmt, f)
 			return err
@@ -1122,7 +1131,7 @@ func exportAssemblySingle(asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, 
 	}
 	mode := "mesh"
 	switch format {
-	case "step-exact":
+	case "step-exact", "sldasm":
 		summary, _ := asm.ExactReadiness(build)
 		if summary.MeshOnlyCount > 0 || summary.HasOpenSurface {
 			return "", 0, fmt.Errorf("%s", summary.WarningEN)
@@ -1132,8 +1141,12 @@ func exportAssemblySingle(asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, 
 			return "", 0, err
 		}
 		mode = "exact"
+		exactFmt := "step"
+		if format == "sldasm" {
+			exactFmt, mode = format, "experimental-solidworks"
+		}
 		if err := writeFileAtomic(outPath, func(f *os.File) error {
-			_, e := exchange.EvaluateAssembly(plan, "step", f)
+			_, e := exchange.EvaluateAssembly(plan, exactFmt, f)
 			return e
 		}); err != nil {
 			return "", 0, err
@@ -1229,6 +1242,12 @@ func exportAssemblySingle(asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, 
 }
 
 func exportDrawingSingle(drw *cad.DrawingDoc, sheetSel, format, outPath string, resolver cad.PartResolver) (int64, error) {
+	if err := exchange.ValidateSolidWorksExtension(format, outPath); err != nil {
+		return 0, err
+	}
+	if format == "slddrw" && strings.TrimSpace(sheetSel) != "" {
+		return 0, fmt.Errorf("SLDDRW exports all sheets, omit --sheet")
+	}
 	sh := drw.ActiveSheet()
 	if strings.TrimSpace(sheetSel) != "" {
 		sh = nil
@@ -1255,12 +1274,19 @@ func exportDrawingSingle(drw *cad.DrawingDoc, sheetSel, format, outPath string, 
 			return cad.WriteDrawingPDF(f, drw, sh.ID, build)
 		case "pdf-all":
 			return cad.WriteDrawingBookPDF(f, drw, resolver)
+		case "slddrw":
+			return exchange.WriteSolidWorksDrawing(f, drw, func(id string) (*cad.DrawingBuildResult, error) {
+				if id == sh.ID {
+					return build, nil
+				}
+				return drw.Rebuild(id, resolver), nil
+			})
 		case "svg":
 			return cad.WriteDrawingSVG(f, drw, sh.ID, build)
 		case "dxf":
 			return cad.WriteDrawingDXF(f, drw, sh.ID, build)
 		default:
-			return fmt.Errorf("unsupported drawing export format %q (supported: pdf, pdf-all, svg, dxf)", format)
+			return fmt.Errorf("unsupported drawing export format %q (supported: pdf, pdf-all, svg, dxf, slddrw)", format)
 		}
 	}); err != nil {
 		return 0, err
@@ -1530,7 +1556,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 func cmdDrawing(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("drawing", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	exportFmt := fs.String("export", "", "Export format: pdf|pdf-all|svg|dxf")
+	exportFmt := fs.String("export", "", "Export format: pdf|pdf-all|svg|dxf|slddrw")
 	outPath := fs.String("out", "", "Output path")
 	sheetSel := fs.String("sheet", "", "Target sheet ID or name (defaults to active sheet)")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -1540,7 +1566,7 @@ func cmdDrawing(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if len(pos) != 1 || strings.TrimSpace(*exportFmt) == "" || strings.TrimSpace(*outPath) == "" {
-		fmt.Fprintln(stderr, "usage: opensolid-cli drawing <file.osdrw> --export pdf|svg|dxf --out <path> [--sheet id|name]")
+		fmt.Fprintln(stderr, "usage: opensolid-cli drawing <file.osdrw> --export pdf|pdf-all|svg|dxf|slddrw --out <path> [--sheet id|name]")
 		return 2
 	}
 	inPath := pos[0]

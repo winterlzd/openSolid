@@ -11,7 +11,8 @@ static int translate(NSString *config) {
     unsigned long size = 0;
     auto bytes = getsectiondata(&_mh_execute_header, "__TEXT", "__sldprt", &size);
     NSString *script = [[NSString alloc] initWithBytes:bytes length:size encoding:NSUTF8StringEncoding];
-    NSData *input = [NSData dataWithContentsOfFile:@"input.sldprt" options:NSDataReadingMappedIfSafe error:nil];
+    const bool write = [config isEqualToString:@"--write-partition"];
+    NSData *input = [NSData dataWithContentsOfFile:write ? @"input.step" : @"input.sldprt" options:NSDataReadingMappedIfSafe error:nil];
     if (!script || !input.length || input.length > limit) return 1;
     JSContext *ctx = [JSContext new];
     [ctx evaluateScript:script];
@@ -24,10 +25,17 @@ static int translate(NSString *config) {
     void *dst = JSObjectGetTypedArrayBytesPtr(context, obj, nullptr);
     if (!dst) return 1;
     memcpy(dst, input.bytes, input.length);
-    JSValue *result = [ctx[@"translate"] callWithArguments:@[array, config]];
+    JSValue *result = [ctx[write ? @"encodePartition" : @"translate"] callWithArguments:@[array, config]];
     if (ctx.exception) {
         fprintf(stderr, "%.2048s", ctx.exception.toString.UTF8String);
         return 1;
+    }
+    if (write) {
+        auto binary = JSValueToObject(context, result.JSValueRef, nullptr);
+        size_t n = binary ? JSObjectGetTypedArrayByteLength(context, binary, nullptr) : 0;
+        if (!n || n > limit) return 1;
+        auto data = JSObjectGetTypedArrayBytesPtr(context, binary, nullptr);
+        return data && [[NSData dataWithBytes:data length:n] writeToFile:@"partition.bin" options:NSDataWritingWithoutOverwriting error:nil] ? 0 : 1;
     }
     NSData *step = [result[@"text"].toString dataUsingEncoding:NSUTF8StringEncoding];
     NSData *summary = [result[@"summary"].toString dataUsingEncoding:NSUTF8StringEncoding];

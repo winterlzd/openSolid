@@ -49,6 +49,8 @@ type docTab struct {
 	id              string
 	kind            DocKind
 	path            string
+	importSource    string // protect the original SOLIDWORKS file from replacement
+	solidWorksPath  string // optional exchange target paired with the editable path
 	savedJSON       string
 	dirty           bool
 	modified        bool

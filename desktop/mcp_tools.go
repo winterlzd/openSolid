@@ -184,7 +184,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 		}
 		docID, rev := t.id, t.rev
 		if path == "" {
-			path = t.path
+			path = t.saveTarget()
 		}
 		a.svc.mu.Unlock()
 		if path == "" {
@@ -198,6 +198,9 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 		out := map[string]any{"path": path, "docId": docID, "revision": rev + 1}
 		if a.svc.ws.activeTab() == t && t.rev == rev+1 {
 			out["summary"] = a.mutationSummaryLocked("")
+			if t.solidWorksPath != "" {
+				out["editablePath"], out["experimental"] = t.path, true
+			}
 		}
 		return mcp.JSONResult(out), nil
 	case "switch":
@@ -3426,6 +3429,10 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		size = fi.Size()
 	}
 	response := map[string]any{"docId": target.id, "revision": target.rev, "docKind": kind, "path": path, "format": format, "bytes": size}
+	if exchange.IsSolidWorksFormat(format) {
+		response["experimental"], response["readbackVerified"] = true, true
+		response["scope"] = map[string]string{"sldprt": "saved solids", "sldasm": "fixed instances", "slddrw": "non-associative sheets"}[format]
+	}
 	if args.FrameID != "" {
 		response["frameId"] = args.FrameID
 	}

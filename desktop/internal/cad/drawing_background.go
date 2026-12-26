@@ -117,6 +117,16 @@ func (bg *DrawingBackground) placement(w, h float64) (x, y, width, height float6
 	return (w - width) / 2, (h - 8 - height) / 2, width, height
 }
 
+// SheetImage returns a validated preview and its top-left paper rectangle.
+func (bg *DrawingBackground) SheetImage(w, h float64) (image.Image, [4]float64, error) {
+	img, err := bg.decode()
+	if err != nil {
+		return nil, [4]float64{}, err
+	}
+	x, y, width, height := bg.placement(w, h)
+	return img, [4]float64{x, y, width, height}, nil
+}
+
 // Convert to a lossless DeviceRGB stream with a white paper background.
 // The bitmap is isolated as a PDF image, never interpolated into operators.
 func (bg *DrawingBackground) pdfImage() ([]byte, error) {

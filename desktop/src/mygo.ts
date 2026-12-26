@@ -4925,9 +4925,9 @@ export const Solid = {
   /** ExportBodiesInFrame ties a selection to the revision shown in the panel. */
   exportBodiesInFrame: bind<[string, string, number[], string, number], string>("Solid.ExportBodiesInFrame", (format: string, frameID: string, indices: number[], docID: string, revision: number) => [format, frameID, indices, docID, revision]),
   exportCamCSV: bind<[TransmissionSpec, boolean, number], MotionExport>("Solid.ExportCamCSV", (spec: TransmissionSpec, flip: boolean, rpm: number) => [spec, flip, rpm]),
-  /** ExportDrawingFile prompts for a destination file in GUI mode and exports the active sheet as PDF, SVG or DXF. */
+  /** ExportDrawingFile prompts for an active-sheet or full-book export destination. */
   exportDrawingFile: bind<[string], string>("Solid.ExportDrawingFile", (format: string) => [format]),
-  /** ExportDrawingPath exports the active drawing sheet to path in "pdf", "svg" or "dxf" format. Use "pdf-all" for every sheet. */
+  /** ExportDrawingPath exports the active sheet, or every sheet for pdf-all and slddrw. */
   exportDrawingPath: bind<[string, string], void>("Solid.ExportDrawingPath", (format: string, path: string) => [format, path]),
   /** ExportFile asks for a path and exports the active part, assembly, or drawing in the requested format. */
   exportFile: bind<[string], string>("Solid.ExportFile", (format: string) => [format]),
@@ -5211,14 +5211,14 @@ export const Solid = {
   rotateComponentDelta: bind<[string, number, number, number], Snapshot>("Solid.RotateComponentDelta", (compID: string, rxDeg: number, ryDeg: number, rzDeg: number) => [compID, rxDeg, ryDeg, rzDeg]),
   /** Save writes the active document, asking for a path when it has none. */
   save: bind<[], string>("Solid.Save", () => []),
-  /** SaveAs asks for a path and writes the active document there (.osd, .osa, or .osdrw). */
+  /** SaveAs asks for a new destination, optionally paired with SOLIDWORKS output. */
   saveAs: bind<[], string>("Solid.SaveAs", () => []),
   /**
    * SaveMotionStudy stores a single motor definition per assembly. frame=-1
    * preserves the current pose. Applying a frame and saving is one undo step.
    */
   saveMotionStudy: bind<[MotionStudy, number, string, number], Snapshot>("Solid.SaveMotionStudy", (study: MotionStudy, frame: number, docID: string, revision: number) => [study, frame, docID, revision]),
-  /** SavePath writes the active document (.osd, .osa, or .osdrw) to path. */
+  /** SavePath writes an editable document. A SOLIDWORKS path requests both files. */
   savePath: bind<[string], void>("Solid.SavePath", (path: string) => [path]),
   /**
    * ScanLinearTravel is a read-only study. It deliberately does not unfix an
@@ -5259,6 +5259,8 @@ export const Solid = {
   setComponentProperties: bind<[string, ComponentPropertyPatch, string, number], Snapshot>("Solid.SetComponentProperties", (compID: string, patch: ComponentPropertyPatch, docID: string, revision: number) => [compID, patch, docID, revision]),
   /** SetComponentTransform directly sets a component's rigid pose (pos, rot) and re-solves the assembly. */
   setComponentTransform: bind<[string, Vec3, Quat], Snapshot>("Solid.SetComponentTransform", (compID: string, pos: Vec3, rot: Quat) => [compID, pos, rot]),
+  /** SetDefaultSolidWorks only changes suggestions in first-save and Save As panels. */
+  setDefaultSolidWorks: bind<[boolean], void>("Solid.SetDefaultSolidWorks", (enabled: boolean) => [enabled]),
   setDrawingTolerance: bind<[string, DimensionTolerance, string, number], Snapshot>("Solid.SetDrawingTolerance", (id: string, limits: DimensionTolerance, docID: string, revision: number) => [id, limits, docID, revision]),
   /**
    * SetDrawingViewBreak applies horizontal and/or vertical break gaps to viewID

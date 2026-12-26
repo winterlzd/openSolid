@@ -1,10 +1,10 @@
 package main
 
 import (
-	_ "embed"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/winterlzd/openSolid/desktop/src/assets/fonts"
 	"log"
 	"runtime"
 	"slices"
@@ -13,8 +13,7 @@ import (
 	"sync"
 )
 
-//go:embed src/assets/fonts/ZhuqueFangsong-Regular.ttf
-var fangSong []byte
+var fangSong = fonts.FangSong
 var registerWorkspaceFonts = sync.OnceFunc(func() {
 	if err := ui.RegisterFont(fangSong, "openSolidFangSong"); err != nil {
 		log.Print(err)

@@ -123,6 +123,7 @@ export interface AppSettings {
   displayStyle: DisplayStyle;
   recoveryMinutes: number;
   backup: boolean;
+  defaultSolidWorks: boolean;
   viewLabels: boolean;
   adaptiveNavigation: boolean;
   softwareSampling: "auto" | "quality" | "speed";
@@ -141,6 +142,7 @@ const STORAGE_KEY = "openSolid.settings.v1";
 export function defaultSettings(): AppSettings {
   return {
     language: "zh-CN",
+    defaultSolidWorks: false,
     adaptiveNavigation: true, softwareSampling: "auto",
     lightweight: false, memoryMiB: 512, gpuMiB: 256,
     windowBlur: true, displayStyle: "shadedEdges", recoveryMinutes: 1, backup: true, viewLabels: true,
@@ -250,6 +252,9 @@ const pages = [
     option("lightweight", "轻量化打开装配体"),
     option("memoryMiB", "几何内存预算（MiB）", [64,128,256,512,1024,2048,4096]),
     option("gpuMiB", "几何显存预算（MiB）", [32,64,128,256,512,1024,2048]),
+  ] },
+  { title: "保存", icon: "square.and.arrow.down", note: "首次保存和另存为时按文档类型推荐 SLDPRT、SLDASM 或 SLDDRW，同时保留可编辑的 openSolid 副本。离线文件尚未通过原厂验证，回读不保留特征历史、装配配合或图纸关联。", rows: [
+    option("defaultSolidWorks", "默认保存为 SOLIDWORKS 文件（实验性）"),
   ] },
   { title: "备份与恢复", icon: "clock.arrow.circlepath", note: "自动恢复定期保存已修改文档的副本。通过“文件 → 恢复文档”找回副本或上次保存的版本。关闭备份会保留已有副本。", rows: [
     option("recoveryMinutes", "自动恢复间隔", [1, 3, 5, 10, 15, 30], [1, 3, 5, 10, 15, 30].map(n => `${n} 分钟`)),

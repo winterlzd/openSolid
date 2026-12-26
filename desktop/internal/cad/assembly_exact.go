@@ -24,18 +24,20 @@ type ExactAssemblyPlan struct {
 
 // ExactGroup describes a rigid component in the local frame of its parent.
 type ExactGroup struct {
-	Name   string
-	Parent int
-	Pose   Pose
+	Name                   string
+	Parent                 int
+	Pose                   Pose
+	Hidden, ExcludeFromBOM bool
 }
 
 // ExactInstance places one deduplicated exact part definition at a rigid world pose.
 type ExactInstance struct {
-	ID    string
-	Name  string
-	Part  int
-	Group int
-	Pose  Pose
+	ID                     string
+	Name                   string
+	Part                   int
+	Group                  int
+	Pose                   Pose
+	Hidden, ExcludeFromBOM bool
 }
 
 // TravelPlaneOffsets proposes face coincidences along a translation. These are
@@ -264,10 +266,11 @@ func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult, useCheckpoint bo
 			name = rc.Comp.ID
 		}
 		plan.Instances = append(plan.Instances, ExactInstance{
-			ID:   rc.Comp.ID,
-			Name: name,
-			Part: partIdx,
-			Pose: pose,
+			ID:     rc.Comp.ID,
+			Name:   name,
+			Part:   partIdx,
+			Pose:   pose,
+			Hidden: rc.Comp.Hidden, ExcludeFromBOM: rc.Comp.ExcludeFromBOM,
 		})
 	}
 
@@ -308,7 +311,8 @@ func (p *ExactAssemblyPlan) groupOccurrences(title string, build *AssemblyBuildR
 					return fmt.Errorf("子装配 %s 的位姿无效", id)
 				}
 				n := len(p.Groups)
-				p.Groups = append(p.Groups, ExactGroup{Name: name, Parent: group, Pose: pose})
+				p.Groups = append(p.Groups, ExactGroup{Name: name, Parent: group, Pose: pose,
+					Hidden: c.Hidden, ExcludeFromBOM: c.ExcludeFromBOM})
 				start := next
 				if err := visit(rc.SubBuild, n, id+"/"); err != nil {
 					return err
@@ -323,6 +327,10 @@ func (p *ExactAssemblyPlan) groupOccurrences(title string, build *AssemblyBuildR
 			}
 			p.Instances[next].Name = name
 			p.Instances[next].Group = group
+			// The flattened leaves inherit flags. Save each level's own values
+			// so showing a parent again does not hide all of its children.
+			p.Instances[next].Hidden = c.Hidden
+			p.Instances[next].ExcludeFromBOM = c.ExcludeFromBOM
 			next++
 		}
 		return nil

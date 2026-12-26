@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
@@ -290,7 +291,24 @@ func TestBrowserInteractions(t *testing.T) {
 	if dist == "" {
 		dist = "dist"
 	}
-	server := httptest.NewServer(newE2EBridge().handler(dist))
+	bridge := newE2EBridge()
+	if os.Getenv("OPEN_SOLID_E2E_FOCUS") == "solidworks-export" {
+		requireSLDPRT(t)
+		dir := t.TempDir()
+		// Only replace the OS picker. Exercise the actual commands, filters,
+		// writers, readback and publication in a private folder.
+		bridge.current().saveDialog = func(o mygo.SaveDialogOptions) (string, error) {
+			if len(o.Filters) == 0 || len(o.Filters[0].Extensions) != 1 {
+				return "", fmt.Errorf("missing file filter")
+			}
+			prefix := "export"
+			if len(o.Filters) == 2 {
+				prefix = "save"
+			}
+			return filepath.Join(dir, prefix+"."+o.Filters[0].Extensions[0]), nil
+		}
+	}
+	server := httptest.NewServer(bridge.handler(dist))
 	defer server.Close()
 	cmd := exec.CommandContext(t.Context(), "node", "scripts/verify-interactions.mjs", server.URL)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

@@ -38,22 +38,21 @@ func exchangeFormat(path string) string {
 }
 
 func isExactFormat(format string) bool {
-	return format == "step-exact" || format == "iges" || format == "flat-step" || format == "flat-iges" || exchange.IsPartFormat(format)
+	return format == "step-exact" || format == "iges" || format == "flat-step" || format == "flat-iges" || format == "sldasm" || exchange.IsPartFormat(format)
 }
 
 func unsupportedCADPath(path string) error {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".sldasm":
-		return fmt.Errorf("SLDASM 仅支持离线导入，请另存为 .osa 或导出 STEP")
 	case ".f3z":
 		return fmt.Errorf("当前不支持此原生装配格式，请通过自包含的 STEP 装配体交换")
-	case ".slddrw":
-		return fmt.Errorf("SLDDRW 仅支持离线查看，请另存为 .osdrw 或导出 PDF、SVG")
 	}
 	return nil
 }
 
 func validatePartExtension(format, path string) error {
+	if err := exchange.ValidateSolidWorksExtension(format, path); err != nil {
+		return err
+	}
 	if err := unsupportedCADPath(path); err != nil {
 		return err
 	}
@@ -128,6 +127,9 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (o
 	}
 	progress.stage("正在构建并校验几何…")
 	t := buildPartTab(doc, "", activate)
+	if format == "sldprt" {
+		t.importSource = path
+	}
 	if err := doc.CheckGeometryHistory(t.partBuild); err != nil {
 		return Snapshot{}, err
 	}
@@ -379,6 +381,17 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 	if err != nil {
 		return report, err
 	}
+	if exchange.IsSolidWorksFormat(format) {
+		if solidWorksFormat(j.tab.kind) != format {
+			return report, fmt.Errorf("SOLIDWORKS 导出格式与当前文档类型不匹配")
+		}
+		s.mu.Lock()
+		err = s.checkSWDestinationLocked(path, nil)
+		s.mu.Unlock()
+		if err != nil {
+			return report, err
+		}
+	}
 	if format == "step-exact" {
 		format = "step"
 	}
@@ -393,6 +406,11 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 		return e
 	}, func(tmp, dst string) error {
 		progress.stage("正在保存文件…")
+		if exchange.IsSolidWorksFormat(format) {
+			if err := exchange.ValidateSolidWorksExtension(format, dst); err != nil {
+				return err
+			}
+		}
 		return s.publishExact(j, tmp, dst, report)
 	})
 	return report, err
@@ -400,6 +418,10 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 
 func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report) error {
 	s.mu.Lock()
+	if err := s.checkSWDestinationLocked(dst, nil); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	if s.ws.activeTab() != j.tab || j.tab.rev != j.rev || j.tab.asmDrag != nil || j.tab.editID != "" || j.tab.edit3DID != "" || j.tab.dragSession != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("文档已更改，已保留原文件。请重新导出")
@@ -413,6 +435,9 @@ func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report
 		summary = fmt.Sprintf("%d 个零件实例 · %s", report.Instances, summary)
 	}
 	j.tab.last = fmt.Sprintf("已导出并回读 %s · %s", filepath.Base(dst), summary)
+	if exchange.IsSolidWorksFormat(extensionOf(dst)) {
+		j.tab.last += " · 实验性，仅保留实体和位置"
+	}
 	// A successful read-only export changes only the status text. Do not
 	// invalidate the selection or notify MCP of a model edit.
 	notify := s.onNotify
@@ -493,6 +518,7 @@ func (s *Solid) openSolidWorksDrawing(path string, reportOnly bool) (out Snapsho
 	}
 	s.mu.Lock()
 	t := s.ws.createDrawingTab(doc, "")
+	t.importSource = path
 	t.dirty = true
 	t.savedJSON = ""
 	t.last = fmt.Sprintf("已导入 %s · %d/%d 张缓存图纸 · 无模型关联，不可据此量测", report.File, report.Available, len(report.Sheets))
@@ -526,6 +552,9 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 	}
 	s.ws.asmSeq++
 	t := s.ws.assemblyTab(doc, "", nil, build)
+	if report != nil {
+		t.importSource = path
+	}
 	s.rememberDocument(path, t.kind)
 	t.dirty = true
 	count := len(build.Components)
@@ -605,9 +634,9 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 	case "fcstd":
 		spec.filterName = tr("FreeCAD 零件")
 		spec.dialogTitle = tr("导出 FreeCAD 零件")
-	case "sldprt":
-		spec.filterName = tr("SOLIDWORKS 零件")
-		spec.dialogTitle = tr("通过 SOLIDWORKS 导出零件")
+	case "sldprt", "sldasm", "slddrw":
+		spec.filterName = tr("SOLIDWORKS 文件（实验性）")
+		spec.dialogTitle = tr("导出 SOLIDWORKS 文件（实验性）")
 	case "f3d":
 		spec.filterName = tr("Autodesk Fusion 归档")
 		spec.dialogTitle = tr("通过 Fusion 加载项导出零件")
@@ -630,9 +659,9 @@ func SupportedExportFormats(kind DocKind) []string {
 	case DocKindPart:
 		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "fcstd", "sldprt", "f3d", "dxf", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "cut-csv", "pmi-csv", "design-csv"}
 	case DocKindAssembly:
-		return []string{"stl", "obj", "3mf", "glb", "urdf", "step", "step-exact", "motion-csv"}
+		return []string{"stl", "obj", "3mf", "glb", "urdf", "step", "step-exact", "sldasm", "motion-csv"}
 	case DocKindDrawing:
-		return []string{"pdf", "pdf-all", "svg", "dxf"}
+		return []string{"pdf", "pdf-all", "svg", "dxf", "slddrw"}
 	default:
 		return nil
 	}

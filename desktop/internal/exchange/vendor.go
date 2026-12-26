@@ -16,6 +16,9 @@ import (
 //go:embed solidworks.vbs
 var solidWorksScript []byte
 
+//go:embed solidworks_drawing.vbs
+var solidWorksDrawingScript []byte
+
 // CheckPartHost runs before the save dialog and again for each conversion.
 func CheckPartHost(format string) error {
 	if _, err := WorkerPath(); err != nil {
@@ -31,9 +34,8 @@ func vendorRoot(format string) (string, error) {
 	case "fcstd":
 		return "", nil
 	case "sldprt":
-		if runtime.GOOS != "windows" {
-			return "", fmt.Errorf("SLDPRT 导出需要 Windows 上的 SOLIDWORKS，请使用精确 STEP 交换")
-		}
+		_, err := solidWorksReader()
+		return "", err
 	case "f3d":
 		if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 			return "", fmt.Errorf("F3D 需要 macOS 或 Windows 上的 Autodesk Fusion，请使用精确 STEP 交换")
@@ -84,7 +86,7 @@ func convertVendor(format, src, dst string) error {
 	if format == "f3d" {
 		err = runFusion(ctx, dir, from)
 	} else {
-		err = runSolidWorks(ctx, dir, input, output)
+		err = runSolidWorks(ctx, dir, solidWorksScript, input, output)
 	}
 	if err != nil {
 		return err
@@ -127,9 +129,9 @@ func runFusion(ctx context.Context, dir, from string) error {
 	}
 }
 
-func runSolidWorks(ctx context.Context, dir, input, output string) error {
+func runSolidWorks(ctx context.Context, dir string, program []byte, input, output string) error {
 	script := filepath.Join(dir, "convert.vbs")
-	if err := os.WriteFile(script, solidWorksScript, 0600); err != nil {
+	if err := os.WriteFile(script, program, 0600); err != nil {
 		return err
 	}
 	exe := filepath.Join(os.Getenv("SystemRoot"), "System32", "cscript.exe")
@@ -146,7 +148,7 @@ func runSolidWorks(ctx context.Context, dir, input, output string) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("SOLIDWORKS 转换超时")
 		}
-		return fmt.Errorf("SOLIDWORKS 转换失败，请检查安装、VBScript 和 STEP 导入选项：%v %s", err, strings.TrimSpace(log.String()))
+		return fmt.Errorf("SOLIDWORKS 转换失败，请检查安装、VBScript 和导入选项：%v %s", err, strings.TrimSpace(log.String()))
 	}
 	return nil
 }

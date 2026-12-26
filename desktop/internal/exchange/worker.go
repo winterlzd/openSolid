@@ -382,7 +382,7 @@ func importFile(ctx context.Context, path, format, mode string, c *ImportCache, 
 // file back into a new shape and validate it before exposing a single byte.
 func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
 	if IsPartFormat(format) && w != nil {
-		return exportForeignPart(plan, format, w)
+		return exportForeignPart(plan, format, w, plan.UniformMaterial(), nil)
 	}
 	return evaluatePart(plan, format, w, 0)
 }
@@ -430,9 +430,12 @@ func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (
 		return Report{}, fmt.Errorf("缺少精确装配计划")
 	}
 	mode := "inspect-assembly"
+	if format == "sldasm" && w != nil {
+		return exportSWAssembly(plan, w)
+	}
 	if format != "" {
 		if format != "step" || w == nil {
-			return Report{}, fmt.Errorf("精确装配导出仅支持 STEP")
+			return Report{}, fmt.Errorf("精确装配导出支持 STEP 和实验性 SLDASM")
 		}
 		mode = "export-assembly"
 	}

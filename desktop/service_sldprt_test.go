@@ -6,7 +6,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -59,10 +58,8 @@ func TestLocalSolidWorksGeometry(t *testing.T) {
 			if err = s.SavePath(input); err == nil {
 				t.Fatal("overwrote source with JSON")
 			}
-			if runtime.GOOS != "windows" {
-				if err = s.ExportPath("sldprt", input); err == nil {
-					t.Fatal("offline reader allowed native export")
-				}
+			if err = s.ExportPath("sldprt", input); err == nil {
+				t.Fatal("export overwrote the imported original")
 			}
 			if b, _ := os.ReadFile(input); !bytes.Equal(b, src) {
 				t.Fatal("source changed")

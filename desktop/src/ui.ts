@@ -1215,7 +1215,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "export:iges", label: "导出精确 IGES…", icon: "export" },
       { id: "export:fcstd", label: "导出 FreeCAD 零件 (.FCStd)…", icon: "export" },
       { id: "export:f3d", label: "导出 Autodesk Fusion (.f3d，需加载项)…", icon: "export" },
-      { id: "export:sldprt", label: "导出 SOLIDWORKS 零件 (.sldprt，需 Windows)…", icon: "export" },
+      { id: "export:solidworks", label: "导出 SOLIDWORKS 文件（实验性）…", icon: "export" },
       { id: "export:step", label: "导出网格 STEP (AP214)…", icon: "export" },
       { id: "export:obj", label: "导出 OBJ…", icon: "export" },
       { id: "export:3mf", label: "导出 3MF…", icon: "export" },
@@ -1330,7 +1330,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
 
 let topbarInitialized = false;
 let latestTopBar: TopBarState;
-const exactExports = new Set(["step-exact", "iges", "fcstd", "sldprt", "f3d"]);
+const exactExports = new Set(["step-exact", "iges", "fcstd", "sldprt", "sldasm", "f3d"]);
 function exactUnavailable(s: SnapshotEx, partOnly = false): string {
   if (s.docType === "assembly" && partOnly) return "装配体精确交换请选择 STEP";
   if (s.docType !== "part" && s.docType !== "assembly") return "请切换至零件或装配体文档";
@@ -1434,9 +1434,12 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
         if (it.id === "openStepAssembly" && !latestTopBar.snapshot.exactAvailable) {
           return { ...it, disabled: true, reason: "此安装未包含 OCCT 精确几何组件" };
         }
+        if (it.id === "export:solidworks") {
+          const s = latestTopBar.snapshot;
+          const reason = s.docType === "drawing" ? "" : !s.localSolidWorks ? "需要本地 SLDPRT 读取器及 OCCT 组件" : exactUnavailable(s);
+          return { ...it, disabled: !!reason, reason };
+        }
         if (it.id?.startsWith("export:") && exactExports.has(it.id.slice(7))) {
-          if (it.id === "export:sldprt" && !/^Win/i.test(navigator.platform))
-            return { ...it, disabled: true, reason: "需要 Windows 和 SOLIDWORKS，可改用精确 STEP" };
           if (it.id === "export:f3d" && !/^(Win|Mac)/i.test(navigator.platform))
             return { ...it, disabled: true, reason: "需要 macOS 或 Windows 上的 Autodesk Fusion，可改用精确 STEP" };
           const reason = exactUnavailable(latestTopBar.snapshot, it.id !== "export:step-exact");

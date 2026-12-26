@@ -569,30 +569,31 @@ var saveDialogFunc = mygo.Dialog.Save
 // Solid is the bound service: every method the page calls, and the single
 // owner of the multi-document workspace.
 type Solid struct {
-	viewport        ViewportPolicy
-	lastPacked      packedViewport
-	dragPreview     *componentDragPreview
-	dragSerial      int
-	rebuilds        map[*docTab]rebuildJob
-	importCache     exchange.ImportCache
-	activatePart    partActivator
-	recoveryDir     string
-	recentMu        sync.Mutex
-	recoveryMinutes int
-	backupDisabled  bool
-	recoveryChanged chan struct{}
-	slicerDir       string
-	saveDialog      func(mygo.SaveDialogOptions) (string, error)
-	saveUI          sync.Mutex
-	saveDisk        sync.Mutex
-	renderLock      sync.Mutex
-	slicerDetect    func() []SlicerInfo
-	slicerLaunch    func(SlicerInfo, string) error
-	mu              sync.Mutex
-	ws              *WorkspaceManager
-	gui             bool
-	onNotify        func(Snapshot)
-	onChange        func(Snapshot)
+	viewport          ViewportPolicy
+	lastPacked        packedViewport
+	dragPreview       *componentDragPreview
+	dragSerial        int
+	rebuilds          map[*docTab]rebuildJob
+	importCache       exchange.ImportCache
+	activatePart      partActivator
+	recoveryDir       string
+	recentMu          sync.Mutex
+	recoveryMinutes   int
+	backupDisabled    bool
+	defaultSolidWorks bool
+	recoveryChanged   chan struct{}
+	slicerDir         string
+	saveDialog        func(mygo.SaveDialogOptions) (string, error)
+	saveUI            sync.Mutex
+	saveDisk          sync.Mutex
+	renderLock        sync.Mutex
+	slicerDetect      func() []SlicerInfo
+	slicerLaunch      func(SlicerInfo, string) error
+	mu                sync.Mutex
+	ws                *WorkspaceManager
+	gui               bool
+	onNotify          func(Snapshot)
+	onChange          func(Snapshot)
 }
 
 func newSolid() *Solid {
@@ -837,7 +838,7 @@ func (t *docTab) saveSuggestion() string {
 	return t.title()
 }
 
-// SaveAs asks for a path and writes the active document there (.osd, .osa, or .osdrw).
+// SaveAs asks for a new destination, optionally paired with SOLIDWORKS output.
 func (s *Solid) SaveAs() (string, error) {
 	return s.saveDocument(true)
 }
@@ -851,13 +852,14 @@ func (s *Solid) saveDocument(choosePath bool) (string, error) {
 	defer s.saveUI.Unlock()
 	s.mu.Lock()
 	t := s.ws.activeTab()
-	docID, rev, path := t.id, t.rev, t.path
+	docID, rev, path := t.id, t.rev, t.saveTarget()
 	if docID == "" {
 		s.mu.Unlock()
 		return "", fmt.Errorf("请先新建或打开文档")
 	}
 	title := t.saveSuggestion()
 	kind := t.kind
+	preferSW := s.defaultSolidWorks
 	gui, dialog := s.gui, s.saveDialog
 	s.mu.Unlock()
 	if !choosePath && path != "" {
@@ -870,15 +872,18 @@ func (s *Solid) saveDocument(choosePath bool) (string, error) {
 		dialog = saveDialogFunc
 	}
 
-	ext := "osd"
+	ext := strings.TrimPrefix(editableExtension(kind), ".")
 	filterName := "openSolid 零件"
 	switch kind {
 	case DocKindAssembly:
-		ext = "osa"
 		filterName = "openSolid 装配体"
 	case DocKindDrawing:
-		ext = "osdrw"
 		filterName = "openSolid 工程图"
+	}
+	filters := []mygo.FileFilter{{Name: tr(filterName), Extensions: []string{ext}}}
+	if preferSW {
+		ext = solidWorksFormat(kind)
+		filters = append([]mygo.FileFilter{{Name: tr("SOLIDWORKS 文件（实验性）"), Extensions: []string{ext}}}, filters...)
 	}
 	// An empty default lets the system reopen a disconnected cloud folder.
 	// A bare filename can make the panel start in the app's working directory.
@@ -895,7 +900,7 @@ func (s *Solid) saveDocument(choosePath bool) (string, error) {
 		Title:             tr("另存为"),
 		CreateDirectories: true,
 		DefaultPath:       suggestion,
-		Filters:           []mygo.FileFilter{{Name: tr(filterName), Extensions: []string{ext}}},
+		Filters:           filters,
 	})
 	if err != nil {
 		return "", err
@@ -903,19 +908,17 @@ func (s *Solid) saveDocument(choosePath bool) (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	if filepath.Ext(path) == "" {
-		path += "." + ext
-		// The picker only confirmed the extensionless name.
-		if _, err := os.Lstat(path); err == nil {
-			return "", fmt.Errorf("文件 %s 已存在，请在另存为中选择完整文件名以确认替换", filepath.Base(path))
-		} else if !os.IsNotExist(err) {
-			return "", err
-		}
+	path, err = completeDialogPath(path, ext)
+	if err != nil {
+		return "", err
+	}
+	if preferSW && extensionOf(path) != ext && !strings.EqualFold(filepath.Ext(path), editableExtension(kind)) {
+		return "", fmt.Errorf("请选择 .%s 或 %s 文件名", ext, editableExtension(kind))
 	}
 	return path, s.savePathGuarded(path, docID, &rev, nil)
 }
 
-// SavePath writes the active document (.osd, .osa, or .osdrw) to path.
+// SavePath writes an editable document. A SOLIDWORKS path requests both files.
 func (s *Solid) SavePath(path string) error {
 	return s.savePathGuarded(path, "", nil, nil)
 }
@@ -930,7 +933,10 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 	if err := unsupportedCADPath(path); err != nil {
 		return err
 	}
-	if exchangeFormat(path) != "" {
+	swPath := ""
+	if exchange.IsSolidWorksFormat(extensionOf(path)) {
+		swPath = path
+	} else if exchangeFormat(path) != "" {
 		return fmt.Errorf("请使用 openSolid 文档扩展名保存。写入其他 CAD 格式请使用导出")
 	}
 	s.mu.Lock()
@@ -938,6 +944,18 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 	if t == nil || docID != "" && docID != t.id || revision != nil && *revision != t.rev {
 		s.mu.Unlock()
 		return fmt.Errorf("保存前文档或修订号已更改，请重新检查目标文档")
+	}
+	name := titleFromPath(path)
+	if swPath != "" {
+		if solidWorksFormat(t.kind) != extensionOf(swPath) {
+			s.mu.Unlock()
+			return fmt.Errorf("SOLIDWORKS 保存格式与当前文档类型不匹配")
+		}
+		if err := s.checkSWDestinationLocked(swPath, t); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		path = swPath + editableExtension(t.kind)
 	}
 	relative := t.relativeSources
 	if relativeSources != nil {
@@ -948,8 +966,7 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 		return fmt.Errorf("relativeSources 仅适用于装配体和工程图")
 	}
 	if t.kind == DocKindPart && t.path == "" {
-		name := strings.TrimSpace(titleFromPath(path))
-		if name == "" || name == "*"+cad.DefaultPartTitle {
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(name) == "*"+cad.DefaultPartTitle {
 			s.mu.Unlock()
 			return fmt.Errorf("请先输入零件名称")
 		}
@@ -959,7 +976,7 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 		return fmt.Errorf("目标文件已在其他标签中打开")
 	}
 	previousTitle, previousPath := t.title(), t.path
-	if name := titleFromPath(path); name != "" {
+	if name != "" {
 		t.setTitle(name)
 	}
 	data, err := t.marshalDoc()
@@ -980,10 +997,11 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 	if backup != nil {
 		backupErr = backup()
 	}
-	return stageFile(path, func(f *os.File) error {
+	writeNative := func(f *os.File) error {
 		_, err := f.Write(diskData)
 		return err
-	}, func(temp, dst string) error {
+	}
+	publish := func(temp, dst, swTemp, swDst string) error {
 		s.mu.Lock()
 		if s.ws.activeTab() != t || t.rev != savedRev || t.path != previousPath {
 			s.mu.Unlock()
@@ -993,16 +1011,29 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 			s.mu.Unlock()
 			return fmt.Errorf("目标文件已在其他标签中打开")
 		}
-		if err := os.Rename(temp, dst); err != nil {
+		if err := s.publishSavedFilesLocked(t, temp, dst, swTemp, swDst); err != nil {
 			s.mu.Unlock()
 			return err
 		}
-		if name := titleFromPath(path); name != "" {
+		if name != "" {
 			t.setTitle(name)
 		}
+		t.solidWorksPath = swPath
 		s.finishSaveLocked(t, path, previousPath, relative, data, backupErr)
+		if swPath != "" {
+			t.last += " · 已同步保存并回读 " + filepath.Base(swPath) + "（实验性）"
+		}
 		s.unlockAndNotify(true)
 		return nil
+	}
+	return stageFile(path, writeNative, func(temp, dst string) error {
+		if swPath == "" {
+			return publish(temp, dst, "", "")
+		}
+		progress.stage("正在生成并回读 SOLIDWORKS 文件…")
+		return stageFile(swPath, func(f *os.File) error {
+			return s.writeSolidWorks(f, extensionOf(swPath), exportTarget{id: t.id, rev: savedRev}, data)
+		}, func(swTemp, swDst string) error { return publish(temp, dst, swTemp, swDst) })
 	})
 }
 
@@ -1095,6 +1126,10 @@ func (s *Solid) exportDialog(format string, target exportTarget) (string, error)
 	t := s.ws.activeTab()
 	kind := t.kind
 	title := t.title()
+	if exchange.IsSolidWorksFormat(ext) && solidWorksFormat(kind) != ext {
+		s.mu.Unlock()
+		return "", fmt.Errorf("SOLIDWORKS 导出格式与当前文档类型不匹配")
+	}
 	if target.id == "" {
 		target.id, target.rev = t.id, t.rev
 	}
@@ -1131,11 +1166,11 @@ func (s *Solid) exportDialog(format string, target exportTarget) (string, error)
 			title += "-" + frameID
 		}
 	case DocKindAssembly:
-		if isExactFormat(ext) && ext != "step-exact" {
+		if isExactFormat(ext) && ext != "step-exact" && ext != "sldasm" {
 			s.mu.Unlock()
 			return "", fmt.Errorf("装配精确交换请选择 STEP")
 		}
-		if ext == "step-exact" && t.asmDoc != nil {
+		if (ext == "step-exact" || ext == "sldasm") && t.asmDoc != nil {
 			if summary, _ := t.asmDoc.ExactReadiness(t.asmBuild); summary.MeshOnlyCount > 0 || summary.HasOpenSurface {
 				s.mu.Unlock()
 				return "", fmt.Errorf("%s", summary.Warning)
@@ -1148,12 +1183,12 @@ func (s *Solid) exportDialog(format string, target exportTarget) (string, error)
 
 	if kind == DocKindDrawing {
 		switch ext {
-		case "pdf", "pdf-all", "svg", "dxf":
+		case "pdf", "pdf-all", "svg", "dxf", "slddrw":
 			return s.ExportDrawingFile(ext)
 		}
 		return "", fmt.Errorf("请使用工程图的 PDF、SVG 或 DXF 导出")
 	}
-	if !s.gui {
+	if !s.gui && s.saveDialog == nil {
 		return "", fmt.Errorf("无头模式请使用 ExportPath")
 	}
 	if !hasBodies && ext != "design-csv" {
@@ -1171,13 +1206,18 @@ func (s *Solid) exportDialog(format string, target exportTarget) (string, error)
 		saveFn = s.saveDialog
 	}
 	path, err := saveFn(mygo.SaveDialogOptions{
-		Parent:      mygo.FocusedWindow(),
+		Parent:      activeWindow(),
 		Title:       spec.dialogTitle,
 		DefaultPath: title + "." + spec.ext,
 		Filters:     []mygo.FileFilter{{Name: spec.filterName, Extensions: []string{spec.ext}}},
 	})
 	if err != nil || path == "" {
 		return "", err
+	}
+	if exchange.IsSolidWorksFormat(ext) {
+		if path, err = completeDialogPath(path, ext); err != nil {
+			return "", err
+		}
 	}
 	if err := s.exportPathTo(spec.exportFmt, path, target); err != nil {
 		return "", err
@@ -1280,7 +1320,7 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 	}
 	if kind == DocKindDrawing {
 		s.mu.Unlock()
-		return s.ExportDrawingPath(ext, path)
+		return s.exportDrawingPathTo(ext, path, target)
 	}
 	// Keep document, solved poses and meshes from the same revision until
 	// the writer has consumed them. No partial replacement on write errors.
@@ -4986,6 +5026,14 @@ func titleFromPath(path string) string {
 	base := filepath.Base(path)
 	ext := filepath.Ext(base)
 	name := strings.TrimSuffix(base, ext)
+	// Saving a reopened companion must not add another SOLIDWORKS suffix to
+	// the title and then suggest e.g. bracket.sldprt.sldprt in Save As.
+	for _, kind := range []DocKind{DocKindPart, DocKindAssembly, DocKindDrawing} {
+		if strings.EqualFold(ext, editableExtension(kind)) && extensionOf(name) == solidWorksFormat(kind) {
+			name = strings.TrimSuffix(name, filepath.Ext(name))
+			break
+		}
+	}
 	if name == "" || name == "." {
 		return ""
 	}

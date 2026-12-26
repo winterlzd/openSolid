@@ -508,6 +508,53 @@ bun run build            # 打包桌面应用（mygo build）
 - [蛇形回弯管](testdata/r2/return-tube.osd) 外径 10 mm、壁厚 1.25 mm，6 个 R15 的 90° 弯头组成 3 处回弯。中心线长 531.371669 mm，OCCT 体积 18258.552079 mm³。把弯曲半径改成 13 mm、壁厚改成 1.5 mm，体积为 21490.557610 mm³。配置参数 `radius` 表示外半径，`thickness` 表示壁厚，`bendRadius` 表示自动弯曲的中心线半径。
 - 直管与弯头的精确交换分别使用圆柱面和圆环面。[交换回归](internal/exchange/pipe_robustness_test.go) 检查空腔、开口、倾斜平面及曲率换向。路径限 1024 段，视口单次扫描限制 20 万个三角形。暂不支持非共面路径、变截面、分支接头和样条路径。原有自定义截面扫描仍使用网格。
 
+### 实验性导出 SOLIDWORKS 文件
+
+在「文件 → 导出 SOLIDWORKS 文件（实验性）…」选择输出位置。导出只写所选文件，当前文档的路径、修改状态和修订号保持不变。**离线输出尚未经过 SOLIDWORKS 原厂软件验证，可能无法打开。** 请保留可编辑文档。向外部交付前，在收件方使用的版本中确认可打开并检查几何或版面。
+
+| 文档 | 交换内容 | openSolid 写入后检查 |
+| --- | --- | --- |
+| `.sldprt` 零件 | 当前配置的最终闭合实体。离线写入将 OCCT 的精确 STEP 转成 Parasolid 分区，包含解析曲面以及可转换的样条、偏移、旋转和直纹扫掠曲面。不写参数化特征树。 | 实体数、体积、面积。单实体再做双向差集，多实体按统一密度比较重心和惯量。离线另核对已写入的材料名称与密度。 |
+| `.sldasm` 装配体 | 当前解算的未压缩组件、层级及刚体位姿。零件内嵌，重复实例可共享定义。回读后实例固定，不恢复配合或运动。 | 定义数、实例数、子装配数、组件几何及位姿、总实体数、体积和面积。离线另查总质量、各层隐藏及排除明细表状态。 |
+| `.slddrw` 工程图 | 一次输出全部图纸。离线写入矢量显示记录和逐页 PNG。重新打开显示非关联底图，不能据此量测或编辑原标注。 | 核对图纸名称、数量、活动页及纸张尺寸。离线另查比例、视图数、注释数和逐页图像像素。 |
+
+三维输出需要随包的 OCCT 与 SLDPRT 转换组件。离线文件写入了几何或显示数据，缺少完整的原厂文档定义流。仅网格特征、独立曲面、部分复杂曲面、缺件或回读不符可能导致导出失败。单个交换文件上限为 128 MiB。离线零件最多 256 个闭合实体，装配最多 256 个零件定义和 4096 个组件，工程图最多 256 页，受预览总容量限制。
+
+只有整件使用同一材料时，离线零件才写入统一的材料属性。多材料零件的逐实体指派不会保留，请在可编辑文件中核对质量。独立的装配零件可以分别使用不同材料。已验证 6061-T6 铝合金的密度为 2700 kg/m³，法兰滑套装配中两种零件的密度分别为 2700 和 7400 kg/m³。
+
+在 Windows 检测到已注册的 `SldWorks.Application` 时，三种格式优先由本机 SOLIDWORKS 通过 COM 写出，需 Windows Script Host 的 VBScript 支持。关闭 3D Interconnect，确保 STEP 导入类型与目标文档一致。装配转换会尝试将组件设为虚拟组件。工程图逐页导入纸面 1:1 的 DXF 图元，着色、模型视图关联和已有位图底图不在此路径的支持范围内，需要保存全部图纸预览。原厂写入失败时直接报告。当前只在 macOS 验证了离线往返和原厂写入所用的输入数据，Windows COM 路径待实机验证。
+
+**默认保存**　「设置 → 保存 → 默认保存为 SOLIDWORKS 文件（实验性）」默认关闭。开启后，首次保存和另存为优先建议与文档类型匹配的后缀，仍可指定 openSolid 后缀。已有普通文档直接保存仍写原文件。
+
+- 选择 `支架.sldprt` 保存时，同时写入 `支架.sldprt.osd`。装配和工程图分别追加 `.osa`、`.osdrw`。当前标签再次保存会同步更新两份文件。文档引用、最近文档、备份与自动恢复都使用可编辑副本。
+- 重新打开可编辑副本后，直接保存只更新该副本。要继续同步写出，使用另存为选回对应的 SOLIDWORKS 路径。打开交换文件得到独立的未保存导入文档，须另选输出文件名。
+- 程序会暂存两份结果，回读通过后再发布。已有同名副本与当前文档无关、导入源仍打开、文档在写入期间切换或发生变化时，保存会中止。发布交换文件失败时会尝试恢复上一份可编辑副本。
+
+**复现往返**　在 `desktop/` 下准备好组件后执行以下命令。`drawing --export slddrw` 也可输出整册，不能同时指定 `--sheet`。
+
+```sh
+export OPEN_SOLID_OCCT_WORKER="$PWD/resources/darwin-arm64/occt/opensolid-occt"
+go run ./cmd/opensolid-cli export testdata/r2/countersunk-plate.osd --format sldprt --out build/check/plate.sldprt
+go run ./cmd/opensolid-cli solidworks build/check/plate.sldprt --out build/check/reopened.osd
+go run ./cmd/opensolid-cli inspect build/check/reopened.osd --exact --json
+go run ./cmd/opensolid-cli export testdata/mechanical/drive-train.osa --format sldasm --out build/check/drive.sldasm
+go run ./cmd/opensolid-cli solidworks build/check/drive.sldasm --out build/check/reopened.osa
+go run ./cmd/opensolid-cli export testdata/r6/inspection-plate.osdrw --format slddrw --out build/check/plate.slddrw
+go run ./cmd/opensolid-cli solidworks build/check/plate.slddrw --out build/check/reopened.osdrw
+```
+
+**macOS arm64 离线验证**　用独立的 CLI 进程分别导出、重新导入并测量 `testdata/` 中的 11 份样件。OpenSW（`43daba0`）另行解析了零件分区、装配组件的显示面及图纸矢量记录。两种检查均无法验证原厂软件兼容性。
+
+| 样件 | 往返结果 |
+| --- | --- |
+| 沉头孔板、放样件、偏移壁、回弯管、环形阵列 | 5 个零件均水密，开放边、非流形边、反向实体均为 0。沉头孔板体积约 86627.54142 mm³，双向差集为空。环形阵列保留 100 个实体。周期曲面可能在接缝处拆面，例如沉头孔板从 20 个面变成 32 个面，不能沿用原面编号。 |
+| 传动机构 `mechanical/drive-train.osa`、嵌套滑台 `advanced/flexible-pair.osa` | 前者保留 5 个实例和 7 个实体，后者保留 2 个子装配、2 个零件定义和 4 个实例。缺件和不支持的组件数均为 0。 |
+| 检验安装板、形位公差、辅助视图、焊件切割清单 | 4 张 A3 图纸分别保留 4 或 5 个视图描述、420 × 297 mm 纸张和 3221 × 2278 像素的预览。另将两张调整过排版的测试图组成一册，回读保留了第二页为活动页和两种比例。 |
+
+上述 7 份三维样件再导出并重新导入一次，与最初样件相比，实体数不变，体积绝对差最大约 7 × 10⁻⁹ mm³。随 `sldprt` 依赖提供的 SW 2011 薄壳和 SW 2022 立方体、通孔件、圆环也经过导入、导出及再次导入，4 件均保持水密。
+
+**发现的问题**　`phase0/drawing-weldment-cutlist.osdrw` 原图的辅助视图使用 1:1，超出纸面且与表格重叠。导出保留原排版，建议先调整比例和位置。`advanced/knit-analytic.osd` 含独立曲面，超出闭合实体的支持范围。`phase0/assembly-cut-fasteners.osa` 内嵌的旧螺钉和轴承在精确 STEP 重建时也会失败。`TestSolidWorksMachinedAssembly` 在内存副本中重新生成标准件并将加工限定为从顶面向下切削两块板，验证了 7 个组件的往返。原样件仍会报错。
+
 ### FreeCAD、SOLIDWORKS 与 Autodesk Fusion 零件交换
 
 在「文件 → 打开」选择零件。打开后生成一个未保存的零件标签，可另存为 `.osd` 并继续追加特征。向其他软件交付时，在「文件」菜单选择对应的导出命令。三个入口都通过随包 OCCT 7.9.3 和精确 STEP 交换最终几何。例外情况会中止导出，保留目标文件。
@@ -516,7 +563,7 @@ bun run build            # 打包桌面应用（mygo build）
 | --- | --- | --- |
 | FreeCAD `.FCStd` | 无需安装 FreeCAD。读取一个可见的顶层形状及其内嵌文本 B-Rep，导出单个静态 `Part::Feature`，可含多个实体。 | 已用 FreeCAD 26.3 回读官方 [PartDesignExample](https://github.com/FreeCAD/FreeCAD/blob/main/data/examples/PartDesignExample.FCStd) 和[旋转平移的方块](testdata/exchange/placed-box.FCStd)。 |
 | SOLIDWORKS `.sldprt` 导入（三平台） | 在「文件 → 打开」直接导入，使用包内读取组件和 OCCT。无需安装 SOLIDWORKS 或联网。导入不调用 COM 或第三方应用。 | 已验证 SW 2011、2022 和 2026 的部分零件、另存、离线重开及精确 STEP 导出。支持范围见下文。 |
-| SOLIDWORKS `.sldprt` 导出（仅 Windows） | 实验性。需安装可通过 COM 调用的 SOLIDWORKS 和 Windows Script Host 的 VBScript 支持。请使用独立零件，关闭 3D Interconnect，设置 STEP 导入为零件，避免链接临时文件。 | 集成脚本已接入，尚未在 Windows SOLIDWORKS 实测。回读由离线组件校验。 |
+| SOLIDWORKS `.sldprt` 导出 | 实验性，使用离线组件或 Windows 上已注册的 SOLIDWORKS。 | [验证范围与保存规则](#实验性导出-solidworks-文件) |
 | Autodesk Fusion `.f3d` | 实验性。macOS 或 Windows 需要启动 Fusion 并运行 [OpenSolidExchange 加载项](integrations/OpenSolidExchange)。 | 已验证本地请求、模拟 API 调用和失败处理，尚未完成真实 Fusion 归档往返。 |
 
 可用 MCP 的 `workspace` 先查看保存的配置名称、编号、材料、密度和分区，再指定 `params.configurationId` 导入。编号是源文件中的十进制字符串，不能用列表下标代替。只读取该配置的最终实体分区和附属实体，未保存分区时明确报错。配置选择生成独立快照，不复制设计表或配置继承关系。
@@ -556,7 +603,7 @@ bun run build            # 打包桌面应用（mygo build）
 
 - 单文件上限 128 MiB。导出前检查精确特征，写入临时文件后实际回读，核对实体数、体积、面积和独立曲面面积。坐标按数值交换，导出可选局部坐标系。曲面重建和容差可能导致小量数值差异。
 - FreeCAD 仅使用已保存的形状，不运行宏或重算源文件。PartDesign 读取 Body 并跳过内部步骤和草图。多项可见结果、嵌套 App::Part、链接、二进制形状请先在 FreeCAD 导出自包含 STEP。文件结构参见 [FreeCAD 格式说明](https://github.com/FreeCAD/FreeCAD-documentation/blob/main/wiki/File_Format_FCStd.md)。
-- 除上述已识别的草图和可选重建外，交换入口不恢复完整的原软件历史、参数、颜色、材料、外部引用或配合。`.slddrw` 仅支持读取已保存预览。尚不支持 `.f3z`。其他装配交换请使用下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
+- 除上述已识别的草图和可选重建外，交换入口不恢复完整的原软件历史、参数、颜色、材料、外部引用或配合。导入 `.slddrw` 时只恢复已保存预览和可识别的图纸信息。尚不支持 `.f3z`。其他装配交换请使用下文的「按装配体打开 STEP」与「导出精确 STEP」。原厂接口见 [SOLIDWORKS LoadFile4](https://help.solidworks.com/2024/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.ISldWorks~LoadFile4.html)、[Fusion 归档导入](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/core_ImportManager_createFusionArchiveImportOptions.htm) 和 [Fusion 导出示例](https://help.autodesk.com/cloudhelp/ENU/Fusion-360-API/files/ExportToOtherFormats_Sample.htm)。
 
 ### 离线打开 SOLIDWORKS 装配体
 
@@ -1114,7 +1161,7 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 2. **原有网格 STEP 导出范围**：`WriteSTEP` / `WriteAssemblySTEP` 输出 AP214 文件时，仅在识别到圆柱面（`SurfaceCylinder`）时写入 `CYLINDRICAL_SURFACE`，其余面以平面（`PLANE`）或三角网格面片（faceted `ADVANCED_FACE`）回退导出，不是通用 NURBS B-Rep STEP 交换。
 3. **显示与测量精度**　Go 工作网格仍采样椭圆和样条，状态栏体积、一般测量和网格文件会有离散误差。支持的实体截面可用「精确几何」及精确 STEP、IGES 获取按原曲线计算的结果。
 4. **开放曲面**每个截面限单链，剪裁限基准面。闭合轮廓拉伸后仍为侧壁，不能直接用作实体、草图支撑或装配配合参考。
-5. **装配体求解与功能边界**　配合约束仍以解析面、边组与网格几何为主，凸轮采用指定运动规律，尚无碰撞接触仿真、任意凸轮型面跟踪或传动受力分析。离线 SLDASM 导入保留可解析的实例位置和层级，显式重建可恢复部分顶层配合。SLDDRW 离线读取静态缓存页。原生 SLDPRT 写出依赖 Windows 上的 SOLIDWORKS。
+5. **装配体求解与功能边界**　配合约束仍以解析面、边组与网格几何为主，凸轮采用指定运动规律，尚无碰撞接触仿真、任意凸轮型面跟踪或传动受力分析。离线 SLDASM 导入保留可解析的实例位置和层级，显式重建可恢复部分顶层配合。SLDDRW 离线读取静态缓存页。三类 SOLIDWORKS 导出均为实验性，原厂兼容性待验证。
 6. **2D 工程图导出与标注边界**：工程图纸支持基于网格边线的 2D HLR/HLV 投影及完整图纸 SVG / DXF R2007 导出，支持单页及整册矢量 PDF 导出。形位公差限单行框和基准字母，表面粗糙度限单参数。尚无焊接符号编辑器。
 
 ### 高级零件特征、3D 曲线与表面/材质评估

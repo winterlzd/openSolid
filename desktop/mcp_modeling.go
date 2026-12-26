@@ -3896,7 +3896,7 @@ func (a *mcpAdapter) workspaceSettings(language string) map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return map[string]any{"language": language, "gbViews": s.ws.gbViews, "recoveryAvailable": s.recoveryDir != "",
-		"recoveryMinutes": s.recoveryMinutes, "backup": !s.backupDisabled}
+		"recoveryMinutes": s.recoveryMinutes, "backup": !s.backupDisabled, "defaultSolidWorks": s.defaultSolidWorks}
 }
 
 // Return only the measured values and sheet references. Keep projection data,

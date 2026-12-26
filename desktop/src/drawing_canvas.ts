@@ -796,8 +796,10 @@ export class DrawingCanvas {
     const fy = (y: number) => this.fy(y);
     const g = svgEl("g", { "data-kind": "weld", "data-id": w.id, cursor: "move", transform });
     const stroke = sel ? COLOR_SELECT : COLOR_INK;
-    const elbow = w.elbow && (Math.abs(w.elbow.x) + Math.abs(w.elbow.y) > 1e-4) ? w.elbow : { x: w.pos.x - 20, y: w.pos.y };
-    const refEnd = Math.hypot(w.pos.x - elbow.x, w.pos.y - elbow.y) < 10 ? { x: elbow.x + 20, y: elbow.y } : w.pos;
+    const missingEnd = w.pos.x === 0 && w.pos.y === 0;
+    const elbow = w.elbow && Math.hypot(w.elbow.x, w.elbow.y) >= 1e-6 ? w.elbow
+      : missingEnd ? { x: w.anchor.x + 12, y: w.anchor.y + 12 } : { x: w.pos.x - 18, y: w.pos.y };
+    const refEnd = missingEnd || Math.hypot(w.pos.x - elbow.x, w.pos.y - elbow.y) < 10 ? { x: elbow.x + 20, y: elbow.y } : w.pos;
 
     g.appendChild(svgEl("rect", {
       x: Math.min(elbow.x, refEnd.x) - 2, y: fy(elbow.y + 6), width: Math.abs(refEnd.x - elbow.x) + 8, height: 12, fill: "transparent",
