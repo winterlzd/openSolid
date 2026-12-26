@@ -7912,6 +7912,7 @@ func TestMCPSolidWorksExportRoundTrip(t *testing.T) {
 	type obj = map[string]any
 	for _, tc := range []struct{ format, source string }{
 		{"sldprt", "testdata/r2/countersunk-plate.osd"},
+		{"sldprt", "testdata/advanced/knit-analytic.osd"},
 		{"sldasm", "testdata/mechanical/drive-train.osa"},
 		{"slddrw", "testdata/r6/inspection-plate.osdrw"},
 	} {
@@ -7955,6 +7956,13 @@ func TestMCPSolidWorksExportRoundTrip(t *testing.T) {
 			case "sldprt":
 				if reopen.Imported == nil || reopen.Imported.Parasolid == nil {
 					t.Fatal("missing Parasolid body")
+				}
+				if len(before.Surfaces) > 0 {
+					m := reopen.Imported.Metrics
+					if status["solidWorksSheetBodies"] != true || res["scope"] != "sheet bodies" || m.Solids != 0 || m.SurfaceFaces != 2 || math.Abs(m.SurfaceArea-500) > 1e-6 {
+						t.Fatal("unexpected sheet export", res, m)
+					}
+					break
 				}
 				// The reader splits periodic faces at their seams. Check the actual
 				// 90° frusta, straight bores and 135° drill points, independent of face count.
@@ -8504,7 +8512,7 @@ func TestMCPSolidWorksAssemblyMateRecovery(t *testing.T) {
 	before := s.State()
 	path := swDistanceFixture(t, 4)
 	schema := c.mustTool("inspect", obj{"what": "schema", "kind": "sldasm"})
-	if !strings.Contains(fmt.Sprint(schema), "recoverMates") || !strings.Contains(fmt.Sprint(schema), "mixedInstances") || !strings.Contains(fmt.Sprint(schema), "centered width") {
+	if !strings.Contains(fmt.Sprint(schema), "recoverMates") || !strings.Contains(fmt.Sprint(schema), "mixedInstances") || !strings.Contains(fmt.Sprint(schema), "flexiblePlacements") || !strings.Contains(fmt.Sprint(schema), "centered width") {
 		t.Fatal(schema)
 	}
 	report := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"reportOnly": true, "limit": 1}})

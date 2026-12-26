@@ -59,6 +59,8 @@ func ImportSolidWorksWithCache(path, mode, config string, cache *ImportCache) (*
 }
 
 type swTranslation struct {
+	retained     string
+	SheetBodies  uint32           `json:"sheetBodies"`
 	SurfaceFaces uint32           `json:"surfaceFaces"`
 	Solids       uint32           `json:"solids"`
 	Faces        uint32           `json:"faces"`
@@ -122,6 +124,7 @@ func readSolidWorksPart(ctx context.Context, name, mode, config string, cache *I
 		cache.store(key, cachedImport{archive: body.Archive, sw: entry.sw})
 	}
 	body.Name, body.Format, body.Parasolid = name, "sldprt", &entry.sw.ParasolidInfo
+	body.RetainSolidWorksGeometry(entry.sw.retained)
 	doc, err := recoverSolidWorksPart(body, input, mode, entry.sw.Directory)
 	return doc, hit, err
 }
@@ -152,7 +155,7 @@ func translateSolidWorksPart(parent context.Context, dir, reader, config string,
 		return nil, fmt.Errorf("SLDPRT 实体读取失败：%s", msg)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "summary.json"))
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, expected) != nil || expected.Faces == 0 || expected.SurfaceFaces > expected.Faces || (expected.Solids == 0) != (expected.Faces == expected.SurfaceFaces) || expected.Fitted < 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, expected) != nil || expected.Faces == 0 || expected.SheetBodies > expected.SurfaceFaces || expected.SurfaceFaces > expected.Faces || (expected.Solids == 0) != (expected.Faces == expected.SurfaceFaces) || expected.Fitted < 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
 		return nil, fmt.Errorf("SLDPRT 几何摘要无效")
 	}
 	var prev uint32
@@ -166,7 +169,10 @@ func translateSolidWorksPart(parent context.Context, dir, reader, config string,
 		return nil, fmt.Errorf("SLDPRT 读取组件未返回所选配置 %s，请更新组件或检查源文件", config)
 	}
 	var body *cad.ImportedBody
-	_, err = importFile(ctx, filepath.Join(dir, "model.step"), "step", "import-step", nil, func(_ string, data []byte) error {
+	// Geometry validation is a separate worker with its own bounded
+	// lifetime. Large blends can spend most of the reader budget before
+	// OCCT starts. Both operations still honor the caller's cancellation.
+	_, err = importFile(parent, filepath.Join(dir, "model.step"), "step", "import-step", nil, func(_ string, data []byte) error {
 		var e error
 		body, e = cad.NewImportedBody("model.step", "step", data)
 		return e
@@ -183,13 +189,29 @@ func translateSolidWorksPart(parent context.Context, dir, reader, config string,
 		// These records have no lightweight-partition visibility flags.
 		if f, c, e := openSWFile(filepath.Join(dir, "input.sldprt")); e == nil {
 			if c["Config-0-FeatureBodies/LocalBodies"] != nil {
-				expected.HiddenSolids = swImportedVisibility(c.read("Contents/CMgr", 128<<10), int(expected.Solids))
+				hidden := swImportedVisibility(c.read("Contents/CMgr", 128<<10), int(expected.Solids)+int(expected.SheetBodies))
+				if len(hidden) > 0 && hidden[len(hidden)-1] <= expected.Solids {
+					expected.HiddenSolids = hidden
+				}
 			}
 			f.Close()
 		}
 	}
 	if metrics.Solids != expected.Solids || metrics.SurfaceFaces != expected.SurfaceFaces || metrics.Faces != expected.Faces {
 		return nil, fmt.Errorf("SLDPRT 几何不完整：预期 %d 个实体、%d 个面（含 %d 个独立曲面），实际 %d 个实体、%d 个面（含 %d 个独立曲面）。请使用源软件导出 STEP", expected.Solids, expected.Faces, expected.SurfaceFaces, metrics.Solids, metrics.Faces, metrics.SurfaceFaces)
+	}
+	// The reader can optionally re-encode small analytic bodies
+	// alongside its STEP transfer. No source path or original archive
+	// is retained. This job directory is private and freshly created.
+	if metrics.Solids+expected.SheetBodies <= swBodyLimit {
+		const limit = 8<<20 + 56
+		if f, e := os.Open(filepath.Join(dir, "bodies.bin")); e == nil {
+			data, e := io.ReadAll(io.LimitReader(f, limit+1))
+			f.Close()
+			if e == nil && len(data) > 56 && len(data) <= limit {
+				expected.retained = string(data)
+			}
+		}
 	}
 	return body, nil
 }

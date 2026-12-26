@@ -33,23 +33,31 @@ export async function bundleReader() {
         const start = "function readBrep(text){\n  const E=parse(text);";
         const bodies = "const bodies=[...E.entries()].filter(([,e])=>e.type==='MANIFOLD_SOLID_BREP');";
         const fallback = "throw Error('STEP: unsupported surface '+t);";
-        if (![start, bodies, fallback].every(s => source.split(s).length === 2)) throw new Error("STEP 实体读取接口已变化");
+        const shell = "if(shell.type!=='CLOSED_SHELL')";
+        if (![start, bodies, fallback, shell].every(s => source.split(s).length === 2)) throw new Error("STEP 实体读取接口已变化");
         return { loader: "js", contents: source.replace(start, "function readBrep(E,selected,extraSurface){")
           .replace(bodies, "const bodies=[[0,selected]];")
+          .replace(shell, "if(shell.type!==(selected.sheet?'OPEN_SHELL':'CLOSED_SHELL'))")
           .replace(fallback, "return extraSurface(e, {get,curve,surface,pt,dir,L});") };
       });
       b.onResolve({ filter: /^opensolid-bicubic$/ }, () => ({ path: join(src,"bicubic.js") }));
+      b.onResolve({ filter: /^opensolid-curve-seed$/ }, () => ({ path: join(src,"curve-seed.js") }));
       b.onResolve({ filter: /^opensolid-surface-grid$/ }, () => ({ path: join(src,"surface-grid.js") }));
       b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]geom[\\/]eval\.js$/ }, args => {
         const source = readFileSync(args.path,"utf8");
         const core = "function bsplineSurface(s,u,v){";
         const grid = "const G=Math.max(24,nu*4),H=Math.max(24,nv*4),top=[];";
         const sample = "d=dist(p,bsplineSurface(s,u,v).p);";
-        if (![core,grid,sample].every(s => source.split(s).length === 2)) throw new Error("SLDPRT 样条曲面接口已变化");
+        const seed = "let best={t:a,d:Infinity};\n  for(let i=0;i<=N;i++)";
+        if (![core,grid,sample,seed].every(s => source.split(s).length === 2)) throw new Error("SLDPRT 样条曲面接口已变化");
         // Retain the same eight seeds and all subsequent Newton iterations.
         return { loader: "js", contents: source.replace(core, `const {bicubic} = require('opensolid-bicubic');
           const {projectionGrid,gridDistance} = require('opensolid-surface-grid');
+          const {curveSeed} = require('opensolid-curve-seed');
           ${core} const patch = bicubic(s,u,v); if (patch) return patch;`)
+          .replace(seed, `const coarse=curveSeed(c,p,a,b,N,span,basisFuns);
+          let best=coarse||{t:a,d:Infinity};
+          if (!coarse) for(let i=0;i<=N;i++)`)
           .replace(grid, `${grid} const xyz=projectionGrid(s,G,H,bsplineSurface);`)
           .replace(sample, `d=xyz?gridDistance(xyz,i*(H+1)+j,p):dist(p,bsplineSurface(s,u,v).p);`) };
       });
@@ -73,6 +81,8 @@ export async function bundleReader() {
           if (source.split(needle).length !== 2) throw new Error("SLDPRT 圆角采样接口已变化");
           source = source.replace(needle,replacement);
         };
+        patch("sweptPlaneEdge(e,c,p0,p1)||intersectionEdge(e,c,p0,p1,tol)",
+          "sweptPlaneEdge(e,c,p0,p1)||G.fitIntersection(e,c,p0,p1,tol,intersectionEdge)");
         patch("nearestParam(sp,x,ref===undefined?G.curveProject(sp,x).t:ref)",
           "G.localSpineParam(sp,x,ref===undefined?G.curveProject(sp,x).t:ref,nearestParam)");
         patch("let segs=1;", `const full = !lim.length && G.fullBlendRange(sp,face,N.edges);

@@ -35,7 +35,12 @@ func swValidationCases(t *testing.T) []swValidationCase {
 	t.Helper()
 	files := []string{
 		"testdata/r2/countersunk-plate.osd",
+		"testdata/r2/cam_disc_spline.osd",
+		"testdata/r2/handle_profile_spline.osd",
 		"testdata/advanced/loft.osd",
+		"testdata/advanced/knit-analytic.osd",
+		"testdata/advanced/curve-network.osd",
+		"testdata/advanced/normal-canopy.osd",
 		"testdata/r2/reducer-wall.osd",
 		"testdata/r2/return-tube.osd",
 		"testdata/advanced/ring-array.osd",
@@ -48,7 +53,9 @@ func swValidationCases(t *testing.T) []swValidationCase {
 		"testdata/phase0/drawing-weldment-cutlist.osdrw",
 	}
 	list := os.Getenv("OPEN_SOLID_SW_VERIFY_LIST")
-	if list != "" {
+	if list == "" {
+		files = append(files, machinedAssemblyFixture(t))
+	} else {
 		data, err := os.ReadFile(list)
 		if err != nil {
 			t.Fatal(err)
@@ -138,13 +145,15 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 			// Capture the source before writing. A stable rebuild of a
 			// partially populated file is not sufficient for interoperability.
 			var expected struct {
-				Solids       uint32
-				HiddenSolids []uint32
-				Components   int
-				VolumeMM3    float64
-				Sheets       []swExpectedSheet
-				Active       string
-				Placements   [][]float64
+				Solids         uint32
+				SurfaceFaces   uint32
+				SurfaceAreaMM2 float64
+				HiddenSolids   []uint32
+				Components     int
+				VolumeMM3      float64
+				Sheets         []swExpectedSheet
+				Active         string
+				Placements     [][]float64
 			}
 			tab := s.ws.activeTab()
 			if d := tab.drwDoc; d != nil {
@@ -170,6 +179,8 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 					}
 				} else {
 					expected.Solids = report.Model.Solids
+					expected.SurfaceFaces = report.Model.SurfaceFaces
+					expected.SurfaceAreaMM2 = report.Model.SurfaceArea
 					expected.HiddenSolids = []uint32{}
 					for i, b := range snap.Bodies {
 						if b.Hidden {

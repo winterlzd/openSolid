@@ -11,6 +11,8 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <Bnd_Box.hxx>
 #include <Geom_BezierCurve.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <GeomConvert.hxx>
 #include <Geom_Circle.hxx>
 #include <Precision.hxx>
 #include <TColgp_Array1OfPnt.hxx>
@@ -56,7 +58,7 @@ TopoDS_Wire ellipseWire(const gp_Pnt &c, const gp_Vec &u, const gp_Vec &v) {
 
 // Mixed-loop format 9. Use one analytic edge per line, arc or cubic span.
 // The same vertex object closes adjacent spans, including the loop seam.
-TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial) {
+TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial, bool extrude) {
     BRepBuilderAPI_MakeWire wire;
     const gp_Pnt start(data[1], data[2], 0);
     const TopoDS_Vertex first = BRepBuilderAPI_MakeVertex(start);
@@ -81,7 +83,12 @@ TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial) {
             poles(2) = gp_Pnt(data[5], data[6], 0);
             poles(3) = gp_Pnt(data[7], data[8], 0);
             poles(4) = to;
-            Handle(Geom_BezierCurve) curve = new Geom_BezierCurve(poles);
+            Handle(Geom_Curve) curve = new Geom_BezierCurve(poles);
+            // OCCT can abort the face/face self-intersection test on
+            // adjacent Bezier extrusions. A single clamped B-spline span
+            // has the same four poles, degree and [0,1] parameterization.
+            // Keep Bezier edges for the revolution axis extrema check.
+            if (extrude) curve = GeomConvert::CurveToBSplineCurve(curve);
             edge.Init(curve, previous, next, 0, 1);
             hasSpecial = true;
         } else if (data[0] == 1) {
@@ -109,7 +116,7 @@ TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial) {
     return wire.Wire();
 }
 
-TopoDS_Face profile(const std::vector<double> &p, bool requireSpecial) {
+TopoDS_Face profile(const std::vector<double> &p, bool requireSpecial, bool extrude = false) {
     const size_t loops = count(p[33]);
     size_t at = 34, total = 0;
     BRepBuilderAPI_MakeFace face;
@@ -127,7 +134,7 @@ TopoDS_Face profile(const std::vector<double> &p, bool requireSpecial) {
             if (i>0) wire.Reverse();
             hasSpecial=true;
         } else {
-            wire=loopWire(p.data()+at,n,hasSpecial);
+            wire=loopWire(p.data()+at,n,hasSpecial,extrude);
         }
         if (!i) face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), wire, Standard_True);
         else face.Add(wire);
@@ -197,7 +204,7 @@ TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &p)
     const gp_Pnt origin(p[21], p[22], p[23]);
     const auto placement = profilePlacement(p);
     const gp_Vec normal(p[30], p[31], p[32]);
-    const auto face = profile(p, true);
+    const auto face = profile(p, true, p[0] == 0);
     const double sign = p[11] == 0 ? 1 : -1;
     TopoDS_Shape result;
     gp_Trsf shift;

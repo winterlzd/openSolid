@@ -647,7 +647,8 @@ export function renderSheetFormatPM(
           <div class="pm-row">
             <label>图幅大小</label>
             <select id="sf-size">
-              ${["A4", "A3", "A2", "A1", "A0"].map((sz) => `<option value="${sz}" ${sz === paperSize ? "selected" : ""}>${sz} (ISO/GB)</option>`).join("")}
+              ${["A4", "A3", "A2", "A1", "A0", "ANSI A", "ANSI B", "ANSI C", "ANSI D", "ANSI E"].map((sz) =>
+                `<option value="${sz}" ${sz === paperSize ? "selected" : ""}>${sz}${sz.startsWith("ANSI ") ? "" : " (ISO/GB)"}</option>`).join("")}
             </select>
           </div>
           <div class="pm-row">

@@ -128,14 +128,14 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 	return doc, r, nil
 }
 
-// Match only recognised ISO sheet sizes. The source dimensions stay in the
+// Match only recognised ISO/GB and ANSI sheet sizes. The source dimensions stay in the
 // report even when the user needs an A3 review page for a custom format.
 func swPreviewSheetSize(sh *SolidWorksDrawingSheet) (string, string) {
 	orientation := "landscape"
 	if sh.HeightMM > sh.WidthMM || sh.WidthMM == 0 && sh.HeightMM == 0 && sh.PixelHeight > sh.PixelWidth {
 		orientation = "portrait"
 	}
-	for _, label := range []string{"A4", "A3", "A2", "A1", "A0"} {
+	for _, label := range cad.PaperSizes() {
 		w, h := cad.PaperDimensions(label, orientation)
 		if math.Abs(sh.WidthMM-w) < .6 && math.Abs(sh.HeightMM-h) < .6 {
 			return label, orientation

@@ -19,6 +19,7 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BOPAlgo_CheckResult.hxx>
 #include <BOPAlgo_PaveFiller.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <BRepGProp.hxx>
@@ -589,7 +590,10 @@ void compareParts(std::istream &in, std::ostream &out) {
         const auto m = describe(s, out, header);
         require(m.solids == 1 && !m.surfaceFaces, "几何比较要求两个零件各有一个封闭实体，且无独立曲面");
         BRepAlgoAPI_Check test(s, Standard_False, Standard_True);
-        require(!test.HasErrors() && test.IsValid(), "无法比较自交几何");
+        for (const auto &fault : test.Result())
+            require(fault.GetCheckStatus() != BOPAlgo_SelfIntersect, "无法比较自交几何");
+        require(!test.HasErrors() && test.IsValid(),
+                header ? "候选零件的自交检查未能完成" : "参考零件的自交检查未能完成");
     };
     check(a,true);
     check(b,false);

@@ -130,6 +130,45 @@ export function extrusionSection(s, plane, a, b) {
   return {type:"bspline", dim:3, degree:s.du, ctrl, weights, knots, closed:false};
 }
 
+// A tolerant trim may be a different approximate spline on each
+// supporting face. A perpendicular cylinder section has a unique exact
+// circle. Use it only when both trims follow the same minor arc and the
+// actual vertices lie on that circle, irrespective of fin orientation.
+export function cylinderArc(edge, model) {
+  if (!edge.tolerant || !edge.v || !(edge.tolerance > 0) || edge.pcurves?.length !== 2) return null;
+  const trims = edge.pcurves.map(p => p.curve);
+  const bases = trims.map(t => t.type === "trimmed" ? t.basis : t);
+  if (!bases.every(b => b.type === "spcurve")) return null;
+  const cylinder = bases.find(b => b.surface.type === "cylinder")?.surface;
+  const plane = bases.find(b => b.surface.type === "plane")?.surface;
+  if (!plane || !cylinder || !(cylinder.r > 1e-7) || norm(cross(plane.n,cylinder.a)) > 1e-12) return null;
+  const [a,b] = edge.v.map(id => model.vertices.get(id).p);
+  const center = add(cylinder.p,mul(cylinder.a,dot(sub(plane.p,cylinder.p),cylinder.a)));
+  const u = sub(a,center), v = sub(b,center);
+  const r = cylinder.r;
+  const gap = p => Math.hypot(norm(p)-r,dot(p,cylinder.a));
+  if (!(gap(u)<1e-10 && gap(v)<1e-10 && norm(cross(u,v))>r*r*1e-6)) return null;
+  const axis = mul(cylinder.a,dot(cross(u,v),cylinder.a) > 0 ? 1 : -1);
+  const x = unit(u), y = cross(axis,x);
+  const angle = p => Math.atan2(dot(p,y),dot(p,x));
+  const limit = Math.min(edge.tolerance,1e-5);
+  const extent = angle(v);
+  if (!(extent*r > 10*limit)) return null;
+  for (const trim of trims) {
+    const [lo,hi] = curveRange(trim);
+    const reverse = norm(sub(curvePoint(trim,lo),b)) <= limit;
+    let last = 0;
+    for (let i=0;i<=32;i++) {
+      const t = lo+(hi-lo)*(reverse ? 32-i : i)/32;
+      const p = sub(curvePoint(trim,t),center), w = angle(p);
+      if (!(gap(p)<=limit && (last-w)*r<=limit && (w-extent)*r<=limit)) return null;
+      if ((i===0 && norm(sub(p,u))>limit) || (i===32 && norm(sub(p,v))>limit)) return null;
+      last = w;
+    }
+  }
+  return {type:"circle", c:center, n:edge.sameSense ? axis : mul(axis,-1), x, r};
+}
+
 function exactPlaneTrim(edge, c, model) {
   if (!edge.tolerant || !edge.v || c.surface?.type !== "plane" ||
       !(edge.tolerance > 0) || edge.pcurves?.length !== 2) return;
@@ -158,7 +197,13 @@ function exactPlaneTrim(edge, c, model) {
 export function analyticIntersections(model) {
   for (const edge of model.edges.values()) {
     const c = edge.curve.type === "trimmed" ? edge.curve.basis : edge.curve;
-    if (c.type === "spcurve") exactPlaneTrim(edge,c,model);
+    if (c.type === "spcurve") {
+      const arc = cylinderArc(edge,model);
+      if (arc) {
+        edge.curve = arc;
+        edge.pcurves = [];
+      } else exactPlaneTrim(edge,c,model);
+    }
     if (c.type !== "intersection" || !edge.v) continue;
     const spun = c.surfaces.find(s => s.type === "spun");
     const plane = c.surfaces.find(s => s.type === "plane");

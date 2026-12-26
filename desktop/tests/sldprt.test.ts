@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { spunConic, analyticIntersections, ruledCircle, extrusionSection } from "../integrations/sldprt/conics.js";
+import { trimClosedSpline } from "../integrations/sldprt/trim-closed-spline.js";
+import { cylinderArc, spunConic, analyticIntersections, ruledCircle, extrusionSection } from "../integrations/sldprt/conics.js";
+import { curveSeed } from "../integrations/sldprt/curve-seed.js";
+import { fitIntersection } from "../integrations/sldprt/rotated-fits.js";
 import { joinSphereSeams } from "../integrations/sldprt/sphere-seams.js";
 import { splitWithCaps } from "../integrations/sldprt/spindle-caps.js";
 import { savedHiddenSolids, transferCounts } from "../integrations/sldprt/reader.js";
@@ -9,7 +12,7 @@ import { projectSpine, evaluateSpine, fullBlendRange, blendStationError, cachedS
 import { bicubic } from "../integrations/sldprt/bicubic.js";
 import { projectionGrid, gridDistance } from "../integrations/sldprt/surface-grid.js";
 import { interp } from "sldprt/src/brep/fit.js";
-import { bsplineCurve, curveProject, curvePoint, bsplineSurface, dist } from "sldprt/src/geom/eval.js";
+import { span, basisFuns, bsplineCurve, curveProject, curvePoint, bsplineSurface, dist } from "sldprt/src/geom/eval.js";
 
 // Rotating (1,t,t) about Z gives x²+y²=1+z². The section in y=0
 // has two branches. The selected one must stay on x>0 or x<0.
@@ -350,4 +353,108 @@ test("a lone invalid pair of spherical trims at an existing pole does not open a
   expect(split(Math.PI/2)).toEqual([1,3,4,2]);
   expect(split(0.47,false)).toEqual([1,3,4,2]);
   expect(split(0.47,true,true)).toEqual([1,3,4,2]);
+});
+
+test("gear fits rotate only for the same cone, profile, chart and oriented trim", () => {
+  const cone = {type:"cone", p:[0,0,0], a:[0,0,1], angle:Math.PI/4, r:1};
+  const ctrl = [[1,0,0],[2,0,0],[3,0,0]];
+  const knots = [0,0,0,1,1,1];
+  const turn = ([x,y,z]:number[]) => [-y,x,z];
+  let calls = 0;
+  function solve() {
+    calls++;
+    return {curve:{type:"bspline",ctrl:[[1,0,0],[2,0,1],[3,0,2]]},t0:0,t1:1,error:1e-11};
+  }
+  function edge(points:number[][], sameSense=true, k=knots, middle=0) {
+    const s = {type:"swept", d:[0,0,1], curve:{type:"bspline", degree:2, dim:3, ctrl:points, knots:k}};
+    const a = points[0], b = [points[2][0],points[2][1],2];
+    return fitIntersection({sameSense}, {surfaces:[cone,s], chart:[a,[0,0,middle],b]}, a,b,1e-8,solve);
+  }
+  const a = edge(ctrl);
+  const rotated = ctrl.map(turn);
+  const b = edge(rotated);
+  expect(calls).toBe(1);
+  expect(b.curve.ctrl[1]).toEqual([0,2,1]);
+  expect(a.curve.ctrl[1]).toEqual([2,0,1]);
+  expect(b.error).toBeGreaterThan(a.error);
+  edge([rotated[0],[1e-10,2,0],rotated[2]]);
+  edge(rotated,false);
+  edge(rotated,true,knots.map(k=>k*2));
+  edge(rotated,true,knots,0.1);
+  expect(calls).toBe(5);
+});
+
+test("curve projection preserves each seed and the first nearest sample across profiles", () => {
+  for (const degree of [1,2,3,4,5]) {
+    const n = 16;
+    const knots = Array.from({length:n+degree+1}, (_,i) =>
+      Math.max(0,Math.min(1,(i-degree)/(n-degree))));
+    for (const shift of [0,.2,1]) {
+      const ctrl = Array.from({length:n}, (_,i) => [i/n+shift, Math.sin(i*.4), Math.cos(i*.3)]);
+      const c = {type:"bspline",dim:3,degree,ctrl,knots:knots.slice()};
+      for (const p of [[-.3,1,1], [.6,.2,-1], [2,-1,0]]) {
+        let expected = {t:0,d:Infinity};
+        for (let i=0; i<=n*16; i++) {
+          const t = i/(n*16), d = dist(p,curvePoint(c,t));
+          if (d < expected.d) expected = {t,d};
+        }
+        expect(curveSeed(c,p,0,1,n*16,span,basisFuns)).toEqual(expected);
+      }
+      expect(curveSeed({...c,weights:ctrl.map(()=>1)},a,0,1,256,span,basisFuns)).toBeNull();
+    }
+  }
+  const flat = {type:"bspline",dim:3,degree:1,ctrl:[[1,0,0],[1,0,0]],knots:[0,0,1,1]};
+  expect(curveSeed(flat,[0,0,0],0,1,64,span,basisFuns)).toEqual({t:0,d:1});
+  expect(curveSeed(flat,[0,0,0],0,1,8193,span,basisFuns)).toBeNull();
+});
+
+test("trimming a clamped closed spline preserves the exact directed subarc and rational weights", () => {
+  const curve = {type:"bspline", closed:true, degree:2, dim:3,
+    knots:[0,0,0,.25,.5,.75,1,1,1],
+    ctrl:[[0,0,0],[1,0,0],[2,1,0],[1,2,0],[0,1,0],[0,0,0]]};
+  for (const c of [curve,{...curve, weights:[1,.92,1.1,1.5,.8,1]}]) {
+    const original = JSON.stringify(c);
+    const at = (t:number) => curvePoint(c,t);
+    for (const [start,end] of [[0,.5],[.25,1],[.19,.86],[.6,.625]] as const) {
+      const arc = trimClosedSpline(c,at(start),at(end));
+      expect(arc.closed).toBe(false);
+      expect(arc.knots.length).toBe(arc.ctrl.length+arc.degree+1);
+      expect(arc.knots[0]).toBeCloseTo(start,10);
+      expect(arc.knots.at(-1)).toBeCloseTo(end,10);
+      for (let i=0;i<=32;i++) {
+        const t = start+(end-start)*i/32;
+        expect(dist(curvePoint(arc,t),at(t))).toBeLessThan(1e-10);
+      }
+    }
+    expect(trimClosedSpline(c,at(.8),at(.1))).toBe(c);
+    expect(trimClosedSpline(c,at(0),at(1))).toBe(c);
+    expect(trimClosedSpline(c,at(.3),at(.3))).toBe(c);
+    expect(trimClosedSpline(c,[.3,0,1e-5],at(.3))).toBe(c);
+    expect(JSON.stringify(c)).toBe(original);
+  }
+});
+
+test("both tolerant trims and endpoints must agree on the cylinder-plane minor arc", () => {
+  const x = [1,0,0], z = [0,0,1], r=.015, h=.03;
+  const cyl = {type:"cylinder",a:z,x,p:[0,0,0],r};
+  const flat = {type:"plane",n:z,x,p:[0,0,h]};
+  const line = {degree:1,dim:2,knots:[0,0,1,1],ctrl:[[Math.PI/2,h],[0,h]]};
+  const quarter = {degree:2,dim:2,knots:[0,0,0,1,1,1],ctrl:[[r,0],[r,r],[0,r]],weights:[1,Math.SQRT1_2,1]};
+  const first = {curve:{type:"spcurve",surface:cyl,c2:line}};
+  const second = {curve:{type:"spcurve",surface:flat,c2:quarter}};
+  const edge = {v:[1,2],sameSense:true,tolerant:true,tolerance:1e-6,pcurves:[first,second]};
+  const model = {vertices:new Map([[1,{p:[r,0,h]}],[2,{p:[0,r,h]}]])};
+  const arc = cylinderArc(edge,model);
+  expect(arc?.r).toBe(r);
+  expect(arc?.c).toEqual([0,0,h]);
+  expect(arc?.n).toEqual(z);
+  expect(cylinderArc({...edge,sameSense:false},model)?.n[2]).toBe(-1);
+  quarter.ctrl[1] = [r+5e-7,r];
+  expect(cylinderArc(edge,model)?.r).toBe(r);
+  expect(cylinderArc({...edge,tolerance:1e-9},model)).toBeNull();
+  line.ctrl[0] = [-3*Math.PI/2,h];
+  expect(cylinderArc(edge,model)).toBeNull();
+  line.ctrl[0] = [Math.PI/2,h];
+  model.vertices.set(1,{p:[r+1e-7,0,h]});
+  expect(cylinderArc(edge,model)).toBeNull();
 });

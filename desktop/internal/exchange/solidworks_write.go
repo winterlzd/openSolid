@@ -228,24 +228,31 @@ func writeSWPart(parent context.Context, step, dst string, style cad.ProductStyl
 		return err
 	}
 	defer f.Close()
+	return writeSWBodies(ctx, f, dst, style, report, hidden)
+}
+
+func writeSWBodies(ctx context.Context, bodies io.Reader, dst string, style cad.ProductStyle, report Report, hidden []uint32) error {
 	var box swBounds
-	if err := binary.Read(f, binary.LittleEndian, &box); err != nil || !box.valid() {
+	if err := binary.Read(bodies, binary.LittleEndian, &box); err != nil || !box.valid() {
 		return fmt.Errorf("SLDPRT 视图边界无效")
 	}
-	local, count, err := swLocalBodies(ctx, io.LimitReader(f, partLimit-48+1))
+	local, count, err := swLocalBodies(ctx, io.LimitReader(bodies, partLimit-48+1))
 	if err != nil {
 		return err
 	}
 	var a swArchive
-	if uint32(count) != report.Model.Solids {
-		return fmt.Errorf("SLDPRT 写入 %d 个实体，几何内核报告 %d 个", count, report.Model.Solids)
+	// Each solid or open shell needs an imported feature. OCCT reports
+	// the face count of the sheets, which bounds the number of shells.
+	sheets := count - int(report.Model.Solids)
+	if sheets < 0 || sheets > int(report.Model.SurfaceFaces) || (sheets == 0) != (report.Model.SurfaceFaces == 0) {
+		return fmt.Errorf("SLDPRT 写入 %d 个体，几何内核报告 %d 个实体、%d 个独立曲面", count, report.Model.Solids, report.Model.SurfaceFaces)
 	}
-	if report.MassProperties == nil {
+	if report.Model.Solids > 0 && report.MassProperties == nil {
 		return fmt.Errorf("SLDPRT 缺少实体质量属性")
 	}
 	var prev uint32
 	for _, id := range hidden {
-		if id <= prev || id > uint32(count) {
+		if id <= prev || id > report.Model.Solids {
 			return fmt.Errorf("SLDPRT 隐藏实体序号无效")
 		}
 		prev = id

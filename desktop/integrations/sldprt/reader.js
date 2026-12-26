@@ -13,6 +13,7 @@ import { joinSphereSeams } from "./sphere-seams.js";
 import { resolveEdgeBlends } from "./blends.js";
 import { orientTrims } from "./trim-charts.js";
 import { analyticIntersections } from "./conics.js";
+import { retainGeometry } from "./retain-geometry.js";
 import { encodeFeatureBodies } from "./partition-writer.js";
 
 globalThis.encodeFeatureBodies = encodeFeatureBodies;
@@ -162,8 +163,9 @@ globalThis.translate = function (bytes, configurationId) {
   const counts = transferCounts(model);
   const text = write(model, {surfaceFaces: counts.surfaceFaces, uncertainty: Math.max(1e-5, niceUp(deviationMM))});
   if (!model.bodies.length || text.length > 128 * 1024 * 1024) throw new Error("实体为空或超出容量");
-  return { text, summary: JSON.stringify({
-    ...counts, hiddenSolids,
+  const retained = retainGeometry(body.parsed,model);
+  return { text, retained, summary: JSON.stringify({
+    ...counts, sheetBodies: model.bodies.length - counts.solids, hiddenSolids,
     sketchDirectory: sketchDirectory(bytes, body.configuration?.name),
     configuration: body.configuration?.name?.match(/Config-(\d+)-Partition$/)?.[1],
     fitted: report.fittedCurves + report.fittedSurfaces,

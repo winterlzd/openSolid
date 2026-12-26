@@ -243,8 +243,8 @@ func TestSolidWorksNestedAssembly(t *testing.T) {
 	}
 }
 
-func TestSolidWorksMachinedAssembly(t *testing.T) {
-	requireSLDPRT(t)
+func machinedAssemblyFixture(t *testing.T) string {
+	t.Helper()
 	// Exercise the current standard parts and assembly machining in memory.
 	// The older v5 disk fixture predates the corrected socket and bearing cuts.
 	raw, err := os.ReadFile("testdata/phase0/assembly-cut-fasteners.osa")
@@ -276,11 +276,17 @@ func TestSolidWorksMachinedAssembly(t *testing.T) {
 	if err = os.WriteFile(base+".osa", data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	return base + ".osa"
+}
+
+func TestSolidWorksMachinedAssembly(t *testing.T) {
+	requireSLDPRT(t)
+	path := machinedAssemblyFixture(t)
 	s := newSolid()
-	if _, err = s.OpenPath(base + ".osa"); err != nil {
+	if _, err := s.OpenPath(path); err != nil {
 		t.Fatal(err)
 	}
-	file := base + ".sldasm"
+	file := filepath.Join(t.TempDir(), "联接板.sldasm")
 	report, err := s.exportExact("sldasm", file)
 	if err != nil || report.Instances != 7 || report.Readback == nil {
 		t.Fatal(report, err)

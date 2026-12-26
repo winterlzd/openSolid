@@ -1863,7 +1863,10 @@ func registerAssemblyCommands(r *Registry) {
 
 func registerDrawingCommands(r *Registry) {
 	drwKinds := []DocKind{DocDrawing}
-	paperEnum := []any{"A4", "A3", "A2", "A1", "A0"}
+	var paperEnum []any
+	for _, size := range cad.PaperSizes() {
+		paperEnum = append(paperEnum, size)
+	}
 	orientEnum := []any{"landscape", "portrait"}
 
 	r.MustRegister(CommandSpec{

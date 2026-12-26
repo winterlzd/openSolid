@@ -30,12 +30,14 @@ static int translate(NSString *config) {
         fprintf(stderr, "%.2048s", ctx.exception.toString.UTF8String);
         return 1;
     }
-    if (write) {
-        auto binary = JSValueToObject(context, result.JSValueRef, nullptr);
+    JSValue *bodies = write ? result : result[@"retained"];
+    if (write || !bodies.isUndefined) {
+        auto binary = JSValueToObject(context, bodies.JSValueRef, nullptr);
         size_t n = binary ? JSObjectGetTypedArrayByteLength(context, binary, nullptr) : 0;
         if (!n || n > limit) return 1;
         auto data = JSObjectGetTypedArrayBytesPtr(context, binary, nullptr);
-        return data && [[NSData dataWithBytes:data length:n] writeToFile:@"bodies.bin" options:NSDataWritingWithoutOverwriting error:nil] ? 0 : 1;
+        if (!data || ![[NSData dataWithBytes:data length:n] writeToFile:@"bodies.bin" options:NSDataWritingWithoutOverwriting error:nil]) return 1;
+        if (write) return 0;
     }
     NSData *step = [result[@"text"].toString dataUsingEncoding:NSUTF8StringEncoding];
     NSData *summary = [result[@"summary"].toString dataUsingEncoding:NSUTF8StringEncoding];

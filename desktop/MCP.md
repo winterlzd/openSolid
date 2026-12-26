@@ -1181,13 +1181,13 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 | 文档 | `format` | 回读范围 |
 | --- | --- | --- |
-| 零件 | `sldprt` | 当前配置的闭合实体，检查实体数、体积、面积及单实体双向差集或多实体重心和惯量。离线写入整件统一的材料及密度，不保留逐实体材料 |
+| 零件 | `sldprt` | 当前配置的实体和独立曲面，回读检查实体数、独立曲面面数、体积及面积。单个闭合实体可做双向差集，多实体或混合件可比较重心和惯量。离线写入整件统一的材料及密度，不保留逐实体材料 |
 | 装配体 | `sldasm` | 未压缩组件的固定姿态，检查定义数、实例数、子装配数、位置和几何。另查总质量、各层隐藏及 openSolid 的排除明细表状态 |
 | 工程图 | `slddrw` | 全部图纸，先用 `validate_drawing` 检查图纸。写出纸面线条、文字和图片，回读为非关联预览或静态矢量图元 |
 
 三平台由 openSolid 离线写入，不启动 SOLIDWORKS，不需要 COM、VBScript 或用户模板。工作区摘要中的 `offlineSolidWorksExport` 列出当前可用的格式。工程图支持本地写入，零件和装配还需随包的 OCCT 与 SLDPRT 组件。
 
-成功导出和成对保存会返回 `writer: "openSolid-offline"`、`experimental: true`、`scope` 和 `readbackVerified: true`。三维导出另有 `exact.model` 和 `exact.readback`。回读由 openSolid 在替换目标文件前完成，结果不代表收件方已验证文件。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
+成功导出和成对保存会返回 `writer: "openSolid-offline"`、`experimental: true`、`scope` 和 `readbackVerified: true`。三维导出另有 `exact.model` 和 `exact.readback`。工作区状态 `solidWorksSheetBodies:true` 表示可写独立曲面。零件的 `scope` 分为 `saved solids`、`sheet bodies`、`saved solids and sheet bodies`。用 `exact.model.surfaceFaces` 和 `surfaceArea` 核对独立曲面面数及面积（mm²）。回读由 openSolid 在替换目标文件前完成，结果不代表收件方已验证文件。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
 
 需要可编辑副本时，改用 `workspace` 显式保存。这个操作递增修订号，返回 `path`、`editablePath` 和 `experimental:true`。在该标签内再次调用 `save` 时可省略 `path`，沿用已选的两个目标。文档引用、自动恢复和备份使用 `editablePath`。`workspace` 的 `settings` 返回 `defaultSolidWorks`，默认 `false`。该偏好只影响桌面保存面板，MCP 首次保存须明确给出路径。
 
@@ -1224,6 +1224,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 底图没有尺寸或模型关联，不可据此量测。另存 `.osdrw` 会保留可用图层及当前选择，`pdf`、`pdf-all` 和 `svg` 导出使用各页当前选择。不能从静态底图创建加工用 DXF。
 
 #### 离线打开 SLDASM
+
+返回的 `flexiblePlacements` 表示从柔性子装配中按实例恢复保存位置的零件数量，零值省略。仅使用与父级位置吻合、没有过期且记录完整的组。普通导入后实例位置固定，导出保留当前姿态。
 
 调用 `workspace` 预查最近保存的配置、实例名称、全局姿态和缺件。`world.pos` 的单位为 mm，`world.rot` 是单位四元数。报告模式不创建文档，也不转换几何。`available` 表示找到候选文件或虚拟组件，仍须导入验证。
 

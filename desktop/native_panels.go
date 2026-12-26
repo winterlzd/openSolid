@@ -216,14 +216,13 @@ func (s *nativeWorkspace) status() {
 		separator(22)
 		flat(tr("单位制")).Style(style.Height(22), style.Padding(0, 4)).PopoverMenuButton(func(m *ui.Menu) {
 			for i, id := range []string{"MMGS", "CGS", "MKS", "IPS"} {
-				m.Item(id + "  ·  " + tr([]string{"毫米、克、秒", "厘米、克、秒", "米、千克、秒", "英寸、磅、秒"}[i])).OnClick(func() {
+				m.Item(id + "  ·  " + tr([]string{"毫米、克、秒", "厘米、克、秒", "米、千克、秒", "英寸、磅、秒"}[i])).Checked(s.state.Peek().Units == id).OnClick(func() {
 					s.send("units", id, nil)
 				})
 			}
 		}).Children(func() {
 			ui.Text(func() string { return s.state.Get().Units + " ▾" }).Style(style.TextColor(style.Palette.TextMuted))
 		})
-		ui.Text(func() string { return s.state.Get().Platform }).Style(style.TextColor(style.Palette.TextMuted))
 	})
 }
 func (s *nativeWorkspace) tasks(docType, sidePlane string) {

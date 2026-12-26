@@ -422,6 +422,8 @@
   "打开…": ["Open…", "開く…"],
   "恢复文档…": ["Recover documents…", "文書を復元…"],
   "保存": ["Save", "保存"],
+  "保存选项": ["Save Options", "保存オプション"],
+  "重建选项": ["Rebuild Options", "再構築オプション"],
   "另存为…": ["Save As…", "名前を付けて保存…"],
   "导出精确 STEP…": ["Export Exact STEP…", "厳密 STEP 出力…"],
   "导出精确 IGES…": ["Export Exact IGES…", "厳密 IGES 出力…"],

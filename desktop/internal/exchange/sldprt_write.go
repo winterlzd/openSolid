@@ -336,6 +336,16 @@ func (l swLayout) partFeatures(count int) []byte {
 // configuration manager before it evaluates the body. Use OCCT's moments
 // in this material, converted from mm and kg mm² to metres and kg m².
 func swMassCache(manager []byte, report Report, density float64) {
+	if report.Model.Solids == 0 {
+		// A surface part has area but no volume, weight or inertia.
+		clear(manager[964:1060])
+		clear(manager[1116:1212])
+		binary.LittleEndian.PutUint64(manager[996:], math.Float64bits(report.Model.SurfaceArea*1e-6))
+		for i := range 3 {
+			binary.LittleEndian.PutUint64(manager[1140+32*i:], math.Float64bits(1))
+		}
+		return
+	}
 	m := report.MassProperties
 	mass := report.Model.Volume * density * 1e-9
 	scale := 1e-6 * mass / m.Mass

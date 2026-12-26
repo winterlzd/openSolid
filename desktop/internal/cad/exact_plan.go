@@ -25,14 +25,26 @@ const (
 // later kinds are handled only by desktop. Neither triangles nor an approximation of an
 // unsupported feature may enter an exact export.
 type ExactPlan struct {
-	BRep  []byte
-	Steps []ExactStep
+	retained *retainedSolid
+	BRep     []byte
+	Steps    []ExactStep
 	// HiddenSolids holds one-based ordinals only for an unmodified
 	// imported solid sequence. A new construction history, boolean
 	// operation or body selection invalidates these display references.
 	HiddenSolids []uint32        `json:"-"`
 	materials    []exactMaterial // evaluated separately from construction history
 }
+
+// SolidWorksGeometry is available only while the base solid is unchanged.
+// Check the final plan as selections, coordinate frames and assembly cuts
+// can all be applied after initial history construction.
+func (p *ExactPlan) SolidWorksGeometry() string {
+	if p != nil && p.retained != nil && len(p.Steps) == 0 && p.retained.brep == sha256.Sum256(p.BRep) {
+		return p.retained.packet
+	}
+	return ""
+}
+
 type ExactStep struct {
 	Owner  string // parent feature, including expanded holes and array instances
 	ID     [16]byte
@@ -218,6 +230,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 	}
 	if d.Imported != nil && d.Imported.Parasolid != nil && len(plan.Steps) == 0 {
 		plan.HiddenSolids = slices.Clone(d.Imported.Parasolid.HiddenSolids)
+		plan.retained = d.Imported.retained
 	}
 	plan.materials = d.exactMaterials(build)
 	return plan, nil

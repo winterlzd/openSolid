@@ -45,6 +45,7 @@ type SolidWorksOccurrence struct {
 }
 
 type SolidWorksAssemblyReport struct {
+	FlexiblePlacements  int                        `json:"flexiblePlacements,omitempty"`
 	CachedInstances     int                        `json:"cachedInstances,omitempty"`
 	CacheSource         string                     `json:"cacheSource,omitempty"`
 	MeshInstances       int                        `json:"meshInstances,omitempty"`
@@ -130,6 +131,7 @@ func (v swVerifiedPart) readback(name, config string, sum [sha256.Size]byte) (*c
 }
 
 type swImport struct {
+	needPaths    bool
 	verified     map[string]swVerifiedPart
 	ctx          context.Context
 	options      SolidWorksAssemblyOptions
@@ -189,11 +191,30 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 		}
 	}()
 	scene := &swScene{tree: t, streams: streams, root: t.files[m.FileID]}
+	// The saved display frames only describe the last active configuration.
+	saved := len(t.Configs) == 1 || bool(cfg.Recent)
+	if saved && !report.Stale {
+		for _, model := range t.Models {
+			for _, ref := range model.Refs {
+				if ref.Flexible {
+					s.needPaths = true
+					break
+				}
+			}
+			if s.needPaths {
+				break
+			}
+		}
+	}
 	nodes, err := s.expand(scene, m, "", "", cad.IdentityPose(), 0)
 	if err != nil {
 		return nil, report, err
 	}
 	report.Count = len(report.Instances)
+	if s.needPaths && report.Flexible {
+		display, _ := swDisplayRecords(scene, report)
+		report.FlexiblePlacements = swFlexiblePositions(report, nodes, display)
+	}
 	var records []swMateRecord
 	if opts.ReportOnly || opts.RecoverMates {
 		records = swMateRecords(streams.read("Contents/Config-"+cfg.ID+"-MatesList", 8<<20), t.Version)
@@ -212,7 +233,7 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 	}
 	incomplete := report.Missing > 0 || report.Unsupported > 0
 	// DisplayLists belongs to the last saved configuration only.
-	if (opts.ReportOnly || opts.UseCachedMeshes && incomplete) && (len(t.Configs) == 1 || bool(cfg.Recent)) {
+	if (opts.ReportOnly || opts.UseCachedMeshes && incomplete) && saved {
 		if err := s.restoreMeshes(scene, nodes); err != nil {
 			return nil, report, err
 		}
@@ -250,7 +271,7 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 			alias = swMateRootAlias(streams.read("Contents/CMgr", 2<<20), scene.root, m.Name)
 		}
 		var split map[*SolidWorksOccurrence]*swSplitPart
-		if scene.hasSplitDisplay() && (len(t.Configs) == 1 || bool(cfg.Recent)) {
+		if scene.hasSplitDisplay() && saved {
 			display, _ := swDisplayRecords(scene, report)
 			split = swSplitDisplay(scene, report, display)
 		}
@@ -306,7 +327,7 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 		src.InstanceID, src.ConfigurationID, src.Configuration, src.Virtual = r.ID, r.ConfigID, r.Config, bool(r.Virtual)
 		node := cad.ImportedNode{Name: name, PartName: r.Name, Part: cad.ImportedPlaceholder, Suppressed: true, Pose: cad.IdentityPose(), Hidden: item.Hidden, ExcludeFromBOM: item.Excluded, SolidWorks: src}
 		m := scene.tree.models[r.Ref]
-		if s.options.ReportOnly || s.options.UseCachedMeshes || s.options.RecoverMates && scene.hasSplitDisplay() {
+		if s.needPaths || s.options.ReportOnly || s.options.UseCachedMeshes || s.options.RecoverMates && scene.hasSplitDisplay() {
 			item.displayPath = displayPrefix + r.Name + "-" + r.Number + "@" + parent.Name
 			item.displayModel = m
 		}

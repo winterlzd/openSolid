@@ -66,8 +66,8 @@ public static class VerifySolidWorks {
 
     // Optional independent reference produced before export by the Go test.
     public class Expected {
-        public int Solids, Components;
-        public double VolumeMM3;
+        public int Solids, Components, SurfaceFaces;
+        public double VolumeMM3, SurfaceAreaMM2;
         public int[] HiddenSolids;
         public double[] HiddenVolumes;
         public Paper[] Sheets;
@@ -116,6 +116,28 @@ public static class VerifySolidWorks {
         return bodies == null ? 0 : bodies.Length;
     }
 
+    static object[] Bodies(PartDoc part, int kind) {
+        return part.GetBodies2(kind, false) as object[] ?? new object[0];
+    }
+
+    // The fourth mass-property value on a sheet is area (m²), not volume.
+    // Face2.GetArea is an approximation and cannot be summed reliably.
+    static void MeasureSurfaces(PartDoc part, Expected result) {
+        foreach (Body2 b in Bodies(part, 1)) {
+            double[] values = b.GetMassProperties(1000) as double[];
+            if (values == null || values.Length < 4 || !(values[3] > 0) || Double.IsInfinity(values[3]))
+                throw new IOException("Missing sheet area in " + b.Name);
+            result.SurfaceFaces += b.GetFaceCount();
+            result.SurfaceAreaMM2 += SurfaceIntegral.Measure(b, false, values[3] * 1e6);
+        }
+    }
+
+    static void CheckSurfaces(Expected measured, Expected reference, string source, double tolerance) {
+        if (measured.SurfaceFaces != reference.SurfaceFaces ||
+            Math.Abs(measured.SurfaceAreaMM2 - reference.SurfaceAreaMM2) > Math.Max(1e-6, tolerance * reference.SurfaceAreaMM2))
+            throw new IOException("Sheet face count or area differs from " + source);
+    }
+
     static double[] HiddenVolumes(object[] bodies) {
         return bodies.Cast<Body2>().Where(b => !b.Visible)
             .Select(b => ((double[])b.GetMassProperties(1000))[3] * 1e9).OrderBy(v => v).ToArray();
@@ -158,13 +180,16 @@ public static class VerifySolidWorks {
                 }
                 return;
             }
-            double volume = Volume(doc);
-            row["originalMM3"] = volume;
             if (type == 1) {
-                var bodies = ((PartDoc)doc).GetBodies2(0, false) as object[];
-                row["originalSolids"] = bodies == null ? 0 : bodies.Length;
+                var bodies = Bodies((PartDoc)doc, 0);
+                var original = new Expected();
+                MeasureSurfaces((PartDoc)doc, original);
+                row["originalSurfaceFaces"] = original.SurfaceFaces;
+                row["originalSurfaceAreaMM2"] = original.SurfaceAreaMM2;
+                CheckSurfaces(actual, original, "original", 1e-5);
+                row["originalSolids"] = bodies.Length;
                 row["originalVisibleSolids"] = Visible((PartDoc)doc);
-                if (bodies == null || bodies.Length != actual.Solids)
+                if (bodies.Length != actual.Solids)
                     throw new IOException("Solid count differs from original");
                 var hidden = HiddenVolumes(bodies);
                 row["originalHiddenMM3"] = hidden;
@@ -180,6 +205,10 @@ public static class VerifySolidWorks {
                     throw new IOException("Missing or unresolved original component");
                 CheckPlacements(items, actual);
             }
+            // Mass-property evaluation can update out-of-date mates in the
+            // source. Compare its saved component frames immediately on open.
+            double volume = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "original");
+            row["originalMM3"] = volume;
             if (Math.Abs(volume - actual.VolumeMM3) > Math.Max(1e-6, volume * 1e-5))
                 throw new IOException("Volume differs from original");
         } finally {
@@ -246,8 +275,16 @@ public static class VerifySolidWorks {
                 return actual;
             }
             if (type == 1) {
-                var bodies = ((PartDoc)doc).GetBodies2(0, false) as object[];
-                if (bodies == null || bodies.Length == 0) throw new IOException("No solids");
+                var bodies = Bodies((PartDoc)doc, 0);
+                MeasureSurfaces((PartDoc)doc, actual);
+                if (bodies.Length == 0 && actual.SurfaceFaces == 0) throw new IOException("No solid or sheet bodies");
+                row["surfaceFaces"] = actual.SurfaceFaces;
+                row["surfaceAreaMM2"] = actual.SurfaceAreaMM2;
+                if (expected != null) {
+                    row["sourceSurfaceAreaMM2"] = expected.SurfaceAreaMM2;
+                    // Sheet integration uses Body2, which has no accuracy level.
+                    CheckSurfaces(actual, expected, "openSolid", 1e-5);
+                }
                 row["solids"] = actual.Solids = bodies.Length;
                 row["visibleSolids"] = Visible((PartDoc)doc);
                 row["hiddenMM3"] = actual.HiddenVolumes = HiddenVolumes(bodies);
@@ -270,7 +307,9 @@ public static class VerifySolidWorks {
                     row["placements"] = expected.Placements.Length;
                 }
             }
-            double before = Volume(doc);
+            int checkedBodies = CheckBodies(doc);
+            row["checkedBodies"] = checkedBodies;
+            double before = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "opened");
             row["volumeMM3"] = actual.VolumeMM3 = before;
             if (expected != null) {
                 row["sourceMM3"] = expected.VolumeMM3;
@@ -278,11 +317,17 @@ public static class VerifySolidWorks {
                     throw new IOException("Volume differs from openSolid");
             }
             if (!doc.ForceRebuild3(false)) throw new IOException("Rebuild failed");
-            if (expected != null && type == 1)
-                CheckVisibility(((PartDoc)doc).GetBodies2(0, false) as object[], expected);
+            if (type == 1) {
+                var rebuilt = new Expected();
+                MeasureSurfaces((PartDoc)doc, rebuilt);
+                row["rebuiltSurfaceAreaMM2"] = rebuilt.SurfaceAreaMM2;
+                CheckSurfaces(rebuilt, actual, "before rebuild", 1e-7);
+                CheckVisibility(Bodies((PartDoc)doc, 0), expected ?? actual);
+            }
             if (expected != null && type == 2)
                 CheckPlacements((object[])((AssemblyDoc)doc).GetComponents(false), expected);
-            double after = Volume(doc);
+            if (CheckBodies(doc) != checkedBodies) throw new IOException("Body count changed on rebuild");
+            double after = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "rebuilt");
             row["rebuiltMM3"] = after;
             if (Math.Abs(after - before) > Math.Max(1e-6, before * 1e-7))
                 throw new IOException("Volume changed on rebuild");
@@ -293,13 +338,59 @@ public static class VerifySolidWorks {
         }
     }
 
-    static double Volume(ModelDoc2 doc) {
+    // Opening and rebuilding alone do not establish that the Parasolid
+    // boundary representation is usable in subsequent modeling operations.
+    static int CheckPart(PartDoc part, string name) {
+        var bodies = Bodies(part, 0).Concat(Bodies(part, 1)).ToArray();
+        if (bodies.Length == 0) throw new IOException("Missing bodies in " + name);
+        foreach (Body2 body in bodies) {
+            var faults = body.Check3;
+            if (faults == null || faults.Count == 0) continue;
+            var codes = Enumerable.Range(0, Math.Min(16, faults.Count))
+                .Select(i => ((swFaultEntityErrorCode_e)faults.get_ErrorCode(i)).ToString());
+            throw new IOException(name + "/" + body.Name + " Check3: " + String.Join(", ", codes));
+        }
+        return bodies.Length;
+    }
+
+    static int CheckBodies(ModelDoc2 doc) {
+        if (doc.GetType() == 1) return CheckPart((PartDoc)doc, doc.GetTitle());
+        var items = (object[])((AssemblyDoc)doc).GetComponents(false);
+        var definitions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int count = 0;
+        foreach (Component2 item in items) {
+            var model = (ModelDoc2)item.GetModelDoc2();
+            if (model == null) throw new IOException("Unresolved component " + item.Name2);
+            if (model.GetType() != 1) continue;
+            string path = model.GetPathName();
+            if (!String.IsNullOrEmpty(path) && !definitions.Add(path + "\n" + item.ReferencedConfiguration)) continue;
+            count += CheckPart((PartDoc)model, item.Name2);
+        }
+        if (count == 0) throw new IOException("Assembly contains no bodies");
+        return count;
+    }
+
+    static double Volume(ModelDoc2 doc, Dictionary<string, object> row, string phase) {
         int status;
-        // Use maximum accuracy for curved faces. The default integration
-        // varies with the document's mass property preferences.
+        // A freshly opened part can still return the saved low-accuracy
+        // integration even when requesting level 2. Initialize mass properties
+        // and recalculate at high accuracy before taking the measurement.
+        var props = doc.Extension.CreateMassProperty2() as MassProperty2;
+        if (props == null) throw new IOException("No mass properties");
+        props.UseSystemUnits = true;
+        props.IncludeHiddenBodiesOrComponents = true;
+        props.AccuracyLevel = (int)swMassPropertyAccuracyLevel_e.swMassPropertyAccuracyLevel_Higher;
+        doc.Extension.GetMassProperties2(2, out status, false);
+        if (!props.Recalculate()) throw new IOException("Mass property calculation failed");
         var data = (double[])doc.Extension.GetMassProperties2(2, out status, false);
         if (data == null || data.Length < 6 || status != 0 || !(data[3] > 0) || Double.IsInfinity(data[3]))
             throw new IOException("Missing volume");
-        return data[3] * 1e9;
+        double measured = data[3] * 1e9;
+        if (doc.GetType() != 1) return measured;
+        var bodies = Bodies((PartDoc)doc, 0);
+        if (bodies.Length != 1) return measured;
+        double integrated = SurfaceIntegral.Measure((Body2)bodies[0], true, measured);
+        if (integrated != measured) row[phase + "MassPropertyMM3"] = measured;
+        return integrated;
     }
 }

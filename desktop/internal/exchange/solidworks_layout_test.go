@@ -320,3 +320,44 @@ func TestSWVerifiedPartReadback(t *testing.T) {
 		t.Fatal("accepted an unknown definition")
 	}
 }
+
+func TestSWPaperDimensions(t *testing.T) {
+	for _, name := range cad.PaperSizes() {
+		for _, orientation := range []string{"landscape", "portrait"} {
+			w, h := cad.PaperDimensions(name, orientation)
+			actual, rot := swPreviewSheetSize(&SolidWorksDrawingSheet{WidthMM: w, HeightMM: h})
+			if actual != name || rot != orientation {
+				t.Errorf("%s %s returned %s %s", name, orientation, actual, rot)
+			}
+		}
+	}
+	// An ANSI A drawing must keep the Letter frame even when the cache
+	// has a different pixel aspect ratio (e.g. 640 x 480).
+	name, rot := swPreviewSheetSize(&SolidWorksDrawingSheet{WidthMM: 279.4, HeightMM: 215.9, PixelWidth: 640, PixelHeight: 480})
+	if name != "ANSI A" || rot != "landscape" {
+		t.Fatal(name, rot)
+	}
+	name, rot = swPreviewSheetSize(&SolidWorksDrawingSheet{WidthMM: 170, HeightMM: 383})
+	if name != "A3" || rot != "portrait" {
+		t.Fatal(name, rot)
+	}
+}
+
+func TestSWSurfaceMassCache(t *testing.T) {
+	manager := bytes.Repeat([]byte{0xff}, 1212)
+	swMassCache(manager, Report{Model: cad.ExactMetrics{SurfaceFaces: 2, Area: 500, SurfaceArea: 500}}, 7800)
+	for _, offset := range []int{964, 1116} {
+		for i := offset; i < offset+96; i += 8 {
+			var want float64
+			switch i {
+			case 996:
+				want = 0.0005
+			case 1140, 1172, 1204:
+				want = 1 // orthonormal axes even for zero moment of inertia
+			}
+			if got := math.Float64frombits(binary.LittleEndian.Uint64(manager[i:])); got != want {
+				t.Fatalf("surface cache at %d: got %g, want %g", i, got, want)
+			}
+		}
+	}
+}

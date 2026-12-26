@@ -22,20 +22,34 @@ const (
 	DrawingVersion           = vectorDrawingVersion
 )
 
-// PaperDimensions returns the ISO/GB sheet width and height in millimetres.
+var drawingPapers = [...]struct {
+	name          string
+	width, height float64
+}{
+	{"A4", 297, 210}, {"A3", 420, 297}, {"A2", 594, 420}, {"A1", 841, 594}, {"A0", 1189, 841},
+	{"ANSI A", 279.4, 215.9}, {"ANSI B", 431.8, 279.4}, {"ANSI C", 558.8, 431.8},
+	{"ANSI D", 863.6, 558.8}, {"ANSI E", 1117.6, 863.6},
+}
+
+// PaperSizes lists the standard drawing sizes in menu order.
+func PaperSizes() []string {
+	sizes := make([]string, len(drawingPapers))
+	for i, p := range drawingPapers {
+		sizes[i] = p.name
+	}
+	return sizes
+}
+
+// PaperDimensions returns the ISO/GB or ANSI sheet size in millimetres.
 // Origin (0, 0) is bottom-left, +X right, +Y up.
 func PaperDimensions(size, orientation string) (width, height float64) {
-	switch strings.ToUpper(strings.TrimSpace(size)) {
-	case "A4":
-		width, height = 297, 210
-	case "A2":
-		width, height = 594, 420
-	case "A1":
-		width, height = 841, 594
-	case "A0":
-		width, height = 1189, 841
-	default: // A3 default
-		width, height = 420, 297
+	size = strings.ToUpper(strings.TrimSpace(size))
+	width, height = 420, 297 // A3 fallback for unknown formats
+	for _, p := range drawingPapers {
+		if p.name == size {
+			width, height = p.width, p.height
+			break
+		}
 	}
 	if strings.EqualFold(strings.TrimSpace(orientation), "portrait") && width > height {
 		width, height = height, width
@@ -192,7 +206,7 @@ type DrawingSheet struct {
 	Background       *DrawingBackground      `json:"background,omitempty"`
 	ID               string                  `json:"id"`
 	Name             string                  `json:"name"`
-	PaperSize        string                  `json:"paperSize"`        // "A4"|"A3"|"A2"|"A1"|"A0"
+	PaperSize        string                  `json:"paperSize"`        // See PaperSizes.
 	Orientation      string                  `json:"orientation"`      // "landscape"|"portrait"
 	Scale            float64                 `json:"scale"`            // e.g. 1.0
 	Standard         string                  `json:"standard"`         // "GB"|"ISO"

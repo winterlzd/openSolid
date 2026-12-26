@@ -86,12 +86,35 @@ func ValidSourceDensity(rho float64) bool {
 // B-Rep plus a disposable display cache so a .osd remains viewable offline.
 // No path is followed and no native program is executed on document open.
 type ImportedBody struct {
+	retained      *retainedSolid
 	Parasolid     *ParasolidInfo `json:"parasolid,omitempty"`
 	SurfaceHidden bool           `json:"surfaceHidden,omitempty"`
 	Name          string         `json:"name"`
 	Format        string         `json:"format"`
 	Archive       []byte         `json:"archive"`
 	SHA256        string         `json:"sha256"`
+}
+
+// retainedSolid is a transient, immutable geometry packet produced by
+// the offline reader. It is never deserialized from an openSolid file,
+// copied to the UI or used in place of the validated OCCT base feature.
+type retainedSolid struct {
+	brep   [sha256.Size]byte
+	packet string
+}
+
+// RetainSolidWorksGeometry binds an optional analytic representation to
+// this exact B-Rep. The exchange reader calls this only after validation.
+func (b *ImportedBody) RetainSolidWorksGeometry(packet string) {
+	b.retained = nil
+	// Bound aggregate memory by the existing import and assembly budgets.
+	if packet == "" || len(packet) > len(b.Archive) || b.Format != "sldprt" {
+		return
+	}
+	_, raw, err := b.ExchangeData()
+	if err == nil && len(raw) != 0 {
+		b.retained = &retainedSolid{brep: sha256.Sum256(raw), packet: packet}
+	}
 }
 
 func NewImportedBody(name, format string, data []byte) (*ImportedBody, error) {

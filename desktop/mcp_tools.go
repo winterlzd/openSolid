@@ -200,7 +200,17 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 			out["summary"] = a.mutationSummaryLocked("")
 			if t.solidWorksPath != "" {
 				out["editablePath"] = t.path
-				describeSolidWorksExport(out, t.solidWorksPath)
+				var solids, sheets bool
+				if b := t.partBuild; b != nil {
+					solids = len(b.Bodies) != 0
+					for _, surface := range b.Surfaces {
+						if surface.ConsumedBy == "" {
+							sheets = true
+							break
+						}
+					}
+				}
+				describeSolidWorksExport(out, t.solidWorksPath, solids, sheets)
 			}
 		}
 		return mcp.JSONResult(out), nil
@@ -3404,7 +3414,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 	a.svc.mu.Unlock()
 
 	var metrics any
-	var verified bool
+	var verified, solids, sheets bool
 	if err := validatePartExtension(format, path); err != nil {
 		return mcp.ErrorResult(err.Error()), nil
 	}
@@ -3415,6 +3425,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		}
 		metrics = compactExact(report)
 		verified = report.Readback != nil
+		solids, sheets = report.Model.Solids > 0, report.Model.SurfaceFaces > 0
 	} else if format == "cam-csv" {
 		in, err := decodeCamInput(raw, true)
 		if err != nil {
@@ -3450,7 +3461,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		response["readbackVerified"] = verified
 	}
 	if exchange.IsSolidWorksFormat(format) {
-		describeSolidWorksExport(response, path)
+		describeSolidWorksExport(response, path, solids, sheets)
 	}
 	if args.FrameID != "" {
 		response["frameId"] = args.FrameID

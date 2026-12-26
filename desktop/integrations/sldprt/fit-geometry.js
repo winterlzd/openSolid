@@ -2,7 +2,9 @@
 // evaluator, including all final error checks and STEP serialization.
 const geometry = require("sldprt/src/geom/eval.js");
 const { projectSpine, localSpineParam, evaluateSpine, blendStationError, fullBlendRange, cachedStation } = require("./project.js");
+const { fitIntersection } = require("./rotated-fits.js");
 module.exports = {
+  fitIntersection,
   ...geometry,
   localSpineParam,
   blendStationError,

@@ -236,6 +236,7 @@ func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult, useCheckpoint bo
 			}
 			if rc.Comp.Mirrored || len(rc.assemblyOps) != 0 {
 				partPlan.HiddenSolids = nil
+				partPlan.retained = nil
 			}
 			if rc.Comp.Mirrored {
 				partPlan.Steps = append(partPlan.Steps, ExactStep{Kind: exactMirrorAll, Owner: "opposite-hand", ID: stepID("assembly/mirror"), Values: []float64{2, 0, 0, 0, 1, 0, 0}})

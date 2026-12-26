@@ -147,10 +147,11 @@ func (t *swAssemblyTree) selectModel(id, name string) (*swAssemblyModel, *SolidW
 	return m, picked, nil
 }
 
+const invalidSWPose = "实例变换包含缩放、镜像或无效的刚体矩阵"
+
 func swPose(raw string) (cad.Pose, error) {
-	const invalid = "实例变换包含缩放、镜像或无效的刚体矩阵"
 	if len(raw) > 1024 {
-		return cad.Pose{}, fmt.Errorf(invalid)
+		return cad.Pose{}, fmt.Errorf(invalidSWPose)
 	}
 	fields := strings.Fields(raw)
 	if len(fields) != 16 {
@@ -161,20 +162,29 @@ func swPose(raw string) (cad.Pose, error) {
 	var mat cad.Mat4
 	for i, s := range fields {
 		v, err := strconv.ParseFloat(s, 64)
-		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1e6 {
-			return cad.Pose{}, fmt.Errorf(invalid)
-		}
-		if i >= 12 && i < 15 {
-			v *= 1000
+		if err != nil {
+			return cad.Pose{}, fmt.Errorf(invalidSWPose)
 		}
 		mat.M[i] = v
+	}
+	return swRigidPose(mat)
+}
+
+func swRigidPose(mat cad.Mat4) (cad.Pose, error) {
+	for i, v := range mat.M {
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1e6 {
+			return cad.Pose{}, fmt.Errorf(invalidSWPose)
+		}
+		if i >= 12 && i < 15 {
+			mat.M[i] *= 1000
+		}
 	}
 	p := cad.PoseFromMat4(mat)
 	// Round-trip every matrix element. Quaternion normalization on its own
 	// could silently turn shear or a left-handed basis into a rotation.
 	for i, v := range p.ToMat4().M {
 		if math.IsNaN(v) || math.Abs(v-mat.M[i]) > 1e-7 {
-			return cad.Pose{}, fmt.Errorf(invalid)
+			return cad.Pose{}, fmt.Errorf(invalidSWPose)
 		}
 	}
 	return p, nil

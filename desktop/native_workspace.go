@@ -489,6 +489,32 @@ func (s *nativeWorkspace) tool(a commandSpec, mode string) {
 	}
 }
 
+// Keep the primary action a one-click save. The split button reuses the
+// document commands, including their normal dialogs and export checks.
+func (s *nativeWorkspace) saveMenu(m *ui.Menu) {
+	st := s.state.Peek()
+	action := func(id, label string) {
+		reason := st.Disabled[id]
+		m.Item(tr(label)).Disabled(reason != "").Tooltip(tr(reason)).OnClick(func() { s.run(id) })
+	}
+	action("save", "保存")
+	action("saveAs", "另存为…")
+	m.Separator()
+	action("export:solidworks", "导出 SOLIDWORKS 文件（实验性）…")
+	switch st.DocType {
+	case "part", "assembly":
+		action("export:step-exact", "导出精确 STEP…")
+	case "drawing":
+		action("drw:exportBook", "全部图纸 PDF")
+	}
+}
+
+func (s *nativeWorkspace) arrow(label string, build func(*ui.Menu)) {
+	flat(tr(label)).Style(style.Width(14), style.Height(25)).PopoverMenuButton(build).Children(func() {
+		ui.Text("▾").Style(style.FontSize(10), style.TextColor(style.Palette.TextMuted))
+	})
+}
+
 // The window draws the traffic lights / caption buttons over this row.
 // Keep the draggable region clear of the system insets, including on resize
 // and when the window enters or leaves full screen.
@@ -526,13 +552,25 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 			button("app:settings", "设置", "settings")
 			return
 		}
-		button("save", "保存", "save")
+		row().Style(style.Gap(0)).Children(func() {
+			button("save", "保存", "save")
+			s.arrow("保存选项", s.saveMenu)
+		})
 		separator(16)
 		button("undo", "撤销", "undo").Disabled(func() bool { return !s.state.Get().CanUndo })
 		button("redo", "重做", "redo").Disabled(func() bool { return !s.state.Get().CanRedo })
 		separator(16)
-		button("rebuild", "重建模型", "rebuild")
-		button("exportStl", "导出模型", "export")
+		row().Style(style.Gap(0)).Children(func() {
+			button("rebuild", "重建模型", "rebuild")
+			s.arrow("重建选项", s.menuItems([]commandSpec{{ID: "rebuild", Label: "重建模型"}, {ID: "forceRebuild", Label: "强制重建"}}))
+		})
+		ui.DynamicOn(func() bool { return s.state.Get().DocType == "drawing" }, func(drawing bool) {
+			if drawing {
+				button("drw:exportPdf", "导出 PDF", "export")
+			} else {
+				button("exportStl", "导出模型", "export")
+			}
+		})
 		row().Style(style.Grow(1), style.MinWidth(0), style.Overflow(style.Clip), style.Justify(style.Center), style.Gap(8)).Children(func() {
 			kind := ui.NewMemo(func() string {
 				st := s.state.Get()

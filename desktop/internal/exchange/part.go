@@ -1,6 +1,7 @@
 package exchange
 
 import (
+	"bytes"
 	"compress/flate"
 	"context"
 	"fmt"
@@ -156,16 +157,26 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 	}
 	defer os.RemoveAll(dir)
 	step := filepath.Join(dir, "model.step")
-	err = createPartFile(step, func(out io.Writer) error {
-		var e error
-		report, e = EvaluateContext(ctx, plan, "step", out)
-		return e
-	})
+	var retained string
+	if format == "sldprt" {
+		retained = plan.SolidWorksGeometry()
+	}
+	if retained != "" {
+		// Inspect the current OCCT model as usual. Its validated analytic
+		// counterpart needs no intermediate STEP file.
+		report, err = EvaluateContext(ctx, plan, "", nil)
+	} else {
+		err = createPartFile(step, func(out io.Writer) error {
+			var e error
+			report, e = EvaluateContext(ctx, plan, "step", out)
+			return e
+		})
+	}
 	if err != nil {
 		return Report{}, err
 	}
-	if format == "sldprt" && (report.Model.Solids == 0 || report.Model.SurfaceFaces != 0) {
-		return Report{}, fmt.Errorf("SLDPRT 需要闭合实体，不能包含独立曲面")
+	if format == "sldprt" && report.Model.Solids == 0 && report.Model.SurfaceFaces == 0 {
+		return Report{}, fmt.Errorf("SLDPRT 需要实体或独立曲面")
 	}
 	dst := filepath.Join(dir, "part."+format)
 	solidWorks := format == "sldprt"
@@ -187,7 +198,11 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 		if style.Material == "" && style.Density != 7850 {
 			style.Material = fmt.Sprintf("%g kg/m³", style.Density)
 		}
-		err = writeSWPart(ctx, step, dst, style, report, plan.HiddenSolids)
+		if retained != "" {
+			err = writeSWBodies(ctx, strings.NewReader(retained), dst, style, report, plan.HiddenSolids)
+		} else {
+			err = writeSWPart(ctx, step, dst, style, report, plan.HiddenSolids)
+		}
 	} else {
 		err = convertVendor(ctx, format, step, dst)
 	}
@@ -209,10 +224,16 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 		return Report{}, err
 	}
 	before := report.Model
+	if solidWorks && before.SurfaceFaces != after.SurfaceFaces {
+		return Report{}, fmt.Errorf("SLDPRT 回读的独立曲面数不符，预期 %d，实际 %d", before.SurfaceFaces, after.SurfaceFaces)
+	}
 	if !sameExchangeGeometry(before, after) {
 		return Report{}, fmt.Errorf("零件回读的实体数、体积或面积发生变化，已中止导出")
 	}
-	if format == "sldprt" && before.Solids == 1 {
+	// Byte-identical OCCT solids after an independent re-import are an
+	// exact match. Avoid a costly boolean operation on coincident faces.
+	identical := len(plan.Steps) == 0 && len(brep) > 0 && bytes.Equal(brep, plan.BRep)
+	if solidWorks && before.Solids == 1 && before.SurfaceFaces == 0 && !identical {
 		diff, err := comparePartsContext(ctx, &cad.ExactPlan{BRep: brep}, plan)
 		if err != nil {
 			return Report{}, fmt.Errorf("SLDPRT 双向差集检查失败：%w", err)
@@ -220,7 +241,7 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 		if !diff.Match {
 			return Report{}, fmt.Errorf("SLDPRT 回读几何不符，缺失 %.6g mm³，多出 %.6g mm³", diff.Missing.Volume, diff.Extra.Volume)
 		}
-	} else if format == "sldprt" {
+	} else if solidWorks && before.Solids > 0 && !identical {
 		// A translation of one disconnected solid can preserve volume and area.
 		if err := checkSolidWorksMoments(ctx, plan, &cad.ExactPlan{BRep: brep}); err != nil {
 			return Report{}, err

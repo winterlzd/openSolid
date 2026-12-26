@@ -169,6 +169,7 @@ func (load *AssemblyLoad) NewImportedAssembly(title string, parts []*ImportedBod
 		}
 		// Reuse the read-only Archive backing slice without duplicating bytes.
 		sharedBody := &ImportedBody{
+			retained:  part.retained,
 			Parasolid: part.Parasolid,
 			Name:      partName,
 			Format:    format,

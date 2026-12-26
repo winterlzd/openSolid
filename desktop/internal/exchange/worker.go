@@ -253,7 +253,7 @@ func (c *ImportCache) storeWithin(key importKey, entry cachedImport, limit int) 
 	}
 	// Keep the one-entry memory budget even for a large assembly. Avoid
 	// compression entirely on the common path. Never evict a hit on failure.
-	if len(entry.archive) > limit {
+	if len(entry.archive)+len(entry.sw.retained) > limit {
 		if key.mode != "import-assembly" || len(entry.archive) > maxAssemblyImportArchiveLen {
 			return
 		}

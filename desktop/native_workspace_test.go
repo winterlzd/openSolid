@@ -497,3 +497,47 @@ func TestNativeMechanicalSearch(t *testing.T) {
 		t.Fatalf("expected one dispatch and a clean search: %v", sent)
 	}
 }
+
+func TestWorkspaceQuickActions(t *testing.T) {
+	s := newWorkspace()
+	s.publish(workspaceState{Title: "Bracket", DocType: "part", Platform: "windows"})
+	var sent string
+	s.emit = func(data string) { sent = data }
+	tt := ui.NewTester(s.view, 1020, 640)
+	defer checkBindings(t, tt)
+	tt.SetTitleBar(ui.TitleBar{Right: 138, Height: 38})
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(tr(label)); err != nil {
+			t.Fatal(label, err)
+		}
+	}
+	check := func(id string) {
+		t.Helper()
+		if !strings.Contains(sent, `"id":"`+id+`"`) {
+			t.Fatalf("wanted %q, got %s", id, sent)
+		}
+		sent = ""
+	}
+	click("保存")
+	check("save")
+	click("保存选项")
+	click("另存为…")
+	check("saveAs")
+	click("保存选项")
+	click("导出 SOLIDWORKS 文件（实验性）…")
+	check("export:solidworks")
+	click("重建选项")
+	click("强制重建")
+	check("forceRebuild")
+	s.publish(workspaceState{Title: "Sheet", DocType: "drawing", Platform: "windows", Tab: "drawingLayout"})
+	tt.Frame()
+	click("导出 PDF")
+	check("drw:exportPdf")
+	click("保存选项")
+	if _, ok := tt.Find(tr("导出精确 STEP…")); ok {
+		t.Fatal("3D exchange shown in drawing save menu")
+	}
+	click("全部图纸 PDF")
+	check("drw:exportBook")
+}

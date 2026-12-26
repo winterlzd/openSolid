@@ -75,6 +75,11 @@ static int translate(JSContext *ctx, const char *config) {
     int ok = !JS_IsException(result) && (writing ? write_bodies(ctx, result) :
              (write_field(ctx, result, "text", "model.step", limit) &&
               write_field(ctx, result, "summary", "summary.json", 4096)));
+    if (ok && !writing) {
+        JSValue retained = JS_GetPropertyStr(ctx, result, "retained");
+        ok = !JS_IsException(retained) && (JS_IsUndefined(retained) || write_bodies(ctx, retained));
+        JS_FreeValue(ctx, retained);
+    }
     JS_FreeValue(ctx, result);
     return !ok;
 }
