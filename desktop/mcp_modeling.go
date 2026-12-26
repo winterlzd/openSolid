@@ -3940,7 +3940,7 @@ func trialMCPEntities(t *docTab, args mcpSketchArgs) (*sketchEditTrial, []string
 	var created []string
 	trial, err := trialSketchAppend(t, func(ids *cad.Document, sk *cad.Sketch) error {
 		var err error
-		created, err = addMCPEntities(ids, sk, args.Entities)
+		created, err = t.addMCPEntities(ids, sk, args.Entities)
 		return err
 	})
 	return trial, created, err
@@ -3948,7 +3948,7 @@ func trialMCPEntities(t *docTab, args mcpSketchArgs) (*sketchEditTrial, []string
 
 // A profile can produce multiple entities. Resolve the entire request against
 // one document and make it one undoable change for both sketch entry points.
-func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessage) ([]string, error) {
+func (t *docTab) addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessage) ([]string, error) {
 	if len(entities) == 0 {
 		return nil, fmt.Errorf("请提供草图实体")
 	}
@@ -4001,7 +4001,7 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 				return nil, fmt.Errorf("entities[%d]: use anchors for compound shapes", index)
 			}
 			// Batch mirror is applied once, after all entities are present.
-			if err := appendSketchShape(doc, sk, in); err != nil {
+			if err := t.appendSketchShape(doc, sk, in); err != nil {
 				return nil, fmt.Errorf("entities[%d]: %w", index, err)
 			}
 			continue
@@ -4043,12 +4043,16 @@ func addMCPEntities(doc *cad.Document, sk *cad.Sketch, entities []json.RawMessag
 			}
 		}
 		if len(anchors)+len(entry.Inferred) > 0 {
-			attachSketchInferences(doc, sk, e.ID, append(anchors, entry.Inferred...))
+			if err := t.attachSketchInferences(doc, sk, e.ID, append(anchors, entry.Inferred...)); err != nil {
+				return nil, fmt.Errorf("entities[%d]: %w", index, err)
+			}
 		}
 	}
 	ids := make([]string, 0, len(sk.Entities)-start)
 	for _, e := range sk.Entities[start:] {
-		ids = append(ids, e.ID)
+		if e.Projection == nil {
+			ids = append(ids, e.ID)
+		}
 	}
 	// port-sketch3d: Apply Dynamic Mirror if active on sketch
 	if sk.DynamicMirrorAxisID != "" && len(ids) > 0 {
@@ -4299,6 +4303,9 @@ func resolveSketchRefs(sk *cad.Sketch, args *mcpSketchArgs, newID string) error 
 	}
 	for _, id := range ids {
 		if args.Dimension != nil && slices.ContainsFunc(args.Dimension.ModelRefs, func(ref DimensionModelRef) bool { return ref.ID == *id }) {
+			continue
+		}
+		if args.Relation != nil && args.Relation.ModelEdge != nil && args.Relation.ModelEntity != "" && *id == args.Relation.ModelEntity {
 			continue
 		}
 		if err := resolveEntityRef(sk, id, newID); err != nil {
@@ -4611,8 +4618,18 @@ func applySketchBatchEdit(t *docTab, args mcpSketchArgs) (string, error) {
 			return "", fmt.Errorf("请指定有效的草图关系")
 		}
 		seq := cad.Document{NextID: t.partDoc.NextID}
-		k := buildRelationConstraint(&seq, "", *args.Relation)
-		trial, res, existing, err := trialSketchRelation(sk, k, *args.Relation)
+		in := *args.Relation
+		base := sk
+		if in.ModelEdge != nil {
+			base = sk.Clone()
+			var err error
+			in, err = t.resolveSketchModelContact(&seq, base, in)
+			if err != nil {
+				return "", err
+			}
+		}
+		k := buildRelationConstraint(&seq, "", in)
+		trial, res, existing, err := trialSketchRelation(base, k, in)
 		if err != nil || trial == nil {
 			return existing, err
 		}

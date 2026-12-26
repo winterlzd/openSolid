@@ -8,6 +8,71 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
+func TestDragToModelCircleAttachesReferenceAtomically(t *testing.T) {
+	s := newSolid()
+	buildShaftInActivePart(t, s, 20)
+	var edge cad.EdgeRef
+	for _, e := range s.State().Bodies[0].EdgeGroups {
+		if e.CurveKind == "circle" && math.Abs(e.Center.Z) < 1e-8 {
+			edge.TopoID = cad.TopoID(e.TopoID)
+			break
+		}
+	}
+	if edge.TopoID == "" {
+		t.Fatal("missing coplanar circle")
+	}
+	if _, err := s.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.AddEntity(EntityInput{Kind: "point", Pts: []cad.Vec2{cad.V2(12, 3)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := SketchMoveInput{DocID: before.DocID, SketchID: before.SketchID, Revision: before.Revision, Mode: "point",
+		EntityID: before.Created, Target: cad.V2(10, 0), Contacts: []RelationInput{{Kind: "pointOnCircle",
+			A: cad.PointRef{Entity: before.Created}, ModelEdge: &edge, RequireTouch: true, SnapTolerance: 0.01}}}
+	preview, err := s.PreviewSketchMove(in)
+	if err != nil || len(preview.Constraints) != 1 || len(s.State().Sketch.Entities) != 1 {
+		t.Fatalf("preview must solve without persisting its reference: %v", err)
+	}
+	result, err := s.CommitSketchMove(in)
+	if err != nil || len(result.Sketch.Entities) != 2 || result.Sketch.Constraints[0].Kind != cad.PointOnCircle ||
+		result.Sketch.Entities[1].Projection.EdgeID != edge.TopoID {
+		t.Fatalf("model drag did not attach a linked contact: %v", err)
+	}
+	if undo := s.Undo(); len(undo.Sketch.Entities) != 1 || len(undo.Sketch.Constraints) != 0 ||
+		undo.Sketch.Entities[0].Pts[0] != before.Sketch.Entities[0].Pts[0] {
+		t.Fatal("drag and linked reference did not undo together")
+	}
+}
+
+func TestManualCollinearKeepsAlreadyConstrainedDirection(t *testing.T) {
+	s := newSolid()
+	if _, err := s.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	var refs []string
+	for _, x := range []float64{5, 9} {
+		n, err := s.AddEntity(EntityInput{Kind: "line", Pts: []cad.Vec2{cad.V2(x, 3), cad.V2(x, 12)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, n.Created)
+		if _, err := s.AddRelation(RelationInput{Kind: "vertical", Refs: []string{n.Created}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := s.State()
+	after, err := s.AddRelation(RelationInput{Kind: "collinear", Refs: refs})
+	if err != nil || after.Sketch.Dof != before.Sketch.Dof-1 || len(after.Sketch.Constraints) != 3 || len(after.Sketch.RedundantIDs) != 0 {
+		t.Fatalf("collinearity must remove sideways freedom without rejecting the shared direction: %v", err)
+	}
+	a, b := after.Sketch.Entities[0].Pts, after.Sketch.Entities[1].Pts
+	if math.Abs(a[0].X-b[0].X) > 1e-6 || math.Abs(a[1].X-b[1].X) > 1e-6 {
+		t.Fatalf("the lines did not become collinear: %v %v", a, b)
+	}
+}
+
 func TestConvertCircleLocksRebindAndUndo(t *testing.T) {
 	s := newSolid()
 	buildShaftInActivePart(t, s, 20)

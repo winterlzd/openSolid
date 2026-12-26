@@ -95,16 +95,24 @@ func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchEditTrial
 	if len(in.Contacts) > 2 {
 		return nil, fmt.Errorf("拖动端点最多可捕捉两条相交曲线")
 	}
-	for i := range in.Contacts {
-		r := &in.Contacts[i]
-		if len(in.Contacts) == 2 && ((r.Kind != "pointOnLine" && r.Kind != "pointOnCircle") || len(r.Refs) != 1 ||
-			(i > 0 && r.Refs[0] == in.Contacts[0].Refs[0])) {
-			return nil, fmt.Errorf("交点需指定两条不同曲线")
-		}
+	var jointTarget string
+	for i, r := range in.Contacts {
 		if opt.Drag == nil || !r.RequireTouch || r.A != *opt.Drag || len(r.Points) != 0 {
 			return nil, fmt.Errorf("请指定拖动端点的吸附关系")
 		}
 		seq := cad.Document{NextID: move.nextID}
+		base := move.sketch
+		if r.ModelEdge != nil {
+			base = base.Clone()
+			r, err = t.resolveSketchModelContact(&seq, base, r)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(in.Contacts) == 2 && ((r.Kind != "pointOnLine" && r.Kind != "pointOnCircle") || len(r.Refs) != 1 ||
+			(i > 0 && r.Refs[0] == jointTarget)) {
+			return nil, fmt.Errorf("交点需指定两条不同曲线")
+		}
 		if r.Kind == "horizontal" || r.Kind == "vertical" {
 			e := move.sketch.Entity(in.EntityID)
 			if e.Kind != cad.EntityLine && e.Kind != cad.EntityCenterline || len(e.Pts) != 2 || len(r.Refs) != 0 || r.B.Entity != "" || !validAxisSnap(r.SnapTolerance) {
@@ -136,23 +144,22 @@ func trialSketchMove(t *docTab, in SketchMoveInput, fast bool) (*sketchEditTrial
 			}
 			continue
 		}
-		c := buildRelationConstraint(&seq, "", *r)
-		attached, solved, _, err := trialSketchRelation(move.sketch, c, *r)
+		c := buildRelationConstraint(&seq, "", r)
+		attached, solved, _, err := trialSketchRelation(base, c, r)
 		if err != nil {
 			return nil, err
 		}
 		if attached != nil {
 			move = &sketchEditTrial{attached, solved, seq.NextID, true}
 		}
-	}
-	if len(in.Contacts) == 2 {
-		// Avoid moving either target when applying the second half of a joint.
-		for _, r := range in.Contacts {
+		if len(in.Contacts) == 2 {
 			target := r.Refs[0]
-			a, b := trial.Entity(target), move.sketch.Entity(target)
-			if entityGeometryChanged(a, b) {
-				return nil, fmt.Errorf("无法保持交点的目标曲线不动")
+			for _, id := range []string{jointTarget, target} {
+				if original := trial.Entity(id); original != nil && entityGeometryChanged(original, move.sketch.Entity(id)) {
+					return nil, fmt.Errorf("无法保持交点的目标曲线不动")
+				}
 			}
+			jointTarget = target
 		}
 	}
 	return move, nil

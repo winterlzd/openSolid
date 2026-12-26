@@ -10,6 +10,7 @@ import { SketchLines } from "./sketch_lines";
 import { pickSketchCorner, normalWitness } from "./sketch_corner";
 import type { DimensionInput, SketchMoveInput, SketchAnchor, SketchCornerInput, SketchCornerPreview, SketchView, Entity, Vec2, Vec3, Constraint, RelationInput, EdgeRef, FaceRef } from "./mygo";
 import { constraintsOf, entitiesOf } from "./doc";
+import { relationLabel } from "./relation_icons";
 import {
   Viewport,
   type LabelSpec,
@@ -63,6 +64,7 @@ export interface InferredConstraintSpec {
   targetPoint?: number;
   selfPoint?: number;
   pointPos?: Vec2;
+  modelEdge?: EdgeRef;
 }
 
 export interface AskDimensionRequest {
@@ -133,7 +135,7 @@ export interface SketchHost {
   updateDimension?(id: string, value: number, driving?: boolean): Promise<void>;
   updateDimensionPos?(id: string, pos: Vec2): Promise<void>;
   askDimensionValue?(req: AskDimensionRequest): Promise<{ value: number; driving?: boolean } | null>;
-  onSelectionChange?(items: SelectionItem[]): void;
+  onSelectionChange?(items: SelectionItem[], additive?: boolean): void;
   onBlankSelectionDown?(): void;
   onHoverChange?(entityId: string | null, pointRef: { entity: string; point: number } | null): void;
   onCursorInfo?(info: { hint: string; symbol: string; pos: Vec2 | null; readout: string }): void;
@@ -580,16 +582,10 @@ export class SketchController {
     this.annotations.draw(conflictSegs, "#d93025", 1.8);
     this.drawMobility(sk);
 
-    // The two point-on-line equations support one virtual sharp. Its
-    // construction marker already identifies it without duplicate badges.
-    const sharpIds = new Set(sk.corners?.map((c) => c.vertex));
     const glyphs: RelationGlyphSpec[] = [];
     const pointOffsets = new Map<string, number>();
     for (const c of constraintsOf(sk)) {
       if (isSketchDimensionKind(c.kind)) continue;
-      if (c.kind === "pointOnLine" && sharpIds.has(c.a.entity)) continue;
-      const meta = relationBadgeMeta(c);
-      if (!meta) continue;
       const pos2 = relationAnchor(c, find);
       if (!pos2) continue;
       const key = `${Math.round(pos2.x)},${Math.round(pos2.y)}`;
@@ -598,8 +594,8 @@ export class SketchController {
       glyphs.push({
         slot,
         id: c.id,
-        symbol: meta.symbol,
-        title: meta.title,
+        kind: c.kind,
+        title: relationBadgeTitle(c),
         pos: this.vp.toWorld(sk, pos2),
         conflicting: sk.conflictingIds?.includes(c.id),
         selected: this.selectedRelId === c.id,
@@ -1316,7 +1312,7 @@ export class SketchController {
       if (nearPt) {
         this.selectedPoints = ev.shift || ev.ctrl ? togglePoint(this.selectedPoints, nearPt) : [nearPt];
         if (!ev.shift && !ev.ctrl) this.selection = [];
-        this.syncViewportSelection();
+        this.syncViewportSelection(ev.shift || ev.ctrl);
         if (ev.shift || ev.ctrl || nearPt.entity === "" || this.index(sk).byId.get(nearPt.entity)?.projection) return;
         this.dragging = {
           mode: "point",
@@ -1349,7 +1345,7 @@ export class SketchController {
             };
           }
         }
-        this.syncViewportSelection();
+        this.syncViewportSelection(ev.shift || ev.ctrl);
         return;
       }
 
@@ -1585,7 +1581,8 @@ export class SketchController {
     drag.base ??= { docId: this.docId, sketchId: this.currentSketch!.id, revision: this.revision };
     const contacts = inferred.filter(h=>isContact(h)||h.kind==="horizontal"||h.kind==="vertical").map(h=>({
       kind:h.kind, refs:h.targetEntity && h.kind!=="coincident"?[h.targetEntity]:[],
-      a:{entity:drag.entity,point:drag.point}, b:{entity:h.kind==="coincident"?h.targetEntity!:"",point:h.targetPoint??0},
+      a:{entity:drag.entity,point:drag.point}, b:{entity:h.kind==="coincident"?(h.targetEntity ?? ""):"",point:h.targetPoint??0},
+      ...(h.modelEdge ? {modelEdge:h.modelEdge} : {}),
       requireTouch:true,snapTolerance:this.worldPerPixel(this.currentSketch!)*8,
     }));
     return {
@@ -2178,10 +2175,10 @@ export class SketchController {
     const eid = this.pickEntity(sk, x, y, 9);
     if (eid) return { kind: "entity", entity: eid };
     const hit = this.vp.pickSketchModel?.(x,y,false,"reference");
-    return hit ? this.modelDimensionTarget(sk,hit) : null;
+    return hit ? this.modelReferenceTarget(sk,hit) : null;
   }
 
-  private modelDimensionTarget(sk: SketchView, hit: ViewportPick): DimTarget | null {
+  modelReferenceTarget(sk: SketchView, hit: ViewportPick): DimTarget | null {
     const edge = hit.sketchEdge;
     const entity = `@model:${hit.bodyId}:${hit.id}`;
     const local = (p: Vec3) => this.vp.toSketch(sk,p);
@@ -2371,14 +2368,19 @@ export class SketchController {
     const hit = behind ? null : this.vp.pickSketchModel?.(x,y,false,filter ?? "reference");
     if (!hit || (hit.kind !== "vertex" && hit.kind !== "edge")) return null;
     const contact = this.vp.toSketch(sk,hit.point);
+    const edge = hit.sketchEdge;
+    const curveRef = edge?.topoId ? {a:edge.a,b:edge.b,topoId:edge.topoId} : undefined;
     if (hit.kind === "vertex") {
+      const source = hit.curveCenter ? curveRef : hit.edgeRef;
       return { p:contact, hint:hit.curveCenter ? "实体圆心" : "实体顶点", symbol:hit.curveCenter ? "◎" : "●",
-        guidelines:[], inferred:[], modelKind:"vertex" };
+        guidelines:[], inferred:source ? [{kind:"coincident",modelEdge:source,targetPoint:0}] : [], modelKind:"vertex" };
     }
     const center = hit.curveCenter && this.vp.toSketch(sk,hit.curveCenter);
     const radius = hit.sketchEdge?.radius;
     const closest = center && radius ? radialPoint(center,radius,Math.atan2(contact.y-center.y,contact.x-center.x)) : contact;
-    return { p:closest, hint:"实体边线", symbol:"◊", guidelines:[], inferred:[], modelKind:"edge" };
+    const kind = center && radius ? "pointOnCircle" : edge?.curveKind === "line" ? "pointOnLine" : null;
+    return { p:closest, hint:"实体边线", symbol:"◊", guidelines:[],
+      inferred:curveRef && kind ? [{kind,modelEdge:curveRef}] : [], modelKind:"edge" };
   }
 
   pickOthers(sk: SketchView, x: number, y: number): SketchPick[] {
@@ -2789,7 +2791,7 @@ export class SketchController {
     return best;
   }
 
-  private syncViewportSelection() {
+  private syncViewportSelection(additive = false) {
     if (this.currentSketch) {
       const items: SelectionItem[] = [
         ...this.selection.map((id): SelectionItem => ({
@@ -2809,7 +2811,7 @@ export class SketchController {
       this.vp.setSelection(items);
       if (this.mirrorDraft?.axisId) this.vp.setHighlightSketchEntities([...this.selection, this.mirrorDraft.axisId], null);
       this.drawMobility(this.currentSketch);
-      this.host.onSelectionChange?.(items);
+      this.host.onSelectionChange?.(items,additive);
     }
   }
 
@@ -2876,8 +2878,8 @@ function isContact(r: InferredConstraintSpec) {
 }
 
 function shapeAnchors(hints: InferredConstraintSpec[][]): SketchAnchor[] {
-  return hints.flatMap((rs,point)=>rs.filter(isContact).map(({kind,targetEntity,targetPoint})=>
-    ({ point,kind,targetEntity,targetPoint })));
+  return hints.flatMap((rs,point)=>rs.filter(isContact).map(({kind,targetEntity,targetPoint,modelEdge})=>
+    ({ point,kind,targetEntity,targetPoint, ...(modelEdge ? {modelEdge} : {}) })));
 }
 
 // Only the vertex is shared by successive segments, never their directions.
@@ -3327,44 +3329,34 @@ export function computeConstraintDimGeometry(sk: SketchView, c: Constraint,
   return null;
 }
 
-function relationBadgeMeta(c: Constraint): { symbol: string; title: string } | null {
-  if (c.kind === "coincident") {
-    return c.a.entity === "" || c.b.entity === "" ? { symbol: "⌖", title: "与草图原点重合" } : null;
-  }
-  if (c.kind === "pointOnLine" && c.a.entity === "") {
-    return { symbol: "⏀", title: "草图原点在线上" };
-  }
-  const map: Record<string, { symbol: string; title: string }> = {
-    horizontal: { symbol: "H", title: "水平" },
-    vertical: { symbol: "V", title: "竖直" },
-    parallel: { symbol: "∥", title: "平行" },
-    perpendicular: { symbol: "⊥", title: "垂直" },
-    tangent: { symbol: "◔", title: "相切" },
-    concentric: { symbol: "◎", title: "同心" },
-    equal: { symbol: "=", title: "相等" },
-    equalRadius: { symbol: "=", title: "等半径" },
-    midpoint: { symbol: "┼", title: "中点" },
-    pointOnLine: { symbol: "⏀", title: "点在线上" },
-    pointOnCircle: { symbol: "◔", title: "点在圆上" },
-    symmetric: { symbol: "↔", title: "对称" },
-    fixed: { symbol: "⚓", title: "固定" },
-    collinear: { symbol: "═", title: "共线" },
-  };
-  return map[c.kind] ?? null;
+function relationBadgeTitle(c: Constraint): string {
+  if (c.kind === "coincident" && (!c.a?.entity || !c.b?.entity)) return "与草图原点重合";
+  if (c.kind === "pointOnLine" && !c.a?.entity) return "草图原点在线上";
+  if (c.kind === "pointOnCircle" && !c.a?.entity) return "草图原点在圆上";
+  return relationLabel(c.kind);
 }
 
 function relationAnchor(c: Constraint, find: FindEntity): Vec2 | null {
-  if (c.kind === "coincident" || (c.kind === "pointOnLine" && c.a.entity === "")) return { x: 0, y: 0 };
-  if (c.a.entity) {
-    const ea = find(c.a.entity);
-    if (ea?.pts[c.a.point]) return ea.pts[c.a.point]!;
+  if ((c.kind === "coincident" && (!c.a?.entity || !c.b?.entity)) ||
+      ((c.kind === "pointOnLine" || c.kind === "pointOnCircle") && !c.a?.entity)) {
+    return { x: 0, y: 0 };
   }
-  const ref = find(c.refs?.[0] ?? "");
-  if (!ref || ref.pts.length === 0) return null;
-  if (ref.pts.length >= 2) {
-    return { x: (ref.pts[0]!.x + ref.pts[1]!.x) / 2, y: (ref.pts[0]!.y + ref.pts[1]!.y) / 2 };
+  for (const point of [c.a, c.b]) {
+    if (!point?.entity) continue;
+    const pos = find(point.entity)?.pts[point.point];
+    if (pos) return pos;
   }
-  return ref.pts[0]!;
+  for (const id of c.refs ?? []) {
+    const ref = find(id);
+    const a = ref?.pts[0];
+    const b = ref?.pts[1];
+    if (!a) continue;
+    if (b && (ref.kind === "line" || ref.kind === "centerline")) {
+      return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    }
+    return a;
+  }
+  return null;
 }
 
 /** Anchor in sketch coordinates where a dimension's label is drawn. */
@@ -3472,7 +3464,14 @@ export function segDist(p: Vec2, a: Vec2, b: Vec2) {
 export function toRelationInputs(inferred: InferredConstraintSpec[]): RelationInput[] {
   const out: RelationInput[] = [];
   for (const r of inferred) {
-    if (r.kind === "pointOnNewCircle" && r.targetEntity !== undefined) {
+    if (r.modelEdge && (isContact(r) || r.kind === "pointOnNewCircle")) {
+      out.push({
+        kind:r.kind === "pointOnNewCircle" ? "pointOnCircle" : r.kind,
+        refs:r.kind === "pointOnNewCircle" ? ["__new__"] : [],
+        a:{entity:r.kind === "pointOnNewCircle" ? "" : "__new__",point:r.selfPoint ?? 0},
+        b:{entity:"",point:r.targetPoint ?? 0}, modelEdge:r.modelEdge,
+      });
+    } else if (r.kind === "pointOnNewCircle" && r.targetEntity !== undefined) {
       out.push({
         kind: "pointOnCircle", refs: ["__new__"],
         a: { entity: r.targetEntity, point: r.targetPoint ?? 0 }, b: { entity: "", point: 0 },

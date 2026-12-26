@@ -19,6 +19,7 @@ import type {
 } from "./mygo";
 import { entitiesOf, constraintsOf } from "./doc";
 import { coincidenceForSelection } from "./sketch_relations";
+import { RELATION_ICONS, relationBadge, relationLabel } from "./relation_icons";
 import type { SectionPresetPlane } from "./section_math";
 // port-part-adv: advanced part feature & curve/material UI helpers
 import {
@@ -136,6 +137,7 @@ export interface CommandGroupSpec {
 // ---- Multi-Tone SolidWorks CAD SVG Icons ----------------------------------
 
 export const ICON_SVG: Record<string, string> = {
+  ...RELATION_ICONS,
   selectLoop: `<path d="M3 9l10-5 8 4v9l-10 5-8-4Z" fill="#e5eef9" stroke="#647d92" stroke-width="1.3"/><path d="m3 9 8 4 10-5-8-4Z" fill="#c2dcf4" stroke="#1062ae" stroke-width="2"/><path d="M11 14v7" stroke="#647d92"/><path d="M12 1l3 3-3 3" stroke="#1062ae" stroke-width="1.7" fill="none"/>`,
   selectTangent: `<path d="M3 4h6a11 11 0 0 1 11 11v6" stroke="#1062ae" stroke-width="2" fill="none"/><circle cx="9" cy="4" r="2.1" fill="#d98519"/><circle cx="20" cy="15" r="2.1" fill="#d98519"/>`,
   flipLoop: `<path d="M3 10a9 9 0 0 1 16-4l2 4m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-4m0 6v-6h6" fill="none" stroke="#1062ae" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`,
@@ -3085,6 +3087,8 @@ export interface SketchPanelHandlers {
   setTool(tool: string): void;
   selectedIds?: string[];
   selectedPoints?: { entity: string; point: number }[];
+  modelRelationChoices?: ReturnType<typeof relationChoicesForSelection>;
+  selectedModelLabel?: string;
   hoverConstraint?(id: string | null): void;
   toggleConstruction?(ids: string[]): void;
   diagnose?(id?: string): void;
@@ -3178,11 +3182,11 @@ export function renderSketchPanel(
   const units = handlers.units ?? "MMGS";
   const selectedIds = handlers.selectedIds ?? [];
   const selectedPts = handlers.selectedPoints ?? [];
-  const selCount = selectedIds.length + selectedPts.length;
+  const selCount = selectedIds.length + selectedPts.length + (handlers.selectedModelLabel ? 1 : 0);
   const entities = entitiesOf(sk);
   const entitySelection = new Set(selectedIds);
   const selectedEntities = entities.filter(e => entitySelection.has(e.id));
-  const relations = relationChoicesForSelection(sk, selectedIds, selectedPts);
+  const relations = handlers.modelRelationChoices ?? relationChoicesForSelection(sk, selectedIds, selectedPts);
   const constraints = constraintsOf(sk);
   const dims = constraints.filter(isSketchDimension);
   const nonDimConstraints = constraints.filter(c => !isSketchDimension(c));
@@ -3322,6 +3326,12 @@ export function renderSketchPanel(
     <div class="pm-chips" id="sk-sel-chips"></div>`;
   body.appendChild(selBox);
   const chipBox = selBox.querySelector<HTMLElement>("#sk-sel-chips")!;
+  if (handlers.selectedModelLabel) {
+    const chip = document.createElement("span");
+    chip.className = "pm-chip";
+    chip.textContent = handlers.selectedModelLabel;
+    chipBox.appendChild(chip);
+  }
   if (selCount === 0) {
     chipBox.innerHTML = `<span class="pm-note">在图形区域单击或框选草图实体与端点…</span>`;
   } else {
@@ -3417,7 +3427,7 @@ export function renderSketchPanel(
       const b = document.createElement("button");
       b.type = "button";
       b.className = "relbtn";
-      b.innerHTML = `<span class="rel-glyph">${r.glyph}</span>${escapeHTML(r.label)}`;
+      b.innerHTML = `${relationBadge(r.iconKind)}${escapeHTML(r.label)}`;
       b.addEventListener("click", () => handlers.relation(r.kind));
       relBox.appendChild(b);
     }
@@ -3438,7 +3448,7 @@ export function renderSketchPanel(
       row.className = `node ${isConflict ? "error" : isRedundant ? "redundant" : ""}`;
       row.style.height = "21px";
       row.style.paddingLeft = "4px";
-      row.innerHTML = `<span class="rel-glyph">${relationGlyph(c.kind)}</span><span class="label">${escapeHTML(constraintLabel(c))}${isConflict?" · 冲突":isRedundant?" · 冗余":partial?" · 部分相关":""}</span><button type="button" class="pm-selbox-clear" title="删除关系">✕</button>`;
+      row.innerHTML = `${relationBadge(c.kind)}<span class="label">${escapeHTML(constraintLabel(c))}${isConflict?" · 冲突":isRedundant?" · 冗余":partial?" · 部分相关":""}</span><button type="button" class="pm-selbox-clear" title="删除关系">✕</button>`;
       row.addEventListener("pointerenter", () => handlers.hoverConstraint?.(c.id));
       row.addEventListener("pointerleave", () => handlers.hoverConstraint?.(null));
       row.addEventListener("click", () => handlers.selectRelation(c.id));
@@ -3721,38 +3731,25 @@ export function dimensionLabel(c: Constraint, units: UnitSystem = "MMGS"): strin
   return `${toUserUnit(v, units)} ${unitLabel(units)}`;
 }
 
-function relationGlyph(kind: string): string {
-  const g: Record<string, string> = {
-    coincident: "⌖", horizontal: "—", vertical: "|", parallel: "∥",
-    perpendicular: "⊥", tangent: "⏊", concentric: "◎", equal: "=",
-    equalRadius: "=R", midpoint: "M", pointOnLine: "•/", pointOnCircle: "•○",
-    symmetric: "⇋", fixed: "⚓", collinear: "⋯",
-  };
-  return g[kind] ?? "◇";
-}
-
 export function constraintLabel(c: Constraint): string {
   const names: Record<string, string> = {
-    coincident: "重合", horizontal: "水平", vertical: "竖直", parallel: "平行",
-    perpendicular: "垂直", tangent: "相切", concentric: "同心", equal: "相等",
-    equalRadius: "等半径", midpoint: "中点", pointOnLine: "点在线上",
-    pointOnCircle: "点在圆上", symmetric: "对称", fixed: "固定", collinear: "共线",
-    distance: "距离", diameter: "直径", radius: "半径", angle: "角度", arcLength:"弧长", pierce:"穿透", coradial:"同心且等半径",
+    distance: "距离", diameter: "直径", radius: "半径", angle: "角度", arcLength: "弧长",
   };
-  return names[c.kind] ?? c.kind;
+  return names[c.kind] ?? relationLabel(c.kind);
 }
 
 export function relationChoicesForSelection(
   sk: SketchView,
   selectedIds: string[],
   selectedPts: { entity: string; point: number }[],
-): { kind: string; label: string; glyph: string }[] {
+): { kind: string; label: string; iconKind: string }[] {
   const entities = entitiesOf(sk);
   const selection = new Set(selectedIds);
   const picked = selectedIds.length ? entities.filter(e => selection.has(e.id)) : [];
-  const out: { kind: string; label: string; glyph: string }[] = [];
-  const add = (kind: string, label: string) => out.push({ kind, label, glyph: relationGlyph(kind) });
-  if (coincidenceForSelection(sk, selectedIds, selectedPts)) add("coincident", "重合");
+  const out: { kind: string; label: string; iconKind: string }[] = [];
+  const add = (kind: string, label: string, iconKind = kind) => out.push({ kind, label, iconKind });
+  const coincidence = coincidenceForSelection(sk, selectedIds, selectedPts);
+  if (coincidence) add("coincident", "重合", coincidence.kind);
 
   if (selectedPts.length >= 2 || (selectedPts.length === 1 && picked.length >= 1)) {
     if (selectedPts.length >= 2) {

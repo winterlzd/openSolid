@@ -8,6 +8,7 @@ import * as THREE from "three";
 import { sampleSpline } from "./spline";
 import { buildBodyTopology, type DisplayEdge, type DisplayFace as BodyFaceGroup } from "./body_topology";
 import { placeSketchLabel, placeRelationGlyph, type LabelObstacle } from "./sketch_labels";
+import { relationIcon } from "./relation_icons";
 import { PMIOverlay, type PMIEvents } from "./pmi_overlay";
 import { BendOverlay } from "./viewport_sheet_stage";
 import type { StageDisplay, StagePick } from "./ui_sheet_stage";
@@ -108,6 +109,7 @@ export interface SelectionItem {
   faceId?: number;
   topoId?: string;
   edgeRef?: EdgeRef;
+  sketchModel?: { shape: Entity; edge: EdgeRef; point?: number };
   faceRef?: FaceRef;
   point?: Vec3;
   normal?: Vec3;
@@ -257,7 +259,7 @@ export interface FeatureHandleSpec {
 export interface RelationGlyphSpec {
   id: string;
   slot: number;
-  symbol: string;
+  kind: string;
   title: string;
   pos: THREE.Vector3;
   conflicting?: boolean;
@@ -6159,7 +6161,7 @@ export class Viewport {
       el.className = "rel-glyph";
       el.style.cssText =
         "position:absolute;left:0;top:0;will-change:transform;transform:translate(-50%,-50%);width:15px;height:15px;border-radius:3px;" +
-        "display:flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:700;" +
+        "display:flex;align-items:center;justify-content:center;" +
         "border:1px solid #1e7a3d;background:#e5f7ea;color:#146830;cursor:pointer;pointer-events:auto;" +
         "box-shadow:0 1px 2px rgba(0,0,0,.15);user-select:none;";
       el.addEventListener("pointerdown", (e) => {
@@ -6180,7 +6182,10 @@ export class Viewport {
         continue;
       }
       el.dataset.idx = String(i);
-      if (el.textContent !== g.symbol) el.textContent = g.symbol;
+      if (el.dataset.relationKind !== g.kind) {
+        el.innerHTML = relationIcon(g.kind);
+        el.dataset.relationKind = g.kind;
+      }
       if (el.title !== g.title) el.title = g.title;
       el.style.background = g.conflicting ? "#fde8e8" : g.selected ? "#d7e7fb" : "#e5f7ea";
       el.style.borderColor = g.conflicting ? "#d93025" : g.selected ? "#1f74d1" : "#2e9e4b";

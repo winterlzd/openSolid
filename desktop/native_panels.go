@@ -729,7 +729,12 @@ func (s *nativeWorkspace) properties() {
 				for group := range slices.Chunk(relations, 2) {
 					row().Style(style.Gap(6)).Children(func() {
 						for _, a := range group {
-							ui.Button(a.Label).OnClick(func() { s.send("action", a.ID, nil) })
+							flat(a.Label).Style(style.Height(24), style.Padding(0, 5)).Children(func() {
+								row().Children(func() {
+									s.icon(a.Icon, 13)
+									ui.Text(a.Label).Style(style.NoWrap(true))
+								})
+							}).OnClick(func() { s.send("action", a.ID, nil) })
 						}
 					})
 				}

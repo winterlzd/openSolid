@@ -10,7 +10,7 @@ import (
 
 const sketchContactTolerance = 1e-7
 
-func attachSketchInferences(doc *cad.Document, sk *cad.Sketch, entityID string, rels []RelationInput) {
+func (t *docTab) attachSketchInferences(doc *cad.Document, sk *cad.Sketch, entityID string, rels []RelationInput) error {
 	ordered := slices.Clone(rels)
 	positional := func(r RelationInput) bool {
 		switch cad.ConstraintKind(r.Kind) {
@@ -35,6 +35,13 @@ func attachSketchInferences(doc *cad.Document, sk *cad.Sketch, entityID string, 
 		}
 		seq := cad.Document{NextID: doc.NextID}
 		trial := sk.Clone()
+		if r.ModelEdge != nil {
+			resolved, err := t.resolveSketchModelContact(&seq, trial, r)
+			if err != nil {
+				return err
+			}
+			r = resolved
+		}
 		candidate := buildRelationConstraint(&seq, entityID, r)
 		candidate.Inferred = true
 		if matchingRelation(sk, candidate) != "" {
@@ -42,10 +49,63 @@ func attachSketchInferences(doc *cad.Document, sk *cad.Sketch, entityID string, 
 		}
 		trial.Constraints = append(trial.Constraints, candidate)
 		result := cad.Solve(trial, cad.SolveOptions{})
-		if result.Solved && result.DOF < state.DOF && dependentCount(result) <= dependentCount(state) {
+		if result.Solved && result.DOF < state.DOF && (dependentCount(result) <= dependentCount(state) ||
+			(r.ModelEdge != nil && partlyIndependentRelation(state, result, candidate.ID))) {
 			*sk, state, doc.NextID = *trial, result, seq.NextID
 		}
 	}
+	return nil
+}
+
+func (t *docTab) resolveSketchModelContact(ids *cad.Document, sk *cad.Sketch, r RelationInput) (RelationInput, error) {
+	if r.ModelEntity != "" && (sk.Entity(r.ModelEntity) != nil ||
+		(r.A.Entity != r.ModelEntity && r.B.Entity != r.ModelEntity && !slices.Contains(r.Refs, r.ModelEntity) &&
+			!slices.ContainsFunc(r.Points, func(p cad.PointRef) bool { return p.Entity == r.ModelEntity }))) {
+		return r, fmt.Errorf("无效的实体关系参考")
+	}
+	id, err := t.ensureSketchModelRef(ids, sk, *r.ModelEdge)
+	if err != nil {
+		return r, err
+	}
+	if r.ModelEntity != "" {
+		if r.A.Entity == r.ModelEntity {
+			r.A.Entity = id
+		}
+		if r.B.Entity == r.ModelEntity {
+			r.B.Entity = id
+		}
+		r.Refs = slices.Clone(r.Refs)
+		for i, ref := range r.Refs {
+			if ref == r.ModelEntity {
+				r.Refs[i] = id
+			}
+		}
+		r.Points = slices.Clone(r.Points)
+		for i, point := range r.Points {
+			if point.Entity == r.ModelEntity {
+				r.Points[i].Entity = id
+			}
+		}
+		return r, nil
+	}
+	switch cad.ConstraintKind(r.Kind) {
+	case cad.Coincident:
+		if r.B.Entity == "" && len(r.Refs) == 0 {
+			r.B.Entity = id
+			return r, nil
+		}
+	case cad.PointOnLine, cad.PointOnCircle, cad.Midpoint:
+		if len(r.Refs) == 0 {
+			r.Refs = []string{id}
+			return r, nil
+		}
+		if r.Kind == "pointOnCircle" && r.A.Entity == "" && len(r.Refs) == 1 {
+			// A selected model point lies on the circumference of the new circle.
+			r.A.Entity = id
+			return r, nil
+		}
+	}
+	return r, fmt.Errorf("实体参考与吸附关系不符")
 }
 
 // trialSketchRelation leaves the existing sketch intact on a failed or redundant
@@ -142,7 +202,11 @@ func trialSketchRelation(sk *cad.Sketch, c *cad.Constraint, in RelationInput) (*
 				}
 			}
 		}
-		if dependentCount(res) > dependentCount(before) {
+		// A multi-equation manual relation can still remove freedom when one
+		// equation is implied. For example, two vertical lines are parallel,
+		// but making them collinear also removes their sideways separation.
+		partlyIndependent := (!c.Inferred || in.ModelEdge != nil) && partlyIndependentRelation(before, res, c.ID)
+		if dependentCount(res) > dependentCount(before) && !partlyIndependent {
 			return nil, empty, "", fmt.Errorf("该关系会使草图增加冗余约束")
 		}
 	}
@@ -283,3 +347,7 @@ func matchingRelation(sk *cad.Sketch, candidate *cad.Constraint) string {
 // A relation may contribute one independent direction while duplicating
 // an inferred one. Only drop an inference after testing the remaining DOF.
 func dependentCount(r cad.SolveResult) int { return len(r.Redundant) + len(r.Partial) }
+
+func partlyIndependentRelation(before, after cad.SolveResult, id string) bool {
+	return after.DOF < before.DOF && slices.Contains(after.Partial, id) && len(after.Redundant) <= len(before.Redundant)
+}

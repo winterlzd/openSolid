@@ -3346,6 +3346,8 @@ export interface RelationInput {
   points?: PointRef[];
   requireTouch?: boolean;
   snapTolerance?: number;
+  modelEdge?: EdgeRef;
+  modelEntity?: string;
 }
 
 /**
@@ -3666,6 +3668,7 @@ export interface SketchAnchor {
   kind: string;
   targetEntity?: string;
   targetPoint?: number;
+  modelEdge?: EdgeRef;
 }
 
 /** SketchBlockDef is a reusable rigid block definition stored on a Document. */

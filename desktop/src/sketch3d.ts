@@ -18,7 +18,8 @@ import type {
   Vec3,
 } from "./mygo";
 import { entitiesOf } from "./doc";
-import type { Viewport } from "./viewport";
+import { relationBadge, relationLabel } from "./relation_icons";
+import type { RelationGlyphSpec, Viewport } from "./viewport";
 
 // ---- 2D Advanced Entity Samplers (shared by viewport.ts & sketch.ts) -------
 
@@ -458,6 +459,7 @@ export class Sketch3DController {
   private host: Sketch3DHost;
   private snap: Snapshot | null = null;
   private activeSketch: Sketch3DView | null = null;
+  private selectedRelation: string | null = null;
   private group = new THREE.Group();
   private resolution = new THREE.Vector2(1440, 900);
   private lastPointRef: { entity: string; point: number } | null = null;
@@ -474,9 +476,10 @@ export class Sketch3DController {
   }
 
   sync(snap: Snapshot | null) {
-    this.snap = snap;
     const sk3 = snap?.mode === "sketch3d" ? (snap.sketch3d ?? null) : null;
     const wasActive = !!this.activeSketch;
+    if (sk3?.id !== this.activeSketch?.id || snap?.docId !== this.snap?.docId) this.selectedRelation = null;
+    this.snap = snap;
     this.activeSketch = sk3;
     if (!sk3) {
       if (wasActive) {
@@ -494,6 +497,39 @@ export class Sketch3DController {
     const validIds = new Set((sk3.entities ?? []).filter((e): e is Entity3D => !!e).map((e) => e.id));
     this.selection = this.selection.filter((id) => validIds.has(id));
     this.rebuildVisuals();
+    this.syncRelationGlyphs();
+  }
+
+  selectRelation(id: string) {
+    this.selectedRelation = id;
+    this.syncRelationGlyphs();
+  }
+
+  private syncRelationGlyphs() {
+    const sk = this.activeSketch;
+    if (!sk) return;
+    const entities = new Map((sk.entities ?? []).flatMap(e => e ? [[e.id, e] as const] : []));
+    const slots = new Map<string, number>();
+    const glyphs: RelationGlyphSpec[] = [];
+    for (const c of sk.constraints ?? []) {
+      if (!c || isDimension3D(c.kind)) continue;
+      const point = [c.a, c.b].map(ref => {
+        if (ref?.entity === "__origin__") return { x: 0, y: 0, z: 0 };
+        return ref ? entities.get(ref.entity)?.pts[ref.point] : undefined;
+      }).find(p => p !== undefined);
+      const entity = entities.get(c.refs?.[0] ?? "");
+      const a = entity?.pts[0], b = entity?.pts[1];
+      const anchor = point ?? (a && b ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 } : a);
+      if (!anchor) continue;
+      const key = `${Math.round(anchor.x)},${Math.round(anchor.y)},${Math.round(anchor.z)}`;
+      const slot = slots.get(key) ?? 0;
+      slots.set(key, slot + 1);
+      glyphs.push({
+        id: c.id, kind: c.kind, slot, title: relationLabel(c.kind),
+        pos: new THREE.Vector3(anchor.x, anchor.y, anchor.z), selected: this.selectedRelation === c.id,
+      });
+    }
+    this.vp.setRelationGlyphs(glyphs);
   }
 
   isActive(): boolean {
@@ -957,6 +993,20 @@ function esc(s: string): string {
   return s.replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m] ?? m));
 }
 
+const relations3D = [
+  { kind: "along_x", min: 1 }, { kind: "along_y", min: 1 }, { kind: "along_z", min: 1 },
+  { kind: "fixed_3d", min: 1 }, { kind: "parallel_3d", min: 2 },
+  { kind: "perpendicular_3d", min: 2 }, { kind: "equal_3d", min: 2 },
+];
+
+export function relationChoices3D(selectionCount: number) {
+  return relations3D.filter(r => selectionCount >= r.min);
+}
+
+function isDimension3D(kind: string) {
+  return kind === "distance_3d" || kind === "angle_3d" || kind === "radius_3d";
+}
+
 export function renderSketch3DPanel(host: HTMLElement, sk3: Sketch3DView, h: Sketch3DPanelHandlers) {
   host.replaceChildren();
   const wrap = document.createElement("div");
@@ -1039,13 +1089,7 @@ export function renderSketch3DPanel(host: HTMLElement, sk3: Sketch3DView, h: Ske
   const gRel = document.createElement("div");
   gRel.className = "pm-group";
   const relBtns: { kind: string; label: string; min: number }[] = [
-    { kind: "along_x", label: "沿 X", min: 1 },
-    { kind: "along_y", label: "沿 Y", min: 1 },
-    { kind: "along_z", label: "沿 Z", min: 1 },
-    { kind: "fixed_3d", label: "固定", min: 1 },
-    { kind: "parallel_3d", label: "平行", min: 2 },
-    { kind: "perpendicular_3d", label: "垂直", min: 2 },
-    { kind: "equal_3d", label: "相等", min: 2 },
+    ...relationChoices3D(h.selectedIds.length).map(r => ({ ...r, label: relationLabel(r.kind) })),
     { kind: "distance_3d", label: "长度", min: 1 },
     { kind: "angle_3d", label: "角度", min: 2 },
     { kind: "radius_3d", label: "半径", min: 1 },
@@ -1056,7 +1100,7 @@ export function renderSketch3DPanel(host: HTMLElement, sk3: Sketch3DView, h: Ske
       <div class="pm-relations" id="pm3-rels">
         ${relBtns
           .filter((r) => h.selectedIds.length >= r.min)
-          .map((r) => `<button type="button" class="relbtn" data-r3="${r.kind}">${r.label}</button>`)
+          .map((r) => `<button type="button" class="relbtn" data-r3="${r.kind}">${relationBadge(r.kind)}${r.label}</button>`)
           .join("") || `<span class="pm-note">选择 1–2 个 3D 实体后可添加 3D 关系（沿 X/Y/Z、平行、垂直、相等、距离、角度、半径）。</span>`}
       </div>
     </div>`;
@@ -1064,7 +1108,7 @@ export function renderSketch3DPanel(host: HTMLElement, sk3: Sketch3DView, h: Ske
     b.addEventListener("click", async () => {
       const kind = b.dataset.r3!;
       let value: number | undefined;
-      if (kind === "distance_3d" || kind === "angle_3d" || kind === "radius_3d") {
+      if (isDimension3D(kind)) {
         const defVal = kind === "angle_3d" ? 90 : 20;
         const unit = kind === "angle_3d" ? "°" : "mm";
         const label = kind === "angle_3d" ? "3D 角度" : kind === "radius_3d" ? "3D 半径" : "3D 长度/距离";
@@ -1101,9 +1145,9 @@ export function renderSketch3DPanel(host: HTMLElement, sk3: Sketch3DView, h: Ske
     const row = document.createElement("div");
     row.className = "node";
     row.style.height = "22px";
-    const isDim = c.kind === "distance_3d" || c.kind === "angle_3d" || c.kind === "radius_3d";
+    const isDim = isDimension3D(c.kind);
     const valStr = isDim ? ` = ${(c.value ?? 0).toFixed(2)}${c.kind === "angle_3d" ? "°" : " mm"}` : "";
-    row.innerHTML = `<span class="label">${esc(c.kind)}${valStr}</span><div style="display:flex;gap:3px">${isDim ? `<button type="button" class="relbtn" data-ed="${c.id}">改</button>` : ""}<button type="button" class="relbtn" data-del="${c.id}">✕</button></div>`;
+    row.innerHTML = `${relationBadge(c.kind)}<span class="label">${esc(relationLabel(c.kind))}${valStr}</span><div style="display:flex;gap:3px">${isDim ? `<button type="button" class="relbtn" data-ed="${c.id}">改</button>` : ""}<button type="button" class="relbtn" data-del="${c.id}">✕</button></div>`;
     row.querySelector(`[data-del="${c.id}"]`)?.addEventListener("click", () => h.deleteConstraint(c.id));
     row.querySelector(`[data-ed="${c.id}"]`)?.addEventListener("click", async () => {
       const unit = c.kind === "angle_3d" ? "°" : "mm";

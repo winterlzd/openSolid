@@ -12,10 +12,11 @@ import (
 // SketchAnchor names an input point, not an ID guessed from a future snapshot.
 // A compound tool and its contacts must occupy one undo frame.
 type SketchAnchor struct {
-	Point        int    `json:"point"`
-	Kind         string `json:"kind"`
-	TargetEntity string `json:"targetEntity,omitempty"`
-	TargetPoint  int    `json:"targetPoint,omitempty"`
+	Point        int          `json:"point"`
+	Kind         string       `json:"kind"`
+	TargetEntity string       `json:"targetEntity,omitempty"`
+	TargetPoint  int          `json:"targetPoint,omitempty"`
+	ModelEdge    *cad.EdgeRef `json:"modelEdge,omitempty"`
 }
 
 // The original RPC methods infer the origin without a pointer event. New
@@ -59,13 +60,13 @@ func trialSketchAppend(t *docTab, appendEntities func(*cad.Document, *cad.Sketch
 	return &sketchEditTrial{trial, res, ids.NextID, true}, nil
 }
 
-func appendSketchEntity(doc *cad.Document, sk *cad.Sketch, in EntityInput, rels []RelationInput) (string, error) {
+func (t *docTab) appendSketchEntity(doc *cad.Document, sk *cad.Sketch, in EntityInput, rels []RelationInput) (string, error) {
 	start := len(sk.Entities)
 	if isCompoundSketchEntity(in.Kind) {
 		if len(rels) != 0 {
 			return "", fmt.Errorf("组合图形请使用 anchors 指定吸附点")
 		}
-		if err := appendSketchShape(doc, sk, in); err != nil {
+		if err := t.appendSketchShape(doc, sk, in); err != nil {
 			return "", err
 		}
 	} else {
@@ -88,14 +89,18 @@ func appendSketchEntity(doc *cad.Document, sk *cad.Sketch, in EntityInput, rels 
 			return "", err
 		}
 		if len(rels) != 0 {
-			attachSketchInferences(doc, sk, e.ID, rels)
+			if err := t.attachSketchInferences(doc, sk, e.ID, rels); err != nil {
+				return "", err
+			}
 		}
 	}
 	first := sk.Entities[start].ID
 	if sk.DynamicMirrorAxisID != "" {
 		ids := make([]string, 0, len(sk.Entities)-start)
 		for _, e := range sk.Entities[start:] {
-			ids = append(ids, e.ID)
+			if e.Projection == nil {
+				ids = append(ids, e.ID)
+			}
 		}
 		cad.ApplyDynamicMirror(sk, ids, doc.NewID)
 	}
@@ -203,7 +208,7 @@ func buildSketchShape(doc *cad.Document, in EntityInput) (ents []*cad.Entity, co
 	return ents, cons, nil
 }
 
-func appendSketchShape(doc *cad.Document, sk *cad.Sketch, in EntityInput) error {
+func (t *docTab) appendSketchShape(doc *cad.Document, sk *cad.Sketch, in EntityInput) error {
 	ents, cons, err := buildSketchShape(doc, in)
 	if err != nil {
 		return err
@@ -237,7 +242,7 @@ func appendSketchShape(doc *cad.Document, sk *cad.Sketch, in EntityInput) error 
 		if a.Point < 0 || a.Point >= len(in.Pts) {
 			return fmt.Errorf("无效的吸附点编号 %d", a.Point)
 		}
-		if a.Kind == "pointOnLine" && a.TargetEntity == "" && a.TargetPoint == 0 && in.Kind == "rect" &&
+		if a.ModelEdge == nil && a.Kind == "pointOnLine" && a.TargetEntity == "" && a.TargetPoint == 0 && in.Kind == "rect" &&
 			(in.Mode == "" || in.Mode == "corner" || in.Mode == "center" && a.Point == 1) {
 			// The alignment guide is captured before the final corners are known.
 			// Attach it only if the origin lies in the interior of the resulting edge.
@@ -267,7 +272,7 @@ func appendSketchShape(doc *cad.Document, sk *cad.Sketch, in EntityInput) error 
 		return err
 	}
 	if len(rels) > 0 {
-		attachSketchInferences(doc, sk, "", rels)
+		return t.attachSketchInferences(doc, sk, "", rels)
 	}
 	return nil
 }
@@ -340,6 +345,13 @@ func simpleSketchAnchors(sk *cad.Sketch, e *cad.Entity, anchors []SketchAnchor) 
 
 func sketchAnchorRelation(sk *cad.Sketch, a SketchAnchor) (RelationInput, error) {
 	r := RelationInput{Kind: a.Kind}
+	if a.ModelEdge != nil {
+		if a.TargetEntity != "" || (a.Kind != "coincident" && a.Kind != "pointOnLine" && a.Kind != "pointOnCircle" && a.Kind != "midpoint") {
+			return r, fmt.Errorf("实体参考与吸附关系不符")
+		}
+		r.ModelEdge, r.B.Point = a.ModelEdge, a.TargetPoint
+		return r, nil
+	}
 	target := sk.Entity(a.TargetEntity)
 	switch cad.ConstraintKind(a.Kind) {
 	case cad.Fixed:

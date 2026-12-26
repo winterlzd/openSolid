@@ -1534,6 +1534,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 - `add_relation` 的 `horizontal` 和 `vertical` 可通过 `refs` 传入一条直线或中心线，约束其两个端点。对齐两个已知点时用 `a` 与 `b`。`add_dimension` 的圆弧尺寸使用 `radius`、`diameter` 或 `arcLength`，在 `refs` 传入一个圆弧 ID，`value` 以毫米计。`inspect` 的草图尺寸摘要通过 `arcId` 返回标注所引用的圆弧。
 - 用 `add_relation` 的 `coincident` 将端点约束到二维草图原点时，将一个点引用设为 `{"entity":"","point":0}`，另一个设为端点引用。单步和 `build_part` 均支持。
 - `add_relation` 用 `pointOnLine` 关联线段，用 `pointOnCircle` 关联圆或圆弧。用 `a` 指定点，在 `refs` 传入目标 ID。`requireTouch: true` 验证接触在所选线段或弧段范围内并保持目标位置，可用 `snapTolerance` 指定接触前允许的最大间隙和端点最大修正距离，单位为毫米。已有约束已确定接触关系时，重复操作不会新增关系。单步和 `build_part` 均适用，批处理可用 `$1` 等图元序号。
+- 手动关联实体几何时，`relation.modelEdge` 传入 `{topoId,endpoint?}`，以 `relation.modelEntity` 声明替身 ID，再将该 ID 用在 `refs` 或点引用的 `entity` 中。草图工具的 `anchors`、`inferred` 和端点拖动的 `contacts` 可用 `modelEdge` 直接指定吸附来源。关联构造几何与约束同一次提交，也一起撤销。
 - `trim` 接受 `trail`，也可用 `entityId` 和二维 `point` 剪裁指定实体上的一段。批处理中可用 `$1` 等图元序号。剪裁圆弧时保留仍存在的端点关联及半径尺寸。未命中或切口被现有约束恢复时返回错误，草图和撤销记录保持当前状态。
 - 剪裁切口上已有的点在线上或圆上关系会转为端点重合，沿用原关系 ID。显式添加相同的重合不会重复提交。两个端点的重合关系可替代已经涵盖的点曲线关系。
 - `convert` 可用 `edgeTopoId` 配合 `edgeEndpoint: "start" | "end"` 关联投影实体顶点。省略 `edgeEndpoint` 时转换整条边。可用 `faceTopoId` 转换面边界。单步和 `build_part` 均支持，`inspect` 的草图图元包含所引用的顶点端。

@@ -75,6 +75,8 @@ type RelationInput struct {
 	Points        []cad.PointRef `json:"points,omitempty"`
 	RequireTouch  bool           `json:"requireTouch,omitempty"`
 	SnapTolerance float64        `json:"snapTolerance,omitempty"`
+	ModelEdge     *cad.EdgeRef   `json:"modelEdge,omitempty"`
+	ModelEntity   string         `json:"modelEntity,omitempty"`
 }
 
 // DimensionInput adds a driving or driven reference dimension.
@@ -1959,7 +1961,7 @@ func (s *Solid) AddEntityEx(in EntityInput, rels []RelationInput) (Snapshot, err
 	var id string
 	trial, err := trialSketchAppend(t, func(ids *cad.Document, sketch *cad.Sketch) error {
 		var err error
-		id, err = appendSketchEntity(ids, sketch, in, rels)
+		id, err = t.appendSketchEntity(ids, sketch, in, rels)
 		return err
 	})
 	if err != nil {
@@ -2501,8 +2503,17 @@ func (t *docTab) addRelation(in RelationInput) (string, bool, error) {
 		return "", false, fmt.Errorf("不支持的几何关系")
 	}
 	seq := cad.Document{NextID: t.partDoc.NextID}
+	base := sk
+	if in.ModelEdge != nil {
+		base = sk.Clone()
+		var err error
+		in, err = t.resolveSketchModelContact(&seq, base, in)
+		if err != nil {
+			return "", false, err
+		}
+	}
 	c := buildRelationConstraint(&seq, "", in)
-	trial, res, existing, err := trialSketchRelation(sk, c, in)
+	trial, res, existing, err := trialSketchRelation(base, c, in)
 	if err != nil || trial == nil {
 		return existing, false, err
 	}
@@ -2614,31 +2625,17 @@ func (t *docTab) dimensionModelRefs(sk *cad.Sketch, doc *cad.Document, in Dimens
 	if len(in.ModelRefs) > 2 {
 		return in, fmt.Errorf("尺寸最多可引用两个实体对象")
 	}
-	var bodies []*cad.Mesh
-	if t.partBuild != nil {
-		bodies = t.partBuild.Bodies
-	}
 	aliases := map[string]string{}
 	for _, ref := range in.ModelRefs {
 		if ref.ID == "" || ref.Edge.TopoID == "" || sk.Entity(ref.ID) != nil || aliases[ref.ID] != "" ||
 			(ref.ID != in.A.Entity && ref.ID != in.B.Entity && !slices.Contains(in.Refs, ref.ID)) {
 			return in, fmt.Errorf("无效的实体尺寸参考")
 		}
-		for _, e := range sk.Entities {
-			if p := e.Projection; p != nil && p.EdgeID == ref.Edge.TopoID && p.Endpoint == ref.Edge.Endpoint {
-				aliases[ref.ID] = e.ID
-				break
-			}
+		id, err := t.ensureSketchModelRef(doc, sk, ref.Edge)
+		if err != nil {
+			return in, err
 		}
-		if aliases[ref.ID] == "" {
-			ids, err := doc.ProjectEntities(sk, bodies, []cad.EdgeRef{ref.Edge}, nil)
-			if err != nil {
-				return in, err
-			}
-			id := ids[0]
-			sk.Entity(id).Construction = true
-			aliases[ref.ID] = id
-		}
+		aliases[ref.ID] = id
 	}
 	if id := aliases[in.A.Entity]; id != "" {
 		in.A.Entity = id
@@ -2653,6 +2650,33 @@ func (t *docTab) dimensionModelRefs(sk *cad.Sketch, doc *cad.Document, in Dimens
 		}
 	}
 	return in, nil
+}
+
+// The ID sequence belongs to the caller's trial. Resolve against the model
+// history so references also work while editing an earlier sketch.
+func (t *docTab) ensureSketchModelRef(ids *cad.Document, sk *cad.Sketch, edge cad.EdgeRef) (string, error) {
+	if edge.TopoID == "" {
+		return "", fmt.Errorf("实体吸附需要有效的拓扑引用")
+	}
+	for _, e := range sk.Entities {
+		if p := e.Projection; p != nil && p.EdgeID == edge.TopoID && p.Endpoint == edge.Endpoint {
+			return e.ID, nil
+		}
+	}
+	var bodies []*cad.Mesh
+	if t.partBuild != nil {
+		bodies = t.partBuild.Bodies
+	}
+	source := *t.partDoc
+	source.NextID = ids.NextID
+	created, err := source.ProjectEntities(sk, bodies, []cad.EdgeRef{edge}, nil)
+	if err != nil {
+		return "", err
+	}
+	id := created[0]
+	sk.Entity(id).Construction = true
+	ids.NextID = source.NextID
+	return id, nil
 }
 
 func addSketchDimension(d *cad.Document, sk *cad.Sketch, in DimensionInput) (*cad.Constraint, cad.SolveResult, error) {

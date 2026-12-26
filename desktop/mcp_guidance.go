@@ -1206,6 +1206,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"action":         mcpSketchActions,
 			"convert":        "Project a model edge or face, including off-plane sources. Use the full edgeTopoId from inspect edges (including any branch suffix), optional edgeEndpoint:start|end for one vertex, or faceTopoId for a face boundary. Works in build_part.",
 			"add_dimension":  "dimension.modelRefs accepts up to two {id,edge:{topoId,endpoint?}} aliases referenced by dimension.refs or dimension.a/b. New sources become linked construction geometry in the same edit. Set dimension.reference:true for fixed sources.",
+			"modelEdge":      "For a sketch anchor or inferred contact, supply {topoId,endpoint?} instead of a sketch target. For add_relation, set relation.modelEdge and use relation.modelEntity as the alias in refs or point operands. A new linked construction source and its relation are committed together.",
 			"mirror":         "Active sketch. entityIds and axisId (line or centerline) accept IDs or $1/$last. copy defaults to true.",
 			"repair_profile": "Active sketch only. params:{preview:true,gapTolerance:0.1} in mm (0.0001,1]. Joins unique gaps and makes free exact duplicates construction geometry. Omit preview to commit.",
 			"move":           "params:{entityId,pointIndex,point:[x,y],preview:true,contacts:[{kind:horizontal|vertical}]} for a line endpoint. diagnose returns conflictGroups and local mobility (direction is a tangent)."},

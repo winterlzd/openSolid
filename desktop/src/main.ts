@@ -25,7 +25,7 @@ import { showHistory } from "./ui_history";
 import { renderConfigPanel } from "./ui_design";
 import { applyAppSettings, getAppSettings, sketchPreferences, gbViewsEnabled, onAppSettingsChange, openSettingsModal } from "./settings";
 import { isStandardPlane, sideLabel, sidePlane, sideView, standardPlane } from "./standard_planes";
-import { Sketch3DController, renderSketch3DPanel, renderSketchAdvPM, type SketchAdvPMKind } from "./sketch3d"; // port-sketch3d
+import { Sketch3DController, relationChoices3D, renderSketch3DPanel, renderSketchAdvPM, type SketchAdvPMKind } from "./sketch3d"; // port-sketch3d
 import * as THREE from "three";
 import {
   Solid,
@@ -52,6 +52,7 @@ import {
   type ProfileReport,
   type ProfileIssue,
   type SketchSupportInput,
+  type SketchView,
   type Snapshot,
   type Vec2,
   type Vec3,
@@ -98,6 +99,7 @@ import { DrawingCanvas, type DrawingTool } from "./drawing_canvas";
 import { quickSnapNames, type QuickSnap } from "./sketch_snaps";
 import { SketchController, toRelationInputs, type Tool } from "./sketch";
 import { coincidenceForSelection } from "./sketch_relations";
+import { relationIconName, relationLabel } from "./relation_icons";
 import { constraintsOf, defaultStandardPlanesVisible, entitiesOf } from "./doc";
 import { sectionPlaneNormal, type SectionPresetPlane } from "./section_math";
 import {
@@ -934,13 +936,20 @@ const vp = new Viewport(canvas, overlay, {
   },
 
   onRelationSelect(id, clientX, clientY) {
-    if (!snap?.sketch) return;
-    sketch.setSelection([]);
-    sketch.selectedDimId = null;
-    sketch.selectedRelId = id;
-    sketch.syncAnnotations(snap.sketch);
-    renderDimLabels();
-    renderProps();
+    const is3D = !!snap?.sketch3d;
+    if (is3D) {
+      sketch3d.selectRelation(id);
+    } else if (snap?.sketch) {
+      sketch.setSelection([]);
+      sketch.selectedDimId = null;
+      sketch.selectedRelId = id;
+      sketch.syncAnnotations(snap.sketch);
+      renderDimLabels();
+      renderProps();
+      if (snap.sketch.corners?.some(corner => corner.relations.includes(id))) return;
+    } else {
+      return;
+    }
     showContextToolbar(
       [{ id: `rel:delete:${id}`, label: "删除几何关系", icon: "trash", danger: true }],
       clientX,
@@ -948,7 +957,8 @@ const vp = new Viewport(canvas, overlay, {
       (act) => {
         if (act.startsWith("rel:delete:")) {
           const cid = act.slice("rel:delete:".length);
-          void Solid.deleteConstraint(cid).then(apply).catch((err) => showToast(err, true));
+          const request = is3D ? Solid.deleteConstraint3D(cid) : Solid.deleteConstraint(cid);
+          void request.then(apply).catch((err) => showToast(err, true));
         }
       },
     );
@@ -1290,9 +1300,14 @@ const sketch = new SketchController(vp, {
     }
   },
 
-  onSelectionChange(items) {
+  onSelectionChange(items, additive) {
+    const model = additive ? vpSelection.filter(i=>i.sketchModel) : [];
     syncSketchSelectionToState();
-    if (snap?.sketch && items.length >= 2 && managerTab !== "props") {
+    if (model.length) {
+      vpSelection.push(...model);
+      vp.setSelection(vpSelection);
+    }
+    if (snap?.sketch && items.length + model.length >= 2 && managerTab !== "props") {
       managerTab = "props";
       renderManagerTabsOnly();
     }
@@ -1517,13 +1532,19 @@ function showConnectedToolbar(x: number, y: number, total: number, alternate?: (
   });
 }
 
-function applyModelGroup(items: SelectionItem[]) {
+function applyModelGroup(items: SelectionItem[], additive = false) {
   if (!snap?.sketch) {applyViewportSelection(items,true);return;}
-  if (sketch.selection.length || sketch.selectedPoints.length || sketch.selectedDimId || sketch.selectedRelId) {
+  const current = additive ? vpSelection.filter(i=>i.kind==="sketchPoint" || i.kind==="sketchEntity") : [];
+  if (!additive && (sketch.selection.length || sketch.selectedPoints.length || sketch.selectedDimId || sketch.selectedRelId)) {
     sketch.selectSegments([]);
   }
-  vpSelection = items;
-  vp.setSelection(items);
+  vpSelection = [...current,...items];
+  vp.setSelection(vpSelection);
+  if (current.length && items.some(i=>i.sketchModel) && managerTab !== "props") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+  }
+  renderProps();
   renderBreadcrumbBar();
 }
 
@@ -1573,12 +1594,16 @@ function selectSketchSource(hit: ViewportPick, ev: CanvasEvent) {
   if (selectFaceLoop(hit,ev)) return;
   const item = pickToSelectionItem(hit);
   if (!item) return;
+  const target = snap?.sketch && sketch.modelReferenceTarget(snap.sketch,hit);
+  if (target && target.model) item.sketchModel = {...target.model, point: target.kind === "point" ? target.point : undefined};
   const prior = ev.ctrl || ev.shift ? vpSelection.filter(i=>i.kind==="edge" || i.kind==="face" || i.kind==="vertex") : [];
   const same = (i: SelectionItem) => i.kind===item.kind && i.bodyId===item.bodyId && i.id===item.id;
   const items = prior.some(same) ? prior.filter(i=>!same(i)) : [...prior,item];
-  applyModelGroup(items);
+  applyModelGroup(items,ev.ctrl || ev.shift);
   const sources = items.filter(i => i.edgeRef || i.faceRef);
-  if (sources.length) showConnectedToolbar(ev.clientX,ev.clientY,sources.length);
+  if (sources.length && !vpSelection.some(i=>i.kind==="sketchPoint" || i.kind==="sketchEntity")) {
+    showConnectedToolbar(ev.clientX,ev.clientY,sources.length);
+  }
 }
 
 function handlePartViewportPick(hit: ViewportPick | null, ev: CanvasEvent) {
@@ -4178,6 +4203,7 @@ function renderProps() {
       });
       return;
     }
+    const modelSelection = modelRelationSelection(snap.sketch);
     bindProperties(renderSketchPanel,panel, snap, snap.sketch, {
       quickSnaps: sketch.canQuickSnap ? {
         mode:sketch.quickSnap, locked:sketch.quickSnapLocked,
@@ -4207,6 +4233,8 @@ function renderProps() {
       activeTool: SKETCH_TOOL_TO_CMD[activeTool] ?? activeTool,
       selectedIds: sketch.selection,
       selectedPoints: sketch.selectedPoints,
+      modelRelationChoices: modelSelection?.choices,
+      selectedModelLabel: modelSelection?.label,
       toolOptions: { ...sketchOpts, slotWidth: sketch.slotWidth },
       firstCornerSide: sketch.cornerFirst,
       restoreCorner(id) {
@@ -4531,9 +4559,23 @@ function renderDimLabels() {
 
 // ---- Relations, Features, Live Preview & Reference Geometry ---------------
 
+function modelRelationSelection(sk: SketchView) {
+  const sources = vpSelection.filter(i=>i.sketchModel);
+  if (sources.length !== 1 || sketch.selection.length + sketch.selectedPoints.length !== 1) return null;
+  const item = sources[0]!;
+  const model = item.sketchModel!;
+  const view = {...sk,entities:[...entitiesOf(sk),model.shape]};
+  const ids = model.point === undefined ? [...sketch.selection,model.shape.id] : sketch.selection;
+  const points = model.point === undefined ? sketch.selectedPoints : [...sketch.selectedPoints,{entity:model.shape.id,point:model.point}];
+  const choices = relationChoicesForSelection(view,ids,points).filter(r=>r.kind !== "fixed" &&
+    (points.length === 2 || (r.kind !== "horizontal" && r.kind !== "vertical")));
+  return {view,ids,points,choices,model,label:item.label};
+}
+
 function applyRelation(kind: string) {
-  const selected = sketch.selection;
-  const pts = sketch.selectedPoints;
+  const modelSelection = snap?.sketch && modelRelationSelection(snap.sketch);
+  const selected = modelSelection?.ids ?? sketch.selection;
+  const pts = modelSelection?.points ?? sketch.selectedPoints;
   if (selected.length === 0 && pts.length === 0) {
     showToast("先在视图中选择草图实体或端点", true);
     return;
@@ -4579,7 +4621,7 @@ function applyRelation(kind: string) {
     }
   }
   const rel: RelationInput | null = kind === "coincident" && snap?.sketch
-    ? coincidenceForSelection(snap.sketch, selected, pts) : {
+    ? coincidenceForSelection(modelSelection?.view ?? snap.sketch, selected, pts) : {
     kind,
     refs,
     a,
@@ -4589,6 +4631,11 @@ function applyRelation(kind: string) {
   if (!rel) {
     showToast("请选择两个点，或一个点与一条直线、圆或圆弧", true);
     return;
+  }
+  if (modelSelection) {
+    if (!modelSelection.choices.some(choice=>choice.kind===kind)) return;
+    rel.modelEdge = modelSelection.model.edge;
+    rel.modelEntity = modelSelection.model.shape.id;
   }
   Solid.addRelation(rel)
     .then((s) => {
@@ -9867,7 +9914,7 @@ function panelState(){
     }
   }
   for(const key of ["mesh","bodies","embeddedPart","embeddedAssembly","preview","surfaceInvalid","sheetInvalid"])delete fields[key];
-  const actions=Object.entries(nativeActions).filter(([id])=>typeof nativeHandlers[id]==="function").map(([id,label])=>({id,label}));
+  const actions: { id: string; label: string; icon?: string }[] = Object.entries(nativeActions).filter(([id])=>typeof nativeHandlers[id]==="function").map(([id,label])=>({id,label}));
   if(wmDraft?.kind==="cutList") {
     actions.splice(0,actions.length,{id:"cancel",label:"关闭"});
   }
@@ -9882,9 +9929,15 @@ function panelState(){
   if(kind==="草图"&&snap?.sketch){
     actions.push({id:"diagnose",label:"诊断"});
     if (nativeHandlers.relation && (sketch.selection.length || sketch.selectedPoints.length)) {
-      for (const choice of relationChoicesForSelection(snap.sketch, sketch.selection, sketch.selectedPoints)) {
-        actions.push({id:`relation:${choice.kind}`, label:choice.label});
+      const choices = modelRelationSelection(snap.sketch)?.choices ?? relationChoicesForSelection(snap.sketch, sketch.selection, sketch.selectedPoints);
+      for (const choice of choices) {
+        actions.push({id:`relation:${choice.kind}`, label:choice.label, icon:relationIconName(choice.iconKind)});
       }
+    }
+  }
+  if (kind === "草图" && snap?.sketch3d && nativeHandlers.addConstraint) {
+    for (const { kind: relation } of relationChoices3D(sketch3d.selection.length)) {
+      actions.push({ id: `relation:${relation}`, label: relationLabel(relation), icon: relationIconName(relation) });
     }
   }
   if(kind&&!actions.length)actions.push({id:"dismiss",label:"关闭"});
@@ -10127,7 +10180,15 @@ async function nativeAction({kind,id,value}:NativeAction){
       else if(id==="apply"&&evalPanel==="material")await nativeHandlers.apply(selectedMaterialId||materialsCache?.[0]?.id,materialTargetBodyId);
       else if(id==="clear"&&evalPanel==="material")await nativeHandlers.clear(materialTargetBodyId);
       else if(id==="dismiss"){if(asmPanel)closeAssemblyPanel(true);drwPanel=null;evalPanel=null;managerTab="tree";render()}
-      else if(id.startsWith("relation:")) nativeHandlers.relation?.(id.slice(9));
+      else if (id.startsWith("relation:")) {
+        const kind = id.slice(9);
+        if (snap?.sketch3d && relationChoices3D(sketch3d.selection.length).some(r => r.kind === kind)) {
+          const origin = { entity: "", point: 0 };
+          nativeHandlers.addConstraint?.({ kind, refs: sketch3d.selection.slice(0, 2), a: origin, b: origin });
+        } else {
+          nativeHandlers.relation?.(kind);
+        }
+      }
       else await nativeHandlers[id]?.();
       break;
   }

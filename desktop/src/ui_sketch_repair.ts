@@ -2,6 +2,7 @@ import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { Solid, type Constraint, type ConstraintRepair, type SketchView, type Snapshot, type SolveResult } from "./mygo";
 import { constraintsOf } from "./doc";
 import { escapeHTML as esc, constraintLabel, dimensionLabel, isSketchDimension, type UnitSystem } from "./ui";
+import { relationBadge } from "./relation_icons";
 
 const status = (v: { status:string, dof:number }) =>
   v.status === "conflict" ? "约束冲突" : v.status === "over" ? "过定义" :
@@ -119,7 +120,7 @@ export function showSketchRepair(snapshot: Snapshot, units: UnitSystem,
     const name = constraintLabel(c) + (dimension ? " " + dimensionLabel(c,units) : "");
     const refs = referenceNames(c);
     const change = !dimension ? "" : c.driving ? '<option value="reference">改为参考</option>' : '<option value="driving">改为驱动</option>';
-    tr.innerHTML=`<td>${esc(name)} <small>${esc(c.id)}</small></td><td>${esc(refs)}</td><td>${state}</td>
+    tr.innerHTML=`<td>${relationBadge(c.kind)}${esc(name)} <small>${esc(c.id)}</small></td><td>${esc(refs)}</td><td>${state}</td>
       <td>${internal.has(c.id) ? '<span title="还原尖角后可调整相关关系">拐角内置</span>' :
         `<select aria-label="调整 ${esc(c.id)}"><option value="">保留</option>${change}<option value="remove">删除</option></select>`}</td>`;
     const sel=tr.querySelector("select");

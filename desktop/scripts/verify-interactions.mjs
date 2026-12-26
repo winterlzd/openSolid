@@ -2268,8 +2268,13 @@ async function nativeSketchControls() {
     await click(165,50);
     await page.keyboard.up("Shift");
     await page.waitForFunction(()=>window.nativeState?.manager==="props" && window.nativeState.actions.some(a=>a.id==="relation:perpendicular"));
+    assert.ok(await page.evaluate(() => {
+      const action = window.nativeState.actions.find(a => a.id === "relation:perpendicular");
+      return window.nativeCatalog.icons[action.icon]?.includes("<path");
+    }));
     await send("action","relation:perpendicular");
     await waitForDocument(page,d=>d.sketch.constraints.some(c=>c.kind==="perpendicular"));
+    await page.locator('#viewport [data-relation-kind="perpendicular"] svg').waitFor();
     await send("command","sketch:dimension");
     const input = page.locator("#dp-val");
     for (const action of ["Escape", "#dp-cancel", "#dp-ok"]) {
@@ -2468,6 +2473,8 @@ async function sketch() {
   const corner = await count(2);
   assert.deepEqual(corner.sketch.entities.map(e => e.kind), ["line", "line"]);
   assert.deepEqual(corner.sketch.constraints.map(c => c.kind).sort(), ["coincident", "coincident", "horizontal", "vertical"]);
+  await page.locator('#viewport [data-relation-kind="coincident"][title="重合"] svg').waitFor();
+  assert.equal(await page.locator('#pm-rel-list .rel-glyph svg').count(), corner.sketch.constraints.length);
   await page.keyboard.press("a");
   await move(195, 145);
   await click(195, 145);
@@ -2609,6 +2616,30 @@ async function sketch() {
   await page.close();
   console.log("PASS WebKit pinch, keyboard zoom and repeat tool");
   console.log("PASS line jitter, tangent and normal arcs, undo, drag preview, final drop, Shift-square, rotated rectangle, arc/straight slots, quick snap filter and lock");
+}
+
+async function sketch3DRelationIcons() {
+  await reset();
+  await rpc("BeginSketch3D");
+  await rpc("AddEntity3D", {kind:"3d_line",pts:[{x:0,y:0,z:0},{x:30,y:0,z:0}]}, [
+    {kind:"along_x",refs:["__new__"]},
+    {kind:"coincident_3d",a:{entity:"__new__",point:0},b:{entity:"__origin__",point:0}},
+  ]);
+  const page = await open();
+  try {
+    const axis = page.locator('#viewport [data-relation-kind="along_x"]');
+    await axis.locator("svg").waitFor();
+    await page.locator('#viewport [data-relation-kind="coincident_3d"] svg').waitFor();
+    assert.equal(await page.locator('#pm3-clist .rel-glyph svg').count(), 2);
+    const toggle = () => page.evaluate(() => window.triggerAsync("command", "vis:relations"));
+    await toggle();
+    await axis.waitFor({state:"hidden"});
+    await toggle();
+    await axis.click();
+    await page.getByRole("button", {name:"删除几何关系"}).click();
+    await waitForDocument(page,d => d.sketch3d.constraints.length === 1);
+    console.log("PASS 3D relation icons, visibility and deletion");
+  } finally { await page.close(); }
 }
 
 async function numericSketch() {
@@ -2908,26 +2939,56 @@ async function loops() {
   assert.equal((await state()).sketch.entities.length,0);
 
   await command("sketch:point");
+  const drawnCount = n => waitForDocument(page,d=>d.sketch.entities.filter(e=>!e.projection).length===n);
   await page.mouse.click(x+40*s-4,y-30*s+3);
-  await waitForDocument(page,d=>d.sketch.entities.length===1);
+  await drawnCount(1);
   await page.mouse.click(x+40*s-4,y+10*s);
-  await waitForDocument(page,d=>d.sketch.entities.length===2);
+  await drawnCount(2);
   await page.mouse.move(x-22*s,centerY);
   await page.waitForTimeout(100);
   assert.equal(await centerColor(orange),true,"the active point tool should reveal model rim centers");
   await page.mouse.click(centerX+3,centerY+2);
-  const snapped = await waitForDocument(page,d=>d.sketch.entities.length===3);
+  const snapped = await drawnCount(3);
   const {origin,xdir,ydir} = snapped.sketch.plane;
   const world = ({x:u,y:v}) => ({x:origin.x+u*xdir.x+v*ydir.x,y:origin.y+u*xdir.y+v*ydir.y});
-  const [atVertex,atEdge,atCenter] = snapped.sketch.entities.map(e=>world(e.pts[0]));
+  const drawn = snapped.sketch.entities.filter(e=>!e.projection);
+  const [atVertex,atEdge,atCenter] = drawn.map(e=>world(e.pts[0]));
   assert.ok(Math.hypot(atVertex.x-40,atVertex.y-30)<1e-6,JSON.stringify(atVertex));
   assert.ok(Math.abs(atEdge.x-40)<1e-6,JSON.stringify(atEdge));
   assert.ok(Math.hypot(atCenter.x+12,atCenter.y-5)<1e-6,JSON.stringify(atCenter));
+  const byId = new Map(snapped.sketch.entities.map(e=>[e.id,e]));
+  const [vertexRelation,edgeRelation,centerRelation] = drawn.map(e=>snapped.sketch.constraints.find(c=>c.a.entity===e.id));
+  assert.equal(vertexRelation.kind,"coincident");
+  assert.match(byId.get(vertexRelation.b.entity).projection.endpoint,/^(start|end)$/);
+  assert.equal(edgeRelation.kind,"pointOnLine");
+  assert.equal(byId.get(edgeRelation.refs[0]).projection.curveKind,"line");
+  assert.equal(centerRelation.kind,"coincident");
+  assert.equal(byId.get(centerRelation.b.entity).projection.curveKind,"circle");
   await page.keyboard.press("Escape");
   for (const n of [2,1,0]) {
     await page.keyboard.press("Control+z");
-    await waitForDocument(page,d=>d.sketch.entities.length===n);
+    await drawnCount(n);
   }
+  assert.equal((await state()).sketch.entities.length,0);
+
+  await page.keyboard.press("l");
+  await page.mouse.click(x+25*s,y+14*s);
+  await page.mouse.click(x+25*s,y-14*s);
+  const beforeCollinear = await waitForDocument(page,d=>d.sketch.constraints?.some(c=>c.kind==="vertical"));
+  await command("sketch:select");
+  await page.mouse.click(x+25*s,y);
+  await page.keyboard.down("Control");
+  await page.mouse.click(x+40*s,y+8*s);
+  await page.keyboard.up("Control");
+  await page.locator("#pm-rel button",{hasText:"共线"}).click();
+  const collinear = await waitForDocument(page,d=>d.sketch.constraints?.some(c=>c.kind==="collinear"));
+  assert.equal(collinear.sketch.dof,beforeCollinear.sketch.dof-1);
+  assert.ok(collinear.sketch.entities.some(e=>e.projection?.curveKind==="line"));
+  assert.equal((collinear.sketch.redundantIds ?? []).length,0);
+  await page.keyboard.press("Control+z");
+  await waitForDocument(page,d=>d.sketch.entities.length===1);
+  await page.keyboard.press("Control+z");
+  await waitForDocument(page,d=>d.sketch.entities.length===0);
 
   await command("sketch:dimension");
   await page.mouse.click(x+40*s,y+10*s);
@@ -2951,7 +3012,7 @@ async function loops() {
   const back = await waitForDocument(page,d=>d.sketch.entities.length===1);
   const rearSources = block.bodies[0].edgeGroups.filter(e=>e.a.z===0 && e.b.z===0).map(e=>e.topoId);
   assert.ok(rearSources.includes(back.sketch.entities[0].projection.edgeTopoId));
-  console.log("PASS coplanar face sketch picks, active-tool snaps and reference dimension, filtered loops and explicit rear-edge projection");
+  console.log("PASS linked coplanar snap relations, manual collinearity, reference dimension, loops and explicit rear-edge projection");
   await page.close();
 }
 
@@ -4470,6 +4531,7 @@ try {
     await sketchMirror(true);
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-controls") {
     await nativeSketchControls();
+    await sketch3DRelationIcons();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "selection") {
     await sketch();
     await selectOther();
