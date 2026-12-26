@@ -37,6 +37,7 @@ static void separator(NSView *view, NSRect frame) {
 
 @interface OSSettingsController : NSObject <NSTableViewDataSource,NSTableViewDelegate,NSWindowDelegate,NSTextFieldDelegate> {
     NSArray *pages;
+    NSDictionary *text;
     NSMutableDictionary *values, *controls, *previews;
     NSPanel *panel;
     NSView *body;
@@ -44,7 +45,7 @@ static void separator(NSView *view, NSRect frame) {
     NSInteger current;
     NSFont *bundled;
 }
-- (char *)run:(NSArray *)items owner:(NSWindow *)owner font:(NSFont *)font;
+- (char *)run:(NSArray *)items text:(NSDictionary *)labels owner:(NSWindow *)owner font:(NSFont *)font;
 @end
 
 @implementation OSSettingsController
@@ -59,7 +60,7 @@ static void separator(NSView *view, NSRect frame) {
     icon.contentTintColor = NSColor.controlAccentColor;
     [cell addSubview:icon];
     cell.imageView = icon;
-    cell.textField = caption(cell,pages[row][@"Title"],NSMakeRect(36,8,110,18),[NSFont systemFontOfSize:13]);
+    cell.textField = caption(cell,pages[row][@"Title"],NSMakeRect(34,8,128,18),[NSFont systemFontOfSize:13]);
     return cell;
 }
 - (void)tableViewSelectionDidChange:(NSNotification *)notification {
@@ -87,7 +88,7 @@ static void separator(NSView *view, NSRect frame) {
     for (NSDictionary *row in rows) {
         NSString *key = row[@"Key"], *label = row[@"Label"];
         if (row != rows.firstObject) separator(body, NSMakeRect(39,y-1,454,1));
-        caption(body,label,NSMakeRect(40,y+12,360,20),[NSFont systemFontOfSize:13]);
+        caption(body,label,NSMakeRect(40,y+12,[row[@"Kind"] isEqual:@"check"] ? 402 : 229,20),[NSFont systemFontOfSize:13]);
         NSControl *control;
         if ([row[@"Kind"] isEqual:@"check"]) {
             NSSwitch *toggle = [[[NSSwitch alloc] initWithFrame:NSZeroRect] autorelease];
@@ -104,7 +105,7 @@ static void separator(NSView *view, NSRect frame) {
         } else {
             NSTextField *input = [[[NSTextField alloc] initWithFrame:NSMakeRect(280,y+9,212,24)] autorelease];
             input.bezelStyle = NSTextFieldRoundedBezel;
-            input.placeholderString = @"输入已安装的字体名称";
+            input.placeholderString = text[@"font"];
             input.stringValue = values[key];
             input.delegate = self;
             control = input;
@@ -144,7 +145,7 @@ static void separator(NSView *view, NSRect frame) {
         if (family) font = [NSFont fontWithName:[family componentsSeparatedByString:@","].firstObject size:16];
         sample.font = font ?: [NSFont systemFontOfSize:13];
         sample.textColor = font ? NSColor.labelColor : NSColor.secondaryLabelColor;
-        sample.stringValue = !font ? @"未找到所选字体，将使用备用字体" : [group isEqual:@"viewportFont"] ? @"3D 视图    前视基准面  ·  Ø28.00 ±0.05  ·  R10" : @"工程图    法兰座  ·  剖面 A-A  ·  4×Ø9 沉头孔";
+        sample.stringValue = !font ? text[@"fallback"] : [group isEqual:@"viewportFont"] ? text[@"viewport"] : text[@"drawing"];
     }
 }
 - (void)controlTextDidChange:(NSNotification *)note { [self change:note.object]; }
@@ -167,15 +168,16 @@ static void separator(NSView *view, NSRect frame) {
 }
 - (void)finish:(NSButton *)sender { [NSApp stopModalWithCode:sender.tag == 3 ? NSModalResponseOK : NSModalResponseCancel]; }
 - (BOOL)windowShouldClose:(NSWindow *)sender { [NSApp stopModalWithCode:NSModalResponseCancel]; return NO; }
-- (char *)run:(NSArray *)items owner:(NSWindow *)owner font:(NSFont *)font {
+- (char *)run:(NSArray *)items text:(NSDictionary *)labels owner:(NSWindow *)owner font:(NSFont *)font {
     pages = items;
+    text = labels;
     bundled = font;
     values = [NSMutableDictionary dictionary];
     controls = [NSMutableDictionary dictionary];
     previews = [NSMutableDictionary dictionary];
     for (NSDictionary *page in pages) for (NSDictionary *row in page[@"Rows"]) values[row[@"Key"]] = row[@"Value"];
     panel = [[[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,716,496) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO] autorelease];
-    panel.title = @"openSolid 设置";
+    panel.title = text[@"title"];
     panel.delegate = self;
     panel.releasedWhenClosed = NO;
     panel.becomesKeyOnlyIfNeeded = NO;
@@ -207,11 +209,11 @@ static void separator(NSView *view, NSRect frame) {
     body = [[[OSSettingsView alloc] initWithFrame:NSMakeRect(184,0,532,435)] autorelease];
     [root addSubview:body];
     separator(root,NSMakeRect(184,435,532,1));
-    NSArray *actions = @[@"重置本页",@"全部重置",@"取消",@"确定"];
-    CGFloat positions[] = {208,312,514,612};
+    NSArray *actions = text[@"actions"];
+    CGFloat positions[] = {200,322,498,606};
     for (NSInteger i=0; i<4; i++) {
         NSButton *button = [NSButton buttonWithTitle:actions[i] target:self action:i<2 ? @selector(reset:) : @selector(finish:)];
-        button.frame = NSMakeRect(positions[i],449,i<2 ? 96 : 82,32);
+        button.frame = NSMakeRect(positions[i],449,i<2 ? 118 : 100,32);
         button.tag = i;
         if (i == 2) button.keyEquivalent = @"\e";
         if (i == 3) button.keyEquivalent = @"\r";
@@ -233,7 +235,8 @@ static void separator(NSView *view, NSRect frame) {
 char *openSolidSettings(uintptr_t owner, const char *json, const void *font, size_t size) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
-        NSArray *pages = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        NSDictionary *settings = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        NSArray *pages = settings[@"pages"];
         if (!owner || !pages.count) return NULL;
         static NSFont *preview;
         static dispatch_once_t once;
@@ -246,6 +249,6 @@ char *openSolidSettings(uintptr_t owner, const char *json, const void *font, siz
             }
         });
         OSSettingsController *dialog = [[[OSSettingsController alloc] init] autorelease];
-        return [dialog run:pages owner:(NSWindow *)owner font:preview];
+        return [dialog run:pages text:settings[@"text"] owner:(NSWindow *)owner font:preview];
     }
 }

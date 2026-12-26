@@ -56,6 +56,7 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
         if (method === "Solid.WorkspaceSync" && location.pathname === "/canvas.html") {
           if (args[0] === "state") window.nativeState = JSON.parse(args[1]);
           if (args[0] === "renderCamera") window.renderShot = JSON.parse(args[1]);
+          if (args[0] === "settings") window.nativeSettings = JSON.parse(args[1]);
           if (args[0] === "catalog") window.nativeCatalog = JSON.parse(args[1]);
           if (args[0] === "dialog") window.nativeDialog = JSON.parse(args[1]);
           if (args[0] === "restartSoftwareRendering") window.softwareRestartRequested = true;
@@ -2110,6 +2111,68 @@ async function openSettings(page, category) {
 async function confirmSettings(page) {
   await settingsButton(page, "确定").click();
   await page.locator("#settings-modal").waitFor({state:"detached"});
+}
+
+async function languages() {
+  await reset();
+  const page = await open();
+  const choose = async (code, confirm = true) => {
+    await page.locator("#tb-settings").click();
+    await page.locator("#set-language").selectOption(code);
+    await page.locator("#settings-modal footer button").nth(confirm ? 3 : 2).click();
+    await page.locator("#settings-modal").waitFor({state:"detached"});
+  };
+  await choose("ja", false);
+  assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+  for (const [code, heading, label, command, plane] of [
+    ["en", "Settings", "Language", "Extruded Boss/Base", "Front Plane"],
+    ["ja", "設定", "言語", "押し出しボス/ベース", "正面基準面"],
+    ["zh-CN", "设置", "语言", "拉伸凸台/基体", "前视基准面"],
+  ]) {
+    await choose(code);
+    assert.equal(await page.locator("html").getAttribute("lang"), code);
+    assert.equal(await page.locator('#commands [data-command="feature:extrude"]').innerText(), command);
+    assert.ok((await page.locator('[data-key="plane:Front"]').first().innerText()).includes(plane));
+    await page.reload();
+    await ready(page);
+    assert.equal(await page.locator("html").getAttribute("lang"), code);
+    for (const [width, height] of [[1020,640],[1920,1160]]) {
+      await page.setViewportSize({width, height});
+      await page.locator("#tb-settings").click();
+      const dialog = page.getByRole("dialog", {name:heading, exact:true});
+      assert.equal(await dialog.getByRole("combobox", {name:label,exact:true}).inputValue(), code);
+      for (const button of await dialog.locator("nav button").all()) {
+        await button.click();
+        const overflow = await dialog.evaluate(root => [...root.querySelectorAll("button, section, nav, label, footer")]
+          .filter(el => el.scrollWidth > el.clientWidth + 1 || (el.matches("button") && el.scrollHeight > el.clientHeight + 1))
+          .map(el => el.innerText.slice(0,40)));
+        assert.deepEqual(overflow, [], code + " " + width + " " + overflow);
+      }
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({state:"detached"});
+      for (const tab of await page.locator("#tabs .tab").evaluateAll(tabs => tabs.map(el => el.dataset.tab))) {
+        await page.locator(`#tabs [data-tab="${tab}"]`).click();
+        const clipped = await page.locator("#commands").evaluate(root => [...root.querySelectorAll("button, .cmd-group-label")]
+          .filter(el => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().bottom > root.getBoundingClientRect().bottom + 1)
+          .map(el => el.innerText));
+        assert.deepEqual(clipped, [], code + " " + tab + " " + clipped);
+      }
+      await page.locator('#tabs [data-tab="features"]').click();
+    }
+    await page.locator("#cmd-search").fill(command);
+    assert.ok((await page.locator("#cmd-search-results").innerText()).includes(command));
+    await page.keyboard.press("Escape");
+  }
+  await page.close();
+  const native = await open("linux", 1, "/canvas.html", "all");
+  for (const [code, title, plane] of [["ja","外観","上面基準面"], ["en","Appearance","Top Plane"], ["zh-CN","外观","上视基准面"]]) {
+    await native.evaluate(language => window.trigger("workspace:input",
+      JSON.stringify({kind:"settings", id:"", value:{language}})), code);
+    await native.waitForFunction(([title, plane]) => window.nativeSettings?.[0].title === title &&
+      window.nativeState?.tree?.some(node => node.id === "Top" && node.label === plane), [title, plane]);
+  }
+  await native.close();
+  console.log("PASS language selection, persistence, search, layout and native settings sync");
 }
 
 async function settings() {
@@ -4483,6 +4546,7 @@ async function coreInteractions() {
   await materialDisplay();
   await boreShadow();
   await settings();
+  await languages();
   await nativeSketchControls();
   await faceSketchVisibility();
   await overlappingFaceSketchLines();
@@ -4605,6 +4669,8 @@ try {
     await materialDisplay();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "travel") {
     await linearTravel();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "languages") {
+    await languages();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "settings") {
     await openPart();
     await settings();

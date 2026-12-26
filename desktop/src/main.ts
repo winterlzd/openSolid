@@ -1,3 +1,4 @@
+import { t, displayTitle, readinessText } from "./i18n";
 import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction } from "./native_workspace";
 import { blendEnd, expandDragFrame, expandViewportTriangles } from "./cad_transport";
 import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive } from "./ui";
@@ -1089,7 +1090,7 @@ const vp = new Viewport(canvas, overlay, {
     currentViewName = name;
     if(nativeCanvas)scheduleNative();
     const el = document.querySelector("#view-name");
-    if (el) el.textContent = name.startsWith("*") ? name : `*${name}`;
+    if (el) el.textContent = "*" + t(name.replace(/^\*/, ""));
   },
 
   onSketchCameraChange() {
@@ -1099,7 +1100,7 @@ const vp = new Viewport(canvas, overlay, {
   onTriadClick(_axis, viewName) {
     currentViewName = viewName;
     const el = document.querySelector("#view-name");
-    if (el) el.textContent = viewName.startsWith("*") ? viewName : `*${viewName}`;
+    if (el) el.textContent = "*" + t(viewName.replace(/^\*/, ""));
   },
 
   onZoomArea() {
@@ -2514,7 +2515,7 @@ function apply(nextRaw: Snapshot) {
 function showToast(err: unknown, warn = true) {
   const text = err instanceof Error ? err.message : String(err);
   if(nativeCanvas){void syncNative("notice",text);return}
-  toast($("#toast"), text, warn);
+  toast($("#toast"), t(text), warn);
 }
 
 function bindChrome() {
@@ -2643,6 +2644,7 @@ function render() {
   const docType = snap.docType || "part";
 
   if(!nativeCanvas){
+  $("#view-name").textContent = "*" + t(currentViewName.replace(/^\*/, ""));
   renderTopBar(
     {
       snapshot: snap,
@@ -9915,8 +9917,8 @@ function panelState(){
   if (kind === "material" && snap) {
     const m = materialsCache?.find(entry => entry.id === selectedMaterialId);
     const current = snap.materialSpecs?.[snap.bodyMaterials?.[materialTargetBodyId] ?? ""] ?? snap.material;
-    if (m) preview = [`当前材质  ${current?.nameZh ?? "未指定"}`, ...(!snap.bodyMaterials?.[materialTargetBodyId] && snap.sourceDensity ? [`源配置密度  ${snap.sourceDensity} kg/m³`] : []), `${m.category} · ${m.nameZh}`, `密度  ${m.density} kg/m³`,
-      `金属度  ${m.metalness}    粗糙度  ${m.roughness}`, ...(m.ior ? [`透射率  ${m.transmission}    折射率  ${m.ior}`] : [])].join("\n");
+    if (m) preview = [`${t("当前材质")}  ${t(current?.nameZh ?? "未指定")}`, ...(!snap.bodyMaterials?.[materialTargetBodyId] && snap.sourceDensity ? [`${t("源配置密度")}  ${snap.sourceDensity} kg/m³`] : []), `${t(m.category)} · ${t(m.nameZh)}`, `${t("密度")}  ${m.density} kg/m³`,
+      `${t("金属度")}  ${m.metalness}    ${t("粗糙度")}  ${m.roughness}`, ...(m.ior ? [`${t("透射率")}  ${m.transmission}    ${t("折射率")}  ${m.ior}`] : [])].join("\n");
   }
   const labels:Record<string,string>={pickPlane:"选择草图基准面",relinkPlane:"替换草图基准面",curve3d:"三维曲线",section:"剖面视图",refPlane:"基准面",sheetFormat:"图纸属性",material:"材质",mass:"质量属性",check:"检查几何体",measure:"测量",draftAnalysis:"拔模分析",mate:"配合",move:"移动零部件",insert:"插入零部件"};
   return {panel:draft?.sheetForm ? sheetFormLabel(draft.sheetForm.kind) : labels[kind]||title||kind,fields,choices:weld?.choices,actions,preview:draft?nativePreview:weld ? nativePreview||weld.preview : preview};
@@ -9967,9 +9969,10 @@ async function sendNativeState(){
   }
   const tree:{id:string;label:string;kind:string;icon:string;selected:boolean}[]=[];
   function add(kind:string,id:string,label:string,icon=kind){
+    if (["annotations","material","plane","origin"].includes(kind)) label = t(label);
     tree.push({kind,id,label,icon,selected:selectedTreeKeys.includes(canonicalTreeKey(kind,id))||drwSelected?.id===id});
   }
-  add("part","part",snap.title,"logo");
+  add("part","part",displayTitle(snap.title),"logo");
   if(snap.assembly){
     for(const a of snap.assembly.components??[])add("component",a.id,a.name,"logo");
     for(const a of snap.assembly.mates??[])add("mate",a.id,a.name);
@@ -10006,11 +10009,11 @@ async function sendNativeState(){
     configs:snap.design?.configurations?.map(a=>({id:a.id,label:a.name,selected:a.id===snap?.design?.activeId})),
     dimensions:[...dimensions,...(snap.modelDimensions??[]).map(a=>({id:a.spec.id,kind:"model",label:a.label}))],
     materials:evalPanel==="material"?materialsCache?.map(m=>({id:m.id,label:m.nameZh})):[],
-    style:displayStyle,side:sidePlane(),platform:snap.platform,docID:snap.docId,docType:snap.docType,title:snap.title,tab,manager:managerTab,units:currentUnits(),view:currentViewName,
-    tabs:snap.tabs?.map(t=>({id:t.id,label:(t.dirty&&!t.title.startsWith("*")?"*":"")+t.title,icon:t.kind==="part"?"logo":t.kind+"Doc",selected:t.active})),tree,disabled,active,
+    style:displayStyle,side:sidePlane(),platform:snap.platform,docID:snap.docId,docType:snap.docType,title:displayTitle(snap.title),tab,manager:managerTab,units:currentUnits(),view:currentViewName,
+    tabs:snap.tabs?.map(t=>({id:t.id,label:(t.dirty&&!t.title.startsWith("*")?"*":"")+displayTitle(t.title),icon:t.kind==="part"?"logo":t.kind+"Doc",selected:t.active})),tree,disabled,active,
     sheets:snap.drawing?.sheets?.map(t=>({id:t.id,label:t.name,selected:t.active})),
     selection:tree.filter(t=>t.selected).map(t=>t.label).join(" › "),canUndo:snap.canUndo,canRedo:snap.canRedo,dirty:snap.dirty,
-    revision:snap.revision,status:snap.exactReadiness?.summary||snap.message,tool:sk?.name||"",
+    revision:snap.revision,status:snap.exactReadiness ? readinessText(snap.exactReadiness) : snap.message,tool:sk?.name||"",
     editorID:editFeatureId || wmDraft?.editId || "", ...panelState()};
   sending=true;
   try{await syncNative("state",state)}finally{sending=false;flushNative()}

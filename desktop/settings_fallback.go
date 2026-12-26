@@ -87,11 +87,11 @@ func (f *settingsFallback) draw(s *nativeWorkspace) {
 				}
 			}
 			row().Children(func() {
-				ui.Button("重置本页").OnClick(func() { reset(false) })
-				ui.Button("全部重置").OnClick(func() { reset(true) })
+				ui.Button(tr("重置本页")).OnClick(func() { reset(false) })
+				ui.Button(tr("全部重置")).OnClick(func() { reset(true) })
 				ui.Spacer()
-				ui.Button("取消").OnClick(func() { f.visible.Set(false) })
-				ui.PrimaryButton("确定").OnClick(func() {
+				ui.Button(tr("取消")).OnClick(func() { f.visible.Set(false) })
+				ui.PrimaryButton(tr("确定")).OnClick(func() {
 					changes := map[string]string{}
 					for _, p := range f.pages {
 						for _, r := range p.Rows {

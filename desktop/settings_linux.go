@@ -57,7 +57,7 @@ func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
 	defer gtkFunc[func(uintptr)]("window_destroy")(dialog)
 	gtkFunc[func(uintptr, bool)]("window_set_modal")(dialog, true)
 	gtkFunc[func(uintptr, bool)]("window_set_hide_on_close")(dialog, true)
-	gtkFunc[func(uintptr, string)]("window_set_title")(dialog, "openSolid 设置")
+	gtkFunc[func(uintptr, string)]("window_set_title")(dialog, tr("openSolid 设置"))
 	gtkFunc[func(uintptr, uintptr)]("window_set_transient_for")(dialog, owner)
 	gtkFunc[func(uintptr, int32, int32)]("window_set_default_size")(dialog, 760, 510)
 	content := gtkFunc[func(uintptr) uintptr]("dialog_get_content_area")(dialog)
@@ -175,7 +175,7 @@ func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
 				sensitive(controls[r.Key], !r.Disabled && (r.Requires == "" || values[r.Requires] == r.When))
 				if preview := previews[r.Requires]; preview != 0 && r.Kind == "text" {
 					family := map[string]string{"custom": values[r.Key], "heiti": "Sans", "mono": "Monospace", "songti": "Serif", "kaiti": "KaiTi", "fangsong": "FangSong, Serif", "system": "Sans"}[values[r.Requires]]
-					markup(preview, `<span font_family="`+html.EscapeString(family)+`" size="large">前视基准面  ·  Ø28.00 ±0.05  ·  剖面 A-A</span>`)
+					markup(preview, `<span font_family="`+html.EscapeString(family)+`" size="large">`+html.EscapeString(tr("前视基准面  ·  Ø28.00 ±0.05  ·  剖面 A-A"))+`</span>`)
 				}
 			}
 		}
@@ -191,7 +191,7 @@ func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
 			connect(widget, signal, gtkChanged(), 0, 0, 0)
 		}
 	}
-	for i, name := range []string{"重置本页", "全部重置", "取消", "确定"} {
+	for i, name := range []string{tr("重置本页"), tr("全部重置"), tr("取消"), tr("确定")} {
 		gtkFunc[func(uintptr, string, int32) uintptr]("dialog_add_button")(dialog, name, int32(i+1))
 	}
 	gtkFunc[func(uintptr, int32)]("dialog_set_default_response")(dialog, 4)

@@ -3812,3 +3812,32 @@ dialog.cam-dialog {
   .bend-open input[type=range] { flex:1; }
   .bend-status span:last-child { display:none; }
 }
+
+/* Let translated captions determine the ribbon width. Keep each stack
+   within the two rows available above its group caption. */
+.tabs { min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.tab, .tabs-status { flex: none; white-space: nowrap; }
+.cmd-stack { display: grid; grid-auto-flow: column; grid-template-rows: repeat(2, 26px); }
+.cmd-stack > :only-child { grid-row: 1 / -1; align-self: center; }
+.cmd-wrap, .cmd-sm, .cmd-flyout-trigger { flex: none; }
+.cmd-group-label { white-space: nowrap; }
+#settings-modal button { white-space: normal; line-height: 1.35; }
+#settings-modal footer { flex-wrap: wrap; }
+#settings-modal label { padding-block: 5px; }
+#settings-modal label > :is(select, input) { min-width: 0; flex-shrink: 0; }
+#settings-modal nav button { padding-inline: 8px; }
+@media (max-width: 650px) {
+  #settings-modal main { grid-template-columns: minmax(110px, 28%) minmax(0, 1fr); }
+  #settings-modal section { padding: 12px; }
+  #settings-modal label:not(:has(input[type=checkbox])) { display: grid; gap: 4px; }
+  #settings-modal label > :is(select, input:not([type=checkbox])) { width: 100%; }
+  #settings-modal footer { padding: 8px; gap: 4px; }
+  #settings-modal footer button { padding-inline: 8px; }
+}
+
+html:lang(en) #cmd-search:not(:focus) { width: 178px; }
+html:lang(ja) #cmd-search:not(:focus) { width: 158px; }
+html:not(:lang(zh)) .pm-seg { flex-wrap: wrap; }
+html:not(:lang(zh)) .pm-seg button { flex: 1 0 auto; white-space: normal; }
+html:not(:lang(zh)) .pm-row label { overflow-wrap: anywhere; }
+html:lang(ja) { --font: "Yu Gothic UI", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", system-ui, sans-serif; }

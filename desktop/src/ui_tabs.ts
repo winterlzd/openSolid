@@ -1,3 +1,4 @@
+import { displayTitle, t as translateLabel } from "./i18n";
 import type { DocTabSummary } from "./mygo";
 import { escapeHTML } from "./ui";
 
@@ -18,9 +19,9 @@ export interface NewDocDialogOptions {
 }
 
 export function docKindLabel(kind: string): string {
-  if (kind === "assembly") return "装配体";
-  if (kind === "drawing") return "工程图";
-  return "零件";
+  if (kind === "assembly") return translateLabel("装配体");
+  if (kind === "drawing") return translateLabel("工程图");
+  return translateLabel("零件");
 }
 
 export function docKindExt(kind: string): string {
@@ -77,7 +78,7 @@ export function renderDocTabs(root: HTMLElement, tabs: DocTabSummary[], handlers
 
     const title = document.createElement("span");
     title.className = "doc-tab-title";
-    title.textContent = t.title || docKindLabel(t.kind);
+    title.textContent = displayTitle(t.title) || docKindLabel(t.kind);
 
     tabEl.append(ico, title);
 
@@ -85,21 +86,21 @@ export function renderDocTabs(root: HTMLElement, tabs: DocTabSummary[], handlers
       const dirty = document.createElement("span");
       dirty.className = "doc-tab-dirty";
       dirty.textContent = "*";
-      dirty.title = "有未保存更改";
+      dirty.title = translateLabel("有未保存更改");
       tabEl.appendChild(dirty);
     }
 
     if (t.modified) {
       const mod = document.createElement("span");
       mod.className = "doc-tab-mod";
-      mod.title = "引用的源模型已更新，切换标签将自动刷新";
+      mod.title = translateLabel("引用的源模型已更新，切换标签将自动刷新");
       tabEl.appendChild(mod);
     }
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "doc-tab-close";
-    closeBtn.title = "关闭文档";
+    closeBtn.title = translateLabel("关闭文档");
     closeBtn.textContent = "×";
     closeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -124,7 +125,7 @@ export function renderDocTabs(root: HTMLElement, tabs: DocTabSummary[], handlers
   addBtn.type = "button";
   addBtn.id = "doc-tab-add";
   addBtn.className = "doc-tab-add";
-  addBtn.title = "新建 openSolid 文件 (Ctrl+N)";
+  addBtn.title = translateLabel("新建 openSolid 文件 (Ctrl+N)");
   addBtn.textContent = "+";
   addBtn.addEventListener("click", () => handlers.onNewDialog());
 
@@ -174,24 +175,24 @@ export function showNewDocDialog(opts: NewDocDialogOptions) {
   const cards: { kind: DocKind; title: string; ext: string; key: string; desc: string }[] = [
     {
       kind: "part",
-      title: "零件",
+      title: translateLabel("零件"),
       ext: ".osd",
       key: "1",
-      desc: "单个 3D 对象的 3D 表达。",
+      desc: translateLabel("单个 3D 对象的 3D 表达。"),
     },
     {
       kind: "assembly",
-      title: "装配体",
+      title: translateLabel("装配体"),
       ext: ".osa",
       key: "2",
-      desc: "零件和/或其他装配体的 3D 排列。",
+      desc: translateLabel("零件和/或其他装配体的 3D 排列。"),
     },
     {
       kind: "drawing",
-      title: "工程图",
+      title: translateLabel("工程图"),
       ext: ".osdrw",
       key: "3",
-      desc: "零件或装配体的 2D 工程图，通常包含多个视图、尺寸与明细表。",
+      desc: translateLabel("零件或装配体的 2D 工程图，通常包含多个视图、尺寸与明细表。"),
     },
   ];
 
@@ -199,22 +200,21 @@ export function showNewDocDialog(opts: NewDocDialogOptions) {
 
   const quickButtons: string[] = [];
   if (opts.currentDocType === "part" && opts.onMakeAssemblyFromCurrent) {
-    quickButtons.push(`<button type="button" class="nd-quick-btn" id="nd-make-asm">${docKindIconSVG("assembly", 15)}<span>从当前零件（${escapeHTML(opts.currentDocTitle)}）制作装配体</span></button>`);
+    quickButtons.push(`<button type="button" class="nd-quick-btn" id="nd-make-asm">${docKindIconSVG("assembly", 15)}<span>${translateLabel("从当前零件生成装配体")} · ${escapeHTML(opts.currentDocTitle)}</span></button>`);
   }
   if ((opts.currentDocType === "part" || opts.currentDocType === "assembly") && opts.onMakeDrawingFromCurrent) {
-    const srcLbl = opts.currentDocType === "assembly" ? "装配体" : "零件";
-    quickButtons.push(`<button type="button" class="nd-quick-btn" id="nd-make-drw">${docKindIconSVG("drawing", 15)}<span>从当前${srcLbl}（${escapeHTML(opts.currentDocTitle)}）制作工程图</span></button>`);
+    quickButtons.push(`<button type="button" class="nd-quick-btn" id="nd-make-drw">${docKindIconSVG("drawing", 15)}<span>${translateLabel("从当前文档生成工程图")} · ${escapeHTML(opts.currentDocTitle)}</span></button>`);
   }
 
   host.innerHTML = `
     <div class="nd-backdrop" id="nd-backdrop">
       <div class="nd-dialog" role="dialog" aria-modal="true" aria-labelledby="nd-title">
         <div class="nd-header">
-          <div class="nd-title" id="nd-title">新建 openSolid 文件</div>
-          <button type="button" class="nd-close" id="nd-close" title="取消 (Esc)">✕</button>
+          <div class="nd-title" id="nd-title">${translateLabel("新建 openSolid 文件")}</div>
+          <button type="button" class="nd-close" id="nd-close" title="${translateLabel("取消 (Esc)")}">✕</button>
         </div>
         <div class="nd-body">
-          <div class="nd-cards" role="radiogroup" aria-label="文档类型">
+          <div class="nd-cards" role="radiogroup" aria-label="${translateLabel("文档类型")}">
             ${cards.map((c) => `
               <button type="button" class="nd-card ${c.kind === selected ? "selected" : ""}" data-kind="${c.kind}" role="radio" aria-checked="${c.kind === selected}">
                 <span class="nd-card-key">${c.key}</span>
@@ -225,13 +225,13 @@ export function showNewDocDialog(opts: NewDocDialogOptions) {
             `).join("")}
           </div>
           <div class="nd-desc" id="nd-desc">${escapeHTML(cards[0]!.desc)}</div>
-          ${quickButtons.length ? `<div class="nd-quick-section"><div class="nd-quick-label">从当前文档快捷创建</div><div class="nd-quick-row">${quickButtons.join("")}</div></div>` : ""}
+          ${quickButtons.length ? `<div class="nd-quick-section"><div class="nd-quick-label">${translateLabel("从当前文档快捷创建")}</div><div class="nd-quick-row">${quickButtons.join("")}</div></div>` : ""}
         </div>
         <div class="nd-footer">
-          <span class="nd-hint">按 1 / 2 / 3 切换 · Enter 确定 · Esc 取消</span>
+          <span class="nd-hint">${translateLabel("按 1 / 2 / 3 切换 · Enter 确定 · Esc 取消")}</span>
           <div class="nd-footer-btns">
-            <button type="button" class="nd-btn primary" id="nd-ok">确定</button>
-            <button type="button" class="nd-btn" id="nd-cancel">取消</button>
+            <button type="button" class="nd-btn primary" id="nd-ok">${translateLabel("确定")}</button>
+            <button type="button" class="nd-btn" id="nd-cancel">${translateLabel("取消")}</button>
           </div>
         </div>
       </div>

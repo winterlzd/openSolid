@@ -15,7 +15,13 @@ import (
 )
 
 func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
-	data, err := json.Marshal(pages)
+	data, err := json.Marshal(map[string]any{
+		"pages": pages, "text": map[string]any{
+			"title": tr("openSolid 设置"), "actions": []string{tr("重置本页"), tr("全部重置"), tr("取消"), tr("确定")},
+			"font": tr("输入已安装的字体名称"), "fallback": tr("未找到所选字体，将使用备用字体"),
+			"viewport": tr("3D 视图    前视基准面  ·  Ø28.00 ±0.05  ·  R10"), "drawing": tr("工程图    法兰座  ·  剖面 A-A  ·  4×Ø9 沉头孔"),
+		},
+	})
 	if err != nil {
 		return nil
 	}

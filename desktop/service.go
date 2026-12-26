@@ -683,10 +683,10 @@ func (s *Solid) confirmDiscardWithParent(parent *mygo.Window) bool {
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent:             parent,
 		Type:               mygo.MessageWarning,
-		Title:              "保存更改",
-		Message:            fmt.Sprintf("是否保存对“%s”的更改？", title),
-		Detail:             "如果不保存，自上次保存以来的更改将会丢失。",
-		Buttons:            []string{"保存", "不保存", "取消"},
+		Title:              tr("保存更改"),
+		Message:            fmt.Sprintf(tr("是否保存对“%s”的更改？"), title),
+		Detail:             tr("如果不保存，自上次保存以来的更改将会丢失。"),
+		Buttons:            []string{tr("保存"), tr("不保存"), tr("取消")},
 		DefaultButton:      0,
 		CancelButton:       2,
 		DestructiveButtons: []int{1},
@@ -786,16 +786,16 @@ func (s *Solid) pickDocumentIn(dir string) (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		DefaultPath: dir,
 		Parent:      mygo.FocusedWindow(),
-		Title:       "打开文档",
+		Title:       tr("打开文档"),
 		Filters: []mygo.FileFilter{
-			{Name: "所有支持的文档", Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs", "fcstd", "sldprt", "sldasm", "slddrw", "f3d"}},
-			{Name: "FreeCAD 零件", Extensions: []string{"fcstd"}},
-			{Name: "SOLIDWORKS 文件（离线读取）", Extensions: []string{"sldprt", "sldasm", "slddrw"}},
-			{Name: "Autodesk Fusion（需 OpenSolidExchange 加载项）", Extensions: []string{"f3d"}},
-			{Name: "STEP / IGES 实体", Extensions: []string{"step", "stp", "iges", "igs"}},
-			{Name: "openSolid 零件", Extensions: []string{"osd", "json"}},
-			{Name: "openSolid 装配体", Extensions: []string{"osa"}},
-			{Name: "openSolid 工程图", Extensions: []string{"osdrw"}},
+			{Name: tr("所有支持的文档"), Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs", "fcstd", "sldprt", "sldasm", "slddrw", "f3d"}},
+			{Name: tr("FreeCAD 零件"), Extensions: []string{"fcstd"}},
+			{Name: tr("SOLIDWORKS 文件（离线读取）"), Extensions: []string{"sldprt", "sldasm", "slddrw"}},
+			{Name: tr("Autodesk Fusion（需 OpenSolidExchange 加载项）"), Extensions: []string{"f3d"}},
+			{Name: tr("STEP / IGES 实体"), Extensions: []string{"step", "stp", "iges", "igs"}},
+			{Name: tr("openSolid 零件"), Extensions: []string{"osd", "json"}},
+			{Name: tr("openSolid 装配体"), Extensions: []string{"osa"}},
+			{Name: tr("openSolid 工程图"), Extensions: []string{"osdrw"}},
 		},
 	})
 	if err != nil || len(paths) == 0 {
@@ -890,10 +890,10 @@ func (s *Solid) saveDocument(choosePath bool) (string, error) {
 	}
 	path, err := dialog(mygo.SaveDialogOptions{
 		Parent:            activeWindow(),
-		Title:             "另存为",
+		Title:             tr("另存为"),
 		CreateDirectories: true,
 		DefaultPath:       suggestion,
-		Filters:           []mygo.FileFilter{{Name: filterName, Extensions: []string{ext}}},
+		Filters:           []mygo.FileFilter{{Name: tr(filterName), Extensions: []string{ext}}},
 	})
 	if err != nil {
 		return "", err
@@ -1601,9 +1601,9 @@ func (s *Solid) ExportSketchDXF(sketchID string) (string, error) {
 	}
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent:      mygo.FocusedWindow(),
-		Title:       "导出 DXF",
+		Title:       tr("导出 DXF"),
 		DefaultPath: name + ".dxf",
-		Filters:     []mygo.FileFilter{{Name: "DXF 草图", Extensions: []string{"dxf"}}},
+		Filters:     []mygo.FileFilter{{Name: tr("DXF 草图"), Extensions: []string{"dxf"}}},
 	})
 	if err != nil || path == "" {
 		return "", err

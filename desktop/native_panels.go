@@ -41,11 +41,11 @@ func (s *nativeWorkspace) canvas() {
 			ui.Dynamic(func() {
 				st := s.state.Get()
 				if len(st.Filters) > 0 {
-					row().Style(style.Position(style.Absolute), style.Bottom(50), style.Left(10), style.Padding(6), style.Radius(6), style.Background(style.Palette.Background)).Children(func() {
+					row().Style(style.Position(style.Absolute), style.Bottom(50), style.Left(10), style.MaxWidth(style.Percent(95)), style.Wrap(true), style.Padding(6), style.Radius(6), style.Background(style.Palette.Background)).Children(func() {
 						for _, it := range st.Filters {
-							ui.Checkbox(ui.NewSignal(it.Selected), it.Label).OnChange(func() { s.send("filter", it.ID, nil) })
+							ui.Checkbox(ui.NewSignal(it.Selected), tr(it.Label)).OnChange(func() { s.send("filter", it.ID, nil) })
 						}
-						ui.Button("清除").OnClick(func() {
+						ui.Button(tr("清除")).OnClick(func() {
 							s.send("filter", "", nil)
 						})
 					})
@@ -67,16 +67,16 @@ func (s *nativeWorkspace) canvas() {
 
 								cell.Style(style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText))
 							}
-							cell.Children(func() { s.icon(a.Icon, 19); ui.Text(a.Label).Style(style.NoWrap(true), style.FontSize(10)) })
+							cell.Children(func() { s.icon(a.Icon, 19); ui.Text(tr(a.Label)).Style(style.NoWrap(true), style.FontSize(10)) })
 						}
 					})
 				}
 			})
 			ui.Dynamic(func() {
 				if toolbar := s.toolbar.Get(); len(toolbar) > 0 {
-					row().Style(style.Position(style.Absolute), style.Bottom(12), style.Right(12), style.Background(style.Palette.Background), style.Radius(7), style.Padding(4)).Children(func() {
+					row().Style(style.Position(style.Absolute), style.Bottom(12), style.Right(12), style.MaxWidth(style.Percent(95)), style.Wrap(true), style.Background(style.Palette.Background), style.Radius(7), style.Padding(4)).Children(func() {
 						for _, a := range toolbar {
-							ui.Button(a.Label).OnClick(func() {
+							ui.Button(tr(a.Label)).OnClick(func() {
 								s.send("toolbar", a.ID, nil)
 								s.toolbar.Set(nil)
 							})
@@ -96,7 +96,7 @@ func (s *nativeWorkspace) canvas() {
 							ui.ProgressBar(-1.0).Label(info.Operation).Style(style.Width(style.Fill))
 							ui.Text(info.detail()).Style(style.TextColor(style.Palette.TextMuted), style.FontSize(12))
 							if info.cancel != nil {
-								ui.Button("取消").OnClick(info.cancel.request)
+								ui.Button(tr("取消")).OnClick(info.cancel.request)
 							}
 						})
 					})
@@ -162,7 +162,7 @@ func (s *nativeWorkspace) headsUp() {
 			if i == 0 || i == 3 {
 				separator(16)
 			}
-			flat(group.label).Style(style.Width(32), style.Height(24)).PopoverMenuButton(s.menuItems(group.items)).Children(func() {
+			flat(tr(group.label)).Style(style.Width(32), style.Height(24)).PopoverMenuButton(s.menuItems(group.items)).Children(func() {
 				row().Style(style.Gap(2)).Children(func() {
 					s.icon(group.icon, 16)
 					ui.Text("▾").Style(style.FontSize(8), style.TextColor(style.Palette.TextMuted))
@@ -173,42 +173,42 @@ func (s *nativeWorkspace) headsUp() {
 	if len(st.Actions) >= 2 && (st.Actions[0].ID == "ok" || st.Actions[0].ID == "finish" || st.Actions[0].ID == "acceptEditor") {
 		floating().Style(style.Right(11), style.Top(44)).Children(func() {
 			for i, a := range st.Actions[:2] {
-				flat(a.Label).Style(style.Width(28), style.Height(25)).Children(func() { s.icon([]string{"done", "cancel"}[i], 20) }).OnClick(func() {
+				flat(tr(a.Label)).Style(style.Width(28), style.Height(25)).Children(func() { s.icon([]string{"done", "cancel"}[i], 20) }).OnClick(func() {
 					s.send("action", a.ID, nil)
 				})
 			}
 		})
 	}
 	if st.View != "" {
-		ui.Text("*"+strings.TrimPrefix(st.View, "*")).Style(style.Position(style.Absolute), style.Bottom(12), style.Left(92), style.FontSize(10.5), style.Padding(4, 7), style.Radius(5), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border))
+		ui.Text("*"+tr(strings.TrimPrefix(st.View, "*"))).Style(style.Position(style.Absolute), style.Bottom(12), style.Left(92), style.FontSize(10.5), style.Padding(4, 7), style.Radius(5), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border))
 	}
 }
 func (s *nativeWorkspace) status() {
 	line()
 	row().Style(style.Height(24), style.Padding(0, 10), style.Gap(9), style.FontSize(10.5)).Children(func() {
 		ui.Text(func() string {
-			return "正在编辑 " + map[string]string{"part": "零件", "assembly": "装配体", "drawing": "工程图"}[s.state.Get().DocType]
+			return tr("正在编辑 ") + tr(map[string]string{"part": "零件", "assembly": "装配体", "drawing": "工程图"}[s.state.Get().DocType])
 		}).Style(style.NoWrap(true))
 		separator(22)
 		ui.Text(func() string {
 			if tool := s.state.Get().Tool; tool != "" {
 				return tool
 			}
-			return "未编辑草图"
+			return tr("未编辑草图")
 		}).Style(style.TextColor(style.Palette.TextMuted), style.NoWrap(true))
 		separator(22)
-		flat("重建").Children(func() {
-			row().Style(style.Gap(3)).Children(func() { s.icon("rebuild", 13); ui.Text("重建").Style(style.TextColor(style.Palette.Success)) })
+		flat(tr("重建")).Children(func() {
+			row().Style(style.Gap(3)).Children(func() { s.icon("rebuild", 13); ui.Text(tr("重建")).Style(style.TextColor(style.Palette.Success)) })
 		}).OnClick(func() {
 			s.run("rebuild")
 		})
 		ui.Spacer()
-		ui.Text(func() string { return s.state.Get().Status }).Style(style.NoWrap(true), style.MinWidth(0), style.MaxWidth(style.Percent(36)), style.Overflow(style.Clip), style.TextColor(style.Palette.TextMuted))
+		ui.Text(func() string { return tr(s.state.Get().Status) }).Style(style.NoWrap(true), style.MinWidth(0), style.MaxWidth(style.Percent(36)), style.Overflow(style.Clip), style.TextColor(style.Palette.TextMuted))
 		ui.Text(s.coords).Style(style.NoWrap(true))
 		separator(22)
-		flat("单位制").Style(style.Height(22), style.Padding(0, 4)).PopoverMenuButton(func(m *ui.Menu) {
+		flat(tr("单位制")).Style(style.Height(22), style.Padding(0, 4)).PopoverMenuButton(func(m *ui.Menu) {
 			for i, id := range []string{"MMGS", "CGS", "MKS", "IPS"} {
-				m.Item(id + "  ·  " + []string{"毫米、克、秒", "厘米、克、秒", "米、千克、秒", "英寸、磅、秒"}[i]).OnClick(func() {
+				m.Item(id + "  ·  " + tr([]string{"毫米、克、秒", "厘米、克、秒", "米、千克、秒", "英寸、磅、秒"}[i])).OnClick(func() {
 					s.send("units", id, nil)
 				})
 			}
@@ -226,13 +226,13 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 		ui.Box().Style(style.Width(1), style.Background(style.Palette.Border))
 		ui.Column().Style(style.Width(255), style.Background(style.Palette.Surface)).Children(func() {
 			row().Style(style.Height(36), style.Background(style.Palette.Background), style.Padding(0, 9)).Children(func() {
-				title := task
+				title := tr(task)
 				if title == "设计库" {
 					title += " (Design Library)"
 				}
 				ui.Text(title).Style(style.FontWeight(600))
 				ui.Spacer()
-				flat("关闭").Style(style.Width(24), style.Height(23)).Children(func() { ui.Text("×").Style(style.FontSize(14)) }).OnClick(func() {
+				flat(tr("关闭")).Style(style.Width(24), style.Height(23)).Children(func() { ui.Text("×").Style(style.FontSize(14)) }).OnClick(func() {
 					s.task.Set("")
 				})
 			})
@@ -242,7 +242,7 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 					var actions []commandSpec
 					switch task {
 					case "设计库":
-						ui.Text("快速建模起手式").Style(style.FontWeight(600), style.TextColor(style.Palette.TextMuted))
+						ui.Text(tr("快速建模起手式")).Style(style.FontWeight(600), style.TextColor(style.Palette.TextMuted))
 						side := "在右视基准面建草图"
 						if sidePlane == "Left" {
 							side = "在左视基准面建草图"
@@ -261,12 +261,12 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 						actions = append(slices.Clone(appearances), scenes...)
 					case "属性":
 						ui.Text(func() string { return s.state.Get().Title })
-						ui.Text(func() string { return s.state.Get().Status })
+						ui.Text(func() string { return tr(s.state.Get().Status) })
 					case "帮助":
-						ui.Text("中键拖动旋转，Shift 加中键平移，滚轮缩放。按 F 适合窗口，按空格切换视图。")
+						ui.Text(tr("中键拖动旋转，Shift 加中键平移，滚轮缩放。按 F 适合窗口，按空格切换视图。"))
 					}
 					for _, a := range actions {
-						b := ui.ButtonBase().Label(a.Label).Style(style.Height(30), style.Padding(0, 8), style.Justify(style.Start), style.Radius(5), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Background))
+						b := ui.ButtonBase().Label(tr(a.Label)).Style(style.Height(30), style.Padding(0, 8), style.Justify(style.Start), style.Radius(5), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Background))
 						b.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
 						if a.ID == "openSolidWorksHistory" || a.ID == "evaluate:material" {
 							b.Disabled(func() bool { return s.state.Get().Disabled[a.ID] != "" })
@@ -274,7 +274,7 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 						b.Children(func() {
 							row().Children(func() {
 								s.icon(map[string]string{"设计库": "sketch", "视图": "viewOrient", "文件": "folder", "外观": "appearance"}[task], 15)
-								ui.Text(a.Label).Style(style.NoWrap(true), style.FontSize(11))
+								ui.Text(tr(a.Label)).Style(style.NoWrap(true), style.FontSize(11))
 							})
 						})
 						b.OnClick(func() {
@@ -288,7 +288,7 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 	ui.Box().Style(style.Width(1), style.Background(style.Palette.Border))
 	ui.Column().Style(style.Width(30), style.Padding(5, 0)).Children(func() {
 		for i, name := range labels {
-			b := flat(name).Style(style.Width(30), style.Height(32), style.Radius(0))
+			b := flat(tr(name)).Style(style.Width(30), style.Height(32), style.Radius(0))
 			if task == name {
 				b.Style(style.Background(style.Palette.Accent.Alpha(.16)))
 			}
@@ -310,7 +310,7 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 }
 func (s *nativeWorkspace) actionList(items []commandSpec) {
 	for _, a := range items {
-		ui.Button(a.Label).OnClick(func() {
+		ui.Button(tr(a.Label)).OnClick(func() {
 			s.run(a.ID)
 		})
 	}
@@ -395,7 +395,7 @@ func (s *nativeWorkspace) manager() {
 			for i, icon := range []string{"treeMgr", "propMgr", "config", "dimxpert", "displayMgr"} {
 				name := []string{"特征设计树", "属性管理器", "配置", "尺寸", "显示管理器"}[i]
 
-				parts.Tab().Label(name).Tooltip(name).Style(style.Grow(1), style.Width(0), style.Height(29), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Background))).Children(func() {
+				parts.Tab().Label(tr(name)).Tooltip(tr(name)).Style(style.Grow(1), style.Width(0), style.Height(29), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Background))).Children(func() {
 					ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.icon(icon, 16) })
 					ui.Show(func() bool { return i == index.Get() }, func() {
 						ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(2), style.Background(style.Palette.Accent))
@@ -403,14 +403,14 @@ func (s *nativeWorkspace) manager() {
 				})
 				separator(28)
 			}
-			flat("显示状态").Style(style.Width(22), style.Height(28)).Children(func() { ui.Text("›").Style(style.TextColor(style.Palette.TextMuted), style.FontSize(15)) }).OnClick(func() {
+			flat(tr("显示状态")).Style(style.Width(22), style.Height(28)).Children(func() { ui.Text("›").Style(style.TextColor(style.Palette.TextMuted), style.FontSize(15)) }).OnClick(func() {
 				index.Set(4)
 				selectManager()
 			})
 		})
 		line()
 		ui.Show(func() bool { return index.Get() == 0 }, func() {
-			ui.Column().Style(style.Padding(6)).Children(func() { ui.TextInput(s.filter).Placeholder("过滤特征树…").Style(style.Height(24)) })
+			ui.Column().Style(style.Padding(6)).Children(func() { ui.TextInput(s.filter).Placeholder(tr("过滤特征树…")).Style(style.Height(24)) })
 			line()
 		})
 		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
@@ -427,12 +427,12 @@ func (s *nativeWorkspace) manager() {
 							st := s.state.Get()
 							return st.DocType == "part" && len(st.Tree) <= 7 && s.filter.Get() == ""
 						}, func() {
-							ui.Text("双击或右键基准面创建草图，绘制闭合轮廓后使用拉伸或旋转生成实体。").Style(style.Padding(8, 12), style.FontSize(11), style.LineHeight(1.45), style.TextColor(style.Palette.TextMuted))
+							ui.Text(tr("双击或右键基准面创建草图，绘制闭合轮廓后使用拉伸或旋转生成实体。")).Style(style.Padding(8, 12), style.FontSize(11), style.LineHeight(1.45), style.TextColor(style.Palette.TextMuted))
 						})
 					case 2:
 						ui.Dynamic(func() {
 							st := s.state.Get()
-							ui.Text("配置").Style(style.FontWeight(style.Bold))
+							ui.Text(tr("配置")).Style(style.FontWeight(style.Bold))
 							for _, cfg := range st.Configs {
 								b := ui.Button(cfg.Label)
 								if cfg.Selected {
@@ -443,20 +443,20 @@ func (s *nativeWorkspace) manager() {
 								})
 							}
 							if len(st.Configs) == 0 {
-								ui.Text("当前文档没有可切换的配置")
+								ui.Text(tr("当前文档没有可切换的配置"))
 							}
 						})
 					case 3:
 						ui.Dynamic(func() {
 							st := s.state.Get()
-							ui.Text("模型与草图尺寸").Style(style.FontWeight(style.Bold))
+							ui.Text(tr("模型与草图尺寸")).Style(style.FontWeight(style.Bold))
 							for _, dim := range st.Dimensions {
 								ui.Button(dim.Label).OnClick(func() {
 									s.send("dimension", dim.ID, dim.Kind)
 								})
 							}
 							if len(st.Dimensions) == 0 {
-								ui.Text("当前没有尺寸")
+								ui.Text(tr("当前没有尺寸"))
 							}
 						})
 					case 4:
@@ -681,14 +681,14 @@ func (s *nativeWorkspace) properties() {
 		s.catalog.Get()
 		st := s.state.Get()
 		if st.Panel == "" {
-			ui.Text("选择对象或启动命令以编辑属性。")
+			ui.Text(tr("选择对象或启动命令以编辑属性。"))
 			return
 		}
-		ui.Text(st.Panel).Style(style.FontWeight(style.Bold))
+		ui.Text(tr(st.Panel)).Style(style.FontWeight(style.Bold))
 		if strings.Contains(st.Panel, "基准面") && len(st.Fields) == 0 {
 			for _, a := range st.Tree {
 				if a.Kind == "plane" || a.Kind == "refPlane" {
-					ui.Button(a.Label).OnClick(func() {
+					ui.Button(tr(a.Label)).OnClick(func() {
 						s.send("activate", a.ID, a.Kind)
 					})
 				}
@@ -701,9 +701,9 @@ func (s *nativeWorkspace) properties() {
 			if i := slices.IndexFunc(st.Actions, func(a commandSpec) bool { return strings.HasPrefix(a.ID, "relation:") }); i >= 0 {
 				regular, relations = st.Actions[:i], st.Actions[i:]
 			}
-			for actions := range slices.Chunk(regular, 3) {
-				row().Style(style.Gap(6)).Children(func() {
-					for _, a := range actions {
+			if len(regular) > 0 {
+				row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+					for _, a := range regular {
 						if a.Label == "确定" || a.Label == "完成" || a.Label == "取消" {
 							color := style.Palette.Success
 							symbol := "done"
@@ -712,32 +712,30 @@ func (s *nativeWorkspace) properties() {
 								symbol = "cancel"
 							}
 
-							b := flat(a.Label).Style(style.Height(24), style.MinWidth(24), style.Background(color.Alpha(.13)), style.BorderWidth(1), style.BorderColor(color.Alpha(.6)))
+							b := flat(tr(a.Label)).Style(style.Height(24), style.MinWidth(24), style.Background(color.Alpha(.13)), style.BorderWidth(1), style.BorderColor(color.Alpha(.6)))
 							b.Style(style.Hover(style.Background(color.Alpha(.28))))
-							b.Children(func() { s.glyph(symbol, a.Label, 17) }).OnClick(func() {
+							b.Children(func() { s.glyph(symbol, tr(a.Label), 17) }).OnClick(func() {
 								s.send("action", a.ID, nil)
 							})
 						} else {
-							ui.Button(a.Label).OnClick(func() { s.send("action", a.ID, nil) })
+							ui.Button(tr(a.Label)).OnClick(func() { s.send("action", a.ID, nil) })
 						}
 					}
 				})
 			}
 			if len(relations) > 0 {
 				line()
-				ui.Text("添加几何关系").Style(style.FontWeight(style.Bold))
-				for group := range slices.Chunk(relations, 2) {
-					row().Style(style.Gap(6)).Children(func() {
-						for _, a := range group {
-							ui.Button(a.Label).OnClick(func() { s.send("action", a.ID, nil) })
-						}
-					})
-				}
+				ui.Text(tr("添加几何关系")).Style(style.FontWeight(style.Bold))
+				row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
+					for _, a := range relations {
+						ui.Button(tr(a.Label)).OnClick(func() { s.send("action", a.ID, nil) })
+					}
+				})
 			}
 			line()
 		}
 	})
-	ui.Show(func() bool { return s.state.Get().Preview != "" }, func() { ui.Text(func() string { return s.state.Get().Preview }) })
+	ui.Show(func() bool { return s.state.Get().Preview != "" }, func() { ui.Text(func() string { return tr(s.state.Get().Preview) }) })
 	// Key by path and widget type, never the current value. Preview and
 	// selection updates must not destroy the active text editor.
 	ui.For(func() []propertyRow { return propertyRows(s.state.Get()) }, func(r propertyRow) propertyRow { return r }, s.field)
@@ -898,6 +896,7 @@ func optionsFor(st *workspaceState, path, k string) fieldOptions {
 		names = []string{"给定深度", "贯穿", "中面"}
 	case "mirrorPlane":
 		ids = []string{"Front", "Top", "Right"}
+		names = []string{"前视", "上视", "右视"}
 	case "sketchId", "pathSketchId", "secondSketchId", "sourceFeature":
 		for _, a := range st.Tree {
 			if (k == "sourceFeature" && a.Kind == "feature") || (k != "sourceFeature" && a.Kind == "sketch") {
@@ -920,6 +919,7 @@ func (s *nativeWorkspace) field(r propertyRow) {
 	if label == "" {
 		label = r.key
 	}
+	label = tr(label)
 	send := func(val any) { s.send("field", r.path, val) }
 	value := func() any { return fieldValue(s.state.Get(), r.path) }
 	switch r.kind {
@@ -929,13 +929,23 @@ func (s *nativeWorkspace) field(r propertyRow) {
 		ui.Checkbox(checked, label).OnChange(func() { send(checked.Peek()) })
 	case "float64", "string":
 		row().Children(func() {
-			ui.Text(label).Style(style.Width(100))
+			ui.Text(label).Style(style.Width(100), style.NoShrink(true))
 			options := ui.NewMemoFunc(func() fieldOptions { return optionsFor(s.state.Get(), r.path, r.key) }, func(a, b fieldOptions) bool { return reflect.DeepEqual(a, b) })
 			ui.Dynamic(func() {
 				opts := options.Get()
 				model := func() string { return fmt.Sprint(value()) }
 				if len(opts.ids) > 0 {
-					choose(model, opts.ids, opts.names, func(v string) { send(v) })
+					names := slices.Clone(opts.names)
+					switch r.key {
+					case "sourceDocId", "viewId", "sketchId", "pathSketchId", "secondSketchId", "sourceFeature":
+					case "materialBody":
+						names[0] = tr(names[0])
+					default:
+						for i, name := range names {
+							names[i] = tr(name)
+						}
+					}
+					choose(model, opts.ids, names, func(v string) { send(v) })
 					return
 				}
 				text := ui.NewSignal("")

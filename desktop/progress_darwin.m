@@ -19,7 +19,7 @@ extern void openSolidProgressCancel(uintptr_t handle);
 
 // A non-blocking AppKit sheet leaves the main run loop available for
 // animation, canvas presentation and completion callbacks from the worker.
-uintptr_t openSolidProgress(uintptr_t owner) {
+uintptr_t openSolidProgress(uintptr_t owner, const char *cancel) {
     NSWindow *window = (NSWindow *)owner;
     if (!window || window.attachedSheet) return 0;
     OSProgressPanel *panel = [[OSProgressPanel alloc] initWithContentRect:NSMakeRect(0,0,376,112)
@@ -30,7 +30,7 @@ uintptr_t openSolidProgress(uintptr_t owner) {
     panel->heading.frame = NSMakeRect(24,70,328,20);
     panel->heading.font = [NSFont boldSystemFontOfSize:NSFont.systemFontSize];
     [panel.contentView addSubview:panel->heading];
-    panel->cancelButton = [NSButton buttonWithTitle:@"取消" target:panel action:@selector(cancelOperation:)];
+    panel->cancelButton = [NSButton buttonWithTitle:[NSString stringWithUTF8String:cancel] target:panel action:@selector(cancelOperation:)];
     panel->cancelButton.frame = NSMakeRect(260,65,98,28);
     panel->cancelButton.keyEquivalent = @"\033";
     panel->cancelButton.hidden = YES;

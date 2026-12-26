@@ -1100,15 +1100,16 @@ func TestMCPSystemSettings(t *testing.T) {
 	c := referenceClient(t, s)
 	read := func() map[string]any { return c.mustTool("workspace", map[string]any{"action": "settings"}) }
 	before := read()
-	if num(before, "recoveryMinutes") != 1 || before["backup"] != true || before["recoveryAvailable"] != true {
+	if before["language"] != "zh-CN" || num(before, "recoveryMinutes") != 1 || before["backup"] != true || before["recoveryAvailable"] != true {
 		t.Fatal(before)
 	}
 	ws := newWorkspace()
-	ws.applyPreferences(s, []settingsPage{{Rows: []settingRow{{Key: "backup", Value: "false"}, {Key: "recoveryMinutes", Value: "10"}, {Key: "windowBlur", Value: "false"}}}})
+	defer ws.setLanguage("zh-CN")
+	ws.applyPreferences(s, []settingsPage{{Rows: []settingRow{{Key: "language", Value: "ja"}, {Key: "backup", Value: "false"}, {Key: "recoveryMinutes", Value: "10"}, {Key: "windowBlur", Value: "false"}}}})
 	s.SetGBViews(true)
 	s.setRecoveryOptions(-1, true)
 	got := read()
-	if !ws.blurDisabled.Peek() || got["gbViews"] != true || got["backup"] != false || num(got, "recoveryMinutes") != 10 || s.recoveryInterval() != 10*time.Minute {
+	if got["language"] != "ja" || !ws.blurDisabled.Peek() || got["gbViews"] != true || got["backup"] != false || num(got, "recoveryMinutes") != 10 || s.recoveryInterval() != 10*time.Minute {
 		t.Fatal(got)
 	}
 	_, fid := buildPlateInActivePart(t, s, 12)

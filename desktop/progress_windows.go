@@ -38,7 +38,7 @@ func systemProgress(owner uintptr) progressPanel {
 	t = append(t, 9)
 	t.text("Segoe UI")
 	t.add(0x82, 10, 14, 10, 146, 12, winVisible, "")
-	t.add(0x80, 2, 162, 5, 60, 18, winTab, "取消")
+	t.add(0x80, 2, 162, 5, 60, 18, winTab, tr("取消"))
 	t.add(0x82, 11, 14, 46, 208, 13, winVisible, "")
 	// DLGTEMPLATE uses a UTF-16 class name for non-standard controls.
 	if len(t)%2 != 0 {

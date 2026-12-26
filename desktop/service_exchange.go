@@ -74,8 +74,8 @@ func (s *Solid) PickSolidWorksPath() (string, error) {
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:  mygo.FocusedWindow(),
-		Title:   "重建 SOLIDWORKS 零件特征或装配配合",
-		Filters: []mygo.FileFilter{{Name: "SOLIDWORKS 零件或装配体", Extensions: []string{"sldprt", "sldasm"}}},
+		Title:   tr("重建 SOLIDWORKS 零件特征或装配配合"),
+		Filters: []mygo.FileFilter{{Name: tr("SOLIDWORKS 零件或装配体"), Extensions: []string{"sldprt", "sldasm"}}},
 	})
 	if err != nil || len(paths) == 0 {
 		return "", err
@@ -446,8 +446,8 @@ func (s *Solid) PickStepAssemblyPath() (string, error) {
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:  mygo.FocusedWindow(),
-		Title:   "按装配体打开 STEP",
-		Filters: []mygo.FileFilter{{Name: "STEP 装配体", Extensions: []string{"step", "stp"}}},
+		Title:   tr("按装配体打开 STEP"),
+		Filters: []mygo.FileFilter{{Name: tr("STEP 装配体"), Extensions: []string{"step", "stp"}}},
 	})
 	if err != nil || len(paths) == 0 {
 		return "", err
@@ -603,23 +603,23 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 	}
 	switch spec.ext {
 	case "fcstd":
-		spec.filterName = "FreeCAD 零件"
-		spec.dialogTitle = "导出 FreeCAD 零件"
+		spec.filterName = tr("FreeCAD 零件")
+		spec.dialogTitle = tr("导出 FreeCAD 零件")
 	case "sldprt":
-		spec.filterName = "SOLIDWORKS 零件"
-		spec.dialogTitle = "通过 SOLIDWORKS 导出零件"
+		spec.filterName = tr("SOLIDWORKS 零件")
+		spec.dialogTitle = tr("通过 SOLIDWORKS 导出零件")
 	case "f3d":
-		spec.filterName = "Autodesk Fusion 归档"
-		spec.dialogTitle = "通过 Fusion 加载项导出零件"
+		spec.filterName = tr("Autodesk Fusion 归档")
+		spec.dialogTitle = tr("通过 Fusion 加载项导出零件")
 	case "glb":
-		spec.filterName = "GLB 模型文件"
-		spec.dialogTitle = "导出 GLB"
+		spec.filterName = tr("GLB 模型文件")
+		spec.dialogTitle = tr("导出 GLB")
 	case "urdf":
-		spec.filterName = "URDF 机器人描述"
-		spec.dialogTitle = "导出 URDF"
+		spec.filterName = tr("URDF 机器人描述")
+		spec.dialogTitle = tr("导出 URDF")
 	default:
-		spec.filterName = strings.ToUpper(spec.ext) + " 文件"
-		spec.dialogTitle = "导出 " + strings.ToUpper(spec.ext)
+		spec.filterName = strings.ToUpper(spec.ext) + tr(" 文件")
+		spec.dialogTitle = tr("导出 ") + strings.ToUpper(spec.ext)
 	}
 	return spec
 }

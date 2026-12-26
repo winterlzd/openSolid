@@ -58,7 +58,7 @@ func (s *nativeWorkspace) renderCommand(action string) {
 		}
 	case "reset":
 		p.setup.Set(defaultRenderSetup())
-		p.status.Set("已恢复默认渲染设置")
+		p.status.Set(tr("已恢复默认渲染设置"))
 	default:
 		p.page.Set(action)
 	}
@@ -95,7 +95,7 @@ func (s *nativeWorkspace) handleCamera(svc *Solid, shot renderCameraMessage) {
 		return
 	}
 	if st.Revision != shot.Revision {
-		p.status.Set("视图已改变，请重试")
+		p.status.Set(tr("视图已改变，请重试"))
 		return
 	}
 	a := p.setup.Peek()
@@ -104,7 +104,7 @@ func (s *nativeWorkspace) handleCamera(svc *Solid, shot renderCameraMessage) {
 		updated.options.Camera = &shot.Camera
 		updated.options.View = "saved"
 		p.setup.Set(&updated)
-		p.status.Set("已保存当前视角")
+		p.status.Set(tr("已保存当前视角"))
 		return
 	}
 	if shot.Action != "start" || st.Disabled["render:start"] != "" {
@@ -117,7 +117,7 @@ func (s *nativeWorkspace) handleCamera(svc *Solid, shot renderCameraMessage) {
 	}
 	format := a.format.Peek()
 	if format != "png" && req.Options.Background == "transparent" {
-		p.status.Set("透明背景需要 PNG 格式")
+		p.status.Set(tr("透明背景需要 PNG 格式"))
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -133,11 +133,11 @@ func (s *nativeWorkspace) handleCamera(svc *Solid, shot renderCameraMessage) {
 			s.renderBusy.Set(false)
 			switch {
 			case errors.Is(err, context.Canceled):
-				p.status.Set("渲染已取消")
+				p.status.Set(tr("渲染已取消"))
 			case err != nil:
 				p.status.Set(err.Error())
 			case path != "":
-				p.status.Set("已保存 · " + path)
+				p.status.Set(tr("已保存 · ") + path)
 			}
 		})
 	}()
@@ -150,11 +150,11 @@ func (s *Solid) saveRender(ctx context.Context, w *mygo.Window, title, format st
 	}
 	name := strings.TrimPrefix(filepath.Base(title), "*")
 	name = strings.TrimSuffix(name, filepath.Ext(name))
-	filter := mygo.FileFilter{Name: "PNG 图片", Extensions: []string{"png"}}
+	filter := mygo.FileFilter{Name: tr("PNG 图片"), Extensions: []string{"png"}}
 	if format == "jpg" {
-		filter = mygo.FileFilter{Name: "JPEG 图片", Extensions: []string{"jpg", "jpeg"}}
+		filter = mygo.FileFilter{Name: tr("JPEG 图片"), Extensions: []string{"jpg", "jpeg"}}
 	}
-	path, err := save(mygo.SaveDialogOptions{Parent: w, Title: "渲染到图片", ButtonLabel: "开始渲染", DefaultPath: name + "-渲染." + format, Filters: []mygo.FileFilter{filter}, CreateDirectories: true})
+	path, err := save(mygo.SaveDialogOptions{Parent: w, Title: tr("渲染到图片"), ButtonLabel: tr("开始渲染"), DefaultPath: name + "-渲染." + format, Filters: []mygo.FileFilter{filter}, CreateDirectories: true})
 	if err != nil || path == "" {
 		return "", err
 	}
@@ -170,13 +170,13 @@ func (s *Solid) saveRender(ctx context.Context, w *mygo.Window, title, format st
 func (s *nativeWorkspace) chooseStudioImage(p *renderPanel, dest *ui.Signal[string], hdr bool) {
 	w := s.window
 	ext := []string{"png", "jpg", "jpeg"}
-	title := "选择背板图片"
+	title := tr("选择背板图片")
 	if hdr {
 		ext = append(ext, "hdr")
-		title = "选择全景环境图"
+		title = tr("选择全景环境图")
 	}
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w, Title: title, Filters: []mygo.FileFilter{{Name: "图片", Extensions: ext}}})
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w, Title: title, Filters: []mygo.FileFilter{{Name: tr("图片"), Extensions: ext}}})
 		w.Update(func() {
 			if err != nil {
 				p.status.Set(err.Error())

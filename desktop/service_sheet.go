@@ -81,8 +81,8 @@ func (s *Solid) ReadBendTable() (string, error) {
 		return "", fmt.Errorf("无头模式请传入折弯表内容")
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent: mygo.FocusedWindow(), Title: "读入折弯表",
-		Filters: []mygo.FileFilter{{Name: "UTF-8 CSV 折弯表", Extensions: []string{"csv"}}},
+		Parent: mygo.FocusedWindow(), Title: tr("读入折弯表"),
+		Filters: []mygo.FileFilter{{Name: tr("UTF-8 CSV 折弯表"), Extensions: []string{"csv"}}},
 	})
 	if err != nil || len(paths) == 0 {
 		return "", err

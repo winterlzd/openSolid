@@ -102,17 +102,22 @@ func setWorkspaceBackdrop(w *mygo.Window, v mygo.Vibrancy) {
 
 func (s *nativeWorkspace) applyPreferences(svc *Solid, pages []settingsPage) {
 	values := map[string]string{}
+	for _, page := range pages {
+		for _, row := range page.Rows {
+			if len(row.IDs) != len(row.Labels) {
+				return
+			}
+			values[row.Key] = row.Value
+		}
+	}
+	s.setLanguage(values["language"])
 	for i, page := range pages {
 		for j := range page.Rows {
 			r := &page.Rows[j]
-			if len(r.IDs) != len(r.Labels) {
-				return
-			}
-			values[r.Key] = r.Value
 			if r.Key == "windowBlur" && !supportsWindowBlur() {
 				r.Disabled = true
 				r.Value = "false"
-				pages[i].Note = "当前系统不支持窗口背景模糊，工作区使用不透明背景。"
+				pages[i].Note = tr("当前系统不支持窗口背景模糊，工作区使用不透明背景。")
 			}
 		}
 		if runtime.GOOS != "darwin" {
@@ -154,21 +159,21 @@ func (s *nativeWorkspace) modals() {
 	})
 	ui.Dialog(s.newOpen, func(panel ui.Element) {
 		ui.Column().Style(style.Width(340), style.Padding(16), style.Gap(10)).Children(func() {
-			ui.Text("新建文档").Style(style.FontWeight(style.Bold))
+			ui.Text(tr("新建文档")).Style(style.FontWeight(style.Bold))
 			for i, name := range []string{"零件", "装配体", "工程图"} {
-				ui.Button(name).OnClick(func() {
+				ui.Button(tr(name)).OnClick(func() {
 					s.newOpen.Set(false)
 					s.send("new", []string{"part", "assembly", "drawing"}[i], nil)
 				})
 			}
 
 			ui.Show(func() bool { return s.state.Get().DocType == "part" }, func() {
-				ui.Button("从当前零件生成装配体").OnClick(func() { s.newOpen.Set(false); s.run("doc:makeAssembly") })
+				ui.Button(tr("从当前零件生成装配体")).OnClick(func() { s.newOpen.Set(false); s.run("doc:makeAssembly") })
 			})
 			ui.Show(func() bool { return s.state.Get().DocType == "part" || s.state.Get().DocType == "assembly" }, func() {
-				ui.Button("从当前文档生成工程图").OnClick(func() { s.newOpen.Set(false); s.run("doc:makeDrawing") })
+				ui.Button(tr("从当前文档生成工程图")).OnClick(func() { s.newOpen.Set(false); s.run("doc:makeDrawing") })
 			})
-			ui.Button("取消").OnClick(func() {
+			ui.Button(tr("取消")).OnClick(func() {
 				s.newOpen.Set(false)
 			})
 		})
@@ -186,17 +191,17 @@ func (s *nativeWorkspace) modals() {
 		value := ui.NewSignal(p.Value)
 		reply := func(id string) { choice = id; p.Value = value.Peek(); s.dialog.Set(nil) }
 		ui.ScrollView().Style(style.Width(420), style.MaxHeight(height), style.Gap(12), style.Padding(16)).Children(func() {
-			ui.Text(p.Title).Style(style.FontWeight(style.Bold))
+			ui.Text(tr(p.Title)).Style(style.FontWeight(style.Bold))
 			if p.Text != "" {
-				ui.Text(p.Text)
+				ui.Text(tr(p.Text))
 			}
 			if p.Input {
 				ui.TextInput(value).OnSubmit(func() { reply("ok") }).AutoFocus()
 			}
 			for _, a := range p.Choices {
-				ui.Button(a.Label).OnClick(func() { reply(a.ID) })
+				ui.Button(tr(a.Label)).OnClick(func() { reply(a.ID) })
 			}
-			ui.Button("取消").OnClick(func() { reply("") })
+			ui.Button(tr("取消")).OnClick(func() { reply("") })
 		})
 	})
 }

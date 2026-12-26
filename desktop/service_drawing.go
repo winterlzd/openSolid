@@ -1541,9 +1541,9 @@ func (s *Solid) ExportDrawingFile(format string) (string, error) {
 	}
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 		Parent:      mygo.FocusedWindow(),
-		Title:       "导出工程图 " + strings.ToUpper(ext),
+		Title:       tr("导出工程图 ") + strings.ToUpper(ext),
 		DefaultPath: title + "." + ext,
-		Filters:     []mygo.FileFilter{{Name: strings.ToUpper(ext) + " 文件", Extensions: []string{ext}}},
+		Filters:     []mygo.FileFilter{{Name: strings.ToUpper(ext) + tr(" 文件"), Extensions: []string{ext}}},
 	})
 	if err != nil || path == "" {
 		return "", err

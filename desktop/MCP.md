@@ -14,7 +14,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 
 首次保存必须提供带文件名的目标路径，例如 `{"action":"save","path":"/work/支板.osd"}`。标题可为桌面另存为对话框提供建议，保存后的标题以文件名为准。首次保存会拒绝空白名称、仅扩展名以及 `*零件` 占位名。后续保存可省略路径。
 
-使用 `workspace` 的 `{"action":"settings"}` 只读查询当前会话的投影习惯 `gbViews`、恢复目录可用状态 `recoveryAvailable`、自动恢复间隔 `recoveryMinutes` 和覆盖保存前备份 `backup`。独立进程未启动恢复服务时，`recoveryAvailable` 为 `false`。查询不修改偏好或文档，不返回本机字体和路径。
+使用 `workspace` 的 `{"action":"settings"}` 只读查询当前会话的界面语言 `language`（`zh-CN`、`en` 或 `ja`，独立进程默认 `zh-CN`）、投影习惯 `gbViews`、恢复目录可用状态 `recoveryAvailable`、自动恢复间隔 `recoveryMinutes` 和覆盖保存前备份 `backup`。独立进程未启动恢复服务时，`recoveryAvailable` 为 `false`。查询不修改偏好或文档，不返回本机字体和路径。
 
 ## 渲染图片
 

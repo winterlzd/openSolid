@@ -99,7 +99,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 	case "status":
 		return mcp.JSONResult(a.compactWorkspace()), nil
 	case "settings":
-		return mcp.JSONResult(a.workspaceSettings()), nil
+		return mcp.JSONResult(a.workspaceSettings(currentLanguage())), nil
 	case "list_recovery":
 		entries, err := a.svc.ListRecovery()
 		if err != nil {

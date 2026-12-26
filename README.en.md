@@ -18,6 +18,8 @@ openSolid is a cross-platform parametric CAD prototype that preserves **SolidWor
 
 The native MyGo [Home dialog](docs/images/desktop-home.png) opens at startup. Create a part, assembly or drawing, or browse recent files and folders. The ten most recent entries include recovery copies, which open as unsaved documents.
 
+To change the interface language, click the gear on Home or in the title bar. Choose **设置 → 外观 → 语言** (Settings → Appearance → Language), select **English**, **日本語** or **简体中文**, then click **确定** (OK). Your choice is saved locally.
+
 ## Materials and rendering
 
 Use the [Render tab](desktop/README.md#材质与渲染) in a part or assembly to frame the shot in the regular viewport, then choose appearances, lighting, camera settings and resolution. Select **Start rendering** to save a CPU ray-traced PNG or JPEG. This image uses the [gear pair sample](desktop/testdata/r5/gear-pair.osa) with brushed steel and copper finishes.

@@ -172,7 +172,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs/links/formulas",
+		Description: "Files/tabs/links/formulas. settings reads UI language, projection and recovery preferences.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

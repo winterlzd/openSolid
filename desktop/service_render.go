@@ -164,7 +164,7 @@ func (s *Solid) renderImage(parent context.Context, path string, req renderReque
 		return err
 	}
 	img, err := studio.Render(ctx, objects, o, func(percent int) {
-		job.item(fmt.Sprintf("正在渲染 %d × %d · %d%%", o.Width, o.Height, percent), percent, 100)
+		job.item(fmt.Sprintf(tr("正在渲染 %d × %d · %d%%"), o.Width, o.Height, percent), percent, 100)
 	})
 	if err != nil {
 		return err

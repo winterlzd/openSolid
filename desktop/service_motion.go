@@ -380,7 +380,7 @@ func (s *Solid) ExportMotionCSV(ctx context.Context, study cad.MotionStudy, docI
 		}
 		return MotionExport{Name: filepath.Base(name), CSV: buf.String()}, ctx.Err()
 	}
-	path, err := save(mygo.SaveDialogOptions{Parent: mygo.FocusedWindow(), Title: "导出运动研究结果", DefaultPath: name, Filters: []mygo.FileFilter{{Name: "CSV 文件", Extensions: []string{"csv"}}}})
+	path, err := save(mygo.SaveDialogOptions{Parent: mygo.FocusedWindow(), Title: tr("导出运动研究结果"), DefaultPath: name, Filters: []mygo.FileFilter{{Name: tr("CSV 文件"), Extensions: []string{"csv"}}}})
 	if err != nil || path == "" {
 		return MotionExport{}, err
 	}

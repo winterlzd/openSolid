@@ -55,6 +55,7 @@ type nativeWorkspace struct {
 	showSettings                        func([]settingsPage) map[string]string
 	window                              *mygo.Window
 	settingsOpen                        bool
+	language                            int32
 	dialog                              *ui.Signal[*prompt]
 }
 
@@ -264,7 +265,7 @@ func (svc *Solid) WorkspaceSync(ctx context.Context, channel, data string) error
 		update = func() { s.coords.Set(data) }
 	case "notice":
 		update = func() {
-			s.notice.Set(data)
+			s.notice.Set(tr(data))
 			s.noticeSeq++
 			seq := s.noticeSeq
 			time.AfterFunc(4*time.Second, func() {
@@ -395,18 +396,19 @@ func (s *nativeWorkspace) menuItems(items []commandSpec) func(*ui.Menu) {
 	return func(m *ui.Menu) {
 		for _, a := range items {
 			reason := s.state.Peek().Disabled[a.ID]
-			m.Item(a.Label).Disabled(reason != "").Tooltip(reason).OnClick(func() {
+			m.Item(tr(a.Label)).Disabled(reason != "").Tooltip(tr(reason)).OnClick(func() {
 				s.run(a.ID)
 			})
 		}
 	}
 }
 func (s *nativeWorkspace) tool(a commandSpec, mode string) {
+	a.Label, a.Hint = tr(a.Label), tr(a.Hint)
 	reason := func() string {
 		if a.ID == "render:start" && s.renderBusy.Get() {
-			return "正在渲染"
+			return tr("正在渲染")
 		}
-		return s.state.Get().Disabled[a.ID]
+		return tr(s.state.Get().Disabled[a.ID])
 	}
 	b := flat(a.Label).Disabled(func() bool { return reason() != "" }).Tooltip(func() string { return strings.TrimSpace(a.Label + " " + a.Hint + " " + reason()) }).
 		Checked(func() bool {
@@ -439,7 +441,7 @@ func (s *nativeWorkspace) tool(a commandSpec, mode string) {
 		if mode == "small" {
 			h = 24
 		}
-		flat(a.Label+"选项").Style(style.Width(13), style.Height(h)).PopoverMenuButton(s.menuItems(a.Flyout)).Children(func() { ui.Text("▾").Style(style.FontSize(9), style.TextColor(style.Palette.TextMuted)) })
+		flat(a.Label+tr("选项")).Style(style.Width(13), style.Height(h)).PopoverMenuButton(s.menuItems(a.Flyout)).Children(func() { ui.Text("▾").Style(style.FontSize(9), style.TextColor(style.Palette.TextMuted)) })
 	}
 }
 
@@ -457,7 +459,7 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 	}
 	narrow := width-left-right < 820
 	button := func(id, label, icon string) ui.Element {
-		return flat(label).Style(style.Width(25), style.Height(25), style.NoShrink(true)).Children(func() { s.icon(icon, 17) }).OnClick(func() {
+		return flat(tr(label)).Style(style.Width(25), style.Height(25), style.NoShrink(true)).Children(func() { s.icon(icon, 17) }).OnClick(func() {
 			s.run(id)
 		})
 	}
@@ -491,9 +493,9 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 			kind := ui.NewMemo(func() string {
 				st := s.state.Get()
 				if st.Tool != "" {
-					return "草图"
+					return tr("草图")
 				}
-				return map[string]string{"assembly": "装配体", "drawing": "工程图", "part": "零件"}[st.DocType]
+				return tr(map[string]string{"assembly": "装配体", "drawing": "工程图", "part": "零件"}[st.DocType])
 			})
 			ui.Show(func() bool { return kind.Get() != "" }, func() {
 				ui.Text(kind).Style(style.NoWrap(true), style.NoShrink(true), style.FontSize(10.5), style.TextColor(style.Palette.Accent), style.Padding(3, 7), style.Background(style.Palette.Accent.Alpha(.13)), style.Radius(5))
@@ -511,10 +513,10 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 			}).Style(style.NoWrap(true), style.FontSize(12.5), style.FontWeight(500), style.MinWidth(0), style.Overflow(style.Clip))
 		})
 		if !narrow {
-			flat("搜索命令 (W)").Style(style.Width(162), style.Height(25), style.Padding(0, 8), style.Justify(style.Start), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6)).Children(func() {
+			flat(tr("搜索命令 (W)")).Style(style.Width(186), style.Height(25), style.Padding(0, 8), style.Justify(style.Start), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6)).Children(func() {
 				row().Children(func() {
 					s.icon("zoomArea", 14)
-					ui.Text("搜索命令 (W)…").Style(style.TextColor(style.Palette.TextMuted), style.FontSize(11))
+					ui.Text(tr("搜索命令 (W)…")).Style(style.TextColor(style.Palette.TextMuted), style.FontSize(11))
 				})
 			}).OnClick(func() {
 				s.searchOpen.Set(true)
@@ -548,12 +550,12 @@ func (s *nativeWorkspace) documents() {
 						}).OnClick(func() {
 							s.send("switch", d.ID, nil)
 						})
-						flat("关闭文档").Style(style.Width(23), style.Height(21)).Children(func() { ui.Text("×").Style(style.FontSize(14), style.TextColor(style.Palette.TextMuted)) }).OnClick(func() {
+						flat(tr("关闭文档")).Style(style.Width(23), style.Height(21)).Children(func() { ui.Text("×").Style(style.FontSize(14), style.TextColor(style.Palette.TextMuted)) }).OnClick(func() {
 							s.send("close", d.ID, nil)
 						})
 					})
 				})
-				flat("新建文档").Style(style.Width(26), style.Height(25)).Children(func() { ui.Text("＋").Style(style.FontSize(15)) }).OnClick(func() {
+				flat(tr("新建文档")).Style(style.Width(26), style.Height(25)).Children(func() { ui.Text("＋").Style(style.FontSize(15)) }).OnClick(func() {
 					s.newOpen.Set(true)
 				})
 			})
@@ -575,13 +577,15 @@ func (s *nativeWorkspace) ribbon(docType string, catalog *commandCatalog) {
 	tabs := nativeCommandTabs(docType)
 	selected := ui.NewSignal(max(0, slices.Index(tabs, s.state.Peek().Tab)))
 	ui.Watch(func() string { return s.state.Get().Tab }, func(key, _ string) { selected.Set(max(0, slices.Index(tabs, key))) })
-	parts := ui.TabsBase(selected)
-	parts.List.Style(style.Height(26), style.Align(style.End), style.Padding(0, 7), style.Gap(2)).OnChange(func() { s.send("tab", tabs[selected.Peek()], nil) }).Children(func() {
-		for _, key := range tabs {
-			label := catalog.Labels[key]
-			parts.Tab().Label(label).Style(style.Height(23), style.Padding(0, 12), style.Align(style.Center), style.Justify(style.Center), style.Radius(6, 6, 0, 0), style.TextColor(style.Palette.TextMuted),
-				style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Surface), style.TextColor(style.Palette.Accent), style.FontWeight(600))).Children(func() { ui.Text(label).Style(style.NoWrap(true), style.FontSize(11.5)) })
-		}
+	ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Height(26), style.NoShrink(true)).Children(func() {
+		parts := ui.TabsBase(selected)
+		parts.List.Style(style.NoShrink(true), style.Height(26), style.Align(style.End), style.Padding(0, 7), style.Gap(2)).OnChange(func() { s.send("tab", tabs[selected.Peek()], nil) }).Children(func() {
+			for _, key := range tabs {
+				label := tr(catalog.Labels[key])
+				parts.Tab().Label(label).Style(style.NoShrink(true), style.Height(23), style.Padding(0, 9), style.Align(style.Center), style.Justify(style.Center), style.Radius(6, 6, 0, 0), style.TextColor(style.Palette.TextMuted),
+					style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Surface), style.TextColor(style.Palette.Accent), style.FontWeight(600))).Children(func() { ui.Text(label).Style(style.NoWrap(true), style.FontSize(11.5)) })
+			}
+		})
 	})
 	ui.DynamicOn(selected.Get, func(index int) {
 		ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Height(79)).Children(func() {
@@ -607,7 +611,7 @@ func (s *nativeWorkspace) ribbon(docType string, catalog *commandCatalog) {
 								}
 							}
 						})
-						ui.Text(g.Label).Style(style.NoWrap(true), style.FontSize(10), style.TextColor(style.Palette.TextMuted))
+						ui.Text(tr(g.Label)).Style(style.NoWrap(true), style.FontSize(10), style.TextColor(style.Palette.TextMuted))
 					})
 				}
 			})
@@ -625,7 +629,7 @@ func (s *nativeWorkspace) view() {
 		ui.Show(empty.Get, func() {
 			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
 				s.icon("logo", 56)
-				ui.Button("打开主页").OnClick(s.showHome)
+				ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { ui.Button(tr("打开主页")).OnClick(s.showHome) })
 			})
 		})
 		ui.Show(func() bool { return !empty.Get() }, func() {
@@ -635,7 +639,7 @@ func (s *nativeWorkspace) view() {
 			})
 		})
 		ui.Row().Style(style.Align(style.Stretch), style.Grow(1), style.MinHeight(0), style.When(empty.Get, style.Height(0), style.Grow(0), style.Overflow(style.Clip))).Children(func() {
-			ui.Split(s.width, s.manager, s.canvas).Limits(ui.SplitLimits{FirstMin: 245, FirstMax: 520, SecondMin: 280}).Style(style.Grow(1), style.MinWidth(0))
+			ui.Split(s.width, func() { ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.manager() }) }, s.canvas).Limits(ui.SplitLimits{FirstMin: 245, FirstMax: 520, SecondMin: 280}).Style(style.Grow(1), style.MinWidth(0))
 			type taskContext struct{ docType, side, studioID string }
 			context := ui.NewMemo(func() taskContext {
 				st := s.state.Get()
@@ -658,6 +662,6 @@ func (s *nativeWorkspace) view() {
 		ui.Show(func() bool { return !empty.Get() }, func() { ui.Dynamic(func() { s.catalog.Get(); s.status() }) })
 	})
 	ui.Watch(s.home.open.Get, func(open, _ bool) { s.homeVisible.Store(open) })
-	s.homeView()
+	ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.homeView() })
 	s.modals()
 }

@@ -3890,12 +3890,12 @@ func buildBoundsForIdx(bodies []*cad.Mesh, bodyIdx int) (cad.Vec3, cad.Vec3) {
 	return mn, mx
 }
 
-// Only settings relevant to CAD commands are exposed, never local font names.
-func (a *mcpAdapter) workspaceSettings() map[string]any {
+// Expose the language code, never translations, paths or local font names.
+func (a *mcpAdapter) workspaceSettings(language string) map[string]any {
 	s := a.svc
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return map[string]any{"gbViews": s.ws.gbViews, "recoveryAvailable": s.recoveryDir != "",
+	return map[string]any{"language": language, "gbViews": s.ws.gbViews, "recoveryAvailable": s.recoveryDir != "",
 		"recoveryMinutes": s.recoveryMinutes, "backup": !s.backupDisabled}
 }
 

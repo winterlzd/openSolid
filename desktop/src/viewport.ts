@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { drawControls, pickControl, type SurfaceControls, type SurfacePoleDrag } from "./surface_controls";
 import { modelKinds, sketchKinds, SelectionFilters } from "./selection_filters";
 import { OtherFaces } from "./other_faces";
@@ -6368,7 +6369,8 @@ export class Viewport {
         this.planeLabelEls.set(p.key, el);
       }
       const nextCls = `lbl plane${this.selectedPlaneKeys.has(p.key) ? " sel" : ""}`;
-      if (el.textContent !== p.name) el.textContent = p.name;
+      const label = p.isStandard ? t(p.name) : p.name;
+      if (el.textContent !== label) el.textContent = label;
       if (el.className !== nextCls) el.className = nextCls;
       const half = p.size * 0.44;
       localTop.set(0, half, 0).applyQuaternion(p.mesh.quaternion).add(p.mesh.position);
@@ -6377,7 +6379,7 @@ export class Viewport {
         if (el.style.display !== "none") el.style.display = "none";
       } else {
         if (el.style.display !== "") el.style.display = "";
-        anchors.push({ key: p.key, el, x: pr.x, y: pr.y, sig: `${p.name}|${nextCls}` });
+        anchors.push({ key: p.key, el, x: pr.x, y: pr.y, sig: `${label}|${nextCls}` });
       }
     }
     // Measure only uncached/changed plane labels before any positional writes

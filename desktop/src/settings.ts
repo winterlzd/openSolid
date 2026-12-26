@@ -1,3 +1,4 @@
+import { applyLanguage, languages, translate, t, type Language } from "./i18n";
 import { nativeCanvas, syncNative } from "./native_workspace";
 import type { DisplayStyle } from "./viewport";
 // Application settings for openSolid Desktop.
@@ -117,6 +118,7 @@ export function viewControls(): Readonly<ViewControls> {
 }
 
 export interface AppSettings {
+  language: Language;
   windowBlur: boolean;
   displayStyle: DisplayStyle;
   recoveryMinutes: number;
@@ -138,6 +140,7 @@ const STORAGE_KEY = "openSolid.settings.v1";
 
 export function defaultSettings(): AppSettings {
   return {
+    language: "zh-CN",
     adaptiveNavigation: true, softwareSampling: "auto",
     lightweight: false, memoryMiB: 512, gpuMiB: 256,
     windowBlur: true, displayStyle: "shadedEdges", recoveryMinutes: 1, backup: true, viewLabels: true,
@@ -212,6 +215,7 @@ function fonts(group: "viewportFont" | "drawingFont", label: string) {
 }
 const pages = [
   { title: "外观", icon: "paintpalette", note: "窗口背景效果取决于系统支持。开启减少透明度或高对比度时，工作区自动使用不透明背景。", rows: [
+    option("language", "语言", [...languages], ["简体中文", "English", "日本語"]),
     option("windowBlur", "模糊窗口背景"), option("controls.triad", "显示视图坐标轴"), option("controls.pivot", "旋转时显示中心点"),
     option("displayStyle", "模型显示样式", ["shadedEdges", "shaded", "hlv", "hidden", "wire"], ["带边线上色", "上色", "消除隐藏线", "隐藏线可见", "线架图"]),
   ] },
@@ -269,9 +273,10 @@ export function normalizeSettings(raw: Partial<AppSettings>, edits: Record<strin
 }
 
 export function settingsPages(settings = cachedSettings, platform = typeof document === "undefined" ? undefined : document.documentElement.dataset.platform) {
-  return pages.map(page => ({ ...page, rows: page.rows
+  const localize = (text: string) => translate(text, settings.language);
+  return pages.map(page => ({ ...page, title: localize(page.title), note: localize(page.note), rows: page.rows
     .filter(row=>row.key!=="softwareSampling" || !platform || platform==="linux")
-    .map(row => ({ ...row, value: String(readOption(settings, row.key)) })) }));
+    .map(row => ({ ...row, label: localize(row.label), labels: row.labels.map(localize), value: String(readOption(settings, row.key)) })) }));
 }
 
 export function windowBlurEnabled() { return cachedSettings.windowBlur; }
@@ -318,6 +323,7 @@ export function applyAppSettings(next?: AppSettings): void {
   }
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  applyLanguage(cachedSettings.language);
   // Only 3D viewport and engineering drawing font variables are updated;
   // --font (UI chrome) stays on the system font and cannot be changed.
   root.style.setProperty("--viewport-font", getViewportFontFamily());
@@ -346,9 +352,9 @@ export function openSettingsModal() {
   if (document.querySelector("#settings-modal[open]")) return;
   const dialog = document.createElement("dialog");
   dialog.id = "settings-modal";
-  dialog.setAttribute("aria-label", "设置");
-  dialog.innerHTML = `<main><nav aria-label="设置分类"></nav><section></section></main>
-    <footer><button>重置本页</button><button>全部重置</button><button>取消</button><button class="primary">确定</button></footer>`;
+  dialog.setAttribute("aria-label", t("设置"));
+  dialog.innerHTML = `<main><nav aria-label="${t("设置分类")}"></nav><section></section></main>
+    <footer><button>${t("重置本页")}</button><button>${t("全部重置")}</button><button>${t("取消")}</button><button class="primary">${t("确定")}</button></footer>`;
   const nav = dialog.querySelector("nav")!, panel = dialog.querySelector("section")!;
   const draft = settingsPages();
   let current = 0;
@@ -393,7 +399,7 @@ export function openSettingsModal() {
       if (row.kind === "text") {
         const example = document.createElement("output");
         example.dataset.preview = row.key.split(".")[0]!;
-        example.textContent = "前视基准面  ·  Ø28.00 ±0.05  ·  剖面 A-A";
+        example.textContent = t("前视基准面  ·  Ø28.00 ±0.05  ·  剖面 A-A");
         panel.append(example);
       }
     }
