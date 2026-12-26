@@ -53,6 +53,19 @@ export async function bundleReader() {
           .replace(grid, `${grid} const xyz=projectionGrid(s,G,H,bsplineSurface);`)
           .replace(sample, `d=xyz?gridDistance(xyz,i*(H+1)+j,p):dist(p,bsplineSurface(s,u,v).p);`) };
       });
+      // A seam vertex on a closed spline projects to both ends of its
+      // domain. Resolve this tie before testing the edge's travel direction.
+      b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]brep[\\/]procedural\.js$/ }, args => {
+        const source = readFileSync(args.path,"utf8");
+        const anchor = "let t0=a.t,t1=b.t;";
+        if (source.split(anchor).length !== 2) throw new Error("SLDPRT 曲线端点接口已变化");
+        return {loader:"js", contents:source.replace(anchor, `${anchor}
+          if (c.type==='bspline' && c.closed && e.v[0]!==e.v[1] && (t1>t0)!==same) {
+            const [lo,hi]=G.curveRange(c), start=same?lo:hi, end=same?hi:lo;
+            if (G.dist(G.curvePoint(c,start),p0)<=1e-11) t0=start;
+            if (G.dist(G.curvePoint(c,end),p1)<=1e-11) t1=end;
+          }`)};
+      });
       // Adapt the pinned fitter in memory. Fail on upstream drift.
       b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]brep[\\/]fit\.js$/ }, args => {
         let source = readFileSync(args.path, "utf8");
@@ -60,6 +73,8 @@ export async function bundleReader() {
           if (source.split(needle).length !== 2) throw new Error("SLDPRT 圆角采样接口已变化");
           source = source.replace(needle,replacement);
         };
+        patch("nearestParam(sp,x,ref===undefined?G.curveProject(sp,x).t:ref)",
+          "G.localSpineParam(sp,x,ref===undefined?G.curveProject(sp,x).t:ref,nearestParam)");
         patch("let segs=1;", `const full = !lim.length && G.fullBlendRange(sp,face,N.edges);
           if (full) [t0,t1] = full;
           let segs=1;`);
@@ -110,4 +125,6 @@ if (import.meta.main && (host === "darwin" || process.env.GITHUB_ACTIONS === "tr
   }
   for (const name of ["LICENSE", "NOTICE"])
     copyFileSync(join(root, "node_modules/sldprt", name), join(stage, "SLDPRT-" + name + ".txt"));
+  for (const name of ["machine", "slide", "gb"])
+    copyFileSync(join(root, "internal/exchange/swlayouts", "LICENSE." + name), join(stage, "SW-layout-" + name + "-LICENSE.txt"));
 }

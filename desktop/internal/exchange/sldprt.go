@@ -155,6 +155,13 @@ func translateSolidWorksPart(parent context.Context, dir, reader, config string,
 	if err != nil || len(data) > 4096 || json.Unmarshal(data, expected) != nil || expected.Faces == 0 || expected.SurfaceFaces > expected.Faces || (expected.Solids == 0) != (expected.Faces == expected.SurfaceFaces) || expected.Fitted < 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
 		return nil, fmt.Errorf("SLDPRT 几何摘要无效")
 	}
+	var prev uint32
+	for _, id := range expected.HiddenSolids {
+		if id <= prev || id > expected.Solids {
+			return nil, fmt.Errorf("SLDPRT 隐藏实体序号无效")
+		}
+		prev = id
+	}
 	if config != "" && expected.Configuration != config {
 		return nil, fmt.Errorf("SLDPRT 读取组件未返回所选配置 %s，请更新组件或检查源文件", config)
 	}
@@ -170,6 +177,16 @@ func translateSolidWorksPart(parent context.Context, dir, reader, config string,
 	metrics, _, err := body.ExchangeData()
 	if err != nil {
 		return nil, err
+	}
+	if expected.Configuration == "0" && len(expected.HiddenSolids) == 0 {
+		// This writer stores all of its final solids in LocalBodies.
+		// These records have no lightweight-partition visibility flags.
+		if f, c, e := openSWFile(filepath.Join(dir, "input.sldprt")); e == nil {
+			if c["Config-0-FeatureBodies/LocalBodies"] != nil {
+				expected.HiddenSolids = swImportedVisibility(c.read("Contents/CMgr", 128<<10), int(expected.Solids))
+			}
+			f.Close()
+		}
 	}
 	if metrics.Solids != expected.Solids || metrics.SurfaceFaces != expected.SurfaceFaces || metrics.Faces != expected.Faces {
 		return nil, fmt.Errorf("SLDPRT 几何不完整：预期 %d 个实体、%d 个面（含 %d 个独立曲面），实际 %d 个实体、%d 个面（含 %d 个独立曲面）。请使用源软件导出 STEP", expected.Solids, expected.Faces, expected.SurfaceFaces, metrics.Solids, metrics.Faces, metrics.SurfaceFaces)

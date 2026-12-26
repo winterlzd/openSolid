@@ -208,7 +208,8 @@ std::vector<TopoDS_Shape> readPlacedProducts(std::istream &in, const PartReader 
     return placed;
 }
 
-TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output) {
+TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output,
+                      std::vector<uint32_t> &occurrences) {
     auto products = readProducts(in, readPart);
     auto &instances = products.instances;
     const auto definitions = products.shapes.size();
@@ -267,7 +268,10 @@ TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output)
     };
     // Distinct occurrences reference a shared product. Use a fresh location
     // for every occurrence, including instances placed at the origin.
+    occurrences.clear();
+    occurrences.reserve(instances.size());
     for (const auto &inst : instances) {
+        occurrences.push_back(inst.part);
         attach(attach, inst.parent);
         auto &parent = groups[inst.parent];
         const auto local = parent.world.Inverted().Multiplied(inst.world);

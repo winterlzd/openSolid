@@ -58,9 +58,12 @@ func finiteLength(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 // ParasolidInfo is provenance only. The stored, validated B-Rep remains
 // self-contained and reopening a part never runs the SLDPRT translator.
 type ParasolidInfo struct {
-	ConfigurationName string  `json:"configurationName,omitempty"`
-	Material          string  `json:"material,omitempty"`
-	MaterialDensity   float64 `json:"materialDensity,omitempty"`
+	// One-based solid ordinals in the saved display state. All solids
+	// remain part of the exact geometry, independent of visibility.
+	HiddenSolids      []uint32 `json:"hiddenSolids,omitempty"`
+	ConfigurationName string   `json:"configurationName,omitempty"`
+	Material          string   `json:"material,omitempty"`
+	MaterialDensity   float64  `json:"materialDensity,omitempty"`
 	// SketchLayout is the binary record version, not a product year.
 	SketchLayout      uint32  `json:"sketchLayout,omitempty"`
 	LabelPositions    int     `json:"labelPositions,omitempty"`

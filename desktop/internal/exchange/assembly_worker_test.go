@@ -211,6 +211,30 @@ func TestAssemblySTEPWorker(t *testing.T) {
 	}
 }
 
+func TestAssemblyInstanceMetrics(t *testing.T) {
+	requireOCCT(t)
+	_, plan, want := buildRotatedStatesCase(t)
+	base, err := EvaluateAssembly(plan, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same definition occurs at different rotations, including a
+	// hidden occurrence. The long lever arm must not affect integration.
+	for i := range plan.Instances {
+		plan.Instances[i].Pose.Pos = cad.V3(float64(i-1)*75000, 5000, -27000)
+	}
+	moved, err := EvaluateAssembly(plan, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertAssemblyMetrics(t, "translated", moved.Model, want)
+	if moved.Model.Edges != base.Model.Edges || moved.Model.Vertices != base.Model.Vertices {
+		t.Fatal("placement changed topology", base.Model, moved.Model)
+	}
+	assertRelNear(t, "translated.Volume", moved.Model.Volume, base.Model.Volume, 1e-9)
+	assertRelNear(t, "translated.Area", moved.Model.Area, base.Model.Area, 1e-9)
+}
+
 func TestSTEPAssemblyLongLabelsAndCoincidentParts(t *testing.T) {
 	requireOCCT(t)
 	_, plan, _ := buildRotatedStatesCase(t)

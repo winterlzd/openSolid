@@ -20,7 +20,7 @@ func TestWorkerTransferDeadlines(t *testing.T) {
 		ordinary, closeJob := workerContext(t.Context(), "inspect")
 		defer closeJob()
 		var transfers []context.Context
-		for _, mode := range []string{"export-step", "export-iges", "export-assembly", "import-assembly", "write-step", "write-iges", "write-assembly"} {
+		for _, mode := range []string{"compare", "inspect-assembly", "export-step", "export-iges", "export-assembly", "import-assembly", "write-step", "write-iges", "write-assembly"} {
 			ctx, cancel := workerContext(t.Context(), mode)
 			defer cancel()
 			transfers = append(transfers, ctx)

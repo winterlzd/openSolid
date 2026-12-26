@@ -8,10 +8,15 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
+const swSheetPlot = "ThirdPtyStore/openSolidSheetVectors"
+
 // The offline plot and the native display list use different wire lengths.
 // Never scan the model/view payload for plausible pairs of coordinates.
 func swSheetVectors(c swContainer, r *SolidWorksDrawingReport) (string, map[string][]cad.DrawPrim) {
-	b := c.read("Contents/DisplayLists", 16<<20)
+	b := c.read(swSheetPlot, 16<<20)
+	if len(b) == 0 {
+		b = c.read("Contents/DisplayLists", 16<<20)
+	}
 	if len(b) == 0 || r.ActiveSheet == "" {
 		return "", nil
 	}

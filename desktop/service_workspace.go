@@ -191,12 +191,20 @@ func prepareBuiltPartTab(doc *cad.Document, build *cad.BuildResult, path string,
 	if err := activate(doc, build, nil); err != nil {
 		build.Warnings = append(build.Warnings, err.Error())
 	}
+	hidden := map[string]bool{}
+	if body := doc.Imported; body != nil && body.Parasolid != nil && len(doc.Features) == 0 {
+		for _, ordinal := range body.Parasolid.HiddenSolids {
+			if ordinal > 0 && ordinal <= uint32(len(build.Bodies)) {
+				hidden[fmt.Sprintf("body:body%d", ordinal)] = true
+			}
+		}
+	}
 	return &docTab{
 		kind:      DocKindPart,
 		path:      path,
 		rev:       1,
 		sketchRev: 1,
-		hiddenIDs: map[string]bool{},
+		hiddenIDs: hidden,
 		partDoc:   doc,
 		partBuild: build,
 	}

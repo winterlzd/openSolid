@@ -98,6 +98,21 @@ export function evaluateSpine(c,t) {
     return bsplineCurve(c,t);
   const k=c.knots, n=c.ctrl.length;
   if (!(t>k[3] && t<k[n])) return bsplineCurve(c,t);
+  const spans=cubicSpans(c);
+  if (!spans) return bsplineCurve(c,t);
+  const i=span(k,3,n,t), dt=k[i+1]-k[i], u=(t-k[i])/dt;
+  const terms=cubicTerms(c,spans,i,dt);
+  const p=[0,0,0], d=[0,0,0];
+  for(let j=0;j<3;j++) {
+    const row=terms[j];
+    p[j]=row[0]+u*(row[1]+u*(row[2]+u*row[3]));
+    d[j]=(row[1]+u*(2*row[2]+3*u*row[3]))/dt;
+  }
+  return {p,d};
+}
+
+function cubicSpans(c) {
+  const k=c.knots, n=c.ctrl.length;
   let spans=polynomials.get(c);
   if (spans===undefined) {
     spans=[];
@@ -106,8 +121,11 @@ export function evaluateSpine(c,t) {
     }
     polynomials.set(c,spans);
   }
-  if (!spans) return bsplineCurve(c,t);
-  const i=span(k,3,n,t), dt=k[i+1]-k[i], u=(t-k[i])/dt;
+  return spans;
+}
+
+function cubicTerms(c,spans,i,dt) {
+  const k=c.knots;
   let terms=spans[i];
   if (!terms) {
     const a=bsplineCurve(c,k[i]), b=bsplineCurve(c,k[i+1]);
@@ -116,11 +134,38 @@ export function evaluateSpine(c,t) {
       return [a.p[j], left, 3*delta-2*left-right, left+right-2*delta];
     });
   }
-  const p=[0,0,0], d=[0,0,0];
-  for(let j=0;j<3;j++) {
-    const row=terms[j];
-    p[j]=row[0]+u*(row[1]+u*(row[2]+u*row[3]));
-    d[j]=(row[1]+u*(2*row[2]+3*u*row[3]))/dt;
+  return terms;
+}
+
+// For a local rolling-ball foot use the analytic curvature of the same
+// cubic. A tangent-only correction can oscillate on a tight bend for all
+// forty iterations. Stay on the seeded span and reduce squared distance at
+// every step up to floating-point noise. Singular, out-of-span and non-cubic cases use the fitter.
+export function localSpineParam(c,q,t,fallback) {
+  const k=c.knots, n=c.ctrl.length;
+  if (c.degree!==3 || c.weights || n<16 || n>4096 || !(t>k[3] && t<k[n]))
+    return fallback(c,q,t);
+  const spans=cubicSpans(c);
+  if (!spans) return fallback(c,q,t);
+  const i=span(k,3,n,t), dt=k[i+1]-k[i];
+  const terms=cubicTerms(c,spans,i,dt);
+  let u=(t-k[i])/dt, best=Infinity;
+  for (let iter=0;iter<8;iter++) {
+    let dist2=0, slope=0, hessian=0;
+    for (let j=0;j<3;j++) {
+      const r=terms[j];
+      const offset=r[0]+u*(r[1]+u*(r[2]+u*r[3]))-q[j];
+      const tangent=r[1]+u*(2*r[2]+3*u*r[3]);
+      dist2+=offset*offset;
+      slope+=offset*tangent;
+      hessian+=tangent*tangent+offset*(2*r[2]+6*u*r[3]);
+    }
+    if (!(hessian>0 && dist2<=best*(1+1e-12)+1e-26)) break;
+    const next=u-slope/hessian;
+    if (!(next>=0 && next<=1)) break;
+    if (Math.abs(u-next)*dt<=1e-14*(1+Math.abs(t))) return k[i]+next*dt;
+    best=dist2;
+    u=next;
   }
-  return {p,d};
+  return fallback(c,q,t);
 }

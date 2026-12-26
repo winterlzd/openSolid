@@ -7609,7 +7609,7 @@ func TestMCPSolidWorksMultiBodySave(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "双实体.sldprt")
 	before := s.State()
 	res := c.mustTool("workspace", obj{"action": "save", "path": file, "docId": before.DocID, "ifRevision": before.Revision})
-	if res["editablePath"] != file+".osd" || res["experimental"] != true || num(res, "revision") != float64(before.Revision+1) {
+	if res["editablePath"] != file+".osd" || res["writer"] != "openSolid-offline" || res["readbackVerified"] != true || res["scope"] != "saved solids" || res["experimental"] != true || num(res, "revision") != float64(before.Revision+1) {
 		t.Fatal(res)
 	}
 	res = c.mustTool("workspace", obj{"action": "save", "docId": before.DocID, "ifRevision": before.Revision + 1})
@@ -7624,6 +7624,25 @@ func TestMCPSolidWorksMultiBodySave(t *testing.T) {
 	volume := 63*math.Pi + 140
 	if err != nil || got.Model.Solids != 2 || math.Abs(got.Model.Volume-volume) > 1e-6 || got.MassProperties == nil || math.Abs(got.MassProperties.CenterOfMass.X-20*140/volume) > 1e-6 {
 		t.Fatalf("misplaced solids: %+v %v", got, err)
+	}
+	other.SetVisible("body", "body2", false)
+	hidden := filepath.Join(t.TempDir(), "隐藏第二个实体.sldprt")
+	if err := other.ExportPath("sldprt", hidden); err != nil {
+		t.Fatal(err)
+	}
+	again := newSolid()
+	state, err := again.OpenPath(hidden)
+	if err != nil || len(state.Bodies) != 2 || state.Bodies[0].Hidden || !state.Bodies[1].Hidden {
+		t.Fatal("body visibility lost on reimport", err)
+	}
+	again.SetVisible("body", "body2", true)
+	shown := filepath.Join(t.TempDir(), "显示全部.sldprt")
+	if err := again.ExportPath("sldprt", shown); err != nil {
+		t.Fatal(err)
+	}
+	state, err = newSolid().OpenPath(shown)
+	if err != nil || len(state.Bodies) != 2 || state.Bodies[0].Hidden || state.Bodies[1].Hidden {
+		t.Fatal("visibility override lost on reimport", err)
 	}
 }
 
@@ -7908,7 +7927,15 @@ func TestMCPSolidWorksExportRoundTrip(t *testing.T) {
 			}
 			file := filepath.Join(t.TempDir(), "样件."+strings.ToUpper(tc.format))
 			guard := obj{"docId": before.DocID, "ifRevision": before.Revision}
+			status := c.mustTool("workspace", obj{"action": "status"})
+			formats := status["offlineSolidWorksExport"].([]any)
+			if !slices.Contains(formats, any(tc.format)) {
+				t.Fatal("missing offline writer", formats)
+			}
 			res := c.mustTool("export", obj{"format": tc.format, "path": file, "params": guard})
+			if res["writer"] != "openSolid-offline" || str(res, "scope") == "" {
+				t.Fatal("missing offline export metadata", res)
+			}
 			if res["readbackVerified"] != true || res["experimental"] != true || num(res, "bytes") < 512 || s.State().Revision != before.Revision || s.State().Dirty != before.Dirty {
 				t.Fatal(res)
 			}

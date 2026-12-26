@@ -199,7 +199,8 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 		if a.svc.ws.activeTab() == t && t.rev == rev+1 {
 			out["summary"] = a.mutationSummaryLocked("")
 			if t.solidWorksPath != "" {
-				out["editablePath"], out["experimental"] = t.path, true
+				out["editablePath"] = t.path
+				describeSolidWorksExport(out, t.solidWorksPath)
 			}
 		}
 		return mcp.JSONResult(out), nil
@@ -3449,8 +3450,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		response["readbackVerified"] = verified
 	}
 	if exchange.IsSolidWorksFormat(format) {
-		response["experimental"], response["readbackVerified"] = true, true
-		response["scope"] = map[string]string{"sldprt": "saved solids", "sldasm": "fixed instances", "slddrw": "non-associative sheets"}[format]
+		describeSolidWorksExport(response, path)
 	}
 	if args.FrameID != "" {
 		response["frameId"] = args.FrameID

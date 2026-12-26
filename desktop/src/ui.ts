@@ -279,11 +279,12 @@ export const ICON_SVG: Record<string, string> = {
   body: `<polygon points="12,3 20,7.5 12,12 4,7.5" fill="#d9e4f0" stroke="#4c6075" stroke-width="1.2"/><polygon points="4,7.5 12,12 12,21 4,16.5" fill="#9fb2c7" stroke="#4c6075" stroke-width="1.2"/><polygon points="20,7.5 12,12 12,21 20,16.5" fill="#bccbd9" stroke="#4c6075" stroke-width="1.2"/>`,
   folder: `<path d="M3 7h6l2 2h10v10H3Z" fill="#f3cd6d" stroke="#8f6b1b" stroke-width="1.2" stroke-linejoin="round"/>`,
   material: `<circle cx="12" cy="12" r="7" fill="#c7d5e3" stroke="#53667a" stroke-width="1.3"/><path d="M8 9a5 5 0 0 1 7-1" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/>`,
-  treeMgr: `<rect x="4" y="4" width="16" height="16" rx="2" fill="#edf4fb" stroke="#3c79b8" stroke-width="1.3"/><path d="M8 8h8M10 12h6M10 16h6" stroke="#3c79b8" stroke-width="1.6" stroke-linecap="round"/>`,
-  propMgr: `<rect x="4" y="4" width="16" height="16" rx="2" fill="#f7f9fc" stroke="#4d6075" stroke-width="1.3"/><path d="M7 9l2 2 3-3M14 9h3M7 15h10" stroke="#269450" stroke-width="1.5" stroke-linecap="round"/>`,
-  config: `<circle cx="7" cy="6" r="2.2" fill="#4ea8f5"/><circle cx="17" cy="12" r="2.2" fill="#f3c752"/><circle cx="17" cy="18" r="2.2" fill="#47c976"/><path d="M7 8v10h8M7 12h8" fill="none" stroke="#536578" stroke-width="1.4"/>`,
-  dimxpert: `<path d="M4 17h16M7 7l5 5 5-5" fill="none" stroke="#2c7ad6" stroke-width="1.6" stroke-linecap="round"/><rect x="8" y="13" width="8" height="4" rx="1" fill="#47c976"/>`,
-  displayMgr: `<circle cx="12" cy="12" r="7.5" fill="#f2c64d" stroke="#5c6c7d" stroke-width="1.3"/><path d="M12 4.5a7.5 7.5 0 0 1 0 15Z" fill="#5cb2f7"/>`,
+  treeFilter: `<path d="M3 4h18v3l-7.3 7v6.5l-3.4-1.8V14L3 7Z" fill="#b5d5ea" stroke="#506677" stroke-width="1.3" stroke-linejoin="round"/><path d="M3 7h18" stroke="#4091b9" stroke-width="1.5"/>`,
+  treeMgr: `<path d="M2 9l7-4 5 3v4l4-2 4 2v7l-7 4-13-7Z" fill="#e6a523" stroke="#624a18" stroke-linejoin="round"/><path d="M2 9l7-4 5 3-7 4Zm6 6 10-5 4 2-7 4Z" fill="#ffdf78" stroke="#735215"/><path d="M2 9v7l13 7v-7l-8-4Z" fill="#f2ca4f" stroke="#735215"/><path d="M7 12v6" stroke="#735215"/>`,
+  propMgr: `<rect x="3" y="3" width="18" height="18" rx="1" fill="#e2e8ef" stroke="#485465" stroke-width="1.3"/><path d="M4 5h16" stroke="#468ac4" stroke-width="2"/><path d="M6 9h3v3H6Zm0 6h3v3H6Z" stroke="#596579" fill="#d8eafb"/><path d="M12 10h6m-6 2h4m-4 4h6m-6 2h3" stroke="#415272" stroke-width="1.2"/>`,
+  config: `<path d="M6 6v13h9m-9-7h9" fill="none" stroke="#7a8a9b" stroke-width="1.6"/><path d="M3 2h6v6H3Zm10 7h7v5h-7Zm0 7h7v5h-7Z" fill="#d9e4eb" stroke="#506478" stroke-width="1.3"/><path d="M3 4h6" stroke="#468ac4" stroke-width="2"/>`,
+  dimxpert: `<circle cx="12" cy="12" r="7" fill="#e8eff6" stroke="#627688" stroke-width="1.6"/><path d="M2 12h20M12 2v20" fill="none" stroke="#728fa4" stroke-width="1.6"/><circle cx="12" cy="12" r="2" fill="#2e79b0"/>`,
+  displayMgr: `<circle cx="12" cy="12" r="9" fill="#61a9ef"/><path d="M12 12V3a9 9 0 0 1 9 9Z" fill="#db6052"/><path d="M12 12h9a9 9 0 0 1-9 9Z" fill="#67b158"/><path d="M12 12v9a9 9 0 0 1-9-9Z" fill="#eeba2b"/><circle cx="12" cy="12" r="9" fill="none" stroke="#495765" stroke-width="1.2"/><circle cx="9" cy="8" r="2" fill="#f1f6fb"/>`,
   library: `<rect x="4" y="5" width="5" height="14" fill="#f3c752" stroke="#7d5910" stroke-width="1.1"/><rect x="10" y="4" width="5" height="15" fill="#6ab5f7" stroke="#245c96" stroke-width="1.1"/><rect x="16" y="7" width="4" height="12" fill="#9fb2c7" stroke="#4c6075" stroke-width="1.1"/>`,
   explorer: `<path d="M3 7h7l2 2h9v10H3Z" fill="#f3cd6d" stroke="#8f6b1b" stroke-width="1.2"/>`,
   palette: `<rect x="4" y="4" width="7" height="7" fill="#d9e4f0" stroke="#4c6075" stroke-width="1.1"/><rect x="13" y="4" width="7" height="7" fill="#82c2f7" stroke="#245c96" stroke-width="1.1"/><rect x="4" y="13" width="7" height="7" fill="#f3c752" stroke="#7d5910" stroke-width="1.1"/><rect x="13" y="13" width="7" height="7" fill="#47c976" stroke="#1c6e3b" stroke-width="1.1"/>`,
@@ -1976,6 +1977,10 @@ export interface ManagerTabHandlers {
 let managerTabsInit = false;
 
 export function renderManagerTabs(activePanel: ManagerTab, displayPaneOpen: boolean, handlers: ManagerTabHandlers) {
+  if (!managerTabsInit) {
+    const filter = document.querySelector(".filter-ico");
+    if (filter) filter.innerHTML = icon("treeFilter");
+  }
   const tabs: [ManagerTab, string, string][] = [
     ["tree", "treeMgr", "FeatureManager 设计树"],
     ["props", "propMgr", "PropertyManager 属性管理器"],

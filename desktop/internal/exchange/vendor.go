@@ -2,22 +2,14 @@ package exchange
 
 import (
 	"context"
-	_ "embed"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 )
-
-//go:embed solidworks.vbs
-var solidWorksScript []byte
-
-//go:embed solidworks_drawing.vbs
-var solidWorksDrawingScript []byte
 
 // CheckPartHost runs before the save dialog and again for each conversion.
 func CheckPartHost(format string) error {
@@ -61,8 +53,8 @@ func convertVendor(parent context.Context, format, src, dst string) error {
 	if err := parent.Err(); err != nil {
 		return err
 	}
-	if format == "sldprt" && !strings.EqualFold(filepath.Ext(src), ".step") {
-		return fmt.Errorf("仅导出 SLDPRT 时可调用 SOLIDWORKS")
+	if format != "f3d" {
+		return fmt.Errorf("仅 Fusion 文档使用外部转换器")
 	}
 	root, err := vendorRoot(format)
 	if err != nil {
@@ -77,7 +69,6 @@ func convertVendor(parent context.Context, format, src, dst string) error {
 	if strings.EqualFold(filepath.Ext(src), ".step") {
 		from, to = to, from
 	}
-	// SOLIDWORKS identifies open documents by title, including across directories.
 	base := filepath.Base(dir)
 	input := filepath.Join(dir, base+"-in."+from)
 	output := filepath.Join(dir, base+"-out."+to)
@@ -86,11 +77,7 @@ func convertVendor(parent context.Context, format, src, dst string) error {
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	if format == "f3d" {
-		err = runFusion(ctx, dir, from)
-	} else {
-		err = runSolidWorks(ctx, dir, solidWorksScript, input, output)
-	}
+	err = runFusion(ctx, dir, from)
 	if parent.Err() != nil {
 		return parent.Err()
 	}
@@ -133,28 +120,4 @@ func runFusion(ctx context.Context, dir, from string) error {
 			return nil
 		}
 	}
-}
-
-func runSolidWorks(ctx context.Context, dir string, program []byte, input, output string) error {
-	script := filepath.Join(dir, "convert.vbs")
-	if err := os.WriteFile(script, program, 0600); err != nil {
-		return err
-	}
-	exe := filepath.Join(os.Getenv("SystemRoot"), "System32", "cscript.exe")
-	if !filepath.IsAbs(exe) {
-		return fmt.Errorf("无法定位 Windows Script Host")
-	}
-	cmd := exec.CommandContext(ctx, exe, "//Nologo", "//B", script, input, output)
-	cmd.Dir = dir
-	configureWorker(cmd)
-	var log errorLog
-	cmd.Stdout = &log
-	cmd.Stderr = &log
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return fmt.Errorf("SOLIDWORKS 转换超时")
-		}
-		return fmt.Errorf("SOLIDWORKS 转换失败，请检查安装、VBScript 和导入选项：%v %s", err, strings.TrimSpace(log.String()))
-	}
-	return nil
 }

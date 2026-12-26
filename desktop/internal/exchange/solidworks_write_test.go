@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
-	"encoding/binary"
 	"errors"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
-	"unicode/utf16"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -45,42 +45,7 @@ func TestCancelArchiveCompression(t *testing.T) {
 	}
 }
 
-func TestSWSheetHostInput(t *testing.T) {
-	doc := cad.NewDrawingDoc("安装图", "A3", "landscape")
-	sh := cad.NewDrawingDoc("右视图", "A4", "portrait").ActiveSheet()
-	sh.ID, sh.Name, sh.ProjectionMethod = doc.NewID("sh"), "图纸二 Ø20", "thirdAngle"
-	doc.Sheets = append(doc.Sheets, sh)
-	doc.ActiveSheetID = sh.ID
-	build := func(id string) (*cad.DrawingBuildResult, error) { return doc.Rebuild(id, nil), nil }
-	path, err := stageHostSheets(t.TempDir(), doc, build)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "\ufeff2\r\n图纸二 Ø20\r\n图纸1\r\n420\r\n297\r\ntrue\r\n图纸二 Ø20\r\n210\r\n297\r\nfalse\r\n"
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	u := make([]uint16, len(b)/2)
-	if err = binary.Read(bytes.NewReader(b), binary.LittleEndian, u); err != nil || string(utf16.Decode(u)) != want {
-		t.Fatal(string(utf16.Decode(u)), err)
-	}
-	for _, suffix := range []string{"-0.dxf", "-1.dxf"} {
-		b, err := os.ReadFile(path + suffix)
-		if err != nil || !bytes.Contains(b, []byte("ENTITIES")) || !bytes.Contains(b, []byte("TITLEBLOCK")) {
-			t.Fatal(suffix, err)
-		}
-	}
-	sh.Name = doc.Sheets[0].Name
-	if err := WriteSolidWorksDrawing(&bytes.Buffer{}, doc, build); err == nil {
-		t.Fatal("duplicate sheet names")
-	}
-}
-
 func TestSWSheetManufacturingAnnotations(t *testing.T) {
-	if useSolidWorksHost() {
-		t.Skip("offline display records")
-	}
 	doc := cad.NewDrawingDoc("焊接件", "A3", "landscape")
 	sh := doc.ActiveSheet()
 	weld := &cad.DrawingWeld{ID: doc.NewID("w"), WeldType: "spot", Side: "both", Length: "24", Pitch: "48", TailNote: "TIG", Anchor: cad.V2(50, 50), Elbow: cad.V2(62, 62)}
@@ -91,7 +56,7 @@ func TestSWSheetManufacturingAnnotations(t *testing.T) {
 		t.Fatal(err)
 	}
 	streams := swStreams(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
-	display := streams.read("Contents/DisplayLists", partLimit)
+	display := streams.read(swSheetPlot, partLimit)
 	if bytes.Count(display, swString("24-48")) != 2 || !bytes.Contains(display, swString("TIG")) || !bytes.Contains(display, swString("定位原点")) {
 		t.Fatal("lost weld length, pitch, tail note or hole table datum")
 	}
@@ -109,14 +74,12 @@ func TestSWSheetManufacturingAnnotations(t *testing.T) {
 func TestSWNonAxialNested(t *testing.T) {
 	requireOCCT(t)
 	_, plan, want := buildNonAxialNestedCase(t)
-	if !useSolidWorksHost() {
-		plan.Groups[1].Hidden = true
-		plan.Groups[2].ExcludeFromBOM = true
-		plan.Instances[0].ExcludeFromBOM = true
-		plan.Instances[1].Hidden = true
-		plan.Styles[0] = cad.ProductStyle{Material: `铝合金 A & "B"`, Density: 2712.5}
-		plan.Styles[1] = cad.ProductStyle{Material: "aluminum_bronze", Density: 7400}
-	}
+	plan.Groups[1].Hidden = true
+	plan.Groups[2].ExcludeFromBOM = true
+	plan.Instances[0].ExcludeFromBOM = true
+	plan.Instances[1].Hidden = true
+	plan.Styles[0] = cad.ProductStyle{Material: `铝合金 A & "B"`, Density: 2712.5}
+	plan.Styles[1] = cad.ProductStyle{Material: "aluminum_bronze", Density: 7400}
 	var out bytes.Buffer
 	r, err := EvaluateAssembly(plan, "sldasm", &out)
 	if err != nil || r.Readback == nil {
@@ -127,7 +90,7 @@ func TestSWNonAxialNested(t *testing.T) {
 	if err = os.WriteFile(path, out.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	doc, _, err := ImportSolidWorksAssembly(t.Context(), path, SolidWorksAssemblyOptions{})
+	doc, report, err := ImportSolidWorksAssembly(t.Context(), path, SolidWorksAssemblyOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,33 +98,50 @@ func TestSWNonAxialNested(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !useSolidWorksHost() {
-		assertAssemblyPlanMatch(t, "SLDASM", loaded, plan)
-		for i, g := range loaded.Groups {
-			if g.Hidden != plan.Groups[i].Hidden || g.ExcludeFromBOM != plan.Groups[i].ExcludeFromBOM {
-				t.Fatal("incorrect group flags", g)
-			}
-		}
-		for i, c := range loaded.Instances {
-			if c.Hidden != plan.Instances[i].Hidden || c.ExcludeFromBOM != plan.Instances[i].ExcludeFromBOM || loaded.Styles[c.Part] != plan.Styles[plan.Instances[i].Part] {
-				t.Fatal("lost instance flags or material", c, loaded.Styles)
-			}
+	assertAssemblyPlanMatch(t, "SLDASM", loaded, plan)
+	for i, g := range loaded.Groups {
+		if g.Hidden != plan.Groups[i].Hidden || g.ExcludeFromBOM != plan.Groups[i].ExcludeFromBOM {
+			t.Fatal("incorrect group flags", g)
 		}
 	}
-	if err = checkHostOccurrences(t.Context(), plan, loaded); err != nil {
+	for i, c := range loaded.Instances {
+		if c.Hidden != plan.Instances[i].Hidden || c.ExcludeFromBOM != plan.Instances[i].ExcludeFromBOM || loaded.Styles[c.Part] != plan.Styles[plan.Instances[i].Part] {
+			t.Fatal("lost instance flags or material", c, loaded.Styles)
+		}
+	}
+	// Validate the serialized local pose with the same check used at publication.
+	report.Instances[0].World.Pos.X += .1
+	if err = checkOfflineOccurrences(plan, report); err == nil {
+		t.Fatal("failed to detect a displaced component")
+	}
+}
+
+func TestSWPartEnclosedCavities(t *testing.T) {
+	requireOCCT(t)
+	d := cad.NewDocument()
+	base := addRectSketch(d, "Housing", planeZ(0), 0, 0, 40, 20)
+	d.Features = []*cad.Feature{{ID: d.NewID("f"), Kind: cad.FeatExtrude, SketchID: base.ID, Op: "boss", Depth: 16}}
+	for i, x := range []float64{3, 23} {
+		s := addRectSketch(d, []string{"Left", "Right"}[i], planeZ(8), x, 3, x+10, 15)
+		d.Features = append(d.Features, &cad.Feature{ID: d.NewID("f"), Kind: cad.FeatExtrude, SketchID: s.ID, Op: "cut", Depth: 4})
+	}
+	plan, err := d.ExactHistory(d.Rebuild())
+	if err != nil {
 		t.Fatal(err)
 	}
-	loaded.Instances[0].Pose.Pos.X += 0.1
-	if err = checkHostOccurrences(t.Context(), plan, loaded); err == nil {
-		t.Fatal("failed to detect a displaced component")
+	var out bytes.Buffer
+	rep, err := Evaluate(plan, "sldprt", &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Readback == nil || rep.Model.Shells != 3 || rep.Readback.Shells != 3 || rep.Readback.Solids != 1 ||
+		math.Abs(rep.Readback.Volume-(40*20*16-2*10*12*4)) > 1e-5 {
+		t.Fatalf("expected one solid with two voids: %v, read back %v", rep.Model, rep.Readback)
 	}
 }
 
 func TestSWPartMaterial(t *testing.T) {
 	requireOCCT(t)
-	if useSolidWorksHost() {
-		t.Skip("offline configuration writer")
-	}
 	p := cad.NewDocument()
 	p.MaterialID = "aluminum_6061_t6"
 	sk := addRectSketch(p, "Base", planeZ(0), 0, 0, 50, 20)
@@ -181,5 +161,23 @@ func TestSWPartMaterial(t *testing.T) {
 	doc, err := ImportSolidWorks(path, "auto")
 	if err != nil || doc.MaterialID != p.MaterialID || doc.SourceDensity != 2700 || doc.EffectiveDensity("") != 2700 {
 		t.Fatal("configuration material lost", err)
+	}
+}
+
+func BenchmarkSWAssemblyStreams(b *testing.B) {
+	layout, err := assemblyLayout()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		var a swArchive
+		if err := a.addDefaults(b.Context(), layout); err != nil {
+			b.Fatal(err)
+		}
+		if err := a.write(io.Discard); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

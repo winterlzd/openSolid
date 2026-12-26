@@ -69,6 +69,12 @@ test("high density sampling probes confirmed software only and releases the temp
   expect(singleSampleSoftware(2,"quality",probe)).toBeFalse();
   expect(opens).toBe(0);
   expect(singleSampleSoftware(2,"auto",probe)).toBeTrue();
+  driver="ANGLE (Microsoft, Microsoft Basic Render Driver Direct3D11)";
+  expect(singleSampleSoftware(2,"auto",probe)).toBeTrue();
+  driver="D3D11 WARP";
+  expect(singleSampleSoftware(2,"speed",probe)).toBeTrue();
+  driver="ANGLE (NVIDIA, NVIDIA RTX A2000 Direct3D11)";
+  expect(singleSampleSoftware(2,"speed",probe)).toBeFalse();
   driver="llvmpipe (LLVM 20)";
   expect(singleSampleSoftware(1,"speed",probe)).toBeTrue();
   driver="Mesa Intel(R) Xe Graphics";
@@ -78,7 +84,7 @@ test("high density sampling probes confirmed software only and releases the temp
   expect(singleSampleSoftware(2,"auto",probe)).toBeFalse();
   driver="denied";
   expect(singleSampleSoftware(2,"auto",probe)).toBeFalse();
-  expect(opens).toBe(6);
+  expect(opens).toBe(9);
   expect(releases).toBe(opens);
   expect(singleSampleSoftware(2,"auto",()=>{throw Error("WebGL unavailable")})).toBeFalse();
 });

@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "3.3.0"
+	mcpServerVersion = "3.4.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -371,7 +371,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "PDF/SVG embed GB text. DXF uses OpenSolidDrawingGB.ttf. Exact jobs cancellable. params.skipReadback for step-exact/iges. SOLIDWORKS experimental.",
+		Description: "PDF/SVG embed GB text. DXF uses OpenSolidDrawingGB.ttf. Cancel exact jobs. params.skipReadback for step-exact/iges. Offline SOLIDWORKS (experimental).",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -717,12 +717,18 @@ func (a *mcpAdapter) mutationSummaryLocked(createdID string) mcpMutationSummary 
 }
 
 func (a *mcpAdapter) compactWorkspace() map[string]any {
+	localSW := exchange.CanReadSolidWorksLocally()
+	offline := []string{"slddrw"}
+	if localSW {
+		offline = append(offline, "sldprt", "sldasm")
+	}
 	a.svc.mu.Lock()
 	defer a.svc.mu.Unlock()
 	t := a.svc.ws.activeTab()
 	return map[string]any{
 		"activeDocId":             t.id,
-		"localSolidWorks":         exchange.CanReadSolidWorksLocally(),
+		"localSolidWorks":         localSW,
+		"offlineSolidWorksExport": offline,
 		"solidWorksSketchLayouts": map[string]string{"4700": "OLE lines + terminal inward shell", "15000..19000": "lines, circles, arcs in supported records", "19000": "also checked label anchors"},
 		"solidWorksSketchModes":   []string{"auto", "skip", "require", "rebuild"},
 		"solidWorksDimension":     map[string]string{"tool": "sketch", "action": "update_dimension", "by": "sketchId + params.sourceDimension or dimensionId", "set": "params.value | labelPos:[x,y] mm | restoreLabel:true", "read": "inspect sketches kind=dimensions: pos, sourcePos"},

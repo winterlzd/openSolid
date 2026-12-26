@@ -2945,6 +2945,11 @@ export interface NormalWallReport {
  * self-contained and reopening a part never runs the SLDPRT translator.
  */
 export interface ParasolidInfo {
+  /**
+   * One-based solid ordinals in the saved display state. All solids
+   * remain part of the exact geometry, independent of visibility.
+   */
+  hiddenSolids?: number[];
   configurationName?: string;
   material?: string;
   materialDensity?: number;

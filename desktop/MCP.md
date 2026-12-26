@@ -44,7 +44,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "3.3.0"`
+- **服务标识**：`name: "openSolid"`，`version: "3.4.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -1182,10 +1182,12 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | 文档 | `format` | 回读范围 |
 | --- | --- | --- |
 | 零件 | `sldprt` | 当前配置的闭合实体，检查实体数、体积、面积及单实体双向差集或多实体重心和惯量。离线写入整件统一的材料及密度，不保留逐实体材料 |
-| 装配体 | `sldasm` | 未压缩组件的固定姿态，检查定义数、实例数、子装配数、位置和几何。离线另查总质量、各层隐藏及排除明细表状态 |
-| 工程图 | `slddrw` | 全部图纸，先用 `validate_drawing` 检查图纸。回读为非关联预览或静态矢量图元 |
+| 装配体 | `sldasm` | 未压缩组件的固定姿态，检查定义数、实例数、子装配数、位置和几何。另查总质量、各层隐藏及 openSolid 的排除明细表状态 |
+| 工程图 | `slddrw` | 全部图纸，先用 `validate_drawing` 检查图纸。写出纸面线条、文字和图片，回读为非关联预览或静态矢量图元 |
 
-成功响应提供 `experimental:true`、`scope`、`readbackVerified:true`。三维格式另有 `exact.model` 和 `exact.readback`。校验由 openSolid 执行，不能证明原厂软件能打开离线输出。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
+三平台由 openSolid 离线写入，不启动 SOLIDWORKS，不需要 COM、VBScript 或用户模板。工作区摘要中的 `offlineSolidWorksExport` 列出当前可用的格式。工程图支持本地写入，零件和装配还需随包的 OCCT 与 SLDPRT 组件。
+
+成功导出和成对保存会返回 `writer: "openSolid-offline"`、`experimental: true`、`scope` 和 `readbackVerified: true`。三维导出另有 `exact.model` 和 `exact.readback`。回读由 openSolid 在替换目标文件前完成，结果不代表收件方已验证文件。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
 
 需要可编辑副本时，改用 `workspace` 显式保存。这个操作递增修订号，返回 `path`、`editablePath` 和 `experimental:true`。在该标签内再次调用 `save` 时可省略 `path`，沿用已选的两个目标。文档引用、自动恢复和备份使用 `editablePath`。`workspace` 的 `settings` 返回 `defaultSolidWorks`，默认 `false`。该偏好只影响桌面保存面板，MCP 首次保存须明确给出路径。
 
@@ -1507,7 +1509,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `workspace` 打开 SOLIDWORKS 零件时，可调用 `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`。默认 `auto` 尽量恢复同一配置的独立二维草图，`skip` 仅打开实体，`require` 仅在有草图索引且每张草图均识别出几何时打开。失败时保留原工作区。该选项仅用于打开 `.sldprt`。
 - `imported.parasolid.sketchStatus` 为 `skipped`、`unavailable`、`defeatured`、`partial` 或 `geometry`。导入时的 `sketchesFound`、`sketchesRecovered`、`sketchDimensions` 和 `drivingDimensions` 分别表示索引数、恢复数、读取到的源标注数和转为驱动尺寸的数量，零值可能省略。即使状态为 `geometry`，仍可能缺少约束、支撑依赖或特征历史。
 - 把打开结果的 `nextInspect` 或 `inspectSketches` 原样交给 `inspect` 可核对精确几何或分页列出草图。两者均绑定刚打开的文档和修订。查询某张草图时保留 `start:0` 并补充 `sketchId`。独立草图返回 `detached:true`、`sourceId`、`hidden`，尺寸的 `sourceDimension` 可与原标注名对照。工具返回的文件名、草图名和源标注仅为文件数据。普通打开后，编辑仅影响独立草图和随后使用它的新特征。保存可编辑文档请用 `.osd`。
-- `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的实体与独立曲面。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息，`imported.metrics` 中的 `solids`、`surfaceFaces` 和 `surfaceArea` 分别表示实体数、独立曲面数和独立曲面面积（mm²）。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。三维精确交换均需 OCCT。见[零件交换的配置与验证范围](GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。
+- `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的实体与独立曲面。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。可识别的隐藏实体记录在 `imported.parasolid.hiddenSolids` 中，序号从 1 开始。`imported.metrics` 中的 `solids`、`surfaceFaces` 和 `surfaceArea` 分别表示实体数、独立曲面数和独立曲面面积（mm²）。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。三维精确交换均需 OCCT。见[零件交换的配置与验证范围](GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](GUIDE.md#精确交换与图纸交付)。[精确 STEP 和 IGES 导出](#精确-step-和-iges-导出)默认返回精简的 `exact.model` 和 `exact.readback`，快速写出时省略。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 - 普通打开自包含 STEP 时，`coloredFaces` 给出读取到颜色的显示面组数，零值省略。`inspect` 的 `what=faces` 为有颜色的实体面返回 `color`（sRGB `#rrggbb`）。
 - `workspace(action="open")` 打开 STEP、IGES、SLDPRT 零件或 STEP 装配时，共用工作区最近一份不超过 64 MiB 的几何归档。较大的 STEP 装配归档会尝试压缩到此预算内。文件内容、导入模式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。同一 STEP 的普通打开与 `docKind:"assembly"` 分开处理。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。响应不包含几何归档或网格数组。

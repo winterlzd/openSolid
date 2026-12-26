@@ -2,7 +2,7 @@
 // A generic surface march is ill-conditioned for an unbounded generatrix.
 // In the plane this is a conic. Its tangent intersection and the polar form
 // of the quadric give a rational quadratic Bézier with no fitted segments.
-import { add, sub, mul, dot, cross, norm, unit, curvePoint } from "sldprt/src/geom/eval.js";
+import { add, sub, mul, dot, cross, norm, unit, curvePoint, curveProject, curveRange } from "sldprt/src/geom/eval.js";
 
 export function spunConic(spun, plane, a, b) {
   if (spun?.curve?.type !== "line" || plane?.type !== "plane") return null;
@@ -93,9 +93,72 @@ export function ruledCircle(s, plane, chart, a, b) {
   return {type:"circle", c, r, n, x:unit(sub(p,c))};
 }
 
+// A tolerant edge may have two slightly different 2D trims. For a
+// rational extrusion the plane section is exact. Projection along the
+// generator is affine, so it commutes with the weighted control net.
+// The entire V column must project to one point and bracket the plane.
+export function extrusionSection(s, plane, a, b) {
+  if (s?.type !== "bspline" || plane?.type !== "plane" || ![2,3].includes(s.du) ||
+      s.ctrl.length !== s.du+1 || s.uClosed || s.vClosed) return null;
+  const row0 = s.ctrl[0], dir = sub(row0.at(-1), row0[0]);
+  const height = p => dot(plane.n,sub(p,plane.p));
+  const delta = dot(plane.n,dir);
+  if (!(Math.abs(delta) > 1e-10)) return null;
+  const ctrl = [], weights = [];
+  for (let i=0; i<s.ctrl.length; ++i) {
+    const row = s.ctrl[i], w = s.weights?.[i];
+    if (w && (!(w[0]>0) || w.some(x=>!(Math.abs(x-w[0]) <= 1e-14*w[0])))) return null;
+    const t = -height(row[0])/delta;
+    if (!(t >= -1e-10 && t <= 1+1e-10 && norm(sub(sub(row.at(-1),row[0]),dir)) < 1e-11)) return null;
+    const p = add(row[0],mul(dir,t));
+    let previous = -Infinity;
+    for (const v of row) {
+      const d = height(v)/delta;
+      if (!(d >= previous && norm(sub(sub(v,p),mul(dir,d))) < 1e-11)) return null;
+      previous = d;
+    }
+    ctrl.push(p);
+    weights.push(w?.[0] ?? 1);
+  }
+  if (norm(sub(a,b)) <= 1e-9) return null;
+  if (norm(sub(a,ctrl.at(-1))) < 1e-10) {
+    ctrl.reverse();
+    weights.reverse();
+  }
+  if (!(norm(sub(ctrl[0],a))<1e-10 && norm(sub(ctrl.at(-1),b))<1e-10)) return null;
+  const knots = ctrl.map(()=>0).concat(ctrl.map(()=>1));
+  return {type:"bspline", dim:3, degree:s.du, ctrl, weights, knots, closed:false};
+}
+
+function exactPlaneTrim(edge, c, model) {
+  if (!edge.tolerant || !edge.v || c.surface?.type !== "plane" ||
+      !(edge.tolerance > 0) || edge.pcurves?.length !== 2) return;
+  const other = edge.pcurves.map(pc=>pc.curve.type === "trimmed" ? pc.curve.basis : pc.curve)
+    .find(t=>t.type === "spcurve" && t.surface.type === "bspline");
+  if (!other) return;
+  const [a,b] = edge.v.map(id=>model.vertices.get(id).p);
+  const section = extrusionSection(other.surface, c.surface, edge.sameSense ? a : b, edge.sameSense ? b : a);
+  if (!section) return;
+  // Stay within both original trims' recorded tolerance. Reject a
+  // different branch or a partial span and leave it to the usual fitter.
+  const limit = Math.min(edge.tolerance,1e-5);
+  for (const trim of [c,other]) {
+    const [lo,hi] = curveRange(trim);
+    for (let i=0; i<=24; i++) {
+      const p = curvePoint(trim, lo+(hi-lo)*i/24);
+      if (!(curveProject(section,p).d <= limit)) return;
+    }
+  }
+  edge.curve = section;
+  // The old approximations are no longer the pcurves of the 3D edge.
+  // The standard gap check still evaluates both actual face surfaces.
+  edge.pcurves = [];
+}
+
 export function analyticIntersections(model) {
   for (const edge of model.edges.values()) {
     const c = edge.curve.type === "trimmed" ? edge.curve.basis : edge.curve;
+    if (c.type === "spcurve") exactPlaneTrim(edge,c,model);
     if (c.type !== "intersection" || !edge.v) continue;
     const spun = c.surfaces.find(s => s.type === "spun");
     const plane = c.surfaces.find(s => s.type === "plane");

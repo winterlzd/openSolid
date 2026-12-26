@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -3888,6 +3889,22 @@ func buildBoundsForIdx(bodies []*cad.Mesh, bodyIdx int) (cad.Vec3, cad.Vec3) {
 		}
 	}
 	return mn, mx
+}
+
+// Saving a paired editable file and explicit export use the same offline
+// writer. Readback is performed by openSolid before publication. A desktop
+// application is never launched by these tools.
+func describeSolidWorksExport(out map[string]any, path string) {
+	out["writer"] = "openSolid-offline"
+	out["experimental"], out["readbackVerified"] = true, true
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".sldprt":
+		out["scope"] = "saved solids"
+	case ".sldasm":
+		out["scope"] = "fixed instances"
+	case ".slddrw":
+		out["scope"] = "non-associative sheets"
+	}
 }
 
 // Expose the language code, never translations, paths or local font names.

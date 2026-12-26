@@ -1,0 +1,208 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+type swExpectedSheet struct {
+	Name                     string
+	WidthMM, HeightMM, Scale float64
+}
+
+func swWorldPose(p cad.Pose) []float64 {
+	// SOLIDWORKS MathTransform.ArrayData uses metres and a uniform scale.
+	x, y, z := p.TransformDir(cad.V3(1, 0, 0)), p.TransformDir(cad.V3(0, 1, 0)), p.TransformDir(cad.V3(0, 0, 1))
+	return []float64{x.X, x.Y, x.Z, y.X, y.Y, y.Z, z.X, z.Y, z.Z, p.Pos.X / 1000, p.Pos.Y / 1000, p.Pos.Z / 1000, 1}
+}
+
+type swValidationCase struct {
+	source, name, format string
+	book                 bool
+}
+
+// An optional local manifest lets the same checks run on third-party
+// models without committing them, or the user's paths, to the repository.
+func swValidationCases(t *testing.T) []swValidationCase {
+	t.Helper()
+	files := []string{
+		"testdata/r2/countersunk-plate.osd",
+		"testdata/advanced/loft.osd",
+		"testdata/r2/reducer-wall.osd",
+		"testdata/r2/return-tube.osd",
+		"testdata/advanced/ring-array.osd",
+		"testdata/mechanical/drive-train.osa",
+		"testdata/advanced/flexible-pair.osa",
+		"testdata/r5/flanged-slide.osa",
+		"testdata/r6/inspection-plate.osdrw",
+		"testdata/r6/geometric-controls.osdrw",
+		"testdata/phase0/drawing-adv-views.osdrw",
+		"testdata/phase0/drawing-weldment-cutlist.osdrw",
+	}
+	list := os.Getenv("OPEN_SOLID_SW_VERIFY_LIST")
+	if list != "" {
+		data, err := os.ReadFile(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &files); err != nil || len(files) == 0 {
+			t.Fatal("expected a nonempty JSON array of paths", err)
+		}
+	}
+	var cases []swValidationCase
+	for i, source := range files {
+		if list != "" && !filepath.IsAbs(source) {
+			source = filepath.Join(filepath.Dir(list), source)
+		}
+		ext := filepath.Ext(source)
+		c := swValidationCase{source: source, name: strings.TrimSuffix(filepath.Base(source), ext)}
+		switch strings.ToLower(ext) {
+		case ".osd", ".sldprt":
+			c.format = "sldprt"
+		case ".osa", ".sldasm":
+			c.format = "sldasm"
+		case ".osdrw", ".slddrw":
+			c.format = "slddrw"
+		default:
+			t.Fatalf("unsupported validation input %q", source)
+		}
+		if list != "" {
+			c.name = fmt.Sprintf("%03d-%s", i+1, c.name)
+		}
+		cases = append(cases, c)
+		if list == "" && c.name == "drawing-weldment-cutlist" {
+			c.name += "-book"
+			c.book = true
+			cases = append(cases, c)
+		}
+	}
+	return cases
+}
+
+// This opt-in test stages real files for an independent application to
+// inspect. It runs without SOLIDWORKS, including on Linux and macOS. Each
+// run gets a fresh directory so it never overwrites a source or a fixture.
+func TestSolidWorksInteropFiles(t *testing.T) {
+	root := os.Getenv("OPEN_SOLID_SW_VERIFY_DIR")
+	if root == "" {
+		t.Skip("set OPEN_SOLID_SW_VERIFY_DIR to a temporary directory")
+	}
+	dst, err := os.MkdirTemp(root, "openSolid-check-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Log("Output", dst)
+	for _, tc := range swValidationCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSolid()
+			snap, err := s.OpenPath(tc.source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Imported != nil && snap.Imported.Parasolid != nil {
+				for _, id := range snap.Imported.Parasolid.HiddenSolids {
+					if id == 0 || int(id) > len(snap.Bodies) || !snap.Bodies[id-1].Hidden {
+						t.Fatalf("missing hidden solid %d", id)
+					}
+					t.Logf("Retained hidden solid %d of %d (display volume %.6g mm³)", id, len(snap.Bodies), snap.Bodies[id-1].Volume)
+				}
+			}
+			if tc.book {
+				// Keep the original oversized auxiliary view in the first
+				// test. Also check an in-frame copy and a second, active
+				// portrait sheet with a different scale and Chinese notes.
+				if _, err = s.UpdateDrawingView("dv7", DrawingViewInput{Scale: .125, Pos: cad.V2(343, 134)}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = s.MoveDrawingView("dv4", cad.V2(198, 242.68)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = s.AddDrawingSheet("检验", "A4", "portrait", .5); err != nil {
+					t.Fatal(err)
+				}
+				snap, err = s.AddDrawingNote(cad.DrawingNote{Pos: cad.V2(35, 198), Text: "检查焊缝与端盖"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			name := tc.name + "." + strings.ToUpper(tc.format)
+			path := filepath.Join(dst, name)
+			// Capture the source before writing. A stable rebuild of a
+			// partially populated file is not sufficient for interoperability.
+			var expected struct {
+				Solids       uint32
+				HiddenSolids []uint32
+				Components   int
+				VolumeMM3    float64
+				Sheets       []swExpectedSheet
+				Active       string
+				Placements   [][]float64
+			}
+			tab := s.ws.activeTab()
+			if d := tab.drwDoc; d != nil {
+				for _, sh := range d.Sheets {
+					w, h := cad.PaperDimensions(sh.PaperSize, sh.Orientation)
+					expected.Sheets = append(expected.Sheets, swExpectedSheet{sh.Name, w, h, sh.Scale})
+				}
+				expected.Active = d.ActiveSheet().Name
+			} else {
+				report, err := s.InspectExact()
+				if err != nil {
+					t.Fatal(err)
+				}
+				expected.VolumeMM3 = report.Model.Volume
+				if tc.format == "sldasm" {
+					expected.Components = report.Instances + report.Subassemblies
+					plan, err := tab.asmDoc.ExactAssembly(tab.asmBuild)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, part := range plan.Instances {
+						expected.Placements = append(expected.Placements, swWorldPose(part.Pose))
+					}
+				} else {
+					expected.Solids = report.Model.Solids
+					expected.HiddenSolids = []uint32{}
+					for i, b := range snap.Bodies {
+						if b.Hidden {
+							expected.HiddenSolids = append(expected.HiddenSolids, uint32(i+1))
+						}
+					}
+				}
+			}
+			if err = s.ExportPath(tc.format, path); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := newSolid().OpenPath(path)
+			if err != nil || loaded.DocType != snap.DocType {
+				t.Fatalf("%s did not reopen as %s: %v", path, snap.DocType, err)
+			}
+			if tc.format == "sldprt" {
+				var hidden []uint32
+				for i, b := range loaded.Bodies {
+					if b.Hidden {
+						hidden = append(hidden, uint32(i+1))
+					}
+				}
+				if !slices.Equal(hidden, expected.HiddenSolids) {
+					t.Fatalf("hidden solids after reopen: %v, expected %v", hidden, expected.HiddenSolids)
+				}
+			}
+			data, err := json.Marshal(expected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(path+".expected.json", data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

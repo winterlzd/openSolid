@@ -110,9 +110,10 @@ func withWorkerDir(job func(exe, dir string) error) error {
 func workerContext(parent context.Context, mode string) (context.Context, context.CancelFunc) {
 	timeout := 2 * time.Minute
 	switch mode {
-	case "import-assembly", "export-step", "export-iges", "export-assembly", "write-step", "write-iges", "write-assembly":
-		// Product trees require per-component checks. Verified exports also
-		// integrate the source and the independently reloaded shape.
+	case "compare", "inspect-assembly", "import-assembly", "export-step", "export-iges", "export-assembly", "write-step", "write-iges", "write-assembly":
+		// Bidirectional Boolean cuts can exceed a single inspection on
+		// large gear trains. Product trees require per-component checks.
+		// Verified exports integrate the source and the reloaded shape.
 		// A shorter request deadline or explicit cancellation still wins.
 		timeout = 6 * time.Minute
 	}

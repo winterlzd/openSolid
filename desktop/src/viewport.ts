@@ -441,7 +441,7 @@ const STANDARD_VIEW_NAMES: Record<StandardView, string> = {
 };
 
 const SCENE_THEMES: Record<"studio" | "plain" | "dark" | "blueprint", { top: string; bottom: string; bodyColor: string; hlvFill: string }> = {
-  studio: { top: "#eef3f8", bottom: "#c4d1de", bodyColor: "#c5cfd8", hlvFill: "#f4f7fa" },
+  studio: { top: "#c3cad7", bottom: "#f6f8fb", bodyColor: "#c5cfd8", hlvFill: "#f4f7fa" },
   plain: { top: "#ffffff", bottom: "#f4f6f8", bodyColor: "#c8d0d8", hlvFill: "#ffffff" },
   blueprint: { top: "#dce9f7", bottom: "#b9d0ea", bodyColor: "#c6d6e6", hlvFill: "#eaf2fb" },
   dark: { top: "#2b313a", bottom: "#1c2026", bodyColor: "#9fb0c0", hlvFill: "#2b313a" },
@@ -688,7 +688,7 @@ export class Viewport {
   // Background gradient scene (skipped when native vibrancy/Acrylic provides translucent glass)
   private readonly macViewport: boolean;
   private readonly linuxViewport: boolean;
-  private readonly linuxSoftware: boolean;
+  private readonly softwareGL: boolean;
   private readonly nativeThemeEnabled: boolean;
   private nativeVibrancy: boolean;
   private nativeDark = false;
@@ -890,7 +890,10 @@ export class Viewport {
       if (!message.isConnected) canvas.parentElement?.appendChild(message);
     };
     const software = new URLSearchParams(location.search).get("graphics") === "software";
-    const singleSample = this.linuxViewport && !software &&
+    // Windows normally lets WebView2 pick a GPU. A real SwiftShader or
+    // WARP context needs the same motion budget as llvmpipe on Linux.
+    const adaptiveGL = this.linuxViewport || plat === "win32";
+    const singleSample = adaptiveGL && !software &&
       singleSampleSoftware(window.devicePixelRatio, softwareSampling());
     const options: WebGLContextAttributes = {
       antialias: !software && !singleSample, alpha: this.nativeThemeEnabled, premultipliedAlpha: true,
@@ -899,7 +902,7 @@ export class Viewport {
     let renderer: THREE.WebGLRenderer | null = null;
     try {
       let context = canvas.getContext("webgl2", options);
-      if (!context && (plat === "win32" || this.linuxViewport) && !software) {
+      if (!context && adaptiveGL && !software) {
         options.antialias = false;
         options.powerPreference = "default";
         context = canvas.getContext("webgl2", options);
@@ -913,14 +916,14 @@ export class Viewport {
       console.warn("openSolid WebGL initialization failed", error);
     }
     this.renderer = renderer;
-    this.linuxSoftware = this.linuxViewport && !!renderer && (software || softwareRasterizer(renderer.getContext() as WebGL2RenderingContext));
+    this.softwareGL = adaptiveGL && !!renderer && (software || softwareRasterizer(renderer.getContext() as WebGL2RenderingContext));
     let ctx:CanvasRenderingContext2D|null=null;
     if (!renderer && this.linuxViewport) {
       try { ctx=canvas.getContext("2d",{willReadFrequently:true}); }
       catch { /* A partially initialized GL context may own the canvas. */ }
       if (!ctx) this.useRasterBackup("WebGL 初始化失败");
     }
-    canvas.parentElement?.classList.toggle("software-viewport",!!ctx || this.linuxSoftware || !!this.rasterReason);
+    canvas.parentElement?.classList.toggle("software-viewport",!!ctx || this.softwareGL || !!this.rasterReason);
     if (ctx) {
       this.cpu = new CPUViewport(ctx, message);
     } else if (!renderer && !this.rasterReason) {
@@ -962,7 +965,7 @@ export class Viewport {
         message.remove();
         this.rasterReason="";
         this.navigationRaster?.interrupted(false);
-        canvas.parentElement?.classList.toggle("software-viewport",this.linuxSoftware);
+        canvas.parentElement?.classList.toggle("software-viewport",this.softwareGL);
         this.projections?.dispose();
         this.projections=undefined;
         this.studio?.dispose();
@@ -1032,7 +1035,7 @@ export class Viewport {
     this.assemblyLayer = new AssemblyViewportLayer(this.resolution, this.reflection,
       // The CPU renderer reads the transform arrays directly. Keep the
       // normal bounded batch size even when WebGL exposes no uniforms.
-      new AssemblyBatches(renderer?.capabilities.maxVertexUniforms, undefined, this.linuxSoftware));
+      new AssemblyBatches(renderer?.capabilities.maxVertexUniforms, undefined, this.softwareGL));
 
     this.scene.add(
       this.pendingBounds.lines,
@@ -1250,6 +1253,7 @@ export class Viewport {
 
     this.buildStandardPlanes();
     this.buildOrigin();
+    this.syncCanvasBackground();
     if (this.nativeThemeEnabled) {
       this.applyNativeAppearance();
     }
@@ -1484,7 +1488,7 @@ export class Viewport {
     }
     if (!this.pendingBounds.bounds.isEmpty()) throw new Error("装配几何仍在载入，请稍后重试");
     this.assemblyLayer.stageStudy(preview,frame);
-    if (moving && this.linuxViewport && this.adaptiveMotion) this.motion.moved(performance.now(), true);
+    if (moving && (this.linuxViewport || this.softwareGL) && this.adaptiveMotion) this.motion.moved(performance.now(), true);
     this.frames.request(true);
   }
 
@@ -1568,12 +1572,25 @@ export class Viewport {
     this.canvas.style.cursor = active ? "zoom-in" : "";
   }
 
+  // WebView2 can clear an Acrylic surface to transparent black. Draw the
+  // selected scene behind that surface, including during software navigation.
+  // This avoids an extra full-screen shader pass and makes scene changes
+  // visible independently of the Windows desktop behind the window.
+  private syncCanvasBackground() {
+    if (!this.cpu && (this.macViewport || !this.nativeVibrancy)) {
+      this.canvas.style.background = "";
+      return;
+    }
+    const theme = SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
+    this.canvas.style.background = `linear-gradient(${theme.top}, ${theme.bottom})`;
+  }
+
   setScenePreset(preset: ScenePreset) {
     this.scenePreset = preset;
     const theme = SCENE_THEMES[resolveSceneThemeKey(preset)];
     this.bgMat.uniforms.uTop!.value.set(theme.top);
     this.bgMat.uniforms.uBottom!.value.set(theme.bottom);
-    if (this.cpu) this.canvas.style.background = `linear-gradient(${theme.top},${theme.bottom})`;
+    this.syncCanvasBackground();
     if (this.nativeVibrancy) {
       this.scene.background = null;
       this.renderer?.setClearColor(0x000000, 0);
@@ -1605,6 +1622,7 @@ export class Viewport {
     if (!this.nativeThemeEnabled) return;
     if (this.nativeVibrancy === enabled) return;
     this.nativeVibrancy = enabled;
+    this.syncCanvasBackground();
     if (enabled) {
       this.scene.background = null;
       this.renderer?.setClearColor(0x000000, 0);
@@ -1966,7 +1984,6 @@ export class Viewport {
   };
 
   private attach(canvas: HTMLCanvasElement) {
-    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     canvas.addEventListener("opensolid-test-buffer", e => {
       const mode = (e as CustomEvent).detail;
       this.motion.end();
@@ -2506,7 +2523,10 @@ export class Viewport {
     this.wheelGesture = delta.kind;
     // Enter the preview on the first notch when a full frame can block
     // the next input event. Small hardware views still avoid a resize.
-    this.motion.moved(now,continuousInput || this.immediateNavigationPreview);
+    // A single discrete wheel tick needs a quick return to full detail.
+    // A second tick cancels this short wait and uses the normal burst delay.
+    const firstTick = !continuousInput && !this.motion.moving && this.canRasterNavigate;
+    this.motion.moved(now, continuousInput || this.immediateNavigationPreview, firstTick ? 80 : undefined);
     const combined = this.pendingNavigation && mergeNavigation(this.pendingNavigation,delta);
     if (!combined) this.flushNavigation();
     this.pendingNavigation = combined ?? delta;
@@ -5074,7 +5094,7 @@ export class Viewport {
           this.fit("all",false);
           this.viewHistory=[];
         }
-        if(moving&&this.linuxViewport&&this.adaptiveMotion) this.motion.moved(performance.now(),true);
+        if(moving && (this.linuxViewport || this.softwareGL) && this.adaptiveMotion) this.motion.moved(performance.now(),true);
         this.invalidate();
       },
       fit:()=>this.fit("all"),
@@ -6540,12 +6560,12 @@ export class Viewport {
   }
 
   private get constrainedMotion() {
-    return (this.macViewport || this.linuxViewport) && this.adaptiveMotion && this.motion.moving && this.navigationStats.underPressure;
+    return this.adaptiveMotion && this.motion.moving && this.navigationStats.underPressure;
   }
 
   private bufferPixelRatio(moving: boolean) {
     return viewportPixelRatio(this.cssW, this.cssH, this.pixelRatio, moving,
-      this.macViewport || this.linuxViewport, this.linuxSoftware);
+      this.macViewport || this.linuxViewport, this.softwareGL);
   }
 
   private syncDrawingBuffer(moving: boolean) {
@@ -6563,7 +6583,7 @@ export class Viewport {
   }
 
   private get canRasterNavigate() {
-    return this.linuxSoftware && this.adaptiveMotion && !this.sectionCfg?.enabled &&
+    return this.softwareGL && this.adaptiveMotion && !this.sectionCfg?.enabled &&
       !this.snap?.sketch && !this.snap?.sketch3d && this.snap?.docType!=="drawing" &&
       (this.style==="shadedEdges" || this.style==="shaded");
   }
@@ -6736,7 +6756,11 @@ export class Viewport {
     }
     if (this.nativeVibrancy) {
       const grad = ctx.createLinearGradient(0, 0, 0, height);
-      if (this.nativeDark) {
+      if (!this.macViewport) {
+        const theme = SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
+        grad.addColorStop(0, theme.top);
+        grad.addColorStop(1, theme.bottom);
+      } else if (this.nativeDark) {
         grad.addColorStop(0, "#252a33");
         grad.addColorStop(1, "#171a20");
       } else {

@@ -5,6 +5,7 @@ const frames = new Map<number, FrameRequestCallback>();
 const timers = new Map<number, () => void>();
 const initial = Object.getOwnPropertyDescriptor(globalThis, "window");
 let serial = 0;
+let timerDelay = 0;
 
 beforeEach(() => {
   serial = 0; // zero also has to be a valid handle
@@ -18,7 +19,7 @@ beforeEach(() => {
         return serial++;
       },
       cancelAnimationFrame(id: number) { frames.delete(id); },
-      setTimeout(cb: () => void) { timers.set(serial, cb); return serial++; },
+      setTimeout(cb: () => void, ms: number) { timerDelay = ms; timers.set(serial, cb); return serial++; },
       clearTimeout(id: number) { timers.delete(id); },
     },
   });
@@ -190,6 +191,19 @@ test("one wheel notch stays sharp, bursts settle once on release or inactivity",
   motion.end();
   expect(timers.size).toBe(0);
   expect(restored).toBe(2);
+});
+
+test("a second notch replaces the shorter software preview timeout", () => {
+  let restored = 0;
+  const motion = new NavigationMotion(() => restored++);
+  motion.moved(0, true, 80);
+  expect(timerDelay).toBe(80);
+  motion.moved(48, true);
+  expect(timerDelay).toBe(190);
+  expect(timers.size).toBe(1);
+  [...timers.values()][0]!();
+  frame();
+  expect(restored).toBe(1);
 });
 
 test("a held middle button keeps resolution stable across a slow frame", () => {

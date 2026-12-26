@@ -30,6 +30,16 @@ export interface WindowsVersionInfo {
 }
 
 let initialized = false;
+let workspaceDark: boolean | undefined;
+let applyWorkspaceAppearance: ((dark: boolean) => void) | undefined;
+
+// The host may reply to the catalog handshake before or after initWindowsUI.
+// Browser-only sessions continue to follow their own color-scheme query.
+export function setWindowsWorkspaceTheme(dark: boolean) {
+  if (workspaceDark === dark) return;
+  workspaceDark = dark;
+  applyWorkspaceAppearance?.(dark);
+}
 
 /**
  * Parses Chromium/WebView2 `navigator.userAgentData.getHighEntropyValues(["platformVersion"])`.
@@ -102,9 +112,10 @@ export function initWindowsUI(options: WindowsUIOptions = {}): void {
       options.onAutoScenePreset?.(isDark ? "dark" : "studio");
     }
   };
-  applyTheme(darkMQ.matches);
+  applyWorkspaceAppearance = applyTheme;
+  applyTheme(workspaceDark ?? darkMQ.matches);
   darkMQ.addEventListener("change", (ev) => {
-    applyTheme(ev.matches);
+    if (workspaceDark === undefined) applyTheme(ev.matches);
   });
 
   // 2. Reduce Transparency & High Contrast preferences (mygo + CSS media queries)

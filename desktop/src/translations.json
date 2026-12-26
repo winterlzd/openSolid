@@ -93,7 +93,7 @@
   "覆盖保存前备份上一版本": ["Back up the previous version before overwriting", "上書き前に以前の版をバックアップ"],
   "默认保存为 SOLIDWORKS 文件（实验性）": ["Save as SOLIDWORKS by default (experimental)", "既定で SOLIDWORKS 形式で保存（実験的）"],
   "导出精确 STEP 或 IGES 后回读校验（较慢）": ["Verify exact STEP or IGES exports by reimporting (slower)", "精密 STEP・IGES 出力後に再読み込みして検証（低速）"],
-  "首次保存和另存为时按文档类型推荐 SLDPRT、SLDASM 或 SLDDRW，同时保留可编辑的 openSolid 副本。离线文件尚未通过原厂验证，回读不保留特征历史、装配配合或图纸关联。": ["First Save and Save As suggest SLDPRT, SLDASM or SLDDRW and keep an editable openSolid copy. Offline output is unverified in SOLIDWORKS. Reimport omits feature history, mates and drawing links.", "初回保存と別名保存時に SLDPRT、SLDASM、SLDDRW を提案し、編集用の openSolid コピーも保存します。オフライン出力は SOLIDWORKS で未検証です。再読み込み時に履歴、合致、図面の関連付けは保持されません。"],
+  "首次保存和另存为时按文档类型推荐 SLDPRT、SLDASM 或 SLDDRW，同时保留可编辑的 openSolid 副本。由 openSolid 离线写入和回读，支持实体、固定组件和静态图纸。请用副本继续编辑特征、配合和关联视图。": ["First Save and Save As suggest SLDPRT, SLDASM or SLDDRW and keep an editable openSolid copy. openSolid writes and verifies solids, fixed components and static sheets offline. Use the copy to edit features, mates and linked views.", "初回保存と別名保存時に SLDPRT、SLDASM、SLDDRW を提案し、編集用の openSolid コピーも保存します。openSolid がソリッド、固定部品、静的シートをオフラインで書き出し、再読み込みで検証します。フィーチャー、合致、関連ビューの編集にはコピーを使ってください。"],
   "特征": ["Features", "フィーチャー"],
   "评估": ["Evaluate", "評価"],
   "MBD 尺寸": ["MBD", "MBD 寸法"],

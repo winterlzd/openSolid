@@ -19,6 +19,7 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BOPAlgo_PaveFiller.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepGProp_Face.hxx>
@@ -363,8 +364,8 @@ Moments moments(const TopoDS_Shape &solid) {
             tensor(1,1), tensor(2,2), tensor(3,3), tensor(1,2), tensor(1,3), tensor(2,3)};
 }
 
-Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
-                 std::vector<Moments> *mass = nullptr, std::vector<double> *areas = nullptr) {
+Metrics inspectShape(const TopoDS_Shape &shape, std::vector<Moments> *mass,
+                     std::vector<double> *areas = nullptr) {
     require(!shape.IsNull(), "Missing B-Rep");
     std::vector<TopoDS_Face> faces;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next())
@@ -411,11 +412,46 @@ Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
     }
     require(std::isfinite(m.volume) && (m.solids==0 || m.volume > 1e-9) && std::isfinite(m.area) && m.area > 0,
             "Empty or invalid volume or area");
+    return m;
+}
+
+void writeMetrics(const Metrics &m, std::ostream &out, bool header) {
     if (header) out.write(m.surfaceFaces ? "OSM2" : "OSM1",4);
     write(out, m.volume); write(out, m.area);
     for (auto value : {m.solids, m.shells, m.faces, m.edges, m.vertices, m.planes, m.cylinders}) write(out, value);
     if (m.surfaceFaces) { write(out,m.surfaceFaces); write(out,m.surfaceArea); }
-    return m;
+}
+
+Metrics describe(const TopoDS_Shape &shape, std::ostream &out, bool header=true,
+                 std::vector<Moments> *mass = nullptr, std::vector<double> *areas = nullptr) {
+    auto metrics = inspectShape(shape, mass, areas);
+    writeMetrics(metrics, out, header);
+    return metrics;
+}
+
+// Every XDE occurrence is a rigid placement of one already validated
+// definition. Volume, area and topology are invariant under that placement.
+// Integrating the entire compound again scales with instance count and
+// loses precision on small faces far from the assembly's common pivot.
+// Retain the XDE solid-count check and the independent STEP readback.
+Metrics assemblyMetrics(const std::vector<Metrics> &definitions,
+                        const std::vector<uint32_t> &occurrences) {
+    Metrics total{};
+    for (auto index : occurrences) {
+        const auto &part = definitions.at(index);
+        require(part.solids && !part.surfaceFaces, "Expected closed assembly definition");
+        for (auto field : {&Metrics::solids, &Metrics::shells, &Metrics::faces, &Metrics::edges,
+                           &Metrics::vertices, &Metrics::planes, &Metrics::cylinders}) {
+            auto &n = total.*field;
+            require(part.*field <= UINT32_MAX - n, "Assembly topology count overflow");
+            n += part.*field;
+        }
+        total.volume += part.volume;
+        total.area += part.area;
+    }
+    require(total.solids && std::isfinite(total.volume) && std::isfinite(total.area),
+            "Invalid assembly measures");
+    return total;
 }
 
 // Optional ODB1 table between the triangle count and the face descriptors.
@@ -516,13 +552,14 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
 // A volume or inertia comparison alone accepts e.g. a pair of shifted
 // through holes. Evaluate both histories independently in the same world
 // frame and subtract in BOTH directions. Never send tessellation data.
-void difference(const TopoDS_Shape &a, const TopoDS_Shape &b, std::ostream &out) {
+void difference(const TopoDS_Shape &a, const TopoDS_Shape &b,
+                const BOPAlgo_PaveFiller &intersections, std::ostream &out) {
     TopTools_ListOfShape args, tools;
     args.Append(a);
     tools.Append(b);
-    BRepAlgoAPI_Cut cut;
+    BRepAlgoAPI_Cut cut(intersections);
     cut.SetNonDestructive(Standard_True);
-    cut.SetFuzzyValue(1.e-6);
+    cut.SetFuzzyValue(intersections.FuzzyValue());
     cut.SetArguments(args);
     cut.SetTools(tools);
     cut.Build();
@@ -556,9 +593,21 @@ void compareParts(std::istream &in, std::ostream &out) {
     };
     check(a,true);
     check(b,false);
+    // Both cuts need the same expensive face/edge intersections. Keep
+    // the operands immutable and build two independent Boolean results
+    // from one job-local data structure, in opposite argument order.
+    TopTools_ListOfShape operands;
+    operands.Append(b);
+    operands.Append(a);
+    BOPAlgo_PaveFiller intersections;
+    intersections.SetArguments(operands);
+    intersections.SetNonDestructive(Standard_True);
+    intersections.SetFuzzyValue(1.e-6);
+    intersections.Perform();
+    require(!intersections.HasErrors(), "零件相交计算失败，无法确认几何一致性");
     out.write("ODF1",4);
-    difference(b,a,out);
-    difference(a,b,out);
+    difference(b,a,intersections,out);
+    difference(a,b,intersections,out);
 }
 
 void execute(const std::string &mode) {
@@ -619,15 +668,17 @@ void execute(const std::string &mode) {
         TopoDS_Shape shape;
         std::vector<Moments> products;
         std::vector<double> materialTable;
+        std::vector<Metrics> definitions;
+        std::vector<uint32_t> occurrences;
         if (assembly) {
-            shape = opensolid_desktop::assemble(in, [&products, writeOnly](std::istream &request) {
+            shape = opensolid_desktop::assemble(in, [&products, &definitions, writeOnly](std::istream &request) {
                 History part;
                 part.load(request);
                 auto product = part.evaluate();
                 if (writeOnly) checkExportShape(product);
-                else products.push_back(moments(product));
+                else definitions.push_back(inspectShape(product, &products));
                 return product;
-            }, mode == "inspect-assembly" ? nullptr : "output.step");
+            }, mode == "inspect-assembly" ? nullptr : "output.step", occurrences);
         } else {
             job.load(in);
             // OMB1 is an optional body matching table after the part history.
@@ -677,7 +728,9 @@ void execute(const std::string &mode) {
             out.close();
             return;
         }
-        const auto before = describe(shape, out, true, assembly || !materialTable.empty() ? nullptr : &products);
+        const auto before = assembly ? assemblyMetrics(definitions, occurrences)
+                                     : inspectShape(shape, materialTable.empty() ? &products : nullptr);
+        writeMetrics(before, out, true);
         if (!materialTable.empty()) {
             for (const auto &solid : opensolid_desktop::materialBodies(shape, materialTable))
                 products.push_back(moments(solid));

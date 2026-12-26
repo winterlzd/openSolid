@@ -40,14 +40,14 @@ static int write_field(JSContext *ctx, JSValueConst result, const char *key,
     return ok;
 }
 
-static int write_partition(JSContext *ctx, JSValueConst result) {
+static int write_bodies(JSContext *ctx, JSValueConst result) {
     size_t offset = 0, len = 0, size = 0;
     JSValue buffer = JS_GetTypedArrayBuffer(ctx, result, &offset, &len, NULL);
     if (JS_IsException(buffer)) return 0;
     uint8_t *bytes = JS_GetArrayBuffer(ctx, &size, buffer);
     int ok = 0;
     if (bytes && len && len <= limit && offset <= size && len <= size - offset) {
-        FILE *file = fopen("partition.bin", "wb");
+        FILE *file = fopen("bodies.bin", "wb");
         if (file) {
             ok = fwrite(bytes + offset, 1, len, file) == len;
             if (fclose(file)) ok = 0;
@@ -61,18 +61,18 @@ static int translate(JSContext *ctx, const char *config) {
     JSValue init = JS_Eval(ctx, (const char *)reader, sizeof(reader) - 1, "reader.js", JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(init)) return 1;
     JS_FreeValue(ctx, init);
-    int writing = strcmp(config, "--write-partition") == 0;
+    int writing = strcmp(config, "--write-bodies") == 0;
     JSValue input = read_input(ctx, writing);
     if (JS_IsException(input) || JS_IsUndefined(input)) return 1;
     JSValue global = JS_GetGlobalObject(ctx);
-    JSValue fn = JS_GetPropertyStr(ctx, global, writing ? "encodePartition" : "translate");
+    JSValue fn = JS_GetPropertyStr(ctx, global, writing ? "encodeFeatureBodies" : "translate");
     JSValue args[] = {input, JS_NewString(ctx, config)};
     JSValue result = JS_Call(ctx, fn, global, 2, args);
     JS_FreeValue(ctx, args[1]);
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, global);
     JS_FreeValue(ctx, input);
-    int ok = !JS_IsException(result) && (writing ? write_partition(ctx, result) :
+    int ok = !JS_IsException(result) && (writing ? write_bodies(ctx, result) :
              (write_field(ctx, result, "text", "model.step", limit) &&
               write_field(ctx, result, "summary", "summary.json", 4096)));
     JS_FreeValue(ctx, result);

@@ -2,7 +2,6 @@ package exchange
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -16,8 +15,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
-	"unicode/utf16"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -63,10 +60,11 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 		return err
 	}
 	defer os.RemoveAll(dir)
-	if useSolidWorksHost() {
-		return writeHostDrawing(w, dir, doc, rebuild)
-	}
 	var a swArchive
+	native, err := newSWDrawing(&a, doc.Sheets[0].Name, len(doc.Sheets))
+	if err != nil {
+		return err
+	}
 	var display bytes.Buffer
 	var names, formats, views []string
 	var checks [][32]byte
@@ -138,6 +136,9 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 		if plot.err != nil {
 			return fmt.Errorf("%s：%w", sh.Name, plot.err)
 		}
+		if err = native.sheet(&a, sh, i, sh.ID == doc.ActiveSheet().ID, &plot.geometry); err != nil {
+			return err
+		}
 		var preview bytes.Buffer
 		if err = png.Encode(&preview, plot.image); err != nil {
 			return err
@@ -158,10 +159,13 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 		display.Write(swDoubles(height/1000, width/1000))
 		display.Write(swString(label))
 	}
+	if err = native.finish(&a); err != nil {
+		return err
+	}
 	if err := a.add("SheetPreviews/SheetNames", index); err != nil {
 		return err
 	}
-	if err := a.add("Contents/DisplayLists", display.Bytes()); err != nil {
+	if err := a.add(swSheetPlot, display.Bytes()); err != nil {
 		return err
 	}
 	keys, err := xml.Marshal(keywords)
@@ -205,58 +209,6 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 		}
 		if img, ok := img.(*image.RGBA); !ok || sha256.Sum256(img.Pix) != checks[i] {
 			return fmt.Errorf("SLDDRW 回读图纸 %s 图像不符", want.Name)
-		}
-	}
-	return copyPartFile(w, path)
-}
-
-// The DXF input is in paper millimetres. The host imports these as 1:1
-// drawing entities, with no temporary CAD links. All data paths are private.
-func stageHostSheets(dir string, doc *cad.DrawingDoc, rebuild func(string) (*cad.DrawingBuildResult, error)) (string, error) {
-	manifest := filepath.Join(dir, filepath.Base(dir)+"-sheets")
-	var text strings.Builder
-	fmt.Fprintf(&text, "%d\r\n%s\r\n", len(doc.Sheets), doc.ActiveSheet().Name)
-	for i, sh := range doc.Sheets {
-		build, err := rebuild(sh.ID)
-		if err != nil {
-			return "", err
-		}
-		path := fmt.Sprintf("%s-%d.dxf", manifest, i)
-		if err = createPartFile(path, func(f io.Writer) error { return cad.WriteDrawingDXF(f, doc, sh.ID, build) }); err != nil {
-			return "", fmt.Errorf("%s：%w", sh.Name, err)
-		}
-		width, height := cad.PaperDimensions(sh.PaperSize, sh.Orientation)
-		fmt.Fprintf(&text, "%s\r\n%.0f\r\n%.0f\r\n%t\r\n", sh.Name, width, height, sh.ProjectionMethod != "thirdAngle")
-	}
-	err := createPartFile(manifest, func(f io.Writer) error {
-		return binary.Write(f, binary.LittleEndian, utf16.Encode([]rune("\ufeff"+text.String())))
-	})
-	return manifest, err
-}
-
-func writeHostDrawing(w io.Writer, dir string, doc *cad.DrawingDoc, rebuild func(string) (*cad.DrawingBuildResult, error)) error {
-	manifest, err := stageHostSheets(dir, doc, rebuild)
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(dir, filepath.Base(dir)+"-out.slddrw")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	if err = runSolidWorks(ctx, dir, solidWorksDrawingScript, manifest, path); err != nil {
-		return err
-	}
-	loaded, r, err := ImportSolidWorksDrawing(path, false)
-	if err != nil {
-		return fmt.Errorf("SLDDRW 回读失败：%w", err)
-	}
-	if len(loaded.Sheets) != len(doc.Sheets) || r.ActiveSheet != doc.ActiveSheet().Name {
-		return fmt.Errorf("SLDDRW 回读的图纸预览不完整，请启用所有图纸的预览保存")
-	}
-	for i, sh := range doc.Sheets {
-		width, height := cad.PaperDimensions(sh.PaperSize, sh.Orientation)
-		bg := loaded.Sheets[i].Background
-		if bg == nil || sh.Name != loaded.Sheets[i].Name || math.Abs(bg.SourceWidthMM-width) > .01 || math.Abs(bg.SourceHeightMM-height) > .01 {
-			return fmt.Errorf("SLDDRW 回读图纸 %s 名称或尺寸不符", sh.Name)
 		}
 	}
 	return copyPartFile(w, path)

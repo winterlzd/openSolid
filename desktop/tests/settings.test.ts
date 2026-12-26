@@ -55,10 +55,10 @@ test("native dialog edits are typed, independent of motion blur and restricted t
   expect(normalizeSettings(result,reset)).toEqual(defaultSettings());
 });
 
-test("software sampling is a Linux-only restart setting with a conservative fallback",()=>{
+test("software sampling is a Linux and Windows restart setting with a conservative fallback",()=>{
   const keys=(platform:string)=>settingsPages(defaultSettings(),platform).flatMap(p=>p.rows).map(r=>r.key);
   expect(keys("linux")).toContain("softwareSampling");
-  expect(keys("win32")).not.toContain("softwareSampling");
+  expect(keys("win32")).toContain("softwareSampling");
   expect(keys("darwin")).not.toContain("softwareSampling");
   for(const item of ["speed","auto","quality"]){
     expect(normalizeSettings({},{softwareSampling:item}).softwareSampling).toBe(item);

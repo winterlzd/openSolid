@@ -11,6 +11,7 @@ const chrome = process.env.OPEN_SOLID_CHROME || [
   "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
 ].find(path => existsSync(path));
 const browser = await chromium.launch({
   executablePath: chrome,
@@ -72,7 +73,7 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
   }, {platform, graphicsFailure});
   // Optional A/B setting for the two isolated 2x software benchmarks.
   const sampling=process.env.OPEN_SOLID_BENCH_SAMPLING;
-  if (sampling && ["linux-study","linux-wheel"].includes(process.env.OPEN_SOLID_E2E_FOCUS)) {
+  if (sampling && ["linux-study","linux-wheel","windows-wheel"].includes(process.env.OPEN_SOLID_E2E_FOCUS)) {
     assert.ok(["auto","quality","speed"].includes(sampling));
     await page.addInitScript(policy=>localStorage.setItem("openSolid.settings.v1",
       JSON.stringify({softwareSampling:policy})),sampling);
@@ -86,6 +87,48 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
     await ready(page);
   }
   return page;
+}
+
+async function canvasContextMenu() {
+  for (const [platform, entry] of [["win32", "/canvas.html?graphics=software"], ["win32", ""], ["linux", ""], ["darwin", "/canvas.html"]]) {
+    await reset();
+    const page = await open(platform, 1, entry);
+    try {
+      const canvas = page.locator("#canvas");
+      await page.evaluate(() => {
+        window.menuEvents = [];
+        window.addEventListener("contextmenu", e => window.menuEvents.push(e.defaultPrevented));
+      });
+      const box = await canvas.boundingBox();
+      const x = box.x + box.width * .76, y = box.y + box.height * .4;
+      await page.mouse.click(x, y, { button: "right" });
+      const menu = page.locator(".ctx-menu");
+      await menu.waitFor();
+      assert.equal(await menu.count(), 1);
+      assert.deepEqual(await page.evaluate(() => window.menuEvents), [true]);
+      // A release can be retargeted to the just-mounted popup or a HUD.
+      const canceled = await page.evaluate(() => {
+        const cancel = el => !el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+        const input = document.createElement("input");
+        document.querySelector("#viewport").append(input);
+        const results = [".ctx-menu .ctx-item", "#overlay", "#triad-canvas", "#drawing-stage"]
+          .map(selector => cancel(document.querySelector(selector)));
+        results.push(cancel(input));
+        input.remove();
+        return results;
+      });
+      assert.deepEqual(canceled, [true, true, true, true, false]);
+      await menu.locator(".ctx-item").filter({hasText:"适合窗口"}).click();
+      await menu.waitFor({state:"detached"});
+      await ready(page);
+      await page.mouse.move(x,y);
+      await page.mouse.down({button:"right"});
+      await page.mouse.move(x+64,y,{steps:6});
+      await page.mouse.up({button:"right"});
+      await ready(page);
+      assert.equal(await menu.count(), 0, "right drag should only execute the gesture");
+    } finally { await page.close(); }
+  }
 }
 
 async function viewOrientation() {
@@ -1794,7 +1837,7 @@ async function linuxHandle() {
   } finally {release?.();await page.close()}
 }
 
-async function linuxRing() {
+async function navigationRing() {
   await reset();
   const { sketchId } = await rpc("BeginSketch","Front");
   for(const radius of [42,16]) await rpc("AddEntity",{kind:"circle",pts:[{x:0,y:0}],radius});
@@ -1814,9 +1857,9 @@ async function waitForFullDPI(page) {
 
 // Sampling is a context creation option. Applying the preference must
 // leave the live document and WebGL context alone until the next startup.
-async function linuxSampling(){
-  const doc=await linuxRing();
-  const page=await open("linux",2);
+async function samplingSettings(platform = "linux"){
+  const doc=await navigationRing();
+  const page=await open(platform,2);
   const canvas=page.locator("#canvas");
   const screenshot=process.env.OPEN_SOLID_SAMPLING_SCREENSHOT;
   const observe=async id=>{
@@ -1855,12 +1898,12 @@ async function linuxSampling(){
     assert.equal(await choice.inputValue(),"auto");
     await confirmSettings(page);
     assert.equal((await state()).revision,doc.revision);
-    console.log("PASS Linux high DPI sampling and settings",JSON.stringify({fast,full}));
+    console.log("PASS",platform,"high DPI sampling and settings",JSON.stringify({fast,full}));
   }finally{await page.close()}
 }
 
 async function linuxHover() {
-  const doc=await linuxRing();
+  const doc=await navigationRing();
   const page=await open("linux",2);
   try {
     const canvas=page.locator("#canvas");
@@ -1991,9 +2034,11 @@ async function linuxStudy() {
   }finally{await page.close()}
 }
 
-async function linuxWheel() {
-  const doc=await linuxRing();
-  const page=await open("linux",2,process.env.OPEN_SOLID_WHEEL_NO_MSAA==="1"?"/?graphics=software":"");
+async function softwareWheel(platform = "linux") {
+  const doc=await navigationRing();
+  const entry=platform==="win32"?"/canvas.html":"/";
+  const page=await open(platform,2,entry+(process.env.OPEN_SOLID_WHEEL_NO_MSAA==="1"?"?graphics=software":""));
+  if(platform==="win32") await page.setViewportSize({width:1200,height:760});
   const count=Math.min(16,Math.max(1,Number(process.env.OPEN_SOLID_WHEEL_TRIALS)||2));
   try {
     const canvas=page.locator("#canvas");
@@ -2046,7 +2091,7 @@ async function linuxWheel() {
       }
       return {driver,initial,msaa:gl.getContextAttributes()?.antialias,results,glError:gl.getError()};
     },count);
-    console.log("Linux isolated wheel",JSON.stringify(sample));
+    console.log(platform,"isolated wheel",JSON.stringify(sample));
     assert.equal(sample.glError,0);
     if(process.env.OPEN_SOLID_WHEEL_NO_MSAA==="1")assert.equal(sample.msaa,false);
     assert.equal((await state()).revision,doc.revision);
@@ -2054,7 +2099,7 @@ async function linuxWheel() {
     for(const entry of sample.results)assert.equal(entry.backend,expected,"unexpected first-notch renderer");
     assert.equal(await page.locator(".cpu-navigation:visible").count(),0);
     assert.deepEqual(await canvas.evaluate(c=>[c.width,c.height]),sample.initial);
-    console.log("PASS Linux isolated wheel feedback and high-resolution recovery");
+    console.log("PASS",platform,"isolated wheel feedback and high-resolution recovery");
     // A stationary middle press draws the orbit pivot. Waiting for the first
     // pointermove to enter navigation would queue a full GL frame ahead of it.
     if (process.env.OPEN_SOLID_WHEEL_REFERENCE!=="1") {
@@ -2085,7 +2130,7 @@ async function linuxWheel() {
         await waitForFullDPI(page);
         await page.evaluate(async()=>{await new Promise(requestAnimationFrame);await window.waitSceneDraw()});
       }
-      console.log("Linux middle press",JSON.stringify(results));
+      console.log(platform,"middle press",JSON.stringify(results));
       const pressExpected=process.env.OPEN_SOLID_PRESS_REFERENCE==="1"?"webgl2":"canvas2d";
       for(const entry of results)assert.equal(entry.backend,pressExpected,"unexpected middle press renderer");
       assert.deepEqual(await canvas.evaluate(c=>[c.width,c.height]),sample.initial);
@@ -5116,7 +5161,9 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "orientation") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "context-menu") {
+    await canvasContextMenu();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "orientation") {
     await viewOrientation();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "solidworks-export") {
     await solidWorksExport();
@@ -5139,18 +5186,26 @@ try {
     await overlappingFaceSketchLines();
     await sketchOnOffsetFace();
     await loops();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-desktop") {
+    await canvasContextMenu();
+    await windowsGraphicsStartup();
+    await samplingSettings("win32");
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {
     await windowsGraphicsStartup();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-wheel") {
+    await softwareWheel("win32");
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-sampling") {
+    await samplingSettings("win32");
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "shortcuts") {
     await mechanicalShortcuts();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-handle") {
     await linuxHandle();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-sampling") {
-    await linuxSampling();
+    await samplingSettings();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-study") {
     await linuxStudy();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-wheel") {
-    await linuxWheel();
+    await softwareWheel();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-hover") {
     await linuxHover();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "linux-recovery") {
@@ -5179,10 +5234,10 @@ try {
       await motorKeyframes();
       if (process.env.OPEN_SOLID_E2E_GPU!=="1") {
         await linuxProjection();
-        await linuxSampling();
+        await samplingSettings();
         await linuxContextRecovery();
         await linuxHandle();
-        await linuxWheel();
+        await softwareWheel();
         await linuxStudy();
         await linuxHover();
       }

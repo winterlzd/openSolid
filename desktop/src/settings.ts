@@ -256,7 +256,7 @@ const pages = [
     option("memoryMiB", "几何内存预算（MiB）", [64,128,256,512,1024,2048,4096]),
     option("gpuMiB", "几何显存预算（MiB）", [32,64,128,256,512,1024,2048]),
   ] },
-  { title: "保存", icon: "square.and.arrow.down", note: "首次保存和另存为时按文档类型推荐 SLDPRT、SLDASM 或 SLDDRW，同时保留可编辑的 openSolid 副本。离线文件尚未通过原厂验证，回读不保留特征历史、装配配合或图纸关联。", rows: [
+  { title: "保存", icon: "square.and.arrow.down", note: "首次保存和另存为时按文档类型推荐 SLDPRT、SLDASM 或 SLDDRW，同时保留可编辑的 openSolid 副本。由 openSolid 离线写入和回读，支持实体、固定组件和静态图纸。请用副本继续编辑特征、配合和关联视图。", rows: [
     option("defaultSolidWorks", "默认保存为 SOLIDWORKS 文件（实验性）"),
     option("verifyExactExport", "导出精确 STEP 或 IGES 后回读校验（较慢）"),
   ] },
@@ -284,7 +284,7 @@ export function normalizeSettings(raw: Partial<AppSettings>, edits: Record<strin
 export function settingsPages(settings = cachedSettings, platform = typeof document === "undefined" ? undefined : document.documentElement.dataset.platform) {
   const localize = (text: string) => translate(text, settings.language);
   return pages.map(page => ({ ...page, title: localize(page.title), note: localize(page.note), rows: page.rows
-    .filter(row=>row.key!=="softwareSampling" || !platform || platform==="linux")
+    .filter(row=>row.key!=="softwareSampling" || !platform || platform==="linux" || platform==="win32")
     .map(row => ({ ...row, label: localize(row.label), labels: row.labels.map(localize), value: String(readOption(settings, row.key)) })) }));
 }
 

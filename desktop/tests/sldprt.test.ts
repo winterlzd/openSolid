@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { spunConic, analyticIntersections, ruledCircle } from "../integrations/sldprt/conics.js";
+import { spunConic, analyticIntersections, ruledCircle, extrusionSection } from "../integrations/sldprt/conics.js";
 import { joinSphereSeams } from "../integrations/sldprt/sphere-seams.js";
 import { splitWithCaps } from "../integrations/sldprt/spindle-caps.js";
-import { transferCounts } from "../integrations/sldprt/reader.js";
+import { savedHiddenSolids, transferCounts } from "../integrations/sldprt/reader.js";
 import { orientTrims } from "../integrations/sldprt/trim-charts.js";
 import { resolveEdgeBlends } from "../integrations/sldprt/blends.js";
 import { projectSpine, evaluateSpine, fullBlendRange, blendStationError, cachedStation } from "../integrations/sldprt/project.js";
@@ -266,4 +266,88 @@ test("spline acceleration preserves evaluated coordinates, tangents and projecti
       expect(projectSpine(s,p,0.7,0.01)).toEqual(curveProject(s,p,0.7,0.01));
     }
   }
+});
+
+test("a tolerant plane trim on an oblique rational extrusion has an exact section", () => {
+  const w = Math.SQRT1_2;
+  const surface = {
+    type: "bspline", du: 2, dv: 3,
+    ctrl: [[0,1,0],[1,1,0],[1,0,0]].map(([x,y]) =>
+      [0,1,2,3].map(v=>[x!+v/10, y!, v])),
+    weights: [[1,1,1,1],[w,w,w,w-Number.EPSILON],[1,1,1,1]],
+  };
+  const plane = {type:"plane", p:[0,0,1], n:[0,0,1]};
+  const a = [0.1,1,1], b = [1.1,0,1];
+  for (const [start,end] of [[a,b], [b,a]]) {
+    const curve = extrusionSection(surface,plane,start,end);
+    expect(curve).not.toBeNull();
+    expect(dist(curvePoint(curve,0),start)).toBeLessThan(1e-12);
+    expect(dist(curvePoint(curve,1),end)).toBeLessThan(1e-12);
+    for (let i=0; i<=10; ++i) {
+      const [x,y,z] = curvePoint(curve,i/10);
+      expect(z).toBeCloseTo(1,12);
+      expect(Math.hypot(x-0.1,y)).toBeCloseTo(1,12);
+    }
+  }
+  expect(extrusionSection(surface, plane, a, [1.1,0.02,1])).toBeNull();
+  expect(extrusionSection(surface, {...plane,n:[0,1,0]}, a, b)).toBeNull();
+  surface.ctrl[1]![2]![1] = 1.01;
+  expect(extrusionSection(surface,plane,a,b)).toBeNull();
+});
+
+test("hidden final solids require an unambiguous saved display table", () => {
+  const first = "D5F0638D-5F80-40E0-B7A0-2E2BC7FE617B";
+  const second = "1AB90A84-30A6-4063-87CE-B9D823EA5669";
+  const visual = (names: string[]) => {
+    const data = new Uint8Array(4 + 78 * names.length);
+    data[0] = names.length;
+    names.forEach((s, i) => {
+      const at = 4 + 78*i;
+      data.set([255,254,255,36], at);
+      for (let j=0; j<s.length; j++) data[at+4+2*j] = s.charCodeAt(j);
+    });
+    return data;
+  };
+  const parsed = { hidden: [8], nodes: [
+    {index:1, type:12, values:{body_type:1}},
+    {index:8, type:12, values:{body_type:1}},
+    {index:9, type:81, values:{owner:8, definition:10, fields:[12,0]}},
+    {index:10, type:80, values:{identifier:11}},
+    {index:11, type:84, values:{string:"SW_INTERNAL_BODY_NAME"}},
+    {index:12, type:84, values:{values:second}},
+  ]};
+  const v = visual([second.toLowerCase(),first]);
+  expect(savedHiddenSolids(parsed,v)).toEqual([2]);
+  expect(savedHiddenSolids({...parsed, hidden:[1]},v)).toBeUndefined();
+  expect(savedHiddenSolids({...parsed, sections:2},v)).toBeUndefined();
+  expect(savedHiddenSolids(parsed,visual([first]))).toBeUndefined();
+  expect(savedHiddenSolids(parsed,visual([second,second]))).toBeUndefined();
+  expect(savedHiddenSolids(parsed,v.subarray(1))).toBeUndefined();
+  expect(savedHiddenSolids(parsed,undefined)).toBeUndefined();
+});
+
+test("a lone invalid pair of spherical trims at an existing pole does not open a solid", () => {
+  function split(t1:number, corner=true, native=false) {
+    const s = {type:"sphere", c:[0,0,0], a:[0,0,1], r:1};
+    const arc = (id:number,normal:number,tip:number,end:number) => ({
+      id, source:"seam", v:[3,tip], sameSense:true, t0:-Math.PI/2, t1:end,
+      curve:{type:"circle", c:s.c, n:[0,normal,0], r:1},
+    });
+    const edges = [
+      {id:1,source:1,v:[0,1]}, {id:2,source:2,v:[1,0]},
+      arc(3,1,1,t1), arc(4,-1,2,Math.PI/2),
+    ];
+    if (native) edges[2].source = 3;
+    const coedges = [{edge:1,sense:true},{edge:3,sense:false},{edge:4,sense:true},{edge:2,sense:true}];
+    joinSphereSeams({
+      vertices:new Map([[0,{p:[1,0,0]}],[1,{p:[0,0,1]}],[2,{p:[0,0,1],corner:true}],[3,{p:[0,0,-1],corner}]]),
+      edges:new Map(edges.map(e=>[e.id,e])),
+      faces:[{source:7,surface:s,loops:[{coedges}]}],
+    });
+    return coedges.map(c=>c.edge);
+  }
+  expect(split(0.47)).toEqual([1,2]);
+  expect(split(Math.PI/2)).toEqual([1,3,4,2]);
+  expect(split(0.47,false)).toEqual([1,3,4,2]);
+  expect(split(0.47,true,true)).toEqual([1,3,4,2]);
 });

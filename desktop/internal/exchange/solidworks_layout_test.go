@@ -1,0 +1,322 @@
+package exchange
+
+import (
+	"bytes"
+	"compress/flate"
+	"context"
+	"encoding/binary"
+	"errors"
+	"image"
+	"image/color"
+	"io"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+type swErrorWriter struct{}
+
+func (swErrorWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestSWIndependentCompressedStreams(t *testing.T) {
+	for _, level := range []int{flate.BestCompression, flate.DefaultCompression} {
+		for i := range 4 {
+			t.Run(string(rune('A'+i)), func(t *testing.T) {
+				t.Parallel()
+				data := bytes.Repeat([]byte{1, 2, byte(i), byte(level)}, 100000)
+				if err := deflateEntry(t.Context(), swErrorWriter{}, data, level); !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if err := deflateEntry(ctx, &cancelArchiveSink{cancel: cancel}, data, level); !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+				for _, want := range [][]byte{nil, data, []byte("end of stream")} {
+					var buf bytes.Buffer
+					if err := deflateEntry(t.Context(), &buf, want, level); err != nil {
+						t.Fatal(err)
+					}
+					in := flate.NewReader(&buf)
+					got, err := io.ReadAll(in)
+					if closeErr := in.Close(); err != nil || closeErr != nil || !bytes.Equal(got, want) || buf.Len() != 0 {
+						t.Fatal("stream was not independently readable", err, closeErr)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSWBodyProtocol(t *testing.T) {
+	var msg swBuffer
+	msg.u32(2)
+	for range 2 {
+		msg.u32(6)
+		msg.WriteString("PS\x00\x00ab")
+	}
+	raw := msg.Bytes()
+	out, count, err := swLocalBodies(t.Context(), bytes.NewReader(raw))
+	if err != nil || count != 2 || !bytes.Contains(out, swString("Imported1")) || !bytes.Contains(out, swString("Imported2")) {
+		t.Fatal("lost separate body records", count, err)
+	}
+	for _, bad := range [][]byte{nil, make([]byte, 4), binary.LittleEndian.AppendUint32(nil, swBodyLimit+1), raw[:len(raw)-1], append(bytes.Clone(raw), 0), bytes.Replace(raw, []byte("PS"), []byte("XT"), 1)} {
+		if got, n, err := swLocalBodies(t.Context(), bytes.NewReader(bad)); err == nil || n != 0 || got != nil {
+			t.Fatal("accepted corrupt body table")
+		}
+	}
+}
+
+func TestSWModelView(t *testing.T) {
+	for _, get := range []func() (swLayout, error){partLayout, assemblyLayout} {
+		l, err := get()
+		if err != nil {
+			t.Fatal(err)
+		}
+		const key = "Contents/Definition"
+		orig := bytes.Clone(l[key])
+		for _, b := range []swBounds{
+			{Max: [3]float64{.003, .002, .001}},
+			{Min: [3]float64{-7, 11, 3}, Max: [3]float64{50, 68, 102}},
+		} {
+			v := l.modelView(b)[key]
+			at := func(i int) float64 { return math.Float64frombits(binary.LittleEndian.Uint64(v[i:])) }
+			if !bytes.Equal(orig, l[key]) || !bytes.Equal(v[178:], orig[178:]) {
+				t.Fatal("view changed defaults")
+			}
+			for j := range 2 {
+				width, offset := 0., at(146+8*j)
+				for i := range 3 {
+					scale := at(40+8*(3*i+j)) * at(170)
+					width += math.Abs(scale) * (b.Max[i] - b.Min[i])
+					offset += scale * (b.Min[i] + b.Max[i]) / 2
+				}
+				if !(width > .01 && width < .2 && math.Abs(offset) < 1e-12) {
+					t.Fatal("model out of view", width, offset)
+				}
+			}
+		}
+	}
+}
+
+// Exercise both kinds of child plus a repeated instance. A native reader
+// checks five stamps in two different streams before accepting the cached
+// transforms without requesting a rebuild (swFileLoadWarning_NeedsRegen).
+func TestSWNativeAssemblyRefs(t *testing.T) {
+	l, err := assemblyLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := partLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := swBounds{Max: [3]float64{.1, .2, .3}}
+	g := swGroup{
+		swVirtual: swVirtual{name: "Top", box: box},
+		docs:      []*swVirtual{{name: "Shaft", box: box}, {name: "Group", box: box, group: true}},
+		refs:      []swPlacement{{child: 0, number: 1}, {child: 1, number: 1}, {child: 0, number: 2}},
+	}
+	var a swArchive
+	if err = g.addModel(context.Background(), &a); err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	if err = a.write(&data); err != nil {
+		t.Fatal(err)
+	}
+	streams := swStreams(bytes.NewReader(data.Bytes()), int64(data.Len()))
+	h := streams.read("Header2", partLimit)
+	if !bytes.Equal(h, streams.read("Contents/Config-0-ModelHeader", partLimit)) {
+		t.Fatal("header mismatch")
+	}
+	cfg := streams.read("Contents/Config-0", partLimit)
+	// Extract the child's values independently of the parent's revision().
+	type expected struct {
+		layout swLayout
+		offset int
+	}
+	stamps := []expected{{part, 180}, {l, 174}}
+	same := func(got []byte, offset int, want []byte) {
+		t.Helper()
+		if offset < 0 || offset+4 > len(got) || !bytes.Equal(got[offset:offset+4], want[:4]) {
+			t.Fatalf("wrong child revision at byte %d, expected %x", offset, want[:4])
+		}
+	}
+	for i, child := range stamps {
+		title := swString(g.title(i))
+		at := bytes.Index(h, title)
+		if at < 0 {
+			t.Fatal("missing external document", i)
+		}
+		same(h, at+len(title)+3, child.layout["ModelStamps"])
+		same(h, at+len(title)+21, child.layout["Contents/CMgrHdr2"][129:])
+	}
+	for _, r := range g.refs {
+		child := stamps[r.child]
+		hdr := child.layout["@/headerEnd"]
+		c := child.layout["Contents/CMgrHdr2"]
+		name := swString(g.instance(r))
+		if bytes.Count(cfg, name) != 2 {
+			t.Fatal("bad occurrence", g.instance(r))
+		}
+		// Name, placement, transform flag, 12 doubles, scale and bounds.
+		at := bytes.Index(cfg, name) + len(name) + len(l["@/placement"]) + 1 + 12*8 + len(l["@/scale"]) + 80
+		same(cfg, at+6, c[75:])
+		same(cfg, at+88, hdr[len(hdr)-child.offset:])
+		same(cfg, bytes.LastIndex(cfg, name)+len(name)+2+32, c[121:])
+	}
+}
+
+func TestSWDrawingNativeSheetRecords(t *testing.T) {
+	var a swArchive
+	d, err := newSWDrawing(&a, "详图", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := image.NewNRGBA(image.Rect(2, 3, 4, 5))
+	src.Set(2, 3, color.NRGBA{R: 255, A: 255})
+	src.Set(3, 4, color.NRGBA{B: 255, A: 255})
+	plot := &swPlot{}
+	plot.segment(cad.V2(1, 2), cad.V2(3, 4))
+	plot.segment(cad.V2(3, 4), cad.V2(5, 6))
+	if len(plot.geometry.points) != 3 {
+		t.Fatal("unshared endpoints")
+	}
+	plot.geometry.pictures = []swSheetPicture{{image: src, x: 10, y: 20, w: 60, h: 60}}
+	plot.geometry.notes = []swSheetNote{
+		{at: cad.V2(20, 10), text: "垂直", size: 3, angle: math.Pi / 2, advances: []float64{2, 2}},
+		{at: cad.V2(30, 20), text: "横向", size: 5, advances: []float64{4, 4}},
+	}
+	first := cad.NewDrawingDoc("first", "A3", "landscape").ActiveSheet()
+	second := cad.NewDrawingDoc("second", "A4", "portrait").ActiveSheet()
+	first.Name, second.Name = "详图", "明细"
+	first.Scale = 0.25
+	if err = d.sheet(&a, first, 0, false, &plot.geometry); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.sheet(&a, second, 1, true, &swSheetGeometry{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.finish(&a); err != nil {
+		t.Fatal(err)
+	}
+	var data bytes.Buffer
+	if err = a.write(&data); err != nil {
+		t.Fatal(err)
+	}
+	streams := swStreams(bytes.NewReader(data.Bytes()), int64(data.Len()))
+	b := streams.read("Contents/Definition", partLimit)
+	for _, v := range []string{"moDrawing_c", "moDrSheet", "moSketchBitmapData_c", "sgSketch", "moDisplayNote_c", "utCharFormat_c"} {
+		if bytes.Count(b, []byte(v)) != 1 {
+			t.Fatal("missing or duplicate native class", v)
+		}
+	}
+	for _, s := range []string{"详图", "明细", "垂直", "横向", "SketchBitmap1"} {
+		if !bytes.Contains(b, swString(s)) {
+			t.Fatal("missing", s)
+		}
+	}
+	// A scaled sheet with linework in the first (sheet) sketch will
+	// reopen as 1:1. Paper-space linework belongs in the format sketch.
+	at := bytes.Index(b, []byte("sgSketch"))
+	if at < 0 || binary.LittleEndian.Uint32(b[at+len("sgSketch"):]) != 0 || bytes.Count(b, swDoubles(1, 4)) < 2 {
+		t.Fatal("scaled sheet sketch or format scale")
+	}
+	if pos := bytes.Index(b, []byte("moBomInfoMgr_c")); pos < 35 || b[pos-35] != 0 {
+		t.Fatal("drawing is marked as a template")
+	}
+	if !bytes.Contains(b, swDoubles(math.Pi/2)) || !bytes.Contains(b, swDoubles(.003)) || !bytes.Contains(b, swDoubles(.005)) || bytes.Count(b, d.camera) != 2 {
+		t.Fatal("missing note formatting or active sheet camera")
+	}
+	for _, id := range []uint32{20001, 20002} {
+		if !bytes.Contains(b, binary.LittleEndian.AppendUint32(nil, id)) {
+			t.Fatal("missing display id", id)
+		}
+	}
+	pic := streams.read("Contents/SketchBitmap1", partLimit)
+	if !bytes.Equal(pic, []byte{255, 255, 12, 0, 0, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255}) {
+		t.Fatalf("wrong bitmap rows, transparency or RGB order %x", pic)
+	}
+}
+
+func TestSWImportedVisibility(t *testing.T) {
+	l, err := partLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{1, 4, 11, swBodyLimit} {
+		if ids := swImportedVisibility(l.partManager(n, nil), n); len(ids) != 0 {
+			t.Fatal("false hidden bodies", n, ids)
+		}
+		var ids []uint32
+		for i := 0; i < n; i += 2 {
+			ids = append(ids, uint32(i+1))
+		}
+		b := l.partManager(n, ids)
+		if !slices.Equal(ids, swImportedVisibility(b, n)) {
+			t.Fatal(n, "lost hidden bodies")
+		}
+		for _, bad := range [][]byte{nil, b[:1200], b[:len(b)-2]} {
+			if len(swImportedVisibility(bad, n)) != 0 {
+				t.Fatal("accepted partial display state")
+			}
+		}
+		record := bytes.Index(b, []byte("moUnitComponent_c"))
+		if record < 0 {
+			t.Fatal("missing body reference")
+		}
+		b[record+len("moUnitComponent_c")+11] ^= 1
+		if len(swImportedVisibility(b, n)) != 0 {
+			t.Fatal("accepted mismatched atom IDs")
+		}
+	}
+}
+
+func TestSWLayoutObjectLimits(t *testing.T) {
+	for _, n := range []int{1, 2, 11, 50, swBodyLimit} {
+		l, err := partLayout()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := l.partHeader(n)
+		if int(binary.LittleEndian.Uint16(h[87:])) != 29+n || !bytes.Contains(h, swString(swImportedName(n-1))) {
+			t.Fatal(n)
+		}
+		f := l.partFeatures(n)
+		if bytes.Count(f, swString(swImportedName(n-1))) != 2 || int(binary.LittleEndian.Uint16(f[4:])) != 17+n {
+			t.Fatal("feature count", n)
+		}
+	}
+	d := swDrawing{next: 0x7ff0}
+	if err := d.sheet(&swArchive{}, &cad.DrawingSheet{Name: "too many"}, 0, true, &swSheetGeometry{}); err == nil {
+		t.Fatal("wrapped object reference")
+	}
+	if name := swVirtualName("1.Piston.SLDPRT<2>", 0, false); !strings.Contains(name, "Piston") {
+		t.Fatal(name)
+	}
+}
+
+func TestSWVerifiedPartReadback(t *testing.T) {
+	original := &cad.ImportedBody{Name: "part.sldprt", Parasolid: &cad.ParasolidInfo{Configuration: "0"}}
+	part := swVerifiedPart{body: original}
+	part.sum[0] = 1
+	body, err := part.readback("wheel", "0", part.sum)
+	if err != nil || body.Name != "wheel" || original.Name != "part.sldprt" {
+		t.Fatal("readback mutated the shared definition", err)
+	}
+	wrong := part.sum
+	wrong[31] ^= 1
+	if _, err = part.readback("wheel", "0", wrong); err == nil {
+		t.Fatal("accepted a different embedded file")
+	}
+	if _, err = part.readback("wheel", "1", part.sum); err == nil {
+		t.Fatal("accepted a different configuration")
+	}
+	if _, err = (swVerifiedPart{}).readback("wheel", "0", part.sum); err == nil {
+		t.Fatal("accepted an unknown definition")
+	}
+}

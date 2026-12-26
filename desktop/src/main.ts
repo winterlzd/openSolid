@@ -11,7 +11,7 @@ import { cellAt, defaultCut, pickableProfiles, regionPatch, selectedCells, sketc
 import "./windows.css";
 import "./cad-popups.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
-import { initWindowsUI } from "./windows_ui";
+import { initWindowsUI, setWindowsWorkspaceTheme } from "./windows_ui";
 import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
 import { renderExactPanel } from "./ui_exact";
 import { showComponentProperties } from "./ui_component";
@@ -762,6 +762,15 @@ let activeSketchAdvPM: SketchAdvPMKind | null = null; // port-sketch3d
 // ---- Viewport Initialization & Rich Callbacks ----------------------------
 
 const canvas = $<HTMLCanvasElement>("#canvas");
+// On Windows the contextmenu event may target a newly mounted menu,
+// drawing, or HUD after pointerup releases capture. Cancel only the browser
+// default. Drawing and annotation handlers still need the event.
+window.addEventListener("contextmenu", event => {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (target.closest("input, textarea, select") || (target instanceof HTMLElement && target.isContentEditable)) return;
+  if (nativeCanvas || target.closest("#viewport, .ctx-menu")) event.preventDefault();
+}, { capture: true });
 const overlay = $("#overlay");
 const loadingGeometry = document.createElement("div");
 loadingGeometry.className="geometry-status";
@@ -10107,7 +10116,7 @@ async function sendNativeState(){
     if (["annotations","material","plane","origin"].includes(kind)) label = t(label);
     tree.push({kind,id,label,icon,selected:selectedTreeKeys.includes(canonicalTreeKey(kind,id))||drwSelected?.id===id});
   }
-  add("part","part",displayTitle(snap.title),"logo");
+  add("part","part",displayTitle(snap.title),snap.assembly ? "assemblyDoc" : snap.drawing ? "drawingDoc" : "treeMgr");
   if(snap.assembly){
     const meshOwners = new Set(snap.assembly.leaves?.filter(c=>c.solidWorks?.meshOnly).map(c=>c.ownerId));
     const inferredOwners = new Set(snap.assembly.leaves?.filter(c=>c.solidWorks?.inferred).map(c=>c.ownerId));
@@ -10123,6 +10132,7 @@ async function sendNativeState(){
     for(const {view} of snap.drawing.views)add("view",view.id,view.name,"viewOrient");
   }else{
     add("annotations","annotations","注解","folder");
+    for(const a of snap.bodies??[])add("body",a.id,a.name||a.id,"body");
     add("material","material",snap.material?.nameZh||"材质〈未指定〉");
     add("plane","Front","前视基准面");add("plane","Top","上视基准面");add("plane",sidePlane(),sidePlane()==="Left"?"左视基准面":"右视基准面");
     add("origin","origin","原点");
@@ -10133,7 +10143,6 @@ async function sendNativeState(){
     for(const a of snap.refAxes??[])add("refAxis",a.id,a.name,"origin");
     for(const a of snap.curves3d??[])add("curve3d",a.id,a.name,"spline");
     for(const a of snap.features??[])add("feature",a.id,(a.error?"⚠ ":"")+a.name,a.kind);
-    for(const a of snap.bodies??[])add("body",a.id,a.name||a.id,"logo");
   }
   active["view:section"]=sectionCfg.enabled;
   if (!snap.localSolidWorks) disabled.openSolidWorksHistory = "需要本地 SOLIDWORKS 读取器及 OCCT 组件";
@@ -10172,6 +10181,7 @@ function visibleRenderItems(doc:SnapshotEx) {
   return [...(doc.bodies??[]), ...(doc.surfaces??[])].filter(b=>!b.hidden).map(b=>({id:b.id,label:b.name||b.id}));
 }
 async function nativeAction({kind,id,value}:NativeAction){
+  if (kind === "workspaceTheme" && typeof value === "boolean") { setWindowsWorkspaceTheme(value); return; }
   if(kind === "settings") { applySettingsEdits(value); return; }
   if(!snap||openingDocument||externalOpens)return;
   if (kind === "command" && id === "view:orient") {

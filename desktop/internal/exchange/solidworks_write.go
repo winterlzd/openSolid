@@ -5,7 +5,6 @@ import (
 	"compress/flate"
 	"compress/zlib"
 	"context"
-	"crypto/rand"
 	"encoding/binary"
 	"encoding/xml"
 	"fmt"
@@ -49,11 +48,13 @@ func ValidateSolidWorksExtension(format, path string) error {
 
 // Modern SOLIDWORKS stream storage. Offsets are relative to the eight-byte
 // prefix. Headers contain final sizes and CRCs, with no trailing descriptors.
-// The offline writer targets saved geometry, instances and sheet display data.
-// It does not synthesize native feature definitions or claim host acceptance.
+// The prefix and the three record markers form a matching set. Independent
+// random markers look like a ZIP to a permissive parser but fail OpenDoc6.
+// This version-4 marker set comes from the part listed in swlayouts/README.md.
+const swDirectoryMarkers = "\x37\x6d\x8e\x0c\x00\x00\x00\x04\xc6\xbb\xb3\x5f\xf8\x24\x8b\xae\x06\xae\xc3\x0f"
+
 type swArchive struct {
 	data, directory bytes.Buffer
-	tokens          [20]byte
 	count           int
 }
 
@@ -70,9 +71,7 @@ func (a *swArchive) addContext(ctx context.Context, key string, raw []byte) erro
 		return err
 	}
 	if a.count == 0 {
-		rand.Read(a.tokens[:])
-		binary.BigEndian.PutUint32(a.tokens[4:8], 4)
-		a.data.Write(a.tokens[:8])
+		a.data.WriteString(swDirectoryMarkers[:8])
 	}
 	name := []byte(key)
 	for i, c := range name {
@@ -83,7 +82,7 @@ func (a *swArchive) addContext(ctx context.Context, key string, raw []byte) erro
 	}
 	le := binary.LittleEndian
 	var h [30]byte
-	copy(h[:4], a.tokens[8:12])
+	copy(h[:4], swDirectoryMarkers[8:12])
 	le.PutUint16(h[4:], 20)
 	le.PutUint16(h[6:], 6)
 	le.PutUint16(h[8:], 8)
@@ -93,7 +92,7 @@ func (a *swArchive) addContext(ctx context.Context, key string, raw []byte) erro
 	le.PutUint32(h[22:], uint32(len(raw)))
 	le.PutUint16(h[26:], uint16(len(name)))
 	var d [46]byte
-	copy(d[:4], a.tokens[12:16])
+	copy(d[:4], swDirectoryMarkers[12:16])
 	le.PutUint16(d[4:], 20)
 	copy(d[6:], h[4:])
 	le.PutUint32(d[42:], uint32(a.data.Len()-8))
@@ -115,7 +114,7 @@ func (a *swArchive) write(w io.Writer) error {
 		return fmt.Errorf("SOLIDWORKS 文件为空")
 	}
 	var end [22]byte
-	copy(end[:4], a.tokens[16:])
+	copy(end[:4], swDirectoryMarkers[16:])
 	le := binary.LittleEndian
 	le.PutUint16(end[8:], uint16(a.count))
 	le.PutUint16(end[10:], uint16(a.count))
@@ -195,7 +194,7 @@ func (a *swArchive) partConfiguration(style cad.ProductStyle) error {
 	return a.add("swXmlContents/KeyWords", []byte(keys))
 }
 
-func writeSWPart(parent context.Context, step, dst string, style cad.ProductStyle) error {
+func writeSWPart(parent context.Context, step, dst string, style cad.ProductStyle, report Report, hidden []uint32) error {
 	exe, err := solidWorksReader()
 	if err != nil {
 		return err
@@ -210,7 +209,7 @@ func writeSWPart(parent context.Context, step, dst string, style cad.ProductStyl
 	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, "--write-partition")
+	cmd := exec.CommandContext(ctx, exe, "--write-bodies")
 	configureWorker(cmd)
 	cmd.Dir = dir
 	var log errorLog
@@ -224,19 +223,34 @@ func writeSWPart(parent context.Context, step, dst string, style cad.ProductStyl
 		}
 		return fmt.Errorf("无法生成 SLDPRT 实体分区：%v %s", err, strings.TrimSpace(log.String()))
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "partition.bin"))
+	f, err := os.Open(filepath.Join(dir, "bodies.bin"))
 	if err != nil {
 		return err
 	}
-	partition, err := swPartition(parent, raw)
-	if err != nil {
-		return err
+	defer f.Close()
+	var box swBounds
+	if err := binary.Read(f, binary.LittleEndian, &box); err != nil || !box.valid() {
+		return fmt.Errorf("SLDPRT 视图边界无效")
 	}
-	if err := parent.Err(); err != nil {
+	local, count, err := swLocalBodies(ctx, io.LimitReader(f, partLimit-48+1))
+	if err != nil {
 		return err
 	}
 	var a swArchive
-	if err = a.addContext(parent, "Contents/Config-0-Partition", partition); err != nil {
+	if uint32(count) != report.Model.Solids {
+		return fmt.Errorf("SLDPRT 写入 %d 个实体，几何内核报告 %d 个", count, report.Model.Solids)
+	}
+	if report.MassProperties == nil {
+		return fmt.Errorf("SLDPRT 缺少实体质量属性")
+	}
+	var prev uint32
+	for _, id := range hidden {
+		if id <= prev || id > uint32(count) {
+			return fmt.Errorf("SLDPRT 隐藏实体序号无效")
+		}
+		prev = id
+	}
+	if err = a.importedFeatures(ctx, count, local, style, box, report, hidden); err != nil {
 		return err
 	}
 	if err = a.partConfiguration(style); err != nil {

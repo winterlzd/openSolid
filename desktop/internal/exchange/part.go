@@ -8,12 +8,19 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 const partLimit = 128 << 20
+
+// A document contains many small independent streams. Reusing the DEFLATE
+// tables avoids allocating hundreds of KiB for every property or feature.
+// Pools are per level because Writer.Reset keeps the compression parameters.
+var swDeflaters, freeCADDeflaters sync.Pool
 
 // Both offline archive formats need a compressed size before writing each
 // entry. Bound the time between cancellation checks even for a single large
@@ -22,9 +29,32 @@ func deflateEntry(ctx context.Context, dst io.Writer, data []byte, level int) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	z, err := flate.NewWriter(dst, level)
-	if err != nil {
-		return err
+	var pool *sync.Pool
+	switch level {
+	case flate.BestCompression:
+		pool = &swDeflaters
+	case flate.DefaultCompression:
+		pool = &freeCADDeflaters
+	}
+	var z *flate.Writer
+	if pool != nil {
+		z, _ = pool.Get().(*flate.Writer)
+	}
+	if z == nil {
+		var err error
+		z, err = flate.NewWriter(dst, level)
+		if err != nil {
+			return err
+		}
+	} else {
+		z.Reset(dst)
+	}
+	if pool != nil {
+		defer func() {
+			// Release the caller's buffer even after cancellation or a write error.
+			z.Reset(io.Discard)
+			pool.Put(z)
+		}()
 	}
 	for len(data) > 0 {
 		n := min(len(data), 256<<10)
@@ -138,7 +168,7 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 		return Report{}, fmt.Errorf("SLDPRT 需要闭合实体，不能包含独立曲面")
 	}
 	dst := filepath.Join(dir, "part."+format)
-	offline := format == "sldprt" && !useSolidWorksHost()
+	solidWorks := format == "sldprt"
 	if format == "fcstd" {
 		body, _, e := importWithContext(ctx, step, "step", nil)
 		if e != nil {
@@ -149,7 +179,7 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 			return Report{}, e
 		}
 		err = createPartFile(dst, func(out io.Writer) error { return writeFreeCAD(ctx, out, raw) })
-	} else if offline {
+	} else if solidWorks {
 		style.Material = strings.TrimSpace(style.Material)
 		if style.Density == 0 {
 			style.Density = 7850 // the CAD default for unspecified densities
@@ -157,7 +187,7 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 		if style.Material == "" && style.Density != 7850 {
 			style.Material = fmt.Sprintf("%g kg/m³", style.Density)
 		}
-		err = writeSWPart(ctx, step, dst, style)
+		err = writeSWPart(ctx, step, dst, style, report, plan.HiddenSolids)
 	} else {
 		err = convertVendor(ctx, format, step, dst)
 	}
@@ -168,7 +198,10 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 	if err != nil {
 		return Report{}, fmt.Errorf("零件回读失败：%w", err)
 	}
-	if offline && style.Material != "" && (check.Parasolid == nil || check.Parasolid.Material != style.Material || check.Parasolid.MaterialDensity != style.Density) {
+	if solidWorks && (check.Parasolid == nil || !slices.Equal(plan.HiddenSolids, check.Parasolid.HiddenSolids)) {
+		return Report{}, fmt.Errorf("SLDPRT 回读的隐藏实体不符")
+	}
+	if solidWorks && style.Material != "" && (check.Parasolid == nil || check.Parasolid.Material != style.Material || check.Parasolid.MaterialDensity != style.Density) {
 		return Report{}, fmt.Errorf("SLDPRT 回读材料或密度不符")
 	}
 	after, brep, err := check.ExchangeData()

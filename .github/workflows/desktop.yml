@@ -103,6 +103,14 @@ jobs:
           OPEN_SOLID_E2E_TIMEOUT_MS: "30000"
         run: go test -count=1 -timeout=600s -v -run '^TestBrowserInteractions$' .
 
+      - name: 验证 Windows 画布右键、图形启动和高分屏软件采样
+        if: runner.os == 'Windows'
+        env:
+          OPEN_SOLID_E2E_BROWSER: "1"
+          OPEN_SOLID_E2E_FOCUS: windows-desktop
+          OPEN_SOLID_E2E_TIMEOUT_MS: "45000"
+        run: go test -count=1 -timeout=300s -v -run '^TestBrowserInteractions$' .
+
       - name: 恢复本平台 OCCT 7.9.3 与许可文件
         uses: actions/cache@v4
         with:
@@ -115,6 +123,11 @@ jobs:
 
       - name: 构建并暂存本平台 OCCT 交换组件
         run: bun run build:occt
+
+      - name: 离线导出并回读零件、装配体和工程图样件
+        env:
+          OPEN_SOLID_SW_VERIFY_DIR: ${{ runner.temp }}
+        run: go test -count=1 -timeout=15m -v -run '^TestSolidWorksInteropFiles$' .
 
       - name: 验证 1,152 件 STEP 装配的重复导入及保存重开
         if: runner.os == 'Linux'

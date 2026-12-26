@@ -171,8 +171,8 @@ DEVELOPER_DIR=/Volumes/Software2/Xcode.app/Contents/Developer ./build-dmg.sh --c
   修改 Go 服务端结构或方法后必须运行 `bun run generate` 重新生成 `src/mygo.ts`。
   不把前端直接改文档数据当作功能实现。
 - **平台**：本机仅编译和打包 macOS 目标。Windows 和 Linux 的编译、交叉编译及打包只在 GitHub Actions 执行，禁止在本机进行。CI 在 Windows、macOS、Linux 上分别构建并交叉编译三个目标
-  （`.github/workflows/desktop.yml`）。Windows 上默认以 ANGLE/SwiftShader 软件渲染，
-  保证无 GPU 的虚拟机也能显示视口；`OPEN_SOLID_GPU=1` 走硬件路径。
+  （`.github/workflows/desktop.yml`）。Windows 上由 WebView2 自动选择渲染设备，
+  使用 `--software-rendering` 或 `OPEN_SOLID_SOFTWARE=1` 可启用 SwiftShader 软件渲染。
 - **能力口径**：只把已实现并验证的能力写入文档（见 [desktop/README.md](desktop/README.md) 的能力矩阵与已知限制）；未实现命令在界面上保持禁用并给出原因。
 - **本地 MCP 服务与持续适配规则（强制）**：`desktop/` 启动时默认在 `127.0.0.1:1206` 开启标准 MCP Streamable HTTP 本地服务（传输层位于 `desktop/internal/mcp/`，CAD 适配层位于 `desktop/mcp_*.go`，详见 [desktop/MCP.md](desktop/MCP.md)），提供 11 个精简高杠杆工具（含无草图 3D 基本体、内联轮廓特征与原子 `build_part` 批处理）、3 个只读资源与 1 个提示词，并通过 `OPEN_SOLID_MCP_ADDR` / `OPEN_SOLID_MCP_DISABLED` 配置；退出应用时必须立即释放 `1206` 端口。**今后对 `desktop/` 进行任何功能修改或扩展（包括 `internal/cad/` 几何/特征/装配/工程图/导出能力或 `service*.go` 服务接口变更）时，都必须同步完成以下 MCP 适配**：
   1. 同步更新 `desktop/mcp_server.go`、`desktop/mcp_modeling.go`、`desktop/mcp_tools.go` 中的工具/资源 schema 与处理逻辑，优先提供无草图（sketchless）及 `build_part` 批处理入口；

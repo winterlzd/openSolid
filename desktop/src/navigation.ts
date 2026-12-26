@@ -1,5 +1,5 @@
 // Keep camera, picking and labels in CSS pixels. The lower floor applies
-// only while navigating on a known Linux software rasterizer.
+// only while navigating on a known software rasterizer.
 export function viewportPixelRatio(width: number, height: number, dpr: number, moving: boolean,
                                    singleScale = false, software = false) {
   const area = Math.max(1, width * height);
@@ -22,7 +22,7 @@ export function softwareRasterizer(gl: WebGL2RenderingContext): boolean {
   try {
     const info = gl.getExtension("WEBGL_debug_renderer_info");
     const renderer = gl.getParameter(info?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
-    return /llvmpipe|softpipe|swiftshader|software rasterizer|swrast/i.test(renderer ?? "");
+    return /llvmpipe|softpipe|swiftshader|software rasterizer|swrast|microsoft basic render driver|\bwarp\b/i.test(renderer ?? "");
   } catch { return false; }
 }
 
@@ -82,7 +82,7 @@ export class NavigationMotion {
     this.moved(now, true);
   }
 
-  moved(now: number, continuousInput = false) {
+  moved(now: number, continuousInput = false, settleMs = 190) {
     if (this.dragging) return;
     const continuous = continuousInput || this.moving || now - this.last <= 140;
     this.last = now;
@@ -98,7 +98,7 @@ export class NavigationMotion {
         if (frame === this.settleFrame) this.end();
       });
       this.settleFrame = frame;
-    }, 190);
+    }, settleMs);
   }
 
   end() {

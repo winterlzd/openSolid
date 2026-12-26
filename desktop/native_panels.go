@@ -32,6 +32,7 @@ var scenes = commands("scene:studio", "工作室", "scene:plain", "纯色", "sce
 func (s *nativeWorkspace) canvas() {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		canvas := ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip))
+		s.canvasBox = canvas
 		canvas.Children(func() {
 			// Keep one WebView mounted across document, layout and catalog changes.
 			ui.DynamicOn(s.canvasView.Get, func(web *mygo.WebView) {
@@ -130,61 +131,55 @@ func (s *nativeWorkspace) canvas() {
 	})
 }
 func floating() ui.Element {
-	return row().Style(style.Position(style.Absolute), style.Gap(1), style.Padding(2, 4), style.Radius(8), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: 0, Color: style.RGBA(0, 0, 0, .17)}))
+	return row().Style(style.Position(style.Absolute), style.Gap(1), style.Padding(1, 3), style.Radius(3), style.Background(style.Palette.Background.Alpha(.95)), style.BorderWidth(1), style.BorderColor(style.Palette.Border))
 }
 func (s *nativeWorkspace) headsUp(canvas ui.Element) {
-	c := ui.Current()
 	st := s.state.Get()
-	w := c.Size().Get().Width
-	available := w - s.width.Get() - 32
-	if s.task.Get() != "" {
-		available -= 256
-	}
 	if st.Selection != "" {
-		y := float32(7)
-		if available < 585 {
-			y = 42
-		}
-		floating().Style(style.Left(11), style.Top(y), style.Height(28), style.MaxWidth(style.Percent(65)), style.Padding(0, 11), style.Gap(7), style.Overflow(style.Clip)).Children(func() {
-			s.icon("logo", 14)
+		floating().Style(style.Left(8), style.Top(38), style.Height(26), style.MaxWidth(style.Percent(65)), style.Padding(0, 9), style.Gap(7), style.Overflow(style.Clip)).Children(func() {
+			s.icon("logo", 15)
 			ui.Text(st.Title).Style(style.NoWrap(true), style.FontSize(11))
 			ui.Text("›").Style(style.TextColor(style.Palette.TextMuted))
 			ui.Text(st.Selection).Style(style.NoWrap(true), style.FontSize(11), style.TextColor(style.Palette.Accent))
 		})
 	}
-	floating().Style(style.Top(7), style.Right(11)).Children(func() {
-		for _, a := range []commandSpec{{ID: "view:fit", Label: "适合窗口", Icon: "viewFit"}, {ID: "view:zoomArea", Label: "区域放大", Icon: "zoomArea"}, {ID: "view:prev", Label: "上一视图", Icon: "prevView"}, {ID: "view:section", Label: "剖面视图", Icon: "section"}} {
-			s.tool(a, "icon")
-		}
-		for i, group := range []struct {
-			icon, label string
-			items       []commandSpec
-		}{{"viewOrient", "视图定向", nil}, {st.Style, "显示样式", styles}, {"hideShow", "隐藏或显示", visibilityItems}, {"appearance", "外观", appearances}, {"scene", "应用布景", scenes}} {
-			if i == 0 || i == 3 {
-				separator(16)
+	// Position relative to the actual canvas (splitter, task pane and
+	// render studio all affect its width). Keep the sides clickable.
+	ui.Box().Style(style.Position(style.Absolute), style.Top(4), style.Left(0), style.Right(0), style.Align(style.Center), style.Justify(style.Center)).PassThrough(true).Children(func() {
+		row().Style(style.Height(28), style.Gap(0), style.Padding(1, 3), style.Background(style.Palette.Background.Alpha(.93)), style.BorderColor(style.Palette.Border), style.BorderWidth(1), style.Radius(3)).Children(func() {
+			for _, a := range []commandSpec{{ID: "view:fit", Label: "适合窗口", Icon: "viewFit"}, {ID: "view:zoomArea", Label: "区域放大", Icon: "zoomArea"}, {ID: "view:prev", Label: "上一视图", Icon: "prevView"}, {ID: "view:section", Label: "剖面视图", Icon: "section"}} {
+				s.tool(a, "icon")
 			}
-			button := flat(tr(group.label)).Style(style.Width(32), style.Height(24))
-			if i == 0 {
-				button.OnClick(func() {
-					anchor, area := button.Bounds(), canvas.Bounds()
-					s.send("command", "view:orient", map[string]float32{
-						"fromRight": area.X + area.W - anchor.X,
-						"top":       anchor.Y + anchor.H - area.Y + 6,
+			for i, group := range []struct {
+				icon, label string
+				items       []commandSpec
+			}{{"viewOrient", "视图定向", nil}, {st.Style, "显示样式", styles}, {"hideShow", "隐藏或显示", visibilityItems}, {"appearance", "外观", appearances}, {"scene", "应用布景", scenes}} {
+				if i == 0 || i == 3 {
+					separator(16)
+				}
+				button := flat(tr(group.label)).Style(style.Width(32), style.Height(24))
+				if i == 0 {
+					button.OnClick(func() {
+						anchor, area := button.Bounds(), canvas.Bounds()
+						s.send("command", "view:orient", map[string]float32{
+							"fromRight": area.X + area.W - anchor.X,
+							"top":       anchor.Y + anchor.H - area.Y + 6,
+						})
+					})
+				} else {
+					button.PopoverMenuButton(s.menuItems(group.items))
+				}
+				button.Children(func() {
+					row().Style(style.Gap(2)).Children(func() {
+						s.icon(group.icon, 16)
+						ui.Text("▾").Style(style.FontSize(8), style.TextColor(style.Palette.TextMuted))
 					})
 				})
-			} else {
-				button.PopoverMenuButton(s.menuItems(group.items))
 			}
-			button.Children(func() {
-				row().Style(style.Gap(2)).Children(func() {
-					s.icon(group.icon, 16)
-					ui.Text("▾").Style(style.FontSize(8), style.TextColor(style.Palette.TextMuted))
-				})
-			})
-		}
+		})
 	})
 	if len(st.Actions) >= 2 && (st.Actions[0].ID == "ok" || st.Actions[0].ID == "finish" || st.Actions[0].ID == "acceptEditor") {
-		floating().Style(style.Right(11), style.Top(44)).Children(func() {
+		floating().Style(style.Right(8), style.Top(38)).Children(func() {
 			for i, a := range st.Actions[:2] {
 				flat(tr(a.Label)).Style(style.Width(28), style.Height(25)).Children(func() { s.icon([]string{"done", "cancel"}[i], 20) }).OnClick(func() {
 					s.send("action", a.ID, nil)
@@ -337,7 +332,6 @@ func (s *nativeWorkspace) actionList(items []commandSpec) {
 type treeKey struct{ doc, kind, id string }
 
 func (s *nativeWorkspace) featureTree() {
-	c := ui.Current()
 	items := ui.NewMemoFunc(func() map[treeKey]treeItem {
 		st := s.state.Get()
 		byID := make(map[treeKey]treeItem, len(st.Tree))
@@ -346,31 +340,79 @@ func (s *nativeWorkspace) featureTree() {
 		}
 		return byID
 	}, maps.Equal[map[treeKey]treeItem, map[treeKey]treeItem])
+	// Folders are display-only. Their children keep the original CAD IDs
+	// and event handlers, including when a filter reveals a collapsed row.
+	opened := map[string]*ui.Signal[bool]{"body": ui.NewSignal(false), "mate": ui.NewSignal(false)}
+	ui.Watch(func() string { return s.state.Get().DocID }, func(_, _ string) {
+		for _, open := range opened {
+			open.Set(false)
+		}
+	})
 	ui.For(func() []treeKey {
 		st := s.state.Get()
-		filter := strings.ToLower(s.filter.Get())
-		keys := make([]treeKey, 0, len(st.Tree))
+		filter := strings.ToLower(strings.TrimSpace(s.filter.Get()))
+		keys := make([]treeKey, 0, len(st.Tree)+1)
+		var folder string
 		for _, item := range st.Tree {
-			if filter == "" || strings.Contains(strings.ToLower(item.Label), filter) {
-				keys = append(keys, treeKey{st.DocID, item.Kind, item.ID})
+			if filter != "" && !strings.Contains(strings.ToLower(item.Label), filter) {
+				continue
 			}
+			if open := opened[item.Kind]; open != nil && filter == "" {
+				if item.Kind != folder {
+					folder = item.Kind
+					keys = append(keys, treeKey{st.DocID, "folder", folder})
+				}
+				if !open.Get() {
+					continue
+				}
+			}
+			keys = append(keys, treeKey{st.DocID, item.Kind, item.ID})
 		}
 		return keys
 	}, func(k treeKey) treeKey { return k }, func(k treeKey) {
-		indent := float32(36)
+		if k.kind == "folder" {
+			open := opened[k.id]
+			title := map[string]string{"body": "实体", "mate": "配合"}[k.id]
+			label := func() string {
+				count := 0
+				for _, item := range s.state.Get().Tree {
+					if item.Kind == k.id {
+						count++
+					}
+				}
+				return fmt.Sprintf("%s(%d)", tr(title), count)
+			}
+			ui.ButtonBase().Label(label).Style(style.Justify(style.Start), style.Height(21), style.Padding(0, 4),
+				style.Hover(style.Background(style.Palette.SurfaceHover))).Children(func() {
+				row().Style(style.Gap(4)).Children(func() {
+					ui.Text(func() string {
+						if open.Get() {
+							return "▾"
+						}
+						return "▸"
+					}).Style(style.Width(14), style.TextColor(style.Palette.TextMuted))
+					s.icon("folder", 16)
+					ui.Text(label).Style(style.FontSize(12), style.NoWrap(true))
+				})
+			}).OnClick(func() { open.Set(!open.Peek()) })
+			return
+		}
+		indent := float32(22)
 		if k.kind == "part" {
-			indent = 22
+			indent = 5
+		} else if opened[k.kind] != nil {
+			indent = 39
 		}
 		label := func() string { return items.Get()[k].Label }
 		b := ui.ButtonBase().Label(label).Tooltip(label).Selected(func() bool { return items.Get()[k].Selected }).
-			Style(style.Justify(style.Start), style.Radius(5), style.Height(23), style.Padding(0, 6, 0, indent),
-				style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Accent)))
+			Style(style.Justify(style.Start), style.Radius(0), style.Height(21), style.Padding(0, 4, 0, indent),
+				style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Accent.Alpha(.22))))
 		b.Children(func() {
-			row().Style(style.Gap(6)).Children(func() {
+			row().Style(style.Gap(4)).Children(func() {
 				ui.DynamicOn(func() string { return items.Get()[k].Icon }, func(icon string) {
 					ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.icon(icon, 16) })
 				})
-				ui.Text(label).Style(style.FontSize(11.5), style.NoWrap(true), style.MinWidth(0), style.Overflow(style.Clip))
+				ui.Text(label).Style(style.FontSize(12), style.NoWrap(true), style.MinWidth(0), style.Overflow(style.Clip))
 			})
 		})
 		var press ui.PointerEvent
@@ -383,8 +425,7 @@ func (s *nativeWorkspace) featureTree() {
 			}
 			if ev.Button == 1 {
 				r := b.Bounds()
-				bar := c.TitleBar().Peek()
-				s.send("context", k.id, map[string]any{"type": k.kind, "y": r.Y - 136 - max(bar.Height, bar.Bottom, 38) + r.H/2})
+				s.send("context", k.id, map[string]any{"type": k.kind, "y": r.Y + r.H/2 - s.canvasBox.Bounds().Y})
 			}
 		}).OnClick(func() {
 			switch {
@@ -407,33 +448,40 @@ func (s *nativeWorkspace) manager() {
 	selectManager := func() { s.send("manager", keys[index.Peek()], nil) }
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		parts := ui.TabsBase(index)
-		parts.List.Style(style.Height(29), style.Background(style.Palette.Surface)).OnChange(selectManager).Children(func() {
+		parts.List.Style(style.Height(26), style.Gap(0), style.Background(style.Palette.Surface)).OnChange(selectManager).Children(func() {
 			for i, icon := range []string{"treeMgr", "propMgr", "config", "dimxpert", "displayMgr"} {
 				name := []string{"特征设计树", "属性管理器", "配置", "尺寸", "显示管理器"}[i]
 
-				parts.Tab().Label(tr(name)).Tooltip(tr(name)).Style(style.Grow(1), style.Width(0), style.Height(29), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Background))).Children(func() {
-					ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.icon(icon, 16) })
+				parts.Tab().Label(tr(name)).Tooltip(tr(name)).Style(style.Width(34), style.Height(26), style.Align(style.Center), style.Justify(style.Center), style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Background))).Children(func() {
+					ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.icon(icon, 19) })
 					ui.Show(func() bool { return i == index.Get() }, func() {
 						ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(2), style.Background(style.Palette.Accent))
 					})
 				})
-				separator(28)
+				separator(26)
 			}
-			flat(tr("显示状态")).Style(style.Width(22), style.Height(28)).Children(func() { ui.Text("›").Style(style.TextColor(style.Palette.TextMuted), style.FontSize(15)) }).OnClick(func() {
+			ui.Spacer()
+			flat(tr("显示状态")).Style(style.Width(22), style.Height(26)).Children(func() { ui.Text("›").Style(style.TextColor(style.Palette.TextMuted), style.FontSize(15)) }).OnClick(func() {
 				index.Set(4)
 				selectManager()
 			})
 		})
 		line()
 		ui.Show(func() bool { return index.Get() == 0 }, func() {
-			ui.Column().Style(style.Padding(6)).Children(func() { ui.TextInput(s.filter).Placeholder(tr("过滤特征树…")).Style(style.Height(24)) })
+			row().Style(style.Padding(3, 4), style.Gap(3)).Children(func() {
+				s.icon("treeFilter", 17)
+				ui.TextInput(s.filter).Placeholder(tr("过滤特征树…")).Style(style.Height(23), style.Grow(1), style.MinWidth(0), style.Radius(1))
+				ui.Show(func() bool { return s.filter.Get() != "" }, func() {
+					flat(tr("清除")).Style(style.Width(21), style.Height(21)).Children(func() { s.icon("cancel", 14) }).OnClick(func() { s.filter.Set("") })
+				})
+			})
 			line()
 		})
 		ui.ScrollView().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
 			ui.DynamicOn(index.Get, func(index int) {
 				body := ui.Column().Style(style.Padding(9), style.Gap(9))
 				if index == 0 {
-					body.Style(style.Padding(5), style.Gap(0))
+					body.Style(style.Padding(0), style.Gap(0))
 				}
 				body.Children(func() {
 					switch index {

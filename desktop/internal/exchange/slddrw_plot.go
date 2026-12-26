@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"unicode/utf16"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/src/assets/fonts"
@@ -23,6 +24,7 @@ import (
 // Both the SI display records and the per-sheet PNG come from the same
 // paper-space plot as DXF, including leaders, tables and dimension text.
 type swPlot struct {
+	geometry      swSheetGeometry
 	data          *bytes.Buffer
 	image         *image.RGBA
 	font          *opentype.Font
@@ -79,6 +81,7 @@ func newSWPlot(data *bytes.Buffer, sh *cad.DrawingSheet, build *cad.DrawingBuild
 
 func (p *swPlot) place(src image.Image, x0, y0, x1, y1 float64) {
 	p.raster = true
+	p.geometry.pictures = append(p.geometry.pictures, swSheetPicture{image: src, x: x0, y: p.height - y1, w: x1 - x0, h: y1 - y0})
 	r := image.Rect(int(x0*p.scale), int(y0*p.scale), int(x1*p.scale), int(y1*p.scale))
 	draw.BiLinear.Scale(p.image, r, src, src.Bounds(), draw.Over, nil)
 }
@@ -173,6 +176,7 @@ func (p *swPlot) Line(layer string, a, b cad.Vec2) {
 		return
 	}
 	p.setPen(layer)
+	p.segment(a, b)
 	p.record(80, 4, swDoubles(a.X/1000, a.Y/1000, 0, b.X/1000, b.Y/1000, 0))
 	p.stroke(a, b, layer)
 }
@@ -195,6 +199,7 @@ func (p *swPlot) Circle(layer string, c cad.Vec2, r float64) {
 	a := start
 	for i := 1; i <= n; i++ {
 		b := c.Add(cad.V2(r, 0).Rotate(2 * math.Pi * float64(i) / float64(n)))
+		p.segment(a, b)
 		p.stroke(a, b, layer)
 		a = b
 	}
@@ -207,6 +212,9 @@ func (p *swPlot) Triangle(layer string, a, b, c cad.Vec2) {
 	p.setPen(layer)
 	body := append([]byte{1, 0, 0, 0, 3, 0, 0, 0}, swDoubles(a.X/1000, a.Y/1000, 0, b.X/1000, b.Y/1000, 0, c.X/1000, c.Y/1000, 0)...)
 	p.record(120, 6, body)
+	p.segment(a, b)
+	p.segment(b, c)
+	p.segment(c, a)
 	a, b, c = p.pixel(a), p.pixel(b), p.pixel(c)
 	r := image.Rect(int(min(a.X, b.X, c.X)), int(min(a.Y, b.Y, c.Y)), 1+int(max(a.X, b.X, c.X)), 1+int(max(a.Y, b.Y, c.Y))).Intersect(p.image.Bounds())
 	if r.Empty() {
@@ -271,6 +279,18 @@ func (p *swPlot) TextAligned(layer string, at cad.Vec2, size float64, s string, 
 			return
 		}
 		p.record(uint32(32+len(data)), 18, data)
+		note := swSheetNote{at: pos, text: line, size: size, angle: angle}
+		for _, r := range line {
+			advance, ok := face.GlyphAdvance(r)
+			if !ok {
+				advance, _ = face.GlyphAdvance('\uFFFD')
+			}
+			note.advances = append(note.advances, float64(advance)/(64*p.scale))
+			if utf16.RuneLen(r) == 2 {
+				note.advances = append(note.advances, 0)
+			}
+		}
+		p.geometry.notes = append(p.geometry.notes, note)
 		h := face.Metrics().Height.Ceil() + 4
 		if width < 0 || (width+8)*2*h > 8<<20 {
 			p.err = fmt.Errorf("工程图文字位图超限")

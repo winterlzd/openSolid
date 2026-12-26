@@ -133,14 +133,17 @@ func main() {
 		}()
 	})
 
-	// The macOS habit: the app stays alive with no windows, and clicking the
-	// Dock icon reopens one.
-	app.OnWindowAllClosed(func() {})
-	app.OnActivate(func(hasVisibleWindows bool) {
-		if !hasVisibleWindows {
-			openWindow(svc, "")
-		}
-	})
+	// Registering OnWindowAllClosed suppresses MyGo's default quit.
+	// Only macOS can reactivate the workspace from the Dock. Elsewhere
+	// closing the last window must release the worker and the MCP port.
+	if runtime.GOOS == "darwin" {
+		app.OnWindowAllClosed(func() {})
+		app.OnActivate(func(hasVisibleWindows bool) {
+			if !hasVisibleWindows {
+				openWindow(svc, "")
+			}
+		})
+	}
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

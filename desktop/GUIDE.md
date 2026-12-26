@@ -181,6 +181,34 @@ OPEN_SOLID_E2E_GPU=1 OPEN_SOLID_E2E_FOCUS=assembly-navigation bun run test:inter
 
 该回放用 400 件齿轮阵列验证旋转、局部缩放、实例裁剪及缓冲区恢复。也可通过 `OPEN_SOLID_E2E_EXAMPLE` 指定边线密集的 `.osa` 绝对路径。每个手势预热 3 帧并取 21 个样本。三角形统计包括 WebGL 提交的边线、实体和辅助图元。时间包括输入分发、浏览器帧调度及 GPU 完成等待。
 
+### Windows 画布与交换性能
+
+Windows 默认由 WebView2 选择图形设备。画布内右键使用 CAD 菜单。编辑输入框时仍可用系统剪贴板菜单。关闭最后一个窗口后，桌面进程会退出并释放本地服务端口。
+
+检测到 SwiftShader 或 WARP 且启用「设置 → 性能 → 高分屏导航加速」时，上色视图在第一次滚轮输入或中键按下后优先绘制导航预览。单独滚动一格的静止检测时间为 80 ms，连续操作沿用 190 ms。等待结束后恢复静态视图。软件渲染抗锯齿与 Linux 使用相同的采样选项，修改后重启生效。
+
+在 Windows 上用 Edge、SwiftShader 和 2× 缩放回放环形件，绘制缓冲区为 2400 × 1520。每轮交替放大、缩小，6 次独立滚动取中位数。预览用 Canvas 读回检查，WebGL 绘制用 fence 等待完成。结果包含自动采样策略的变化，不代表硬件显卡、连续手势或显示器实测延迟。
+
+| 操作 | 修改前 | 启用软件导航预览后 |
+| --- | ---: | ---: |
+| 一格滚轮到首次图形反馈 | 216.3 ms | 6.6 ms |
+| 一格滚轮到完整静态画面 | 221.0 ms | 287.6 ms |
+
+预览使操作反馈更快，单次滚动后完整画面稍晚恢复。另在同一台 Windows 机器运行 4 轮装配默认数据流压缩基准，每次操作的 Go 堆分配从约 9.19 MB 降至 49–53 kB，耗时从 2.36–3.29 ms 降至 0.57–0.63 ms。该基准只覆盖内存中的装配默认记录，不含建模、几何校验、文件读写和 SOLIDWORKS 加载。
+
+可在 `desktop/` 下分别复测。若浏览器安装在自定义路径，将 `OPEN_SOLID_CHROME` 设为可执行文件的完整路径。
+
+```powershell
+bun run build:web
+$env:OPEN_SOLID_E2E_BROWSER = "1"
+$env:OPEN_SOLID_E2E_FOCUS = "windows-desktop"
+go test -v -count=1 -timeout=5m -run '^TestBrowserInteractions$' .
+$env:OPEN_SOLID_E2E_FOCUS = "windows-wheel"
+$env:OPEN_SOLID_WHEEL_TRIALS = "6"
+go test -v -count=1 -timeout=5m -run '^TestBrowserInteractions$' .
+go test -run '^$' -bench BenchmarkSWAssemblyStreams -benchmem -count=4 -benchtime=1s ./internal/exchange
+```
+
 ### Linux 软件渲染与恢复测试
 
 在 Linux 上可在「设置 → 性能 → 高分屏导航加速」切换移动预览。系统识别 llvmpipe、softpipe 或 SwiftShader 后，上色视图从中键按下、滚轮第一格或尺寸手柄拖过 3 个屏幕像素起使用独立的 CPU 画布。松开中键或停止滚动后，恢复原尺寸的 WebGL 绘制。双击中键缩放到适合窗口大小。光标掠过多个候选项时，目标稳定 75 ms 后再高亮。单击直接拾取当前位置。拾取仍用原几何和 CSS 坐标。正交视图中重复的同向组件可复用颜色和深度，保留通孔和遮挡。剖面、草图、工程图、线框以及硬件加速 WebGL 不走此移动预览。
@@ -534,19 +562,21 @@ bun run build            # 打包桌面应用（mygo build）
 
 ### 实验性导出 SOLIDWORKS 文件
 
-在「文件 → 导出 SOLIDWORKS 文件（实验性）…」选择输出位置。导出只写所选文件，当前文档的路径、修改状态和修订号保持不变。**离线输出尚未经过 SOLIDWORKS 原厂软件验证，可能无法打开。** 请保留可编辑文档。向外部交付前，在收件方使用的版本中确认可打开并检查几何或版面。
+在「文件 → 导出 SOLIDWORKS 文件（实验性）…」选择输出位置。导出只写所选文件，当前文档的路径、修改状态和修订号保持不变。三个平台均在本地离线写出，无需安装或启动 SOLIDWORKS。部分样件已用 SOLIDWORKS 2027 实测，结果和复现方法见[兼容性验证](SOLIDWORKS.md)。 请保留可编辑文档。向外部交付前，在收件方使用的版本中确认可打开并检查几何或版面。
 
 | 文档 | 交换内容 | openSolid 写入后检查 |
 | --- | --- | --- |
-| `.sldprt` 零件 | 当前配置的最终闭合实体。离线写入将 OCCT 的精确 STEP 转成 Parasolid 分区，包含解析曲面以及可转换的样条、偏移、旋转和直纹扫掠曲面。不写参数化特征树。 | 实体数、体积、面积。单实体再做双向差集，多实体按统一密度比较重心和惯量。离线另核对已写入的材料名称与密度。 |
+| `.sldprt` 零件 | 当前配置的最终闭合实体。离线写入将 OCCT 的精确 STEP 转成 Parasolid 分区，包含解析曲面以及可转换的样条、偏移、旋转和直纹扫掠曲面。不写参数化特征树。 | 实体数、体积、面积。单实体再做双向差集，多实体按统一密度比较重心和惯量。离线另核对已写入的隐藏实体、材料名称与密度。 |
 | `.sldasm` 装配体 | 当前解算的未压缩组件、层级及刚体位姿。零件内嵌，重复实例可共享定义。回读后实例固定，不恢复配合或运动。 | 定义数、实例数、子装配数、组件几何及位姿、总实体数、体积和面积。离线另查总质量、各层隐藏及排除明细表状态。 |
-| `.slddrw` 工程图 | 一次输出全部图纸。离线写入矢量显示记录和逐页 PNG。重新打开显示非关联底图，不能据此量测或编辑原标注。 | 核对图纸名称、数量、活动页及纸张尺寸。离线另查比例、视图数、注释数和逐页图像像素。 |
+| `.slddrw` 工程图 | 整册输出纸面线条、独立注释和图片。SOLIDWORKS 中 1∶1 线条在图纸草图内，其余比例的线条在图纸格式内。openSolid 回读使用静态底图。均不重建关联视图、可驱动尺寸或参数表格。 | 核对图纸名称、数量、活动页及纸张尺寸。离线另查比例、视图数、注释数和逐页图像像素。 |
 
-三维输出需要随包的 OCCT 与 SLDPRT 转换组件。离线文件写入了几何或显示数据，缺少完整的原厂文档定义流。仅网格特征、独立曲面、部分复杂曲面、缺件或回读不符可能导致导出失败。单个交换文件上限为 128 MiB。离线零件最多 256 个闭合实体，装配最多 256 个零件定义和 4096 个组件，工程图最多 256 页，受预览总容量限制。
+直接导入的零件在能确定实体对应关系时保留隐藏状态。隐藏的实体仍会写入文件并计入总体积。添加建模特征或仅导出选定实体后，原实体的顺序可能变化，请在接收端核对显示状态。
+
+三维输出需要随包的 OCCT 与 SLDPRT 转换组件。工程图不用三维组件即可写出已有纸面数据。仅网格特征、独立曲面、部分复杂曲面、缺件或回读不符可能导致导出失败。单个交换文件上限为 128 MiB。离线零件最多 256 个闭合实体，装配最多 256 个零件定义和 4096 个组件，工程图最多 256 页，受预览总容量限制。
 
 只有整件使用同一材料时，离线零件才写入统一的材料属性。多材料零件的逐实体指派不会保留，请在可编辑文件中核对质量。独立的装配零件可以分别使用不同材料。已验证 6061-T6 铝合金的密度为 2700 kg/m³，法兰滑套装配中两种零件的密度分别为 2700 和 7400 kg/m³。
 
-在 Windows 检测到已注册的 `SldWorks.Application` 时，三种格式优先由本机 SOLIDWORKS 通过 COM 写出，需 Windows Script Host 的 VBScript 支持。关闭 3D Interconnect，确保 STEP 导入类型与目标文档一致。装配转换会尝试将组件设为虚拟组件。工程图逐页导入纸面 1:1 的 DXF 图元，着色、模型视图关联和已有位图底图不在此路径的支持范围内，需要保存全部图纸预览。原厂写入失败时直接报告。当前只在 macOS 验证了离线往返和原厂写入所用的输入数据，Windows COM 路径待实机验证。
+三种导出均由 openSolid 自行生成文档流并回读检查，无需 COM、VBScript、第三方插件或网络。导出不会调用正在运行的 SOLIDWORKS。检查器仅在手动执行 [Windows 验证脚本](scripts/verify-solidworks.ps1) 时连接空闲的 SOLIDWORKS 进行只读检查。
 
 **默认保存**　「设置 → 保存 → 默认保存为 SOLIDWORKS 文件（实验性）」默认关闭。开启后，首次保存和另存为优先建议与文档类型匹配的后缀，仍可指定 openSolid 后缀。已有普通文档直接保存仍写原文件。
 
@@ -567,7 +597,7 @@ go run ./cmd/opensolid-cli export testdata/r6/inspection-plate.osdrw --format sl
 go run ./cmd/opensolid-cli solidworks build/check/plate.slddrw --out build/check/reopened.osdrw
 ```
 
-**macOS arm64 离线验证**　用独立的 CLI 进程分别导出、重新导入并测量 `testdata/` 中的 11 份样件。OpenSW（`43daba0`）另行解析了零件分区、装配组件的显示面及图纸矢量记录。两种检查均无法验证原厂软件兼容性。
+**此前的 macOS arm64 离线验证**　用独立的 CLI 进程分别导出、重新导入并测量 `testdata/` 中的 11 份样件。OpenSW（`43daba0`）另行解析了零件分区、装配组件的显示面及图纸矢量记录。这组结果只反映当时的离线往返。新版的 Windows 实机测试见[兼容性验证](SOLIDWORKS.md)。
 
 | 样件 | 往返结果 |
 | --- | --- |
@@ -587,7 +617,7 @@ go run ./cmd/opensolid-cli solidworks build/check/plate.slddrw --out build/check
 | --- | --- | --- |
 | FreeCAD `.FCStd` | 无需安装 FreeCAD。读取一个可见的顶层形状及其内嵌文本 B-Rep，导出单个静态 `Part::Feature`，可含多个实体。 | 已用 FreeCAD 26.3 回读官方 [PartDesignExample](https://github.com/FreeCAD/FreeCAD/blob/main/data/examples/PartDesignExample.FCStd) 和[旋转平移的方块](testdata/exchange/placed-box.FCStd)。 |
 | SOLIDWORKS `.sldprt` 导入（三平台） | 在「文件 → 打开」直接导入，使用包内读取组件和 OCCT。无需安装 SOLIDWORKS 或联网。导入不调用 COM 或第三方应用。 | 已验证 SW 2011、2022 和 2026 的部分零件、另存、离线重开及精确 STEP 导出。支持范围见下文。 |
-| SOLIDWORKS `.sldprt` 导出 | 实验性，使用离线组件或 Windows 上已注册的 SOLIDWORKS。 | [验证范围与保存规则](#实验性导出-solidworks-文件) |
+| SOLIDWORKS `.sldprt` 导出 | 实验性，使用随包离线组件。 | [验证范围与保存规则](#实验性导出-solidworks-文件) |
 | Autodesk Fusion `.f3d` | 实验性。macOS 或 Windows 需要启动 Fusion 并运行 [OpenSolidExchange 加载项](integrations/OpenSolidExchange)。 | 已验证本地请求、模拟 API 调用和失败处理，尚未完成真实 Fusion 归档往返。 |
 
 可用 MCP 的 `workspace` 先查看保存的配置名称、编号、材料、密度和分区，再指定 `params.configurationId` 导入。编号是源文件中的十进制字符串，不能用列表下标代替。只读取该配置的最终实体分区和附属实体，未保存分区时明确报错。配置选择生成独立快照，不复制设计表或配置继承关系。
@@ -1230,7 +1260,7 @@ OPEN_SOLID_E2E_PORT=0 go test -v -run TestE2EServe
 2. **原有网格 STEP 导出范围**：`WriteSTEP` / `WriteAssemblySTEP` 输出 AP214 文件时，仅在识别到圆柱面（`SurfaceCylinder`）时写入 `CYLINDRICAL_SURFACE`，其余面以平面（`PLANE`）或三角网格面片（faceted `ADVANCED_FACE`）回退导出，不是通用 NURBS B-Rep STEP 交换。
 3. **显示与测量精度**　Go 工作网格仍采样椭圆和样条，状态栏体积、一般测量和网格文件会有离散误差。支持的实体截面可用「精确几何」及精确 STEP、IGES 获取按原曲线计算的结果。
 4. **开放曲面**每个截面限单链，剪裁限基准面。闭合轮廓拉伸后仍为侧壁，不能直接用作实体、草图支撑或装配配合参考。
-5. **装配体求解与功能边界**　配合约束仍以解析面、边组与网格几何为主，凸轮采用指定运动规律，尚无碰撞接触仿真、任意凸轮型面跟踪或传动受力分析。离线 SLDASM 导入保留可解析的实例位置和层级，显式重建可恢复部分顶层配合。SLDDRW 离线读取静态缓存页。三类 SOLIDWORKS 导出均为实验性，原厂兼容性待验证。
+5. **装配体求解与功能边界**　配合约束仍以解析面、边组与网格几何为主，凸轮采用指定运动规律，尚无碰撞接触仿真、任意凸轮型面跟踪或传动受力分析。离线 SLDASM 导入保留可解析的实例位置和层级，显式重建可恢复部分顶层配合。SLDDRW 离线读取静态缓存页。三类 SOLIDWORKS 导出均为实验性，详见[实机验证范围](SOLIDWORKS.md)。
 6. **2D 工程图导出与标注边界**：工程图纸支持基于网格边线的 2D HLR/HLV 投影及完整图纸 SVG / DXF R2007 导出，支持单页及整册矢量 PDF 导出。形位公差限单行框和基准字母，表面粗糙度限单参数。尚无焊接符号编辑器。
 
 ### 高级零件特征、3D 曲线与表面/材质评估

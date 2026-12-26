@@ -3,6 +3,7 @@ package exchange
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -97,14 +98,39 @@ type swPartKey struct {
 	id, created string
 }
 
+// A shared virtual definition may be embedded in several subassemblies.
+// Its leaf name, exact contents, selected configuration and creation stamp
+// must all agree before reusing an already translated definition.
+type swVirtualPart struct {
+	name, id, created string
+	sum               [sha256.Size]byte
+}
+
 type swPartResult struct {
 	index int
 	mixed bool
-	used  bool
 	err   error
 }
 
+// A verified part belongs to just one assembly export. It is indexed by
+// the full virtual stream name and checked against every byte read back
+// from its owner before reusing the archive from the SLDPRT round trip.
+type swVerifiedPart struct {
+	sum  [sha256.Size]byte
+	body *cad.ImportedBody
+}
+
+func (v swVerifiedPart) readback(name, config string, sum [sha256.Size]byte) (*cad.ImportedBody, error) {
+	if v.body == nil || v.sum != sum || v.body.Parasolid == nil || v.body.Parasolid.Configuration != config {
+		return nil, fmt.Errorf("SLDASM 回读的内嵌零件 %s 与已验证的零件或配置不符", name)
+	}
+	b := *v.body
+	b.Name = name
+	return &b, nil
+}
+
 type swImport struct {
+	verified     map[string]swVerifiedPart
 	ctx          context.Context
 	options      SolidWorksAssemblyOptions
 	report       *SolidWorksAssemblyReport
@@ -113,6 +139,8 @@ type swImport struct {
 	archiveBytes int
 	parts        []*cad.ImportedBody
 	partCache    map[swPartKey]swPartResult
+	virtualParts map[swVirtualPart]swPartResult
+	loadedParts  map[int]bool
 	scenes       map[swFileKey]*swScene
 	ancestors    map[*swAssemblyModel]bool
 	closers      []*os.File
@@ -122,6 +150,10 @@ type swImport struct {
 // and translates each referenced part configuration once. The returned
 // assembly is self-contained and has no live references to source paths.
 func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
+	return importSWAssembly(ctx, file, opts, nil)
+}
+
+func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions, verified map[string]swVerifiedPart) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
 	if opts.SkipInference && (!opts.UseCachedMeshes || opts.ReportOnly) {
 		return nil, nil, fmt.Errorf("skipInference 仅用于启用缓存网格的装配导入")
 	}
@@ -150,7 +182,7 @@ func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksA
 	}
 	defer search.close()
 	report := &SolidWorksAssemblyReport{File: filepath.Base(file), Format: "sldasm", Version: t.Version, Configuration: cfg.Name, ConfigurationID: cfg.ID, Configurations: t.Configs, Stale: bool(cfg.Stale), Preview: streams["PreviewPNG"] != nil}
-	s := &swImport{ctx: ctx, options: opts, report: report, search: search, partCache: map[swPartKey]swPartResult{}, scenes: map[swFileKey]*swScene{}, ancestors: map[*swAssemblyModel]bool{}}
+	s := &swImport{ctx: ctx, options: opts, verified: verified, report: report, search: search, partCache: map[swPartKey]swPartResult{}, scenes: map[swFileKey]*swScene{}, ancestors: map[*swAssemblyModel]bool{}}
 	defer func() {
 		for _, file := range s.closers {
 			file.Close()
@@ -468,10 +500,6 @@ func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOc
 	key := swPartKey{file, src.ConfigurationID, target.Created}
 	result, ok := s.partCache[key]
 	if !ok {
-		if len(s.partCache) >= 256 {
-			s.fail(item, false, fmt.Errorf("独立零件配置超过 256 个"))
-			return
-		}
 		result.index, result.mixed, result.err = s.translatePart(key, src.File)
 		s.partCache[key] = result
 	}
@@ -486,9 +514,11 @@ func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOc
 	}
 	// A translated definition is not loaded until at least one occurrence
 	// agrees with its saved configuration name.
-	if !result.used {
-		result.used = true
-		s.partCache[key] = result
+	if s.loadedParts == nil {
+		s.loadedParts = map[int]bool{}
+	}
+	if !s.loadedParts[result.index] {
+		s.loadedParts[result.index] = true
 		s.report.Definitions++
 	}
 	node.Style.Material = meta.Material
@@ -513,6 +543,21 @@ func (s *swImport) translatePart(key swPartKey, name string) (int, bool, error) 
 	if handle != nil {
 		defer handle.Close()
 	}
+	var virtual swVirtualPart
+	if key.owner != nil {
+		hasher := sha256.New()
+		if _, err := io.Copy(hasher, io.NewSectionReader(file, 0, size)); err != nil {
+			return 0, false, err
+		}
+		copy(virtual.sum[:], hasher.Sum(nil))
+		virtual.name, virtual.id, virtual.created = key.virtual, key.id, key.created
+		if found, ok := s.virtualParts[virtual]; ok {
+			return found.index, found.mixed, nil
+		}
+	}
+	if len(s.parts) >= 256 {
+		return 0, false, fmt.Errorf("独立零件配置超过 256 个")
+	}
 	streams := swStreams(file, size)
 	if streams["Contents/Config-"+key.id+"-Partition"] == nil {
 		return 0, false, fmt.Errorf("没有配置 %s 的已保存实体分区", key.id)
@@ -525,24 +570,39 @@ func (s *swImport) translatePart(key swPartKey, name string) (int, bool, error) 
 		swWrongSource(key.created, header.Created) {
 		return 0, false, fmt.Errorf("同名零件创建标识与装配引用不符")
 	}
-	doc, _, err := readSolidWorksPart(s.ctx, name, "skip", key.id, nil, func(w io.Writer) error {
-		_, e := io.CopyN(w, io.NewSectionReader(file, 0, size), size)
-		return e
-	})
-	if err != nil {
-		return 0, false, err
+	var body *cad.ImportedBody
+	if s.verified != nil {
+		body, err = s.verified[key.virtual].readback(name, key.id, virtual.sum)
+		if err != nil {
+			return 0, false, err
+		}
+	} else {
+		doc, _, err := readSolidWorksPart(s.ctx, name, "skip", key.id, nil, func(w io.Writer) error {
+			_, e := io.CopyN(w, io.NewSectionReader(file, 0, size), size)
+			return e
+		})
+		if err != nil {
+			return 0, false, err
+		}
+		body = doc.Imported
 	}
-	if len(doc.Imported.Archive) > partLimit-s.archiveBytes {
+	if len(body.Archive) > partLimit-s.archiveBytes {
 		return 0, false, fmt.Errorf("装配实体归档累计超限")
 	}
-	metrics, _, err := doc.Imported.ExchangeData()
+	metrics, _, err := body.ExchangeData()
 	if err != nil {
 		return 0, false, err
 	}
 	if metrics.Solids == 0 {
 		return 0, false, fmt.Errorf("零件仅含开放曲面，装配需要封闭实体")
 	}
-	s.archiveBytes += len(doc.Imported.Archive)
-	s.parts = append(s.parts, doc.Imported)
+	s.archiveBytes += len(body.Archive)
+	s.parts = append(s.parts, body)
+	if key.owner != nil {
+		if s.virtualParts == nil {
+			s.virtualParts = make(map[swVirtualPart]swPartResult)
+		}
+		s.virtualParts[virtual] = swPartResult{index: len(s.parts) - 1, mixed: metrics.SurfaceFaces > 0}
+	}
 	return len(s.parts) - 1, metrics.SurfaceFaces > 0, nil
 }

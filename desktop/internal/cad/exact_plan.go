@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"slices"
 )
 
 const (
@@ -24,9 +25,13 @@ const (
 // later kinds are handled only by desktop. Neither triangles nor an approximation of an
 // unsupported feature may enter an exact export.
 type ExactPlan struct {
-	BRep      []byte
-	Steps     []ExactStep
-	materials []exactMaterial // evaluated separately from construction history
+	BRep  []byte
+	Steps []ExactStep
+	// HiddenSolids holds one-based ordinals only for an unmodified
+	// imported solid sequence. A new construction history, boolean
+	// operation or body selection invalidates these display references.
+	HiddenSolids []uint32        `json:"-"`
+	materials    []exactMaterial // evaluated separately from construction history
 }
 type ExactStep struct {
 	Owner  string // parent feature, including expanded holes and array instances
@@ -210,6 +215,9 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		}
 		step.Owner = info.ID
 		plan.Steps = append(plan.Steps, step)
+	}
+	if d.Imported != nil && d.Imported.Parasolid != nil && len(plan.Steps) == 0 {
+		plan.HiddenSolids = slices.Clone(d.Imported.Parasolid.HiddenSolids)
 	}
 	plan.materials = d.exactMaterials(build)
 	return plan, nil

@@ -264,3 +264,13 @@ func isFiniteInertia(t InertiaTensor) bool {
 func hasNonNegativeDiag(t InertiaTensor) bool {
 	return t.Ixx >= 0 && t.Iyy >= 0 && t.Izz >= 0
 }
+
+// PrincipalAxes returns moments in descending order and the corresponding
+// orthonormal principal directions of a symmetric inertia tensor.
+func (m InertiaTensor) PrincipalAxes() ([3]float64, [3]Vec3) {
+	return symEigen3x3([3][3]float64{
+		{m.Ixx, m.Ixy, m.Ixz},
+		{m.Ixy, m.Iyy, m.Iyz},
+		{m.Ixz, m.Iyz, m.Izz},
+	})
+}

@@ -13,9 +13,9 @@ import { joinSphereSeams } from "./sphere-seams.js";
 import { resolveEdgeBlends } from "./blends.js";
 import { orientTrims } from "./trim-charts.js";
 import { analyticIntersections } from "./conics.js";
-import { encodePartition } from "./partition-writer.js";
+import { encodeFeatureBodies } from "./partition-writer.js";
 
-globalThis.encodePartition = encodePartition;
+globalThis.encodeFeatureBodies = encodeFeatureBodies;
 
 // Return bounded stream locations, never raw document data or filesystem
 // names. Go reads them from the same staged input and verifies CRC and size.
@@ -48,6 +48,63 @@ function selectedBody(bytes, id) {
   if (matches.length !== 1) throw new Error("找不到配置 " + id + " 的唯一已保存实体分区");
   const name = matches[0];
   return {...assemble(all, name, codec, {}), configuration: {name, by: "requested"}, partitions: matches};
+}
+
+// BODY_IN_LIGHTWEIGHT_PERM=0 can mean either a consumed feature body
+// or a final solid hidden in the display state. Only admit the latter
+// when the saved visual-state table accounts for every body, by unique
+// internal ID. Never treat a feature name or a mesh as geometric proof.
+export function savedHiddenSolids(parsed, visual) {
+  if (!parsed.hidden?.length || !visual || parsed.sections > 1) return;
+  const bodies = parsed.nodes.filter(n => n.type === 12);
+  const count = bodies.length;
+  if (!count || count > 256 || bodies.some(b => b.values.body_type !== 1)) return;
+  // Terminal list of (MFC UTF-16 GUID, visual-state reference) pairs.
+  let at = visual.length - 78 * count;
+  if (at < 4 || new DataView(visual.buffer, visual.byteOffset).getUint32(at - 4, true) !== count) return;
+  const saved = new Set();
+  for (; at < visual.length; at += 78) {
+    if (visual[at] !== 255 || visual[at+1] !== 254 || visual[at+2] !== 255 || visual[at+3] !== 36) return;
+    let name = "";
+    for (let k = at+4; k < at+76; k += 2) {
+      if (visual[k+1]) return;
+      name += String.fromCharCode(visual[k]);
+    }
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(name)) return;
+    saved.add(name.toLowerCase());
+  }
+  if (saved.size !== count) return;
+  const nodes = new Map(parsed.nodes.map(n => [n.index, n]));
+  const ids = new Map();
+  for (const a of parsed.nodes) {
+    if (a.type !== 81 || nodes.get(a.values.owner)?.type !== 12) continue;
+    const def = nodes.get(a.values.definition);
+    const key = nodes.get(def?.values.identifier)?.values.string;
+    if ((Array.isArray(key) ? key.join("") : key) !== "SW_INTERNAL_BODY_NAME") continue;
+    const id = nodes.get(a.values.fields?.[0])?.values.values;
+    if (typeof id !== "string" || ids.has(a.values.owner) || !saved.delete(id.toLowerCase())) return;
+    ids.set(a.values.owner, id);
+  }
+  // A visible solid need not carry an internal name. A single unpaired
+  // row is unambiguous only if every hidden solid had its own exact ID.
+  if (saved.size > 1 || parsed.hidden.some(i => !ids.has(i))) return;
+  const hidden = new Set(parsed.hidden);
+  // B-Rep construction, STEP solid emission and the OCCT body map all
+  // follow partition order. Display-state order need not match this.
+  const ordinals = [];
+  bodies.forEach((body, i) => { if (hidden.has(body.index)) ordinals.push(i+1); });
+  if (ordinals.length === hidden.size) return ordinals;
+}
+
+function retainedBodies(bytes, body) {
+  if (!body.parsed.hidden?.length || body.partitions?.length !== 1) return;
+  const entries = readDirectory(bytes)?.filter(e => e.name === "ThirdPtyStore/VisualStates");
+  if (entries?.length !== 1) return;
+  const {dataStart, compSize, size} = entries[0];
+  if (!size || size > 8*1024*1024) return;
+  // The partition reader has already checked stream sizes and CRCs.
+  const visual = inflateRaw(bytes.subarray(dataStart, dataStart + compSize));
+  if (visual.length === size) return savedHiddenSolids(body.parsed, visual);
 }
 
 // Verify that each split face has exactly one owner in the transfer. A
@@ -84,9 +141,13 @@ globalThis.translate = function (bytes, configurationId) {
     throw new Error("未找到最终配置实体，不能用中间特征代替");
   if (!body.parsed.nodes.some(n => n.type === 14))
     throw new Error("该配置没有实体面，暂不支持纯草图零件");
+  const hiddenSolids = retainedBodies(bytes, body);
+  if (hiddenSolids) body.parsed = {...body.parsed, hidden: []};
   const graph = topology(body.parsed);
   if (graph.errors.length) throw new Error("Parasolid 拓扑检查失败：" + graph.errors[0]);
   const native = analyticIntersections(build(body.parsed));
+  // STEP reverses the parameter axes of Parasolid surfaces of revolution.
+  for (const f of native.faces) if (f.surface.type === "spun") f.sameSense = !f.sameSense;
   const blends = resolveEdgeBlends(native);
   const resolved = resolve(orientTrims(native));
   const {report} = resolved;
@@ -102,7 +163,7 @@ globalThis.translate = function (bytes, configurationId) {
   const text = write(model, {surfaceFaces: counts.surfaceFaces, uncertainty: Math.max(1e-5, niceUp(deviationMM))});
   if (!model.bodies.length || text.length > 128 * 1024 * 1024) throw new Error("实体为空或超出容量");
   return { text, summary: JSON.stringify({
-    ...counts,
+    ...counts, hiddenSolids,
     sketchDirectory: sketchDirectory(bytes, body.configuration?.name),
     configuration: body.configuration?.name?.match(/Config-(\d+)-Partition$/)?.[1],
     fitted: report.fittedCurves + report.fittedSurfaces,

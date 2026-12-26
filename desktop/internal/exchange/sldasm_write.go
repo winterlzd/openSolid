@@ -3,7 +3,7 @@ package exchange
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
+	"crypto/sha256"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
+	"unicode"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -43,42 +43,52 @@ func swTransform(p cad.Pose) string {
 	return strings.Join(fields[:], " ")
 }
 
-// The physical plan has world poses for leaves and local poses for groups.
-// Preserve the hierarchy and convert each leaf to its parent's frame once.
-func swInstanceTree(p *cad.ExactAssemblyPlan) ([]byte, error) {
+// Virtual paths are portable identifiers. The occurrence names in the
+// instance graph are independent of the host file system and keep Unicode.
+func swVirtualName(name string, id int, group bool) string {
+	base, _ := swOccurrenceName(name)
+	switch ext := filepath.Ext(base); strings.ToLower(ext) {
+	case ".sldasm", ".sldprt", ".step", ".stp", ".osd", ".osa":
+		base = strings.TrimSuffix(base, ext)
+	}
+	var b strings.Builder
+	for _, r := range base {
+		if b.Len() >= 32 {
+			break
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		b.WriteString("Model")
+	}
+	if group {
+		return b.String() + "_A" + strconv.Itoa(id)
+	}
+	return b.String() + "_P" + strconv.Itoa(id)
+}
+
+func (g *swGroup) tree() ([]byte, error) {
 	const config = "Default"
-	t := swAssemblyTree{Configs: []SolidWorksAssemblyConfig{{ID: "0", Name: config, Recent: true, Model: "0"}}}
+	t := swAssemblyTree{Version: "16000", Configs: []SolidWorksAssemblyConfig{{ID: "0", Name: config, Recent: true, Model: "0"}}}
 	model := func(kind, name, path string) {
 		id := strconv.Itoa(len(t.Models))
 		t.Files = append(t.Files, swSourceFile{ID: id, Kind: kind, Path: path})
 		t.Models = append(t.Models, swAssemblyModel{ID: id, FileID: id, Name: name, Config: config, ConfigID: "0"})
 	}
-	world := make([]cad.Pose, len(p.Groups))
-	for i, g := range p.Groups {
-		model("ASSEMBLY", g.Name, fmt.Sprintf("Assembly%d.SLDASM", i))
-		world[i] = g.Pose
-		if i > 0 {
-			world[i] = world[g.Parent].Mul(g.Pose)
+	model("ASSEMBLY", g.label, g.name+".SLDASM")
+	for i, doc := range g.docs {
+		if doc.group {
+			model("ASSEMBLY", doc.name, g.title(i)+".SLDASM")
+		} else {
+			model("PART", doc.name, g.title(i)+".SLDPRT")
 		}
 	}
-	for i, name := range p.PartNames {
-		model("PART", name, fmt.Sprintf("Part%d^Assembly0.SLDPRT", i))
-	}
-	add := func(parent, target, id int, name string, pose cad.Pose, hidden, excluded bool) {
-		m := &t.Models[parent]
-		base, number := swOccurrenceName(name)
-		m.Refs = append(m.Refs, swOccurrence{Name: base, Number: number, ID: strconv.Itoa(id), Ref: strconv.Itoa(target),
-			Config: config, ConfigID: "0", Transform: swTransform(pose), Virtual: true, Hidden: swFlag(hidden), Exclude: swFlag(excluded)})
-	}
-	// Insert each group at its first occurrence, preserving mixed child order.
-	seen := make([]bool, len(p.Groups))
-	for i, instance := range p.Instances {
-		for k := instance.Group; k != 0 && !seen[k]; k = p.Groups[k].Parent {
-			g := p.Groups[k]
-			add(g.Parent, k, len(p.Instances)+k, g.Name, g.Pose, g.Hidden, g.ExcludeFromBOM)
-			seen[k] = true
-		}
-		add(instance.Group, len(p.Groups)+instance.Part, i+1, instance.Name, world[instance.Group].Inverse().Mul(instance.Pose), instance.Hidden, instance.ExcludeFromBOM)
+	for _, r := range g.refs {
+		base, number := swOccurrenceName(r.label)
+		t.Models[0].Refs = append(t.Models[0].Refs, swOccurrence{Name: base, Number: number, ID: strconv.Itoa(r.id), Ref: strconv.Itoa(1 + r.child),
+			Config: config, ConfigID: "0", Transform: swTransform(r.pose), Virtual: true, Hidden: swFlag(r.hidden), Exclude: swFlag(r.excluded)})
 	}
 	data, err := xml.Marshal(struct {
 		XMLName xml.Name `xml:"http://www.solidworks.com/sw2003/schema swSolidWorks"`
@@ -90,91 +100,142 @@ func swInstanceTree(p *cad.ExactAssemblyPlan) ([]byte, error) {
 	return append([]byte(xml.Header), data...), nil
 }
 
-func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPlan) error {
+func (g *swGroup) archive(ctx context.Context) (swArchive, error) {
 	var a swArchive
-	x, err := swInstanceTree(plan)
+	if len(g.refs) > 4093 {
+		return a, fmt.Errorf("SLDASM 同一层的组件超出引用表容量")
+	}
+	g.box = swBounds{Min: [3]float64{math.Inf(1), math.Inf(1), math.Inf(1)}, Max: [3]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1)}}
+	for _, r := range g.refs {
+		g.box.include(g.docs[r.child].box, r.pose)
+	}
+	if err := g.addModel(ctx, &a); err != nil {
+		return a, err
+	}
+	tree, err := g.tree()
 	if err != nil {
-		return err
+		return a, err
 	}
-	if err = a.add("swXmlContents/COMPINSTANCETREE", x); err != nil {
-		return err
+	if err = a.addContext(ctx, "swXmlContents/COMPINSTANCETREE", tree); err != nil {
+		return a, err
 	}
-	var directory, tess bytes.Buffer
-	for _, inst := range plan.Instances {
-		name, number := swOccurrenceName(inst.Name)
-		directory.Write(swString(name + "-" + number + "@Assembly0"))
-		directory.WriteString(fmt.Sprintf("part%04d", inst.Part))
+	for _, doc := range g.docs {
+		if err = a.addContext(ctx, "VirtualComp/"+doc.name, doc.data); err != nil {
+			return a, err
+		}
 	}
-	if err := a.add("FaceTessellations/Directory", directory.Bytes()); err != nil {
-		return err
+	return a, nil
+}
+
+// Build each definition once, then serialize child assemblies before their
+// owners. The same local placements feed the binary model and XML graph.
+func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPlan, verified map[string]swVerifiedPart) error {
+	groups := make([]swGroup, len(plan.Groups))
+	world := make([]cad.Pose, len(groups))
+	for i, g := range plan.Groups {
+		groups[i].name = swVirtualName(g.Name, i, true)
+		groups[i].label = g.Name
+		groups[i].group = true
+		world[i] = g.Pose
+		if i > 0 {
+			world[i] = world[g.Parent].Mul(g.Pose)
+		}
 	}
+	total, archiveBytes := 0, 0
+	parts := make([]swVirtual, len(plan.Parts))
 	for i, part := range plan.Parts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var buf bytes.Buffer
-		capture := func(body *cad.ImportedBody) error {
-			tess.WriteString(fmt.Sprintf("part%04d", i))
-			doc := cad.NewDocument()
-			doc.Imported = body
-			for _, m := range doc.Rebuild().Bodies {
-				if err := swMesh(&tess, m); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
+		child := &parts[i]
+		child.name = swVirtualName(plan.PartNames[i], i, false)
 		var style cad.ProductStyle
 		if len(plan.Styles) > 0 {
 			style = plan.Styles[i]
 		}
-		if _, err := exportForeignPart(ctx, part, "sldprt", &buf, style, capture); err != nil {
+		var dst bytes.Buffer
+		var checked *cad.ImportedBody
+		capture := func(body *cad.ImportedBody) error {
+			if len(body.Archive) > partLimit-archiveBytes {
+				return fmt.Errorf("装配实体归档累计超限")
+			}
+			archiveBytes += len(body.Archive)
+			checked = body
+			doc := cad.NewDocument()
+			doc.Imported = body
+			lo, hi := cad.BodyBounds(doc.Rebuild().Bodies)
+			child.box = swBounds{Min: [3]float64{lo.X * .001, lo.Y * .001, lo.Z * .001}, Max: [3]float64{hi.X * .001, hi.Y * .001, hi.Z * .001}}
+			if !child.box.valid() {
+				return fmt.Errorf("组件视图范围无效")
+			}
+			return nil
+		}
+		if _, err := exportForeignPart(ctx, part, "sldprt", &dst, style, capture); err != nil {
 			return fmt.Errorf("组件 %s：%w", plan.PartNames[i], err)
 		}
-		if err := a.addContext(ctx, fmt.Sprintf("VirtualComp/Part%d", i), buf.Bytes()); err != nil {
+		total += dst.Len()
+		if total > partLimit {
+			return fmt.Errorf("SLDASM 组件数据超过 128 MiB")
+		}
+		child.data = dst.Bytes()
+		verified["VirtualComp/"+child.name] = swVerifiedPart{sha256.Sum256(child.data), checked}
+	}
+
+	type link struct {
+		parent int
+		doc    *swVirtual
+	}
+	type refIndex struct{ idx, number int }
+	known := make(map[link]refIndex)
+	add := func(parent int, doc *swVirtual, r swPlacement) {
+		g := &groups[parent]
+		key := link{parent, doc}
+		c, ok := known[key]
+		if !ok {
+			c.idx = len(g.docs)
+			g.docs = append(g.docs, doc)
+		}
+		c.number++
+		known[key] = c
+		r.child, r.number = c.idx, c.number
+		g.refs = append(g.refs, r)
+	}
+	// Insert a subassembly on its first occurrence in the source order.
+	seen := make([]bool, len(groups))
+	for i, inst := range plan.Instances {
+		for k := inst.Group; k != 0 && !seen[k]; k = plan.Groups[k].Parent {
+			g := plan.Groups[k]
+			add(g.Parent, &groups[k].swVirtual, swPlacement{id: len(plan.Instances) + k, label: g.Name, pose: g.Pose, hidden: g.Hidden, excluded: g.ExcludeFromBOM})
+			seen[k] = true
+		}
+		add(inst.Group, &parts[inst.Part], swPlacement{id: i + 1, label: inst.Name, pose: world[inst.Group].Inverse().Mul(inst.Pose), hidden: inst.Hidden, excluded: inst.ExcludeFromBOM})
+	}
+	for i := len(groups) - 1; i >= 0; i-- {
+		g := &groups[i]
+		a, err := g.archive(ctx)
+		if err != nil {
 			return err
 		}
-	}
-	if err := a.addContext(ctx, "FaceTessellations/Config-0", tess.Bytes()); err != nil {
-		return err
-	}
-	return a.save(path)
-}
-
-// Cache strips in the definition's local frame. The exact partition, never
-// these float32 points, is used to import or validate solid geometry.
-func swMesh(b *bytes.Buffer, m *cad.Mesh) error {
-	word := func(n uint32) { b.Write(binary.LittleEndian.AppendUint32(nil, n)) }
-	for i := 0; i < len(m.Tris); {
-		end := i + 1
-		for end < len(m.Tris) && end-i < 100000 && (len(m.FaceIDs) != len(m.Tris) || m.FaceIDs[end] == m.FaceIDs[i]) {
-			end++
-		}
-		if b.Len()+32+40*(end-i) > partLimit {
-			return fmt.Errorf("SLDASM 显示数据超过 128 MiB")
-		}
-		word(4)
-		word(8)
-		word(2)
-		word(uint32(end - i))
-		for range end - i {
-			word(3)
-		}
-		word(12)
-		word(100)
-		word(2)
-		word(uint32(3 * (end - i)))
-		for _, tr := range m.Tris[i:end] {
-			for _, idx := range tr {
-				p := m.Verts[idx]
-				for _, v := range [...]float64{p.X, p.Y, p.Z} {
-					word(math.Float32bits(float32(v / 1000)))
-				}
+		for _, child := range g.docs {
+			if child.group {
+				total -= len(child.data)
+				child.data = nil
 			}
 		}
-		i = end
+		if i == 0 {
+			return a.save(path)
+		}
+		var dst bytes.Buffer
+		if err := a.write(&dst); err != nil {
+			return err
+		}
+		total += dst.Len()
+		if total > 2*partLimit {
+			return fmt.Errorf("SLDASM 嵌套组件数据超限")
+		}
+		g.data = dst.Bytes()
 	}
-	return nil
+	return fmt.Errorf("缺少根装配")
 }
 
 func swSamePose(a, b cad.Pose) bool {
@@ -197,33 +258,21 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, filepath.Base(dir)+"-out.sldasm")
-	var before Report
-	host := useSolidWorksHost()
-	if host {
-		step := filepath.Join(dir, filepath.Base(dir)+"-in.step")
-		err = createPartFile(step, func(w io.Writer) error {
-			var e error
-			before, e = EvaluateAssemblyContext(ctx, plan, "step", w)
-			return e
-		})
-		if err == nil {
-			hostCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			err = runSolidWorks(hostCtx, dir, solidWorksScript, step, path)
-			cancel()
-		}
-	} else {
-		before, err = EvaluateAssemblyContext(ctx, plan, "", nil)
-		if err == nil {
-			if len(plan.Groups) == 0 {
-				cp := *plan
-				cp.Groups = []cad.ExactGroup{{Name: "Assembly", Pose: cad.IdentityPose()}}
-				for i := range cp.Parts {
-					cp.PartNames = append(cp.PartNames, fmt.Sprintf("Part%d", i))
-				}
-				plan = &cp
+	// Each part already pays for translation, import and differential
+	// validation. Recheck its embedded bytes on the assembly pass instead
+	// of spawning the translators twice. Never reuse across exports.
+	verified := make(map[string]swVerifiedPart, len(plan.Parts))
+	before, err := EvaluateAssemblyContext(ctx, plan, "", nil)
+	if err == nil {
+		if len(plan.Groups) == 0 {
+			cp := *plan
+			cp.Groups = []cad.ExactGroup{{Name: "Assembly", Pose: cad.IdentityPose()}}
+			for i := range cp.Parts {
+				cp.PartNames = append(cp.PartNames, fmt.Sprintf("Part%d", i))
 			}
-			err = writeSWAssembly(ctx, path, plan)
+			plan = &cp
 		}
+		err = writeSWAssembly(ctx, path, plan, verified)
 	}
 	if ctx.Err() != nil {
 		return Report{}, ctx.Err()
@@ -231,7 +280,7 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 	if err != nil {
 		return Report{}, err
 	}
-	doc, r, err := ImportSolidWorksAssembly(ctx, path, SolidWorksAssemblyOptions{})
+	doc, r, err := importSWAssembly(ctx, path, SolidWorksAssemblyOptions{}, verified)
 	if err != nil {
 		return Report{}, fmt.Errorf("SLDASM 回读失败：%w", err)
 	}
@@ -242,11 +291,7 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 	if err != nil {
 		return Report{}, err
 	}
-	if host {
-		if err = checkHostOccurrences(ctx, plan, loaded); err != nil {
-			return Report{}, err
-		}
-	} else if err = checkOfflineOccurrences(plan, r); err != nil {
+	if err = checkOfflineOccurrences(plan, r); err != nil {
 		return Report{}, err
 	}
 	after, err := EvaluateAssemblyContext(ctx, loaded, "", nil)
@@ -256,7 +301,7 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 	if !sameExchangeGeometry(before.Model, after.Model) {
 		return Report{}, fmt.Errorf("SLDASM 回读实体数、体积或面积不符")
 	}
-	if !host && (before.MassProperties == nil || after.MassProperties == nil || math.Abs(before.MassProperties.Mass-after.MassProperties.Mass) > 1e-5*before.MassProperties.Mass) {
+	if before.MassProperties == nil || after.MassProperties == nil || math.Abs(before.MassProperties.Mass-after.MassProperties.Mass) > 1e-5*before.MassProperties.Mass {
 		return Report{}, fmt.Errorf("SLDASM 回读质量不符")
 	}
 	before.Readback = &after.Model
@@ -294,40 +339,8 @@ func checkOfflineOccurrences(plan *cad.ExactAssemblyPlan, r *SolidWorksAssemblyR
 			continue
 		}
 		want := plan.Instances[idx-1]
-		if item.Kind != "part" || item.Source.File != fmt.Sprintf("Part%d^Assembly0.SLDPRT", want.Part) || item.Name != want.Name || item.Parent != parents[want.Group] || !swSamePose(*item.World, want.Pose) || item.Hidden != want.Hidden || item.Excluded != want.ExcludeFromBOM {
+		if item.Kind != "part" || item.Source.File != swVirtualName(plan.PartNames[want.Part], want.Part, false)+"^"+swVirtualName(plan.Groups[want.Group].Name, want.Group, true)+".SLDPRT" || item.Name != want.Name || item.Parent != parents[want.Group] || !swSamePose(*item.World, want.Pose) || item.Hidden != want.Hidden || item.Excluded != want.ExcludeFromBOM {
 			return fmt.Errorf("SLDASM 回读组件 %s 的定义、层级、位姿或状态不符", want.Name)
-		}
-	}
-	return nil
-}
-
-// MakeVirtual2 renames components and SOLIDWORKS can reorder instances. Match
-// every occurrence once by world placement and local geometric moments.
-func checkHostOccurrences(ctx context.Context, want, got *cad.ExactAssemblyPlan) error {
-	if len(want.Instances) != len(got.Instances) {
-		return fmt.Errorf("SLDASM 回读实例数不符")
-	}
-	measures := make(map[*cad.ExactPlan]Report)
-	for _, p := range []*cad.ExactAssemblyPlan{want, got} {
-		for _, part := range p.Parts {
-			r, err := evaluatePartContext(ctx, part, "", nil, 1000)
-			if err != nil {
-				return err
-			}
-			measures[part] = r
-		}
-	}
-	used := make([]bool, len(got.Instances))
-	for _, w := range want.Instances {
-		found := false
-		for i, g := range got.Instances {
-			if !used[i] && swSamePose(w.Pose, g.Pose) && sameSolidWorksMoments(measures[want.Parts[w.Part]], measures[got.Parts[g.Part]]) {
-				found, used[i] = true, true
-				break
-			}
-		}
-		if !found {
-			return fmt.Errorf("SLDASM 回读组件 %s 的几何或位姿不符", w.Name)
 		}
 	}
 	return nil

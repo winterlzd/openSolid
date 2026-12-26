@@ -7,8 +7,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestCanvasContextMenu(t *testing.T) {
+	for _, editable := range []bool{false, true} {
+		e := &mygo.ContextMenuEvent{Editable: editable}
+		canvasContextMenu(e)
+		if e.DefaultPrevented() == editable {
+			t.Errorf("editable=%t, prevented=%t", editable, e.DefaultPrevented())
+		}
+	}
+}
 
 func TestNativeViewOrientationButton(t *testing.T) {
 	s := newWorkspace()
@@ -178,9 +189,65 @@ func TestNativeTreeAndModal(t *testing.T) {
 	}
 }
 
+func TestNativeTreeGroupsAndContext(t *testing.T) {
+	s := newWorkspace()
+	st := workspaceState{Title: "底板", DocID: "doc", DocType: "part", Manager: "tree", Tab: "features",
+		Tabs: []treeItem{{ID: "doc", Label: "底板标签", Selected: true}},
+		Tree: []treeItem{{ID: "b1", Kind: "body", Label: "轴承"}, {ID: "b2", Kind: "body", Label: "支架"}, {ID: "Front", Kind: "plane", Label: "前视基准面"}}}
+	s.publish(st)
+	var sent string
+	s.emit = func(raw string) { sent = raw }
+	tt := ui.NewTester(s.view, 1020, 640)
+	defer checkBindings(t, tt)
+	visible := func(name string, want bool) {
+		t.Helper()
+		if _, ok := tt.Find(name); ok != want {
+			t.Fatalf("visibility of %s should be %v: %v", name, want, tt.Texts())
+		}
+	}
+	visible("底板标签", false)
+	if err := tt.Click("关闭文档"); err != nil || !strings.Contains(sent, `"kind":"close"`) || !strings.Contains(sent, `"id":"doc"`) {
+		t.Fatalf("single document close: %v %s", err, sent)
+	}
+	visible("实体(2)", true)
+	visible("轴承", false)
+	s.filter.Set("轴")
+	tt.Frame()
+	visible("轴承", true)
+	visible("支架", false)
+	if err := tt.Click("清除"); err != nil {
+		t.Fatal(err)
+	}
+	visible("轴承", false)
+	if err := tt.Click("实体(2)"); err != nil {
+		t.Fatal(err)
+	}
+	visible("支架", true)
+	if err := tt.Click("轴承"); err != nil || !strings.Contains(sent, `"id":"b1"`) {
+		t.Fatalf("lost body selection: %v %s", err, sent)
+	}
+	for n := 1; n <= 2; n++ {
+		if n == 2 {
+			st.Tabs = append(st.Tabs, treeItem{ID: "other", Label: "图纸标签"})
+			s.publish(st)
+			tt.Frame()
+		}
+		visible("底板标签", n == 2)
+		r, _ := tt.Find("前视基准面")
+		tt.RightClickAt(r.Center())
+		var action struct {
+			Kind, ID string
+			Value    struct{ Y float32 }
+		}
+		if err := json.Unmarshal([]byte(sent), &action); err != nil || action.Kind != "context" || action.ID != "Front" || action.Value.Y != r.Center().Y-s.canvasBox.Bounds().Y {
+			t.Fatalf("%d tabs, bad menu anchor: %v %s", n, err, sent)
+		}
+	}
+}
+
 func TestWorkspaceTitleBar(t *testing.T) {
 	s := newWorkspace()
-	s.publish(workspaceState{Title: "测试零件", DocType: "part", Platform: "darwin", Tab: "features", Tabs: []treeItem{{ID: "doc", Label: "零件标签", Selected: true}}})
+	s.publish(workspaceState{Title: "测试零件", DocType: "part", Platform: "darwin", Tab: "features", Tabs: []treeItem{{ID: "doc", Label: "零件标签", Selected: true}, {ID: "doc2", Label: "图纸标签"}}})
 	s.catalog.Set(&commandCatalog{Labels: map[string]string{"features": "特征"}})
 	var sent string
 	s.emit = func(v string) { sent = v }
