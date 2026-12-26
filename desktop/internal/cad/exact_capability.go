@@ -507,6 +507,13 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 	exactSources := make(map[string]bool)
 	var exactCount, meshOnlyCount, suppressedMesh int
 	hasFeatureError := false
+	if d.Imported.MeshOnly() {
+		cap := ExactFeatureCapability{FeatureID: "import", Name: d.Imported.Name, Kind: "mesh", Tier: ExactSupportMeshOnly, Reason: "装配缓存网格没有精确 B-Rep", ReasonEN: "Saved assembly mesh without a B-Rep"}
+		caps = append(caps, cap)
+		meshOnly = append(meshOnly, cap)
+		meshOnlyCount++
+		hasPriorSolid = false
+	}
 
 	for _, f := range d.Features {
 		if f == nil {

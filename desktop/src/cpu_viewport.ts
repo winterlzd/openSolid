@@ -144,6 +144,7 @@ export class CPUViewport {
     const strokes: Drawable[] = [];
     const fills: THREE.Mesh[] = [];
     scene.traverseVisible(o => {
+      if (!o.layers.test(camera.layers)) return;
       if (!(o instanceof THREE.Mesh || o instanceof THREE.Line || o instanceof THREE.Points)) return;
       const mat = o.material as Ink;
       if (!mat.visible || !mat.color || !mat.colorWrite || mat.stencilWrite || mat.opacity <= 0) return;

@@ -5416,6 +5416,29 @@ async function startSketchFromPick(hit: ViewportPick) {
   });
 }
 
+async function chooseInferredCopy() {
+  const title = t("从缓存网格推断特征…");
+  const text = t("在新副本中重建可识别的零件。尺寸由网格推断，请核对后使用。只保留推断件可单独导出精确 STEP。");
+  const choices = [{id:"all",label:t("保留全部组件")},{id:"only",label:t("仅保留推断件")}];
+  if (nativeCanvas) return (await nativeDialog(title, text, choices)).id;
+  return new Promise<string>(resolve => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "nd-dialog recovery-dialog";
+    dialog.setAttribute("aria-label", title);
+    dialog.innerHTML = `<div class="nd-header"><strong class="nd-title">${escapeHTML(title)}</strong></div>
+      <p>${escapeHTML(text)}</p><div class="recovery-list"></div>`;
+    for (const choice of [...choices, {id:"cancel",label:t("取消")}]) {
+      const button = document.createElement("button");
+      button.textContent = choice.label;
+      button.onclick = () => dialog.close(choice.id);
+      dialog.querySelector(".recovery-list")!.appendChild(button);
+    }
+    dialog.onclose = () => { dialog.remove(); resolve(dialog.returnValue); };
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  });
+}
+
 async function showRecoveryDialog() {
   if (document.querySelector(".recovery-dialog")) return;
   const entries = await Solid.listRecovery();
@@ -5683,6 +5706,21 @@ async function runCommand(id: string) {
         await showRecoveryDialog();
         break;
 
+      case "inferFeatures": {
+        if (!snap?.assembly || !snap.exactAvailable || !snap.docId) throw Error(t("需要含缓存网格的装配体和 OCCT"));
+        const {docId,revision}=snap;
+        const choice = await chooseInferredCopy();
+        if ((choice!=="all" && choice!=="only") || openingDocument || externalOpens) return;
+        openingDocument=Promise.resolve().then(async()=>{
+          guardOpenInput();
+          const next=await Solid.inferAssemblyFeatures(docId,revision,choice==="only");
+          apply(next);
+          await afterOpeningFrame();
+          showToast(next.message);
+        });
+        try {await openingDocument} finally {openingDocument=null;guardOpenInput()}
+        break;
+      }
       case "openStepAssembly":
       case "openSolidWorksHistory":
       case "open": {
@@ -10044,7 +10082,15 @@ async function sendNativeState(){
   }
   add("part","part",displayTitle(snap.title),"logo");
   if(snap.assembly){
-    for(const a of snap.assembly.components??[])add("component",a.id,a.name,"logo");
+    const meshOwners = new Set(snap.assembly.leaves?.filter(c=>c.solidWorks?.meshOnly).map(c=>c.ownerId));
+    const inferredOwners = new Set(snap.assembly.leaves?.filter(c=>c.solidWorks?.inferred).map(c=>c.ownerId));
+    if (!snap.exactAvailable || !(meshOwners.size || inferredOwners.size || snap.assembly.components.some(c=>c.solidWorks?.meshOnly || c.solidWorks?.inferred))) disabled.inferFeatures=t("需要含缓存网格的装配体和 OCCT");
+    for(const a of snap.assembly.components??[]) {
+      const mesh = a.solidWorks?.meshOnly || meshOwners.has(a.id);
+      const inferred = a.solidWorks?.inferred || inferredOwners.has(a.id);
+      const labels=[mesh && t("缓存网格"),inferred && t("推断件"),a.solidWorks?.bodyPartition && t("内嵌实体")].filter(Boolean).join(" · ");
+      add("component",a.id,labels ? `[${labels}] ${a.name}` : a.name,a.rigid || a.flexible ? "assemblyDoc" : "logo");
+    }
     for(const a of snap.assembly.mates??[])add("mate",a.id,a.name);
   }else if(snap.drawing){
     for(const {view} of snap.drawing.views)add("view",view.id,view.name,"viewOrient");
@@ -10127,10 +10173,24 @@ async function nativeAction({kind,id,value}:NativeAction){
       const {type,y}=value;
       const comp=snap.assembly?.components.find(a=>a.id===id);
       if(type==="component"&&comp){
-        showContextMenu([{id:"fixed",label:comp.fixed?"浮动":"固定"},{id:"visible",label:comp.hidden?"显示":"隐藏"},
+        const parts = comp.solidWorks && !comp.suppressed && !comp.flexible && !comp.patternId && !comp.sourcePath && !comp.sourceDocId
+          ? comp.rigid ? (snap.assembly?.leaves ?? []).filter(c=>c.ownerId===id && c.solidWorks && !c.patternId) : [comp] : [];
+        const currentDoc = snap.docId, revision = snap.revision;
+        showContextMenu([...(parts.length ? [{id:"openPart",label:t("打开零件")}] : []),
+          {id:"fixed",label:comp.fixed?"浮动":"固定"},{id:"visible",label:comp.hidden?"显示":"隐藏"},
           {id:"suppress",label:comp.suppressed?"解除压缩":"压缩"},{id:"rename",label:"重命名"}],4,y,cmd=>{
             if(cmd==="rename"){startInlineRenameForNode(id,type);return}
-            const op=cmd==="fixed"?Solid.toggleComponentFixed(id):cmd==="visible"?Solid.setVisible("component",id,comp.hidden):Solid.toggleComponentSuppress(id);
+          if(cmd==="openPart") {
+            const open = async () => {
+              const selected = parts.length === 1 ? parts[0]!.id : (await nativeDialog(t("打开零件"),comp.name,parts.map(p=>({
+                id:p.id,label:`[${t(p.solidWorks?.inferred ? "推断件" : p.solidWorks?.meshOnly ? "缓存网格" : "内嵌实体")}] ${p.name.replace(comp.name+" / ","")}`,
+              })))).id;
+              if(selected && snap?.docId===currentDoc && snap.revision===revision) apply(await Solid.openComponentPart(selected));
+            };
+            void open().catch(showToast);
+            return;
+          }
+          const op=cmd==="fixed"?Solid.toggleComponentFixed(id):cmd==="visible"?Solid.setVisible("component",id,comp.hidden):Solid.toggleComponentSuppress(id);
             void op.then(apply).catch(showToast);
           });
       }else if(type==="mate"){

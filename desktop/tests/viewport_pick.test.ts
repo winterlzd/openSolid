@@ -86,6 +86,41 @@ test("warm moves reuse projections without caching the hit or the tolerance", ()
   expect(projections).toBe(cold);
 });
 
+test("viewport resize updates projection and picking without regenerating silhouettes", () => {
+  const { view, state, camera } = scene(20000);
+  const parent = { clientWidth: 2400, clientHeight: 800 };
+  let redraws = 0, overlayUpdates = 0;
+  Object.assign(state, {
+    canvas: { parentElement: parent }, probeBuffer: undefined, resolution: new THREE.Vector2(),
+    invalidate: () => redraws++, snap: { sketch: {} },
+    host: { onSketchCameraChange: () => overlayUpdates++ },
+  });
+  expect(view.pickAt(800, 400, "vertex")?.id).toBe("part:v10100");
+  state.silhouetteDirty = false;
+  overlayUpdates = 0;
+  const eye = camera.position.clone();
+  state.resize();
+  expect(camera.aspect).toBe(3);
+  expect(camera.position.equals(eye)).toBeTrue();
+  expect(view.pickAt(1200, 400, "vertex")?.id).toBe("part:v10100");
+  expect(state.silhouetteDirty).toBeFalse();
+
+  state.resize();
+  expect(redraws).toBe(1);
+  expect(overlayUpdates).toBe(1);
+
+  parent.clientWidth = 1800;
+  parent.clientHeight = 600;
+  state.resize();
+  expect(camera.aspect).toBe(3);
+  expect(overlayUpdates).toBe(2);
+  expect(view.pickAt(900, 300, "vertex")?.id).toBe("part:v10100");
+  expect(state.silhouetteDirty).toBeFalse();
+  state.target.x += 1;
+  state.updateCamera();
+  expect(state.silhouetteDirty).toBeTrue();
+});
+
 test("parallel zoom holds the pointer anchor through rotations, resize and deep close-ups", () => {
   const { state, view } = scene(0);
   state.camera = new THREE.OrthographicCamera();

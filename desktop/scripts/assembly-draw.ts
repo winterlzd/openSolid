@@ -45,6 +45,8 @@ function draw(model: typeof single, angle = 0.15) {
   shared.layer.setVisible(model === shared);
   camera.position.set(220*Math.sin(angle), -32, 220*Math.cos(angle));
   camera.lookAt(0,0,0);
+  camera.updateMatrixWorld();
+  model.layer.prepareFrame(camera);
   renderer.render(scene,camera);
 }
 function image(model: typeof single) {

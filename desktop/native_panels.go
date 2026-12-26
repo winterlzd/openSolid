@@ -255,6 +255,9 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 						}
 					case "文件":
 						actions = commands("newDialog", "新建", "open", "打开", "openSolidWorksHistory", "重建 SOLIDWORKS 特征或配合…", "save", "保存", "saveAs", "另存为")
+						if docType == "assembly" {
+							actions = append(actions, commands("inferFeatures", "从缓存网格推断特征…")...)
+						}
 					case "视图":
 						actions = orientations
 					case "外观":
@@ -268,7 +271,7 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 					for _, a := range actions {
 						b := ui.ButtonBase().Label(tr(a.Label)).Style(style.Height(30), style.Padding(0, 8), style.Justify(style.Start), style.Radius(5), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Background))
 						b.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
-						if a.ID == "openSolidWorksHistory" || a.ID == "evaluate:material" {
+						if a.ID == "openSolidWorksHistory" || a.ID == "evaluate:material" || a.ID == "inferFeatures" {
 							b.Disabled(func() bool { return s.state.Get().Disabled[a.ID] != "" })
 						}
 						b.Children(func() {

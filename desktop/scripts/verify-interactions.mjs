@@ -2946,6 +2946,46 @@ async function numericSketch() {
   await page.close();
 }
 
+async function resizeViewport() {
+  await reset();
+  const { sketchId } = await rpc("BeginSketch", "Front");
+  await rpc("AddEntity", { kind:"circle", pts:[{x:0,y:0}], radius:25 });
+  await rpc("FinishSketch");
+  const part = await rpc("AddFeature", { kind:"extrude", sketchId, op:"boss", depth:24 });
+  const page = await open("darwin", 2, "/canvas.html");
+  await page.setViewportSize({width:1040,height:720});
+  await page.evaluate(() => window.trigger("command", "view:perspective"));
+  await page.locator('#canvas[data-projection="perspective"]').waitFor();
+  const canvas = page.locator("#canvas");
+  const sizes = await canvas.evaluate(async c => {
+    const parent = c.parentElement;
+    const frame = () => new Promise(requestAnimationFrame);
+    const sizes = [];
+    const observer = new MutationObserver(() => sizes.push({ width: c.width, cssWidth: c.clientWidth }));
+    observer.observe(c, { attributes: true, attributeFilter: ["width"] });
+    try {
+      for (const width of [1000, 960, 920, 880, 840, 800]) {
+        parent.style.width = width + "px";
+        await frame();
+        await frame();
+      }
+      await frame();
+    } finally {
+      observer.disconnect();
+    }
+    return sizes;
+  });
+  assert.ok(sizes.some(s => s.width === s.cssWidth), `continuous resize should submit a lower-resolution frame: ${JSON.stringify(sizes)}`);
+  await page.waitForFunction(() => {
+    const c = document.getElementById("canvas");
+    return c.width === c.clientWidth * 2 && c.height === c.clientHeight * 2;
+  });
+  assert.equal(await canvas.getAttribute("data-revision"), String(part.revision));
+  assert.equal((await state()).revision, part.revision);
+  await page.close();
+  console.log("PASS perspective live resize, reduced and restored backing resolution, stable document revision");
+}
+
 async function selectOther() {
   await reset();
   const { sketchId } = await rpc("BeginSketch", "Front");
@@ -3686,6 +3726,109 @@ async function navigate(platform = "darwin") {
   }
   await page.close();
   console.log("PASS adaptive navigation at 2x, restore and CSS bounds");
+}
+
+async function assemblyNavigation() {
+  if (!process.env.OPEN_SOLID_E2E_EXAMPLE) {
+    await rpc("NewDoc", "assembly");
+    const seed = await rpc("InsertComponent", { presetKind: "gear40", fixed: true });
+    await rpc("AddComponentPattern", {kind:"linear", sourceIds:[seed.assembly.components[0].id],
+      dir1:{x:1,y:0,z:0}, spacing1:90, count1:20, dir2:{x:0,y:1,z:0}, spacing2:90, count2:20});
+  }
+  const doc = await state();
+  const page = await open("darwin", 2);
+  try {
+    const canvas = page.locator("#canvas");
+    const box = await canvas.boundingBox();
+    const x = box.x + box.width/2, y = box.y + box.height/2;
+    const renderer = await canvas.evaluate(c => {
+      const gl = c.getContext("webgl2");
+      const debug = gl.getExtension("WEBGL_debug_renderer_info");
+      return gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER);
+    });
+    if (process.env.OPEN_SOLID_E2E_GPU === "1") assert.doesNotMatch(renderer,/swiftshader|llvmpipe|software/i);
+    const sample = async gesture => {
+      const result = await canvas.evaluate(async (c,{x,y,gesture}) => {
+        delete c.dataset.navigation;
+        const gl = c.getContext("webgl2");
+        let triangles = 0;
+        const restore = [];
+        for (const [name, count, instances] of [["drawArrays",2], ["drawElements",1],
+            ["drawArraysInstanced",2,3], ["drawElementsInstanced",1,4]]) {
+          const original = gl[name];
+          gl[name] = function (...args) {
+            if (args[0] === gl.TRIANGLES) triangles += args[count]/3 * (args[instances] ?? 1);
+            return original.apply(this,args);
+          };
+          restore.push(() => { delete gl[name]; });
+        }
+        const frames = [];
+        const completion = [];
+        try {
+          for (let i=1; i<=24; i++) {
+            triangles = 0;
+            const started = performance.now();
+            if (gesture === "orbit") {
+              c.dispatchEvent(new PointerEvent("pointermove",{pointerType:"mouse",isPrimary:true,
+                pointerId:1,buttons:4,clientX:x+3*i,clientY:y+Math.sin(i/8)*28,bubbles:true}));
+            } else {
+              c.dispatchEvent(new WheelEvent("wheel",{clientX:x,clientY:y,deltaY:i%2 ? -14 : 14,cancelable:true}));
+            }
+            await new Promise(requestAnimationFrame);
+            const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+            if (!sync) throw Error("missing draw fence");
+            gl.flush();
+            try {
+              for (;;) {
+                const status = gl.clientWaitSync(sync,0,0);
+                if (status === gl.CONDITION_SATISFIED || status === gl.ALREADY_SIGNALED) break;
+                if (status === gl.WAIT_FAILED || performance.now()-started > 3000) throw Error("draw fence failed");
+                await new Promise(resolve => setTimeout(resolve, 1));
+              }
+            } finally { gl.deleteSync(sync); }
+            if (i > 3) {
+              frames.push(triangles);
+              completion.push(performance.now()-started);
+            }
+          }
+        } finally { for (const fn of restore) fn(); }
+        const pct = (values,p) => +values.sort((a,b)=>a-b)[Math.ceil(values.length*p)-1].toFixed(1);
+        return { triangles:pct(frames,.5), medianMs:pct(completion,.5), p95Ms:pct(completion,.95), error:gl.getError() };
+      },{x,y,gesture});
+      assert.equal(result.error,0);
+      assert.ok(result.triangles > 0);
+      console.log("Assembly navigation",JSON.stringify({renderer,gesture,...result}));
+    };
+    const finished = async gesture => {
+      const result = await page.waitForFunction(gesture => {
+        const c = document.querySelector("#canvas");
+        const stats = JSON.parse(c.dataset.navigation ?? "{}");
+        return stats.gesture === gesture && c.width === stats.idleWidth && c.height === stats.idleHeight && stats;
+      },gesture);
+      const stats = await result.jsonValue();
+      console.log("Assembly navigation submission",JSON.stringify(stats));
+      assert.equal(stats.deferredAssemblyEdges,true);
+      assert.ok(stats.width * stats.height < stats.idleWidth * stats.idleHeight);
+      return stats;
+    };
+    await page.mouse.move(x,y);
+    await page.mouse.down({button:"middle"});
+    await sample("orbit");
+    await page.mouse.up({button:"middle"});
+    await finished("orbit");
+    await page.keyboard.press("Control+7");
+    await ready(page);
+    await canvas.evaluate((c,{x,y}) => {
+      for (let i=0;i<4;i++) c.dispatchEvent(new WheelEvent("wheel",{
+        clientX:x,clientY:y,ctrlKey:true,deltaY:-100,cancelable:true,
+      }));
+    },{x,y});
+    await page.waitForTimeout(480);
+    await sample("zoom");
+    const detail = await finished("zoom");
+    if (!process.env.OPEN_SOLID_E2E_EXAMPLE) assert.ok(detail.culledAssemblyCopies >= 275);
+    assert.equal((await state()).revision,doc.revision);
+  } finally { await page.close(); }
 }
 
 async function displayPages() {
@@ -4761,6 +4904,7 @@ async function coreInteractions() {
   await cancelRebuild();
   await ambiguousReferences();
   await repairDatumEndpoint();
+  await resizeViewport();
   await selectOther();
   await loops();
   await filters();
@@ -4785,6 +4929,8 @@ try {
     await sketch();
     await selectOther();
     await filters();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "resize") {
+    await resizeViewport();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "face-sketch") {
     await faceSketchVisibility();
     await overlappingFaceSketchLines();
@@ -4869,6 +5015,8 @@ try {
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "assembly") {
     await componentDrag();
     await assemblyDraw();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "assembly-navigation") {
+    await assemblyNavigation();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "navigation") {
     await navigate(process.env.OPEN_SOLID_NAV_PLATFORM);
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "render") {

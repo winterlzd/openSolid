@@ -292,6 +292,11 @@ func TestBrowserInteractions(t *testing.T) {
 		dist = "dist"
 	}
 	bridge := newE2EBridge()
+	if path := os.Getenv("OPEN_SOLID_E2E_EXAMPLE"); os.Getenv("OPEN_SOLID_E2E_FOCUS") == "assembly-navigation" && path != "" {
+		if _, err := bridge.current().OpenPath(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if os.Getenv("OPEN_SOLID_E2E_FOCUS") == "solidworks-export" {
 		requireSLDPRT(t)
 		dir := t.TempDir()

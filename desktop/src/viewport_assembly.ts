@@ -1,4 +1,4 @@
-import { AssemblyBatches, MIN_COPIES, type DrawCopy } from "./assembly_batches";
+import { ASSEMBLY_SHADED_EDGE_LAYER, AssemblyBatches, DENSE_SHADED_EDGE_SEGMENTS, MIN_COPIES, type DrawCopy } from "./assembly_batches";
 import { TransmissionGuides } from "./transmission_path";
 import { applyFinish, bodyMaterial, type ReflectionMap } from "./render_workspace";
 import { geometryPickBounds, indexPickBoxes, nearbyEdges, nearbyVertices, type PickCache, type PickFrame } from "./screen_pick";
@@ -192,6 +192,11 @@ export class AssemblyViewportLayer {
   private readonly resolution: THREE.Vector2;
   private components = new Map<string, BuiltComponent>();
   private displayedLeaves = 0;
+  private shadedSegments = 0;
+  private displayedTriangles = 0;
+  private readonly drawFrustum = new THREE.Frustum();
+  private readonly clipFromWorld = new THREE.Matrix4();
+  private readonly clipMargin = new THREE.Matrix4();
   private pickIndex?: ReturnType<typeof indexPickBoxes<BuiltComponent>>;
   private readonly geometry = new WeakMap<BodyView, ComponentGeometry>();
   private interferencePairs: BuiltInterferencePair[] = [];
@@ -243,8 +248,32 @@ export class AssemblyViewportLayer {
       ? this.batches.projections : undefined;
   }
 
-  setMovingLOD(constrained: boolean) {
-    this.batches.setMovingLOD(constrained && this.viewportStyle === "shadedEdges");
+  private get deferShadedEdges() {
+    return !this.activeSection && !this.clipPlanes?.length && this.shadedSegments >= DENSE_SHADED_EDGE_SEGMENTS;
+  }
+
+  get denseView() {
+    return !this.activeSection && (this.deferShadedEdges || this.displayedTriangles >= 250_000);
+  }
+
+  prepareFrame(camera: THREE.Camera, motionPreview = false) {
+    // The layer only contains ordinary opaque strokes. A camera mask keeps
+    // the source visibility intact when selection or paging rebuilds batches.
+    const deferredAssemblyEdges = motionPreview && this.deferShadedEdges;
+    if (deferredAssemblyEdges) camera.layers.disable(ASSEMBLY_SHADED_EDGE_LAYER);
+    else camera.layers.enable(ASSEMBLY_SHADED_EDGE_LAYER);
+    return { deferredAssemblyEdges, culledAssemblyCopies: this.cullBatches(camera) };
+  }
+
+  private cullBatches(camera: THREE.Camera) {
+    if (!this.batches.copies) return 0;
+    // Widen the side planes by four CSS pixels for thick strokes and caps.
+    // Apply this in clip space so it also works with perspective projection.
+    const {x:w,y:h} = this.resolution;
+    this.clipMargin.makeScale(w / (w + 8), h / (h + 8), 1);
+    this.clipFromWorld.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).premultiply(this.clipMargin);
+    this.drawFrustum.setFromProjectionMatrix(this.clipFromWorld);
+    return this.batches.cull(this.drawFrustum);
   }
 
   visibleLeafCount(): number {
@@ -765,6 +794,8 @@ export class AssemblyViewportLayer {
           const eMat = b.sharpEdges.material;
           const eWasClipped = !!eMat.clippingPlanes;
           b.sharpEdges.visible = style !== "shaded";
+          b.sharpEdges.layers.set(style === "shadedEdges" && !isSelected && !mat.transparent && !clipPlanes?.length
+            ? ASSEMBLY_SHADED_EDGE_LAYER : 0);
           eMat.color.set(
             isSelected
               ? COLOR_SELECT
@@ -793,10 +824,19 @@ export class AssemblyViewportLayer {
   refreshBatches() {
     const groups = new Map<string, DrawCopy[]>();
     this.displayedLeaves = 0;
+    this.shadedSegments = 0;
+    this.displayedTriangles = 0;
     for (const { group, comp, bodies } of this.components.values()) {
       group.visible = !comp.hidden && !comp.suppressed && !this.activeSection;
-      if (group.visible && comp.ownerId && bodies.length) this.displayedLeaves++;
-      if (!group.visible || bodies.length !== 1 || this.travelComponent?.group === group || this.study?.ids.has(comp.id)) continue;
+      if (!group.visible) continue;
+      if (comp.ownerId && bodies.length) this.displayedLeaves++;
+      for (const { mesh, sharpEdges, geometry } of bodies) {
+        if (mesh.visible) this.displayedTriangles += (mesh.geometry.index?.count ?? mesh.geometry.getAttribute("position").count) / 3;
+        if (sharpEdges?.visible && sharpEdges.layers.isEnabled(ASSEMBLY_SHADED_EDGE_LAYER)) {
+          this.shadedSegments += geometry.sharp!.instanceCount;
+        }
+      }
+      if (bodies.length !== 1 || this.travelComponent?.group === group || this.study?.ids.has(comp.id)) continue;
       const { mesh, geometry, sharpEdges, hiddenEdges } = bodies[0]!;
       // Preserve individual display for temporary face masks, selections,
       // hidden-line styles, interference, wireframe and transparency.

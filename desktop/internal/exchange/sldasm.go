@@ -17,6 +17,8 @@ import (
 // Missing active references are fatal by default. Partial imports keep
 // suppressed placeholders. A report never starts a geometry worker.
 type SolidWorksAssemblyOptions struct {
+	UseCachedMeshes bool     `json:"useCachedMeshes,omitempty"`
+	SkipInference   bool     `json:"skipInference,omitempty"`
 	Configuration   string   `json:"configuration,omitempty"`
 	ConfigurationID string   `json:"configurationId,omitempty"`
 	SearchRoots     []string `json:"searchRoots,omitempty"`
@@ -26,20 +28,26 @@ type SolidWorksAssemblyOptions struct {
 }
 
 type SolidWorksOccurrence struct {
-	ID       string                 `json:"id"`
-	Parent   string                 `json:"parent,omitempty"`
-	Name     string                 `json:"name"`
-	Kind     string                 `json:"kind"`
-	Source   cad.SolidWorksInstance `json:"source"`
-	Status   string                 `json:"status"`
-	Issue    string                 `json:"issue,omitempty"`
-	Hidden   bool                   `json:"hidden,omitempty"`
-	Excluded bool                   `json:"excludeFromBom,omitempty"`
-	Flexible bool                   `json:"flexible,omitempty"`
-	World    *cad.Pose              `json:"world,omitempty"`
+	displayPath  string
+	displayModel *swAssemblyModel
+	ID           string                 `json:"id"`
+	Parent       string                 `json:"parent,omitempty"`
+	Name         string                 `json:"name"`
+	Kind         string                 `json:"kind"`
+	Source       cad.SolidWorksInstance `json:"source"`
+	Status       string                 `json:"status"`
+	Issue        string                 `json:"issue,omitempty"`
+	Hidden       bool                   `json:"hidden,omitempty"`
+	Excluded     bool                   `json:"excludeFromBom,omitempty"`
+	Flexible     bool                   `json:"flexible,omitempty"`
+	World        *cad.Pose              `json:"world,omitempty"`
 }
 
 type SolidWorksAssemblyReport struct {
+	CachedInstances     int                        `json:"cachedInstances,omitempty"`
+	MeshInstances       int                        `json:"meshInstances,omitempty"`
+	InferredInstances   int                        `json:"inferredInstances,omitempty"`
+	PartitionInstances  int                        `json:"partitionInstances,omitempty"`
 	File                string                     `json:"file"`
 	Format              string                     `json:"format"`
 	Version             string                     `json:"sourceVersion"`
@@ -61,6 +69,12 @@ type SolidWorksAssemblyReport struct {
 	MateRecords         int                        `json:"mateRecords,omitempty"`
 	RecoveredMates      []SolidWorksMate           `json:"recoveredMates,omitempty"`
 	Instances           []*SolidWorksOccurrence    `json:"instances,omitempty"`
+}
+
+// RecoveredInstances counts replacements for unresolved source references.
+// Missing and Unsupported retain the original file diagnostics.
+func (r *SolidWorksAssemblyReport) RecoveredInstances() int {
+	return r.MeshInstances + r.InferredInstances + r.PartitionInstances
 }
 
 type swScene struct {
@@ -103,8 +117,11 @@ type swImport struct {
 // and translates each referenced part configuration once. The returned
 // assembly is self-contained and has no live references to source paths.
 func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
-	if opts.RecoverMates && (opts.AllowPartial || opts.ReportOnly) {
-		return nil, nil, fmt.Errorf("配合重建需要完整导入装配，不能与部分导入或只读报告一起使用")
+	if opts.SkipInference && (!opts.UseCachedMeshes || opts.ReportOnly) {
+		return nil, nil, fmt.Errorf("skipInference 仅用于启用缓存网格的装配导入")
+	}
+	if opts.RecoverMates && (opts.AllowPartial || opts.ReportOnly || opts.UseCachedMeshes) {
+		return nil, nil, fmt.Errorf("配合重建需要完整导入装配，不能与缓存网格、部分导入或只读报告一起使用")
 	}
 	if !strings.EqualFold(filepath.Ext(file), ".sldasm") || opts.ReportOnly && opts.AllowPartial {
 		return nil, nil, fmt.Errorf("需要 SLDASM 路径，报告模式不能同时要求部分导入")
@@ -135,7 +152,7 @@ func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksA
 		}
 	}()
 	scene := &swScene{tree: t, streams: streams, root: t.files[m.FileID]}
-	nodes, err := s.expand(scene, m, "", cad.IdentityPose(), 0)
+	nodes, err := s.expand(scene, m, "", "", cad.IdentityPose(), 0)
 	if err != nil {
 		return nil, report, err
 	}
@@ -146,21 +163,40 @@ func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksA
 		records = swMateRecords(streams.read("Contents/Config-"+cfg.ID+"-MatesList", 8<<20), t.Version)
 		report.MateRecords = len(records)
 	}
+	incomplete := report.Missing > 0 || report.Unsupported > 0
+	// DisplayLists belongs to the last saved configuration only.
+	if (opts.ReportOnly || opts.UseCachedMeshes && incomplete) && (len(t.Configs) == 1 || bool(cfg.Recent)) {
+		if err := s.restoreMeshes(scene, nodes); err != nil {
+			return nil, report, err
+		}
+	}
 	if opts.ReportOnly {
 		return nil, report, nil
 	}
-	if !opts.AllowPartial && (report.Missing > 0 || report.Unsupported > 0) {
+	if !opts.AllowPartial && report.Missing+report.Unsupported > report.RecoveredInstances() {
 		for _, item := range report.Instances {
-			if item.Issue != "" {
-				return nil, report, fmt.Errorf("装配缺少 %d 项引用，%d 项无法还原。%s，%s。先查看 reportOnly 报告或选择 allowPartial", report.Missing, report.Unsupported, item.Name, item.Issue)
+			if item.Issue != "" && !item.Source.MeshOnly && !item.Source.BodyPartition {
+				return nil, report, fmt.Errorf("装配缺少 %d 项引用，%d 项无法还原。%s，%s。请用 SOLIDWORKS「打包带走」收集零件和子装配后重新打开，或导出 STEP 装配体", report.Missing, report.Unsupported, item.Name, item.Issue)
 			}
 		}
 	}
-	if report.Loaded == 0 {
+	if report.Loaded+report.RecoveredInstances() == 0 {
 		return nil, report, fmt.Errorf("装配中没有可用的活动零件，请检查配置和引用文件")
 	}
 	title := strings.TrimSuffix(report.File, filepath.Ext(file))
 	doc, err := cad.NewImportedAssembly(title, s.parts, nodes)
+	if err == nil && report.MeshInstances > 0 && !opts.SkipInference && Available() {
+		report.InferredInstances, err = inferEmbeddedFeatures(ctx, doc, false)
+		if err != nil {
+			return nil, report, err
+		}
+		report.MeshInstances -= report.InferredInstances
+		for _, item := range report.Instances {
+			if item.Source.Inferred {
+				item.Status = "inferred"
+			}
+		}
+	}
 	if err == nil && opts.RecoverMates {
 		if err := recoverSWMates(doc, m, report, records); err != nil {
 			return nil, report, err
@@ -169,7 +205,7 @@ func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksA
 	return doc, report, err
 }
 
-func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID string, world cad.Pose, depth int) ([]cad.ImportedNode, error) {
+func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, displayPrefix string, world cad.Pose, depth int) ([]cad.ImportedNode, error) {
 	if depth > 8 || s.ancestors[parent] {
 		return nil, fmt.Errorf("装配引用成环或超出 8 层子装配")
 	}
@@ -214,6 +250,10 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID stri
 		src.InstanceID, src.ConfigurationID, src.Configuration, src.Virtual = r.ID, r.ConfigID, r.Config, bool(r.Virtual)
 		node := cad.ImportedNode{Name: name, PartName: r.Name, Part: cad.ImportedPlaceholder, Suppressed: true, Pose: cad.IdentityPose(), Hidden: item.Hidden, ExcludeFromBOM: item.Excluded, SolidWorks: src}
 		m := scene.tree.models[r.Ref]
+		if s.options.ReportOnly || s.options.UseCachedMeshes {
+			item.displayPath = displayPrefix + r.Name + "-" + r.Number + "@" + parent.Name
+			item.displayModel = m
+		}
 		var target *swSourceFile
 		if m != nil {
 			target = scene.tree.files[m.FileID]
@@ -234,6 +274,9 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID stri
 			absolute := world.Mul(pose)
 			item.World = &absolute
 		}
+		if item.Kind == "part" && !bool(r.Suppressed) {
+			s.report.Parts++
+		}
 		switch {
 		case bool(r.Suppressed):
 			item.Status = "suppressed"
@@ -246,7 +289,6 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID stri
 			m.Config != "" && !strings.EqualFold(src.Configuration, m.Config):
 			s.fail(item, false, fmt.Errorf("实例与模型的配置引用不一致"))
 		case target.Kind == "PART":
-			s.report.Parts++
 			s.part(scene, target, item, &node)
 		case target.Kind == "ASSEMBLY":
 			s.report.Subassemblies++
@@ -261,12 +303,13 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID stri
 			}
 			start := s.report.Parts
 			loaded := s.report.Loaded
-			children, err := s.expand(child, m, id, *item.World, depth+1)
+			children, err := s.expand(child, m, id, item.displayPath+"/", *item.World, depth+1)
 			if err != nil {
 				return nil, err
 			}
 			item.Status = "subassembly"
-			if !s.options.ReportOnly && s.report.Loaded == loaded || s.report.Parts == start {
+			empty := s.report.Parts == start || !s.options.ReportOnly && s.report.Loaded == loaded
+			if len(children) == 0 || empty && !s.options.UseCachedMeshes {
 				item.Status = "empty"
 			} else {
 				node.Part, node.Suppressed, node.Children = -1, false, children
@@ -448,7 +491,7 @@ func (s *swImport) translatePart(key swPartKey, name string) (int, error) {
 		swWrongSource(key.created, header.Created) {
 		return 0, fmt.Errorf("同名零件创建标识与装配引用不符")
 	}
-	doc, _, err := readSolidWorksPart(name, "skip", key.id, nil, func(w io.Writer) error {
+	doc, _, err := readSolidWorksPart(s.ctx, name, "skip", key.id, nil, func(w io.Writer) error {
 		_, e := io.CopyN(w, io.NewSectionReader(file, 0, size), size)
 		return e
 	})

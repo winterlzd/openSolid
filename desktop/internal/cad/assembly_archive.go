@@ -34,9 +34,19 @@ func (a *AssemblyDoc) importedParts(yield func(*Document) bool) bool {
 
 // Cap expansion before handing any shared data to the display decoder. The
 // OSM1 triangle count follows the 4-byte magic and 44-byte metrics record.
-type archiveBudget struct{ count, bytes, triangles int }
+type archiveBudget struct{ count, bytes, triangles, meshTriangles int }
 
 func (b *archiveBudget) add(data []byte, copies int) bool {
+	if len(data) >= 12 && string(data[:4]) == "OSG1" {
+		n := int(binary.LittleEndian.Uint32(data[8:]))
+		if copies < 1 || copies > maxAssemblyComponents-b.count || len(data) > (maxImportedAssemblyArchiveBytes-b.bytes)/copies || n < 1 || n > (maxPlacedMeshTriangles-b.meshTriangles)/copies {
+			return false
+		}
+		b.count += copies
+		b.bytes += len(data) * copies
+		b.meshTriangles += n * copies
+		return true
+	}
 	if len(data) < 52 || string(data[:4]) != "OSM1" || copies < 1 || copies > maxAssemblyComponents-b.count || len(data) > (maxImportedAssemblyArchiveBytes-b.bytes)/copies {
 		return false
 	}
@@ -251,7 +261,7 @@ func (cp *AssemblyCheckpoint) WriteBackup(w io.Writer) error {
 	}
 	for digest, data := range cp.archives {
 		body := ImportedBody{SHA256: digest, Archive: data}
-		if _, _, _, _, err := body.decode(false); err != nil {
+		if err := body.validateArchive(); err != nil {
 			return err
 		}
 	}

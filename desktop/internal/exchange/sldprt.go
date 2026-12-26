@@ -55,7 +55,7 @@ func ImportSolidWorksConfiguration(path, mode, config string) (*cad.Document, er
 // ImportSolidWorksWithCache reuses only verified geometry and reader metadata.
 // Each open evaluates its own sketch policy against the freshly staged file.
 func ImportSolidWorksWithCache(path, mode, config string, cache *ImportCache) (*cad.Document, bool, error) {
-	return readSolidWorksPart(filepath.Base(path), mode, config, cache, func(w io.Writer) error { return copyPartFile(w, path) })
+	return readSolidWorksPart(context.Background(), filepath.Base(path), mode, config, cache, func(w io.Writer) error { return copyPartFile(w, path) })
 }
 
 type swTranslation struct {
@@ -65,7 +65,7 @@ type swTranslation struct {
 	cad.ParasolidInfo
 }
 
-func readSolidWorksPart(name, mode, config string, cache *ImportCache, stage func(io.Writer) error) (*cad.Document, bool, error) {
+func readSolidWorksPart(ctx context.Context, name, mode, config string, cache *ImportCache, stage func(io.Writer) error) (*cad.Document, bool, error) {
 	if config != "" && !swConfigID(config) {
 		return nil, false, fmt.Errorf("SLDPRT 配置编号必须是非负整数的十进制字符串")
 	}
@@ -112,7 +112,7 @@ func readSolidWorksPart(name, mode, config string, cache *ImportCache, stage fun
 	if hit {
 		body, err = cad.NewImportedBody(name, "sldprt", entry.archive)
 	} else {
-		body, err = translateSolidWorksPart(dir, reader, config, &entry.sw)
+		body, err = translateSolidWorksPart(ctx, dir, reader, config, &entry.sw)
 	}
 	if err != nil {
 		return nil, false, err
@@ -125,12 +125,12 @@ func readSolidWorksPart(name, mode, config string, cache *ImportCache, stage fun
 	return doc, hit, err
 }
 
-func translateSolidWorksPart(dir, reader, config string, expected *swTranslation) (*cad.ImportedBody, error) {
+func translateSolidWorksPart(parent context.Context, dir, reader, config string, expected *swTranslation) (*cad.ImportedBody, error) {
 	var args []string
 	if config != "" {
 		args = []string{config}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, reader, args...)
 	configureWorker(cmd)
@@ -138,6 +138,9 @@ func translateSolidWorksPart(dir, reader, config string, expected *swTranslation
 	var log errorLog
 	cmd.Stderr = &log
 	if err := cmd.Run(); err != nil {
+		if parent.Err() != nil {
+			return nil, parent.Err()
+		}
 		if ctx.Err() != nil || strings.Contains(err.Error(), "cputime limit") {
 			return nil, fmt.Errorf("SLDPRT 读取超时，请尝试从源软件导出 STEP")
 		}
@@ -154,7 +157,12 @@ func translateSolidWorksPart(dir, reader, config string, expected *swTranslation
 	if config != "" && expected.Configuration != config {
 		return nil, fmt.Errorf("SLDPRT 读取组件未返回所选配置 %s，请更新组件或检查源文件", config)
 	}
-	body, err := Import(filepath.Join(dir, "model.step"), "step")
+	var body *cad.ImportedBody
+	_, err = importFile(ctx, filepath.Join(dir, "model.step"), "step", "import-step", nil, func(_ string, data []byte) error {
+		var e error
+		body, e = cad.NewImportedBody("model.step", "step", data)
+		return e
+	})
 	if err != nil {
 		return nil, fmt.Errorf("SLDPRT 实体校验失败：%w", err)
 	}

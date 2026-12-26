@@ -49,7 +49,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	)
 
 	const textGuide = `openSolid CAD, mm, Y up. Start with inspect {"what":"summary"} and reuse nextInspect. ` +
-		`Native UI and WebGL: inspect {"what":"runtime","kind":"workspace"}, or kind="progress" for operation and stage. For arguments call inspect {"what":"schema","kind":"box"} (or sketch, move, views, pick, section_view, build_part, fastener). ` +
+		`Native UI and WebGL: inspect {"what":"runtime","kind":"workspace"}, kind="progress" for operation and stage, or kind="navigation" for frame statistics. For arguments call inspect {"what":"schema","kind":"box"} (or sketch, move, views, pick, section_view, build_part, fastener). ` +
 		`Top (u,v,depth)=(X,-Z,Y), front=(X,Y,Z). "side" follows settings. ` +
 		`Try build_part {"dryRun":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":20,"depth":8}}],"inspect":{"what":"views","mapWidth":0}}. ` +
 		`To commit, repeat ops with commitGuard.docId and ifRevision at top level. Omit dryRun and inspect. ` +
@@ -172,7 +172,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs/links/formulas. settings reads UI language, projection and recovery preferences.",
+		Description: "Files/tabs. SLDASM: reportOnly or useCachedMeshes + optional skipInference.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -394,7 +394,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":      map[string]any{"enum": []string{"create_from_parts", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "motion_study", "cam_curve", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "linear_travel", "clearance", "hole_alignment", "mass", "inspect", "generate_bom"}},
+				"action":      map[string]any{"enum": []string{"create_from_parts", "infer_features", "open_part", "insert", "insert_toolbox", "toolbox_catalog", "refresh", "flexible", "set_configuration", "properties", "remove", "transform", "move", "rotate", "fix", "suppress", "mirror", "replace", "copy_with_mates", "mate", "drive_mate", "motion_study", "cam_curve", "repair_mate", "update_mate", "delete_mate", "pattern", "explode", "assembly_cut", "assembly_hole_series", "delete_assembly_feature", "suppress_assembly_feature", "interference", "linear_travel", "clearance", "hole_alignment", "mass", "inspect", "generate_bom"}},
 				"componentId": strT,
 				"featureId":   strT,
 				"mateId":      strT,

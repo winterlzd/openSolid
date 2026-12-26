@@ -307,6 +307,31 @@ func (s *Solid) PreviewMate(in MateInput) (Snapshot, error) {
 // OpenComponentPart opens or switches to the source Part tab of compID.
 // If the component only has an EmbeddedPart, it opens a new linked Part tab so edits propagate live back.
 func (s *Solid) OpenComponentPart(compID string) (out Snapshot, resultErr error) {
+	return s.openComponentPart(compID, "", 0)
+}
+
+// A saved SOLIDWORKS subassembly can have no external source at all. Follow
+// the actual local IDs for a leaf. Never cross a live source or a patterned
+// copy, and do not use the flattened component (its pose is in world space).
+func embeddedSWPart(doc *cad.AssemblyDoc, path string) *cad.AssemblyComponent {
+	for doc != nil {
+		id, rest, more := strings.Cut(path, "/")
+		c := doc.Component(id)
+		if c == nil || c.SolidWorks == nil || c.SourceDocID != "" || c.SourcePath != "" || c.PatternID != "" || c.Flexible {
+			return nil
+		}
+		if !more {
+			if c.EmbeddedPart == nil {
+				return nil
+			}
+			return c
+		}
+		doc, path = c.EmbeddedAssembly, rest
+	}
+	return nil
+}
+
+func (s *Solid) openComponentPart(compID, docID string, revision int) (out Snapshot, resultErr error) {
 	defer s.startProgress("打开零部件", "正在装入模型…").finishFrame(&out, &resultErr)
 	s.mu.Lock()
 	t, err := s.requireAssemblyTab()
@@ -315,7 +340,39 @@ func (s *Solid) OpenComponentPart(compID string) (out Snapshot, resultErr error)
 		s.mu.Unlock()
 		return snap, err
 	}
+	if docID != "" && (docID != t.id || revision != t.rev) {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("装配体已改变，请重新选择零件")
+	}
 	comp := t.asmDoc.Component(compID)
+	if t.asmBuild != nil && t.asmBuild.ByID[compID] != nil && (comp == nil || comp.SolidWorks != nil) {
+		if leaf := embeddedSWPart(t.asmDoc, compID); leaf != nil && !leaf.Suppressed {
+			// Keep this editing link in the session. Saving a part separately
+			// must not turn a self-contained import into an external reference.
+			for _, pt := range s.ws.tabs {
+				if pt.ownerAssembly == t.id && pt.ownerOccurrence == compID && pt.partDoc != nil && pt.partDoc.Created.Equal(leaf.EmbeddedPart.Created) {
+					s.ws.activeID, pt.modified = pt.id, false
+					pt.rev++
+					return s.unlockAndNotify(false), nil
+				}
+			}
+			cp, err := leaf.EmbeddedPart.RebuildInput()
+			if err != nil {
+				s.mu.Unlock()
+				return Snapshot{}, err
+			}
+			pt := s.ws.createPartTab(cp, "")
+			pt.ownerAssembly, pt.ownerOccurrence = t.id, compID
+			pt.last = "已打开内嵌零件 " + leaf.Name + " · 修改将同步到当前装配实例"
+			s.ws.tabs = append(s.ws.tabs, pt)
+			s.ws.activeID = pt.id
+			return s.unlockAndNotify(false), nil
+		}
+	}
+	if docID != "" {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("请选择导入装配中的活动内嵌零件")
+	}
 	if comp == nil && t.asmBuild != nil {
 		if rc := t.asmBuild.ByID[compID]; rc != nil && rc.SourceID != "" {
 			comp = t.asmDoc.Component(rc.SourceID)

@@ -8,7 +8,11 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 const MAX_SEGMENTS = 250_000;
 // Keep dense families in independently culled groups when zoomed in.
 const MAX_TRIANGLES_PER_BATCH = 1_000_000;
+const SPATIAL_BATCH_TRIANGLES = 120_000;
+const SPATIAL_BATCH_COPIES = 32;
 export const MIN_COPIES = 4;
+export const ASSEMBLY_SHADED_EDGE_LAYER = 1;
+export const DENSE_SHADED_EDGE_SEGMENTS = 20_000;
 
 export interface DrawCopy {
   group: THREE.Group;
@@ -52,6 +56,31 @@ function writeEdges(out: Float32Array, offset: number, src: ArrayLike<number>, m
   return offset;
 }
 
+// Partition along the longest axis of the occurrence centres. Tree order
+// can interleave distant copies, giving every batch almost the full view.
+function spatialBatches(copies: DrawCopy[], capacity: number) {
+  const center = copies[0]!.mesh.geometry.boundingBox!.getCenter(new THREE.Vector3());
+  const entries = copies.map(copy => ({ copy, center: center.clone().applyMatrix4(copy.group.matrix) }));
+  const result: DrawCopy[][] = [];
+  const bounds = new THREE.Box3(), size = new THREE.Vector3();
+  const split = (items: typeof entries) => {
+    if (items.length <= capacity) {
+      result.push(items.map(item => item.copy));
+      return;
+    }
+    bounds.makeEmpty();
+    for (const item of items) bounds.expandByPoint(item.center);
+    bounds.getSize(size);
+    const axis = size.x >= size.y && size.x >= size.z ? "x" : size.y >= size.z ? "y" : "z";
+    items.sort((a,b) => a.center[axis] - b.center[axis]);
+    const mid = Math.floor(items.length / 2);
+    split(items.slice(0, mid));
+    split(items.slice(mid));
+  };
+  split(entries);
+  return result;
+}
+
 // Sources remain the sole owners of geometry, edge material and topology.
 // Picking and mates use the original individual meshes even when a shared
 // draw replaces their display. No reference to an instance is persisted
@@ -59,6 +88,8 @@ function writeEdges(out: Float32Array, offset: number, src: ArrayLike<number>, m
 class Batch {
   readonly solid: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
   readonly lines?: LineSegments2;
+  readonly bounds = new THREE.Box3();
+  private readonly boundsScratch = new THREE.Box3();
   private readonly positions?: Float32Array;
 
   constructor(parent: THREE.Group, source: DrawCopy, capacity: number, readonly segments: number, readonly dense: boolean) {
@@ -86,6 +117,7 @@ class Batch {
             "modelViewMatrix * copyTransforms[gl_InstanceID % copyCount] * vec4( instance$1,");
       } else this.positions = positions;
       this.lines = new LineSegments2(geometry, lineMaterial);
+      this.lines.layers.set(ASSEMBLY_SHADED_EDGE_LAYER);
       this.lines.renderOrder = source.edges.renderOrder;
       this.lines.frustumCulled = false;
       parent.add(this.lines);
@@ -98,11 +130,14 @@ class Batch {
     const clips = first.mesh.material.clippingPlanes;
     if (material.clippingPlanes?.length !== clips?.length) material.needsUpdate = true;
     material.clippingPlanes = clips;
+    this.bounds.makeEmpty();
     let offset = 0;
     for (let i = 0; i < copies.length; i++) {
       const { group, mesh, edges, localEdges } = copies[i]!;
       this.solid.setMatrixAt(i, group.matrix);
       this.solid.setColorAt(i, mesh.material.color);
+      this.bounds.union(this.boundsScratch.copy(mesh.geometry.boundingBox!).applyMatrix4(group.matrix));
+      if (edges?.visible) this.bounds.union(this.boundsScratch.copy(edges.geometry.boundingBox!).applyMatrix4(group.matrix));
       if (this.positions && edges?.visible && localEdges) {
         offset = writeEdges(this.positions, offset, localEdges, group.matrix);
       }
@@ -111,7 +146,7 @@ class Batch {
     this.solid.count = copies.length;
     this.solid.instanceMatrix.needsUpdate = true;
     this.solid.instanceColor!.needsUpdate = true;
-    this.solid.computeBoundingSphere();
+    this.bounds.getBoundingSphere(this.solid.boundingSphere ??= new THREE.Sphere());
     if (this.lines) {
       // Borrow from a currently eligible source. The previous first copy
       // may now be highlighted, transparent, hidden or deleted.
@@ -127,8 +162,8 @@ class Batch {
         const start = geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
         start.data.needsUpdate = true;
       }
-      geometry.boundingSphere!.copy(this.solid.boundingSphere!);
-      geometry.boundingSphere!.getBoundingBox(geometry.boundingBox!);
+      geometry.boundingSphere!.copy(this.solid.boundingSphere);
+      geometry.boundingBox!.copy(this.bounds);
     }
   }
 
@@ -145,7 +180,6 @@ class Batch {
 export class AssemblyBatches {
   private batches = new Map<string, Batch>();
   readonly projections = new Map<string, ProjectionSource>();
-  private edgeCount = 0;
   copies = 0;
   readonly root = new THREE.Group();
   private readonly transforms: number;
@@ -161,7 +195,6 @@ export class AssemblyBatches {
   update(groups: Map<string, DrawCopy[]>) {
     let remaining = MAX_SEGMENTS;
     this.copies = 0;
-    this.edgeCount = 0;
     this.projections.clear();
     const next = new Map<string, Batch>();
     const add = (key:string, copies:DrawCopy[], segments:number, dense:boolean) => {
@@ -180,7 +213,6 @@ export class AssemblyBatches {
       remaining -= batch.segments;
       this.copies += copies.length;
       batch.update(copies);
-      this.edgeCount += batch.lines?.geometry.instanceCount ?? 0;
       if (this.software) {
         const id = projectionKey(copies);
         if (id) {
@@ -199,6 +231,23 @@ export class AssemblyBatches {
       const vertices = geometry.index?.count ?? geometry.getAttribute("position").count;
       const segments = copies.reduce((n,c) =>
         n + (c.edges?.visible && c.localEdges ? c.localEdges.length/6 : 0), 0);
+      if (!geometry.boundingBox) geometry.computeBoundingBox();
+      const spatialCapacity = Math.min(this.transforms, SPATIAL_BATCH_COPIES,
+        Math.floor(this.triangleLimit * 3 / vertices),
+        Math.max(2 * MIN_COPIES, Math.floor(SPATIAL_BATCH_TRIANGLES * 3 / vertices)));
+      const spatial = !this.software && spatialCapacity >= 2 * MIN_COPIES && copies.length >= 2 * MIN_COPIES &&
+        (vertices * copies.length >= SPATIAL_BATCH_TRIANGLES * 3 || segments >= DENSE_SHADED_EDGE_SEGMENTS);
+      if (spatial) {
+        for (const showEdges of [true,false]) {
+          const family = copies.filter(c => !!c.edges?.visible === showEdges);
+          if (family.length < MIN_COPIES) continue;
+          const chunks = spatialBatches(family, spatialCapacity);
+          for (const [i, part] of chunks.entries()) {
+            add(`${key}:spatial:${showEdges}:${i}`, part, showEdges ? part[0]!.localEdges!.length/6 : 0, true);
+          }
+        }
+        continue;
+      }
       if (segments <= remaining && vertices * copies.length <= this.triangleLimit * 3) {
         add(key,copies,segments,false);
         continue;
@@ -217,21 +266,21 @@ export class AssemblyBatches {
     this.batches = next;
   }
 
-  // One instanced stroke still draws a quad plus caps for every copy.
-  // Only these opaque, unselected solids can safely drop the overlaid
-  // strokes. Wireframes, highlights and section views use separate draws.
-  setMovingLOD(constrained: boolean) {
-    const visible = !constrained || this.edgeCount < 50_000;
+  cull(frustum: THREE.Frustum) {
+    let culled = 0;
     for (const batch of this.batches.values()) {
+      const visible = frustum.intersectsBox(batch.bounds);
+      batch.solid.visible = visible;
       if (batch.lines) batch.lines.visible = visible;
+      if (!visible) culled += batch.solid.count;
     }
+    return culled;
   }
 
   dispose() {
     for (const batch of this.batches.values()) batch.dispose();
     this.batches.clear();
     this.projections.clear();
-    this.edgeCount = 0;
     this.copies = 0;
   }
 }

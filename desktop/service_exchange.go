@@ -528,7 +528,11 @@ func (s *Solid) openSolidWorksDrawing(path string, reportOnly bool) (out Snapsho
 }
 
 func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options exchange.SolidWorksAssemblyOptions) (out Snapshot, result *exchange.SolidWorksAssemblyReport, resultErr error) {
-	defer s.startProgress("读取装配体", "正在解析装配结构和零件…").finishFrame(&out, &resultErr)
+	progress := s.startProgress("读取装配体", "正在解析装配结构、还原零件并校验几何…")
+	defer progress.finishFrame(&out, &resultErr)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	progress.allowCancel(cancel)
 	doc, report, err := exchange.ImportSolidWorksAssembly(ctx, path, options)
 	if err != nil || options.ReportOnly {
 		return Snapshot{}, report, err
@@ -536,6 +540,7 @@ func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options
 	if err = ctx.Err(); err != nil {
 		return Snapshot{}, report, err
 	}
+	progress.stage("正在装入零件…")
 	state, err := s.attachImportedAssembly(ctx, path, doc, report, nil)
 	return state, report, err
 }
@@ -559,7 +564,7 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 	t.dirty = true
 	count := len(build.Components)
 	if report != nil {
-		count = report.Loaded
+		count = report.Loaded + report.RecoveredInstances()
 	}
 	mates := "未导入配合"
 	if report != nil && len(report.RecoveredMates) > 0 {
@@ -568,14 +573,23 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · %s · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), count, mates)
 	if report != nil {
 		t.last += " · 配置 " + report.Configuration
-		if report.Missing+report.Unsupported != 0 {
-			t.last += fmt.Sprintf(" · 部分导入，%d 项不可用并已压缩", report.Missing+report.Unsupported)
+		if report.PartitionInstances > 0 {
+			t.last += fmt.Sprintf(" · %d 个实例使用装配内嵌实体", report.PartitionInstances)
+		}
+		if report.InferredInstances > 0 {
+			t.last += fmt.Sprintf(" · %d 个实例已从缓存网格推断可编辑特征，请核对尺寸", report.InferredInstances)
+		}
+		if report.MeshInstances > 0 {
+			t.last += fmt.Sprintf(" · %d 个实例使用缓存网格，尺寸和质量仅供估算，请另存为 .osa", report.MeshInstances)
+		}
+		if remaining := report.Missing + report.Unsupported - report.RecoveredInstances(); remaining > 0 {
+			t.last += fmt.Sprintf(" · 部分导入，%d 项不可用并已压缩", remaining)
 		}
 		if report.Stale {
 			t.last += " · 保存的配置需要更新"
 		}
 		if report.HasAssemblyFeatures {
-			t.last += " · 未还原装配加工"
+			t.last += " · 未还原装配加工历史"
 		}
 		if report.Flexible {
 			t.last += " · 柔性子装配已固定"

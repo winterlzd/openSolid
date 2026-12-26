@@ -9,7 +9,10 @@ import (
 )
 
 func (a *mcpAdapter) openSolidWorksAssembly(ctx context.Context, args mcpWorkspaceArgs) (*mcp.ToolResult, error) {
-	if args.RecoverMates && (args.AllowPartial || args.ReportOnly) {
+	if args.SkipInference && (!args.UseCachedMeshes || args.ReportOnly) {
+		return nil, mcp.InvalidParamsError("skipInference requires useCachedMeshes on import")
+	}
+	if args.RecoverMates && (args.AllowPartial || args.ReportOnly || args.UseCachedMeshes) {
 		return nil, mcp.InvalidParamsError("recoverMates requires a full assembly import")
 	}
 	if args.DocKind != "" && !strings.EqualFold(args.DocKind, "assembly") || args.SketchMode != "" {
@@ -43,10 +46,11 @@ func (a *mcpAdapter) openSolidWorksAssembly(ctx context.Context, args mcpWorkspa
 		report.Instances = items[start:end]
 		return mcp.JSONResult(struct {
 			*exchange.SolidWorksAssemblyReport
-			Offset   int  `json:"offset"`
-			Matching int  `json:"matching"`
-			More     bool `json:"more"`
-		}{report, start, len(items), end < len(items)}), nil
+			MissingFileNames int  `json:"missingFileNames,omitempty"`
+			Offset           int  `json:"offset"`
+			Matching         int  `json:"matching"`
+			More             bool `json:"more"`
+		}{report, missingSWFileNames(items), start, len(items), end < len(items)}), nil
 	}
 	report.Instances = items[:min(12, len(items))]
 	report.Configurations = nil
@@ -58,11 +62,11 @@ func (a *mcpAdapter) openSolidWorksAssembly(ctx context.Context, args mcpWorkspa
 		RootCount int                                `json:"rootCount"`
 		Fixed     bool                               `json:"fixed"`
 		Import    *exchange.SolidWorksAssemblyReport `json:"import"`
-	}{mcpMutationSummary{DocID: state.DocID, DocType: state.DocType, Title: state.Title, Units: state.Units, Revision: state.Revision, BodyCount: report.Loaded, Volume: round4(state.Volume), Message: state.Message}, recovered, len(state.Assembly.Components), true, report}), nil
+	}{mcpMutationSummary{DocID: state.DocID, DocType: state.DocType, Title: state.Title, Units: state.Units, Revision: state.Revision, BodyCount: report.Loaded + report.RecoveredInstances(), Volume: round4(state.Volume), Message: state.Message}, recovered, len(state.Assembly.Components), true, report}), nil
 }
 
 func (a *mcpAdapter) openSolidWorksDrawing(args mcpWorkspaceArgs) (*mcp.ToolResult, error) {
-	if args.DocKind != "" && !strings.EqualFold(args.DocKind, "drawing") || args.ConfigurationID != "" || args.Configuration != "" || args.AllowPartial || args.RecoverMates || len(args.SearchRoots) > 0 || args.OnlyIssues || args.SketchMode != "" {
+	if args.DocKind != "" && !strings.EqualFold(args.DocKind, "drawing") || args.ConfigurationID != "" || args.Configuration != "" || args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || len(args.SearchRoots) > 0 || args.OnlyIssues || args.SketchMode != "" {
 		return nil, mcp.InvalidParamsError("SLDDRW opens as a drawing with saved non-associative previews")
 	}
 	if args.Offset < 0 || args.Limit < 0 || args.Limit > 64 || !args.ReportOnly && (args.Offset != 0 || args.Limit != 0) {

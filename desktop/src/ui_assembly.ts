@@ -1,4 +1,5 @@
 import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
+import { t } from "./i18n";
 import { sectionPlaneNormal } from "./section_math";
 import { sidePlane, standardPlanes, type StandardPlaneID } from "./standard_planes";
 import type {
@@ -373,8 +374,8 @@ export function renderAssemblyTree(
     addRow({ depth: 1, key: "origin", kind: "origin", id: "origin", iconName: "origin", label: "原点" });
   }
 
-  // Keep child paths available for inspection without making a leaf a
-  // second editable instance in the parent document.
+  // Opening an embedded part edits the leaf in its own coordinates. Picking
+  // still selects the parent so rigid assembly movement stays unchanged.
   const children = new Map<string, ComponentView[]>();
   for (const leaf of asm.leaves ?? []) {
     if (!leaf.ownerId) continue;
@@ -385,14 +386,17 @@ export function renderAssemblyTree(
     [c.material || "未指定材料", `${Number((c.density || 7850).toPrecision(10))} kg/m³`, c.defaultColor ? "" : c.color, c.description].filter(Boolean).join(" · ");
   const showLeaves = (parent: ComponentView, depth: number) => {
     for (const leaf of children.get(parent.id) ?? []) {
+      const editable = parent.solidWorks && !parent.flexible && !parent.sourcePath && !parent.sourceDocId && leaf.solidWorks && !leaf.patternId;
       const name = leaf.name.startsWith(parent.name + " / ") ? leaf.name.slice(parent.name.length + 3) : leaf.name;
       addRow({
         depth, key: `leaf:${leaf.id}`, kind: "assemblyLeaf", id: leaf.id,
         iconName: "logo",
         label: name + (leaf.configurationName ? ` [${leaf.configurationName}]` : ""),
-        badge: leaf.hidden ? "隐藏" : leaf.material,
+        badge: leaf.hidden ? "隐藏" : leaf.solidWorks?.meshOnly ? t("缓存网格") : leaf.solidWorks?.inferred ? t("推断件") : leaf.solidWorks?.bodyPartition ? t("内嵌实体") : leaf.material,
         tooltip: `${leaf.name} · ${leaf.id} · ${materialInfo(leaf)} · ${leaf.volume.toFixed(1)} mm³ · ${parent.flexible ? "参与父装配求解" : "随子装配整体移动"}`,
         onClick: (additive) => handlers.select(parent.id, "component", additive),
+        onDblClick: editable ? () => handlers.openPart(leaf.id) : undefined,
+        onContext: editable ? (x,y) => showContextMenu([{id:"openPart",label:t("打开零件"),icon:"logo"}], x,y, () => handlers.openPart(leaf.id)) : undefined,
       });
     }
   };
@@ -422,7 +426,7 @@ export function renderAssemblyTree(
       kind: "component",
       id: comp.id,
       iconName: (comp.rigid || comp.flexible) ? "assemblyDoc" : "logo",
-      label: comp.name + (comp.configurationName ? "  [" + comp.configurationName + "]" : ""),
+      label: comp.name + (comp.configurationName ? "  [" + comp.configurationName + "]" : "") + (comp.solidWorks?.meshOnly ? ` [${t("缓存网格")}]` : comp.solidWorks?.inferred ? ` [${t("推断件")}]` : comp.solidWorks?.bodyPartition ? ` [${t("内嵌实体")}]` : ""),
       prefix,
       prefixClass,
       badge: comp.configurationError ? ((comp.rigid || comp.flexible) ? "重建失效" : "配置失效") : comp.suppressed ? "压缩" : comp.hidden ? "隐藏" : comp.transparent ? "透明" : (comp.rigid || comp.flexible) ? `${comp.flexible ? "柔性" : "刚性"} · ${leaves.length}` : comp.mirrored ? "镜像" : "",

@@ -31,13 +31,19 @@ type swSourceFile struct {
 	Created string `xml:"swCreationTime,attr"`
 }
 type swAssemblyModel struct {
-	ID       string         `xml:"id,attr"`
-	FileID   string         `xml:"swFileRef,attr"`
-	Name     string         `xml:"swName,attr"`
-	Config   string         `xml:"swConfigurationName,attr"`
-	ConfigID string         `xml:"swConfigurationId,attr"`
-	Affected string         `xml:"swAssemblyFeatureEffectedComponents,attr"`
-	Refs     []swOccurrence `xml:"swReference"`
+	ID       string            `xml:"id,attr"`
+	FileID   string            `xml:"swFileRef,attr"`
+	Name     string            `xml:"swName,attr"`
+	Config   string            `xml:"swConfigurationName,attr"`
+	ConfigID string            `xml:"swConfigurationId,attr"`
+	Affected string            `xml:"swAssemblyFeatureEffectedComponents,attr"`
+	Refs     []swOccurrence    `xml:"swReference"`
+	Users    []swUserComponent `xml:"swUserComponentList>swUserComponent"`
+}
+type swUserComponent struct {
+	Reference string `xml:"swReference,attr"`
+	Value     string `xml:"swValue,attr"`
+	Transform string `xml:"swBodyXform,attr"`
 }
 type swOccurrence struct {
 	Name       string `xml:"swName,attr"`

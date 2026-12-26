@@ -214,6 +214,9 @@ func (p Pose) Perturb(dt, dw Vec3) Pose {
 // SolidWorksInstance is descriptive provenance from an offline assembly.
 // File holds a basename only. It is never used to resolve a document.
 type SolidWorksInstance struct {
+	BodyPartition   bool   `json:"bodyPartition,omitempty"` // Saved Parasolid body after assembly machining.
+	Inferred        bool   `json:"inferred,omitempty"`      // New geometry fitted to a saved mesh, not original SOLIDWORKS history.
+	MeshOnly        bool   `json:"meshOnly,omitempty"`
 	File            string `json:"file,omitempty"`
 	InstanceID      string `json:"instanceId,omitempty"`
 	Configuration   string `json:"configuration,omitempty"`

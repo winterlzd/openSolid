@@ -1888,6 +1888,11 @@ func TestMCPNavigationSummary(t *testing.T) {
 	if !reflect.DeepEqual(compactRuntimeInfo(raw)["navigation"], map[string]any{"fenceFrames": 24, "fenceMedianMs": 14.0, "fenceP95Ms": 21.0}) {
 		t.Fatal(compactRuntimeInfo(raw))
 	}
+	raw["docType"] = "assembly"
+	raw["navigation"] = map[string]any{"deferredAssemblyEdges": true, "culledAssemblyCopies": 240, "copies": []string{"c1"}}
+	if !reflect.DeepEqual(compactRuntimeInfo(raw)["navigation"], map[string]any{"deferredAssemblyEdges": true, "culledAssemblyCopies": 240}) {
+		t.Fatal(compactRuntimeInfo(raw))
+	}
 }
 
 func TestMCPWorkspaceDiagnostics(t *testing.T) {
@@ -7682,6 +7687,182 @@ func TestMCPSolidWorksExportRoundTrip(t *testing.T) {
 				t.Fatal("changed previous file", err)
 			}
 		})
+	}
+}
+
+func TestMCPInferAssemblyFeatures(t *testing.T) {
+	requireOCCT(t)
+	// Only the first cylinder is rotational. A displaced rim point on the
+	// second is deliberately much too far away to be chord subdivision.
+	const n = 64
+	m := cad.NewMesh()
+	for _, z := range []float64{0, 20} {
+		for i := 0; i < n; i++ {
+			angle := 2 * math.Pi * float64(i) / n
+			m.Verts = append(m.Verts, cad.V3(5*math.Cos(angle), 5*math.Sin(angle), z))
+		}
+	}
+	add := func(id cad.TopoID, a, b, c int) {
+		m.Tris = append(m.Tris, cad.Tri{a, b, c})
+		m.FaceIDs = append(m.FaceIDs, id)
+	}
+	for i := 0; i < n; i++ {
+		j := (i + 1) % n
+		add("wall", i, j, j+n)
+		add("wall", i, j+n, i+n)
+	}
+	for i := 1; i < n-1; i++ {
+		add("base", 0, i+1, i)
+	}
+	for i := 1; i < n-1; i++ {
+		add("top", n, i+n, i+n+1)
+	}
+	good, err := cad.NewImportedMesh("shaft", m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Verts[3].X += 1
+	bad, err := cad.NewImportedMesh("dented", m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := bad.InferFeatures(); d != nil {
+		t.Fatal("dented mesh was treated as turned stock")
+	}
+	node := func(i int) cad.ImportedNode {
+		return cad.ImportedNode{Pose: cad.IdentityPose(), Part: i, SolidWorks: &cad.SolidWorksInstance{MeshOnly: true}}
+	}
+	a, err := cad.NewImportedAssembly("test", []*cad.ImportedBody{good, bad}, []cad.ImportedNode{node(0), node(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := cad.MarshalAssembly(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "stock.osa")
+	if err = os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSolid()
+	state, err := s.OpenPath(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := referenceClient(t, s)
+	type obj = map[string]any
+	args := obj{"action": "infer_features", "docId": state.DocID, "revision": state.Revision + 1}
+	if _, failed, _ := client.callTool("assembly", args); !failed {
+		t.Fatal("accepted stale revision")
+	}
+	args["revision"] = state.Revision
+	result := client.mustTool("assembly", args)
+	if num(result, "inferredInstances") != 1 || num(result, "meshOnlyCount") != 1 || result["exactReady"] != false {
+		t.Fatal(result)
+	}
+	before, err := s.SwitchTab(state.DocID)
+	if err != nil || before.Dirty || before.ExactReadiness.MeshOnlyCount != 2 {
+		t.Fatal("source changed", err)
+	}
+	args["revision"] = before.Revision
+	args["params"] = obj{"inferredOnly": true}
+	result = client.mustTool("assembly", args)
+	if num(result, "inferredInstances") != 1 || num(result, "meshOnlyCount") != 0 || result["exactReady"] != true {
+		t.Fatal(result)
+	}
+	view := s.State()
+	part, err := s.OpenComponentPart(view.Assembly.Components[0].ID)
+	if err != nil || len(part.Features) != 1 || len(part.Sketches) != 1 || !part.ExactReadiness.Ready {
+		t.Fatal(err, part.Message)
+	}
+	f := s.ws.activeTab().partDoc.Features[0]
+	edited, err := s.UpdateFeature(f.ID, FeatureInput{Kind: "revolve", SketchID: f.SketchID, Op: "boss", Axis: f.Axis, Angle: 180})
+	if err != nil || !edited.ExactReadiness.Ready || math.Abs(edited.Volume/part.Volume-.5) > .005 {
+		t.Fatal(err, edited.Message, edited.Volume, part.Volume)
+	}
+	if math.Abs(s.Undo().Volume-part.Volume) > .001 || math.Abs(s.Redo().Volume-edited.Volume) > .001 {
+		t.Fatal("revolve undo/redo")
+	}
+	path := filepath.Join(t.TempDir(), "half.osd")
+	if err = s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := newSolid().OpenPath(path)
+	if err != nil || !reopened.ExactReadiness.Ready || math.Abs(reopened.Volume-edited.Volume) > .001 {
+		t.Fatal(err, reopened.Volume)
+	}
+}
+
+func TestMCPSolidWorksCachedAssembly(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	before := s.State()
+	path := swCachedFixture(t, false)
+	report := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"reportOnly": true, "onlyIssues": true, "limit": 1}})
+	if num(report, "cachedInstances") != 4 || num(report, "missing") != 4 || num(report, "missingFileNames") != 1 || num(report, "loadedInstances") != 0 || report["more"] != true {
+		t.Fatal(report)
+	}
+	for _, field := range []string{"positions", "indices", "normals", "transforms"} {
+		if strings.Contains(fmt.Sprint(report), field) {
+			t.Fatal("exposed preview geometry", field)
+		}
+	}
+	for _, partial := range []bool{false, true} {
+		if _, failed, _ := c.callTool("workspace", obj{"action": "open", "path": path, "params": obj{"allowPartial": partial}}); !failed {
+			t.Fatal("opened cached geometry as solids")
+		}
+	}
+	if after := s.State(); after.DocID != before.DocID || after.Revision != before.Revision {
+		t.Fatal("changed active tab")
+	}
+	opened := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"useCachedMeshes": true}})
+	if num(opened["import"].(obj), "meshInstances") != 4 || opened["docType"] != "assembly" {
+		t.Fatal(opened)
+	}
+}
+
+func TestMCPSolidWorksAutoInference(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newDesktopSolid()
+	c := referenceClient(t, s)
+	path := swNestedDisplayFixture(t, append(swDisplayBox("kit-1@sample/pin-1@kit", 4), swDisplayBox("kit-1@sample/pin-2@kit", 4)...))
+	open := func(skip bool) obj {
+		return c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"useCachedMeshes": true, "skipInference": skip}})
+	}
+	bad := c.rpc("tools/call", obj{"name": "workspace", "arguments": obj{"action": "open", "path": path, "params": obj{"skipInference": true}}})
+	if bad.Error == nil || bad.Error.Code != -32602 || !strings.Contains(bad.Error.Message, "useCachedMeshes") {
+		t.Fatal("accepted skipInference without cache")
+	}
+	raw := open(true)["import"].(obj)
+	if num(raw, "meshInstances") != 4 || raw["inferredInstances"] != nil {
+		t.Fatal(raw)
+	}
+	result := open(false)
+	r := result["import"].(obj)
+	if num(r, "inferredInstances") != 4 || r["meshInstances"] != nil || num(r, "missing") != 4 || num(r, "loadedInstances") != 0 {
+		t.Fatal(result)
+	}
+	view := s.State()
+	copy := c.mustTool("assembly", obj{"action": "infer_features", "docId": view.DocID, "revision": view.Revision, "params": obj{"inferredOnly": true}})
+	if num(copy, "inferredInstances") != 4 || num(copy, "exactCount") != 4 || copy["exactReady"] != true {
+		t.Fatal(copy)
+	}
+	view = s.State()
+	root := c.mustTool("assembly", obj{"action": "inspect", "componentId": view.Assembly.Components[0].ID})
+	leaf := root["leaves"].([]any)[0].(obj)
+	if leaf["solidWorks"].(obj)["inferred"] != true || leaf["id"] != view.Assembly.Leaves[0].ID {
+		t.Fatal("nested provenance or path unavailable", leaf)
+	}
+	args := obj{"action": "open_part", "componentId": leaf["id"], "docId": view.DocID, "revision": view.Revision + 1}
+	if _, failed, _ := c.callTool("assembly", args); !failed {
+		t.Fatal("stale open_part")
+	}
+	args["revision"] = view.Revision
+	part := c.mustTool("assembly", args)
+	if num(part, "features") != 1 || part["docType"] != "part" || part["exactReady"] != true || strings.Contains(fmt.Sprint(part), "positions") {
+		t.Fatal(part)
 	}
 }
 

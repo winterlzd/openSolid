@@ -110,7 +110,7 @@ func (b *ImportedBody) hasSurfaces() bool {
 // exact trimmed face area. ODB1 maps each occurrence to its owning solid.
 // An old archive can omit either table without changing its topology IDs.
 func (b *ImportedBody) displayMarker(offset int, marker string) bool {
-	if b == nil {
+	if b == nil || b.MeshOnly() {
 		return false
 	}
 	if b.hasSurfaces() {
@@ -141,6 +141,9 @@ type decodedImport struct {
 }
 
 func (b *ImportedBody) decodeDisplay() (*decodedImport, error) {
+	if b.MeshOnly() {
+		return b.decodeMesh()
+	}
 	m, parts, sheet, _, areas, err := b.decodeParts(true)
 	if err != nil {
 		return nil, err
@@ -149,6 +152,9 @@ func (b *ImportedBody) decodeDisplay() (*decodedImport, error) {
 }
 
 func (b *ImportedBody) decode(display bool) (ExactMetrics, *Mesh, *Mesh, []byte, error) {
+	if b.MeshOnly() {
+		return ExactMetrics{}, nil, nil, nil, fmt.Errorf("装配缓存网格没有精确 B-Rep，请补齐原始零件或导入 STEP")
+	}
 	m, parts, sheet, raw, _, err := b.decodeParts(display)
 	var combined *Mesh
 	for i, p := range parts {

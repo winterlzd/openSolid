@@ -64,14 +64,17 @@ type docTab struct {
 	created         string
 
 	// Part state (kind == DocKindPart)
-	savedPart     *cad.PartCheckpoint // imported part baseline, in place of savedJSON
-	partDoc       *cad.Document
-	partBuild     *cad.BuildResult
-	wallScan      *wallScanCache
-	editID        string
-	sketchSession *sketchSession
-	dragSession   *dragSession
-	solve         cad.SolveResult
+	ownerAssembly   string // in-session edit of a self-contained imported occurrence
+	ownerOccurrence string
+	embeddedEdits   map[string]*cad.Document // part history is independent of assembly placement history
+	savedPart       *cad.PartCheckpoint      // imported part baseline, in place of savedJSON
+	partDoc         *cad.Document
+	partBuild       *cad.BuildResult
+	wallScan        *wallScanCache
+	editID          string
+	sketchSession   *sketchSession
+	dragSession     *dragSession
+	solve           cad.SolveResult
 	// port-sketch3d: 3D Sketch active editing state
 	edit3DID        string
 	sketch3DSession *sketchSession
@@ -764,6 +767,18 @@ func (s *Solid) propagatePartUpdateLocked(partTabID, partPath string) {
 			continue
 		}
 		matched := false
+		if partTab != nil && partTab.ownerAssembly == t.id && partTab.partDoc != nil {
+			c := embeddedSWPart(t.asmDoc, partTab.ownerOccurrence)
+			if c != nil && c.EmbeddedPart.Created.Equal(partTab.partDoc.Created) {
+				if cp, err := partTab.partDoc.RebuildInput(); err == nil {
+					if t.embeddedEdits == nil {
+						t.embeddedEdits = make(map[string]*cad.Document)
+					}
+					t.embeddedEdits[partTab.ownerOccurrence] = cp
+					c.EmbeddedPart, matched = cp, true
+				}
+			}
+		}
 		for _, c := range t.asmDoc.Components {
 			if c.EmbeddedAssembly == nil && ((partTabID != "" && c.SourceDocID == partTabID) || sameFilePath(c.SourcePath, partPath)) {
 				matched = true
@@ -955,6 +970,17 @@ func (s *Solid) applyFrameLocked(ctx context.Context, t *docTab, f undoFrame, pr
 		a, err := load.Restore(f.assembly)
 		if err != nil {
 			return err
+		}
+		// Undoing a move or a suppression must not undo a later edit made
+		// in the part tab. The same path may have been replaced or deleted.
+		for path, edited := range t.embeddedEdits {
+			c := embeddedSWPart(a, path)
+			if c != nil && c.EmbeddedPart.Created.Equal(edited.Created) {
+				c.EmbeddedPart, err = edited.RebuildInput()
+				if err != nil {
+					return err
+				}
+			}
 		}
 		t.asmDoc = a
 	} else if f.drawing != nil {

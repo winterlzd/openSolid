@@ -284,6 +284,10 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 
 只查导航可用 `inspect {"what":"runtime","kind":"navigation"}`，仅返回 `viewport` 与 `navigation`，无样本时后者为 `null`。`over24Ms` 统计最近至多 180 个提交间隔中超过 24 ms 的次数，包含输入停顿，不能直接换算成丢帧数。`fallback` 表示本次手势有帧进入 macOS 持续慢帧处理模式，允许延后稠密曲面轮廓重算。该标志与导航开始时的缓冲区降采样独立。`displayLink` 表示最后一个移动帧是否由 macOS 原生显示时钟触发，`blurredFrames` 是该手势实际提交动态模糊绘制的帧数。停手后的清晰重绘不计入移动帧。macOS 可请求 120 Hz，`fps` 只统计视口提交节奏，无法证明显示器实际呈现了每一帧。诊断不返回原始采样序列或网格。
 
+装配导航的最后一个移动帧会报告 `deferredAssemblyEdges` 和 `culledAssemblyCopies`。前者表示该帧暂缓绘制高密度普通着色边线，后者统计因整批位于画面外而跳过的重复实例数量。选中轮廓仍可见。停止导航后及实时截图时恢复原显示精度。
+
+连续调整视口大小时，`width` 和 `height` 可能反映临时降采样后的绘图缓冲区。`dpr` 仍为设备像素比。实时快照会按常规分辨率绘制。
+
 仅在打包测试显式启用 `OPEN_SOLID_TEST_PACKAGED=1` 和 `OPEN_SOLID_NAV_FENCES=1` 时，另一次逐帧回放会在 `navigation` 中报告 `fenceFrames`、`fenceMedianMs`、`fenceP95Ms`。它们分别是预热后的样本数、输入到 GPU 完成绘制的中位数和 P95。计时包含 WebView 调度和轮询开销。日常查询不会触发测试或等待 GPU。测量条件与复测命令见[高分屏硬件实测](GUIDE.md#高分屏硬件实测)。
 
 ### 环境变量配置
@@ -1199,7 +1203,24 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 默认在活动引用缺失或不能转换时保持工作区不变。需要查看局部几何时显式传 `allowPartial:true`。检查 `import.missing`、`unsupported`、`needsUpdate`、`assemblyFeatures`、`flexible` 和最多 12 条失败记录。`assembly(action="inspect")` 返回来源和压缩状态。`assembly(action="mass",params={"requireExact":true})` 只统计已还原的有效零件。普通导入固定实例，不创建配合。使用 `workspace(action="save")` 另存到新的 `.osa` 路径。
 
-若预查报告中有 `mateRecords`，可在完整导入时请求重建。此选项不能和 `reportOnly` 或 `allowPartial` 同用。
+`reportOnly` 报告中的 `missing` 按实例计数，`missingFileNames` 按不区分大小写的非空文件名去重。`cachedInstances` 是有匹配显示缓存和有效位置的未压缩零件实例数，包含隐藏件，零值省略。这些计数不受分页影响。报告不返回网格。
+
+`workspace(action="open",path="/path/to/machine.SLDASM",params={"useCachedMeshes":true})` 启用与桌面版常规打开相同的恢复流程。优先加载引用的零件，再按完整实例路径匹配保存的几何。同一模型与配置只有一个可信的几何定义时才复用省略的记录。装配加工的内嵌分区须与整个零件唯一匹配。有 OCCT 时自动尝试推断旋转、拉伸、切除和扫描特征，剩余可用网格保留原位置。另加 `skipInference:true` 仅跳过特征拟合，仍可匹配内嵌实体。该选项要求启用 `useCachedMeshes` 且不能用于 `reportOnly`。未补齐的实例仍需 `allowPartial:true` 才可压缩导入。
+
+| `import` 字段 | 实例来源 | `assembly inspect` 标记 |
+| --- | --- | --- |
+| `loadedInstances` | 成功读取的源零件 | 源文件及配置 |
+| `partitionInstances` | 与整个实例匹配的内嵌实体 | `solidWorks.bodyPartition` |
+| `inferredInstances` | 通过 OCCT 核对的推断件 | `solidWorks.inferred` |
+| `meshInstances` | 仅有缓存网格 | `solidWorks.meshOnly` |
+
+后三项为零时省略。`missing`、`unsupported` 记录原始引用问题，可能包含已恢复实例。存在活动网格时不能导出整机精确 STEP。精确特征数按实例累计，一个零件可能有多个特征，导入的实体基体本身没有原始特征历史。
+
+使用 `assembly(action="inspect",componentId="c3")` 获取子装配的 `leaves[].id`，再调用 `assembly(action="open_part",docId="a1",revision=5,componentId="c3/c2")`。用当前装配的文档标识、修订号和实际零件路径替换示例值。返回活动零件的 `docId`、`revision`、`features`、`sketches` 和 `exactReady`。编辑会同步到这一实例。切回装配并重新读取修订号，再另存 `.osa`。适用于自包含的 SOLIDWORKS 装配中的活动内嵌零件。
+
+对于已有的独立刚性装配，`assembly(action="infer_features",docId="...",revision=...)` 在新标签页创建副本，默认保留全部组件。`params={"inferredOnly":true}` 仅保留之前和本次重建的活动推断件及其已编辑参数，排除导入实体和剩余网格。返回新文档的 `docId`、`revision`、`inferredInstances`、`exactCount`、`meshOnlyCount` 和 `exactReady`。显示缓存无法恢复原始特征历史、约束和配合，推断尺寸须核对。详见[识别范围与验证条件](GUIDE.md#从缓存网格推断特征)。
+
+若预查报告中有 `mateRecords`，可在完整导入时请求重建。此选项不能和 `reportOnly`、`useCachedMeshes` 或 `allowPartial` 同用。
 
 ```json
 {"action":"open","path":"/models/Machine.SLDASM","params":{"recoverMates":true,"searchRoots":["/models/parts"]}}

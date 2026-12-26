@@ -37,7 +37,7 @@ type ImportedNode struct {
 }
 
 // NewImportedAssembly builds a self-contained AssemblyDoc from untrusted
-// imported exact solid parts and a hierarchy of rigid placements.
+// imported solid or mesh parts and a hierarchy of rigid placements.
 func NewImportedAssembly(title string, parts []*ImportedBody, roots []ImportedNode) (*AssemblyDoc, error) {
 	return (*AssemblyLoad)(nil).NewImportedAssembly(title, parts, roots)
 }
@@ -118,7 +118,7 @@ func (load *AssemblyLoad) NewImportedAssembly(title string, parts []*ImportedBod
 
 	partDocs := make([]*Document, len(parts))
 	partNames := make([]string, len(parts))
-	var totalTris int
+	var totalTris, meshTris, placedMeshTris int
 
 	for idx, count := range partUseCount {
 		if count == 0 {
@@ -130,21 +130,29 @@ func (load *AssemblyLoad) NewImportedAssembly(title string, parts []*ImportedBod
 		if err != nil {
 			return nil, fmt.Errorf("零件 %d（%s）：%w", idx, partName, err)
 		}
-		if part.hasSurfaces() || display.metrics.Solids == 0 || display.metrics.SurfaceFaces > 0 || len(display.parts) == 0 || display.sheet != nil {
+		if part.hasSurfaces() || !part.MeshOnly() && display.metrics.Solids == 0 || display.metrics.SurfaceFaces > 0 || len(display.parts) == 0 || display.sheet != nil {
 			return nil, fmt.Errorf("零件 %d（%s）仅支持封闭实体，不能包含开放曲面或非实体几何", idx, partName)
 		}
 		var triangles int
 		for _, solid := range display.parts {
 			triangles += len(solid.mesh.Tris)
 		}
-		triCount := max(int(binary.LittleEndian.Uint32(part.Archive[48:52])), triangles)
-		if triCount <= 0 {
-			return nil, fmt.Errorf("零件 %d（%s）缺少有效的实体显示网格", idx, partName)
+		if part.MeshOnly() {
+			meshTris += triangles
+			placedMeshTris += triangles * count
+			if meshTris > maxImportedAssemblyTriangles || placedMeshTris > maxPlacedMeshTriangles {
+				return nil, fmt.Errorf("导入装配体缓存网格超出三角面上限")
+			}
+		} else {
+			triCount := max(int(binary.LittleEndian.Uint32(part.Archive[48:52])), triangles)
+			if triCount <= 0 {
+				return nil, fmt.Errorf("零件 %d（%s）缺少有效的实体显示网格", idx, partName)
+			}
+			if triCount > (maxImportedAssemblyTriangles-totalTris)/count {
+				return nil, fmt.Errorf("导入装配体实例展开后的三角面总数超过上限 %d", maxImportedAssemblyTriangles)
+			}
+			totalTris += count * triCount
 		}
-		if triCount > (maxImportedAssemblyTriangles-totalTris)/count {
-			return nil, fmt.Errorf("导入装配体实例展开后的三角面总数超过上限 %d", maxImportedAssemblyTriangles)
-		}
-		totalTris += count * triCount
 
 		format := strings.TrimSpace(part.Format)
 		if format == "" {

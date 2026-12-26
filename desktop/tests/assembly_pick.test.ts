@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { OtherFaces } from "../src/other_faces";
 import { defaultStandardPlanesVisible } from "../src/doc";
 import { AssemblyViewportLayer, type AssemblyPickResult } from "../src/viewport_assembly";
-import { AssemblyBatches } from "../src/assembly_batches";
+import { ASSEMBLY_SHADED_EDGE_LAYER, AssemblyBatches } from "../src/assembly_batches";
 import { AssemblyProjection, projectedSize } from "../src/assembly_projection";
 import { pickFrame, type PickFrame } from "../src/screen_pick";
 import { expandDragFrame } from "../src/cad_transport";
@@ -102,6 +102,35 @@ test("detail views only submit visible copies and restore batch ownership even o
   expect(originalGroups()).toHaveLength(0);
   expect(source.draws.every(d=>d.solid.visible)).toBeTrue();
   projection.dispose();
+  layer.dispose();
+});
+
+test("dense batches cull spatial neighbours together without affecting component picks", () => {
+  const original = box(14);
+  const copies = Array.from({length:128}, (_,i) => part("p"+i, (i*17%128)*4, i ? [] : [original], i ? "p0" : undefined));
+  const {layer,camera,pick,mesh} = model(copies);
+  expect(layer.instancedCopies()).toBe(128);
+  camera.zoom = 20;
+  camera.updateProjectionMatrix();
+  expect(layer.prepareFrame(camera, true)).toEqual({ deferredAssemblyEdges: true, culledAssemblyCopies: 96 });
+  expect(camera.layers.isEnabled(ASSEMBLY_SHADED_EDGE_LAYER)).toBeFalse();
+  expect(pick(0,0,"face")?.componentId).toBe("p0");
+  const perspective = new THREE.PerspectiveCamera(40, 2, .1, 200);
+  perspective.position.z = 8;
+  perspective.updateMatrixWorld();
+  expect(layer.prepareFrame(perspective).culledAssemblyCopies).toBe(96);
+  layer.highlightComponents(["p0"]);
+  expect(mesh("p0").parent!.children[1]!.layers.isEnabled(ASSEMBLY_SHADED_EDGE_LAYER)).toBeFalse();
+  layer.highlightComponents([]);
+  expect(mesh("p0").parent!.children[1]!.layers.isEnabled(ASSEMBLY_SHADED_EDGE_LAYER)).toBeTrue();
+  camera.left = -30;
+  camera.right = 540;
+  camera.zoom = 1;
+  camera.updateProjectionMatrix();
+  expect(layer.prepareFrame(camera)).toEqual({ deferredAssemblyEdges: false, culledAssemblyCopies: 0 });
+  expect(camera.layers.isEnabled(ASSEMBLY_SHADED_EDGE_LAYER)).toBeTrue();
+  layer.setStyle("wire", "#fff", null);
+  expect(mesh("p0").parent!.children[1]!.layers.isEnabled(ASSEMBLY_SHADED_EDGE_LAYER)).toBeFalse();
   layer.dispose();
 });
 

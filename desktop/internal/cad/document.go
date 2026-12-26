@@ -11,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 50
+const DocumentVersion = 51
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -476,11 +476,15 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			}
 		}
 		metrics, parts, sheet, areas := initial.metrics, initial.parts, initial.sheet, initial.areas
-		res.ImportedMetrics = &metrics
+		if !d.Imported.MeshOnly() {
+			res.ImportedMetrics = &metrics
+		} else {
+			res.Warnings = append(res.Warnings, "使用装配缓存网格，尺寸和质量仅供估算")
+		}
 		res.importedAreas = areas
 		for _, part := range parts {
 			res.Bodies = append(res.Bodies, part.mesh)
-			if len(d.Features) == 0 {
+			if len(d.Features) == 0 && !d.Imported.MeshOnly() {
 				res.importedMeasures = append(res.importedMeasures, part.metrics)
 			}
 		}
@@ -789,7 +793,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 	kept := res.Bodies[:0]
 	for _, b := range res.Bodies {
 		if b != nil && len(b.Tris) > 0 {
-			if volume := b.Volume(); volume > 1e-6 {
+			if volume := b.Volume(); volume > 1e-6 || d.Imported.MeshOnly() && len(d.Features) == 0 {
 				res.Volume += volume
 				kept = append(kept, b)
 			}
@@ -1436,6 +1440,9 @@ func (d *Document) forStorage() *Document {
 			}
 		}
 	}
+	if d.Imported.MeshOnly() {
+		cp.Version = max(cp.Version, 51)
+	}
 	return &cp
 }
 
@@ -1556,6 +1563,9 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		d.Units = "mm"
 	}
 	if d.Imported != nil {
+		if d.Imported.MeshOnly() && d.Version < 51 {
+			return fmt.Errorf("导入网格需要文档版本 51")
+		}
 		if d.Version < 41 && d.Imported.hasFaceMetrics() {
 			return fmt.Errorf("导入件精确面参数需要文档版本 41 或更高")
 		}

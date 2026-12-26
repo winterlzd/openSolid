@@ -1,0 +1,204 @@
+package exchange
+
+import (
+	"context"
+	"fmt"
+	"math"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
+)
+
+// InferAssemblyFeatures works exclusively on a private copy. Never detach a
+// live reference or reassign machining/mate references to inferred topology.
+func InferAssemblyFeatures(ctx context.Context, cp *cad.AssemblyCheckpoint, only bool) (*cad.AssemblyDoc, int, error) {
+	if !Available() {
+		return nil, 0, fmt.Errorf("推断特征需要本地 OCCT 验证")
+	}
+	doc, err := cp.Restore()
+	if err != nil {
+		return nil, 0, err
+	}
+	count, err := inferEmbeddedFeatures(ctx, doc, only)
+	if err != nil {
+		return nil, 0, err
+	}
+	if count == 0 {
+		return nil, 0, fmt.Errorf("没有找到可重建并通过 OCCT 验证的零件")
+	}
+	return doc, count, nil
+}
+
+// Only mutate an unpublished import or a private checkpoint restore. The
+// original occurrence metadata is shared with the report during import.
+func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool) (int, error) {
+	type key struct{ digest, title string }
+	candidates := map[key]*cad.Document{}
+	count := 0
+	var walk func(*cad.AssemblyDoc) error
+	walk = func(a *cad.AssemblyDoc) error {
+		if len(a.Mates)+len(a.Features)+len(a.Patterns)+len(a.ExplodedViews) > 0 || a.Study != nil {
+			return fmt.Errorf("请在添加配合、阵列、装配加工、爆炸视图或运动研究前推断特征")
+		}
+		kept := a.Components[:0]
+		for _, c := range a.Components {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if c.SourceDocID != "" || c.SourcePath != "" || c.Flexible {
+				return fmt.Errorf("仅支持独立的内嵌刚性装配，请使用导入副本")
+			}
+			if c.Suppressed {
+				if !only {
+					kept = append(kept, c)
+				}
+				continue
+			}
+			if c.EmbeddedAssembly != nil {
+				if err := walk(c.EmbeddedAssembly); err != nil {
+					return err
+				}
+				if !only || len(c.EmbeddedAssembly.Components) > 0 {
+					kept = append(kept, c)
+				}
+				continue
+			}
+			d := c.EmbeddedPart
+			// A normal open may already have reconstructed this part. Retain
+			// its current parameters, including any edits, in a filtered copy.
+			if d != nil && c.SolidWorks != nil && c.SolidWorks.Inferred && d.Imported == nil && len(d.Features) > 0 {
+				count++
+				kept = append(kept, c)
+				continue
+			}
+			if d != nil && c.SolidWorks != nil && d.Imported.MeshOnly() && len(d.Features) == 0 && len(d.Sketches) == 0 && d.Design == nil && d.RollbackAfter == "" && c.ConfigurationID == "" {
+				k := key{d.Imported.SHA256, d.Title}
+				candidate, seen := candidates[k]
+				if !seen {
+					if len(candidates) >= 256 {
+						return fmt.Errorf("推断特征最多支持 256 个独立零件定义")
+					}
+					candidate = validatedFeatures(ctx, d.Imported)
+					candidates[k] = candidate
+				}
+				if candidate != nil {
+					// Each occurrence stays editable independently after opening a part.
+					part := *d
+					part.Imported = nil
+					part.Sketches = nil
+					part.Features = nil
+					part.NextID = max(part.NextID, candidate.NextID)
+					for _, s := range candidate.Sketches {
+						part.Sketches = append(part.Sketches, s.Clone())
+					}
+					for _, f := range candidate.Features {
+						feature := *f
+						part.Features = append(part.Features, &feature)
+					}
+					c.EmbeddedPart = &part
+					c.SolidWorks.MeshOnly = false
+					c.SolidWorks.Inferred = true
+					count++
+					kept = append(kept, c)
+					continue
+				}
+			}
+			if !only {
+				kept = append(kept, c)
+			}
+		}
+		a.Components = kept
+		return nil
+	}
+	if err := walk(doc); err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return count, doc.ValidateStructure()
+}
+
+func validatedFeatures(ctx context.Context, b *cad.ImportedBody) *cad.Document {
+	d, m := b.InferFeatures()
+	if d == nil {
+		return nil
+	}
+	build, err := d.RebuildContext(ctx, nil, nil)
+	if err != nil || d.CheckModel(build) != nil || len(build.Bodies) != 1 {
+		return nil
+	}
+	plan, err := d.ExactHistory(build)
+	if err != nil {
+		return nil
+	}
+	report, err := evaluatePartContext(ctx, plan, "", nil, 0)
+	model := report.Model
+	// These thresholds bound disagreement with a faceted source. They are not
+	// dimensional tolerances on the unknown original design.
+	if err != nil || report.MassProperties == nil || model.Solids != 1 || model.Shells != 1 || int(model.Faces) != len(m.Faces) || model.Volume <= 0 || model.Area <= 0 {
+		return nil
+	}
+	// Mass and area alone cannot distinguish a reversed partial revolution.
+	lo, hi := m.Bounds()
+	tol := .005 * hi.Sub(lo).Len()
+	if report.MassProperties.CenterOfMass.Sub(m.CenterOfMass()).Len() > tol || math.Abs(m.Area()/model.Area-1) > 0.01 {
+		return nil
+	}
+	ratio := m.SignedVolume() / model.Volume
+	if math.Abs(ratio-1) > .01 && !regularSectorVolume(d, m, ratio) {
+		return nil
+	}
+	// Axial intervals alone are insufficient to certify a set of bosses or
+	// pockets. Check both surfaces, including the interiors of the caps.
+	if (d.Features[0].Kind == cad.FeatExtrude || d.Features[0].Kind == cad.FeatSweep) && !m.MatchesDisplaySurface(build.Bodies[0], tol) {
+		return nil
+	}
+	return d
+}
+
+// A polyhedral turn with n equally spaced radial planes has exactly
+// sin(2π/n)/(2π/n) of the analytic volume for a straight-sided profile.
+// Only apply that correction when the entire mesh lies on this angular
+// grid. It must explain the measured deficit to within 0.001 percent.
+func regularSectorVolume(d *cad.Document, m *cad.Mesh, ratio float64) bool {
+	if len(d.Features) != 1 || d.Features[0].Kind != cad.FeatRevolve || d.Features[0].Angle != 360 {
+		return false
+	}
+	sk := d.Sketches[0]
+	for _, e := range sk.Entities {
+		if e.Kind != cad.EntityLine {
+			return false
+		}
+	}
+	x, y := sk.Plane.XDir, sk.Plane.Normal()
+	if d.Features[0].Axis == "x" {
+		x = sk.Plane.YDir
+	}
+	// 18 is the minimum full ring. At 26 sectors the usual 1% check passes.
+	for n := 18; n < 26; n++ {
+		step := 2 * math.Pi / float64(n)
+		if math.Abs(ratio-math.Sin(step)/step) > 1e-5 {
+			continue
+		}
+		seen := map[int]bool{}
+		var start float64
+		for _, p := range m.Verts {
+			v := p.Sub(sk.Plane.Origin)
+			a, b := v.Dot(x), v.Dot(y)
+			if math.Hypot(a, b) < 1e-5 {
+				continue
+			}
+			theta := math.Atan2(b, a)
+			if len(seen) == 0 {
+				start = theta
+			}
+			i := math.Round((theta - start) / step)
+			if math.Abs(theta-start-i*step) > 1e-5 {
+				return false
+			}
+			seen[(int(i)+n)%n] = true
+		}
+		return len(seen) == n
+	}
+	return false
+}

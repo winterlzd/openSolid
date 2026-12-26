@@ -110,6 +110,10 @@ func (a *swArchive) add(key string, raw []byte) error {
 }
 
 func (a *swArchive) save(path string) error {
+	return createPartFile(path, a.write)
+}
+
+func (a *swArchive) write(w io.Writer) error {
 	if a.count == 0 {
 		return fmt.Errorf("SOLIDWORKS 文件为空")
 	}
@@ -120,10 +124,8 @@ func (a *swArchive) save(path string) error {
 	le.PutUint16(end[10:], uint16(a.count))
 	le.PutUint32(end[12:], uint32(a.directory.Len()))
 	le.PutUint32(end[16:], uint32(a.data.Len()-8))
-	return createPartFile(path, func(w io.Writer) error {
-		_, err := io.Copy(w, io.MultiReader(&a.data, &a.directory, bytes.NewReader(end[:])))
-		return err
-	})
+	_, err := io.Copy(w, io.MultiReader(&a.data, &a.directory, bytes.NewReader(end[:])))
+	return err
 }
 
 func (a *swArchive) properties(items ...[2]string) error {

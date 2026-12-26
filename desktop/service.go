@@ -814,7 +814,7 @@ func (s *Solid) OpenPath(path string) (Snapshot, error) {
 		return state, err
 	}
 	if strings.EqualFold(filepath.Ext(path), ".sldasm") {
-		state, _, err := s.openSolidWorksAssembly(context.Background(), path, exchange.SolidWorksAssemblyOptions{})
+		state, _, err := s.openSolidWorksAssembly(context.Background(), path, exchange.SolidWorksAssemblyOptions{UseCachedMeshes: true})
 		return state, err
 	}
 	if err := unsupportedCADPath(path); err != nil {
@@ -860,6 +860,9 @@ func (s *Solid) saveDocument(choosePath bool) (string, error) {
 	title := t.saveSuggestion()
 	kind := t.kind
 	preferSW := s.defaultSolidWorks
+	if preferSW && (t.asmDoc != nil && t.asmDoc.HasMeshImports() || t.partDoc != nil && t.partDoc.Imported.MeshOnly()) {
+		preferSW = false
+	}
 	gui, dialog := s.gui, s.saveDialog
 	s.mu.Unlock()
 	if !choosePath && path != "" {

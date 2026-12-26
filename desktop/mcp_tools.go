@@ -60,7 +60,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 	if action == "open" && strings.HasSuffix(strings.ToLower(args.Path), ".sldasm") {
 		return a.openSolidWorksAssembly(ctx, args)
 	}
-	if args.AllowPartial || args.RecoverMates || args.Configuration != "" || len(args.SearchRoots) > 0 || args.Offset != 0 || args.Limit != 0 || args.OnlyIssues {
+	if args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || args.Configuration != "" || len(args.SearchRoots) > 0 || args.Offset != 0 || args.Limit != 0 || args.OnlyIssues {
 		return nil, mcp.InvalidParamsError("assembly import options require action=open and a .sldasm path")
 	}
 	if args.ReportOnly && (action != "open" || exchangeFormat(args.Path) != "sldprt" || args.SketchMode != "" || args.ConfigurationID != "" || args.DocKind != "" && args.DocKind != "part") {
@@ -634,7 +634,8 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		return mcp.JSONResult(out), nil
 	case "runtime":
-		if strings.EqualFold(strings.TrimSpace(args.Kind), "geometry") {
+		kind := strings.ToLower(strings.TrimSpace(args.Kind))
+		if kind == "geometry" {
 			a.svc.mu.Lock()
 			defer a.svc.mu.Unlock()
 			t := a.svc.ws.activeTab()
@@ -652,21 +653,21 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			}
 			return mcp.JSONResult(map[string]any{"docId": t.id, "revision": t.rev, "bodyRev": t.bodyRev, "policy": a.svc.viewportPolicy(), "estimated": size, "paged": a.svc.pageGeometry(size, t.kind == DocKindAssembly)}), nil
 		}
-		if strings.EqualFold(strings.TrimSpace(args.Kind), "progress") {
+		if kind == "progress" {
 			return mcp.JSONResult(a.progressStatus()), nil
 		}
 		if args.Kind == "navigation_probe" && os.Getenv("OPEN_SOLID_TEST_PACKAGED") == "1" {
 			return mcp.JSONResult(map[string]any{"started": a.startNavigationProbe(ctx, args.Source)}), nil
 		}
 		info := compactRuntimeInfo(a.runtimeInfo(ctx))
-		if strings.EqualFold(strings.TrimSpace(args.Kind), "workspace") {
+		if kind == "workspace" {
 			workspace := map[string]any{"viewport": info["viewport"], "workspaceUI": info["workspaceUI"], "canvasOnly": info["canvasOnly"]}
 			if profile := info["webglProfile"]; profile != nil {
 				workspace["webglProfile"] = profile
 			}
 			return mcp.JSONResult(workspace), nil
 		}
-		if strings.EqualFold(strings.TrimSpace(args.Kind), "navigation") {
+		if kind == "navigation" {
 			return mcp.JSONResult(map[string]any{"viewport": info["viewport"], "navigation": info["navigation"]}), nil
 		}
 		return mcp.JSONResult(info), nil
@@ -3445,6 +3446,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 // --- 10. assembly ---
 
 type mcpAssemblyArgs struct {
+	InferredOnly       bool                  `json:"inferredOnly,omitempty"`
 	Transmission       json.RawMessage       `json:"transmission,omitempty"`
 	Start              int                   `json:"start,omitempty"`
 	Flexible           *bool                 `json:"flexible,omitempty"`
@@ -3564,6 +3566,23 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 		if len(report.UnknownFields) > 0 {
 			return nil, mcp.InvalidParamsError("unknown assembly insert field(s): %s. Use pos or position:[x,y,z] for the absolute insertion position; use action=move with delta for a translation", strings.Join(report.UnknownFields, ", "))
 		}
+	}
+	if action == "open_part" {
+		if args.DocID == "" || args.Revision <= 0 || args.ComponentID == "" {
+			return nil, mcp.InvalidParamsError("open_part requires docId, revision and componentId")
+		}
+		state, err := a.svc.openComponentPart(args.ComponentID, args.DocID, args.Revision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{"docId": state.DocID, "revision": state.Revision, "docType": state.DocType, "title": state.Title, "features": len(state.Features), "sketches": len(state.Sketches), "exactReady": state.ExactReadiness != nil && state.ExactReadiness.Ready}), nil
+	}
+	if action == "infer_features" {
+		state, err := a.svc.inferAssemblyFeatures(ctx, args.DocID, args.Revision, args.InferredOnly)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(inferredAssemblySummary(state)), nil
 	}
 	if action == "motion_study" {
 		return a.motionStudy(ctx, flat, args)

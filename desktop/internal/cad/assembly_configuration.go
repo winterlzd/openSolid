@@ -162,7 +162,7 @@ func (r *ResolvedComponent) resolvePart(resolver PartResolver, parts assemblyPar
 		}
 	}
 	r.SourcePart = doc
-	if doc != nil && doc == c.EmbeddedPart && (doc.Imported != nil || c.ToolboxSpec != nil) && build == nil {
+	if doc != nil && doc == c.EmbeddedPart && (doc.Imported != nil || c.ToolboxSpec != nil || c.SolidWorks != nil && c.SolidWorks.Inferred) && build == nil {
 		doc, build, err = parts.resolveEmbedded(doc, c.ConfigurationID)
 	} else {
 		doc, build, err = parts.resolve(doc, build, c.ConfigurationID)

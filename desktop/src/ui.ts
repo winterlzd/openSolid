@@ -1201,6 +1201,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "newDialog", label: "新建文件…", icon: "new", shortcut: "Ctrl+N" },
       { id: "open", label: "打开…", icon: "open", shortcut: "Ctrl+O" },
       { id: "openSolidWorksHistory", label: "重建 SOLIDWORKS 零件特征或装配配合…", icon: "open" },
+      { id: "inferFeatures", label: "从缓存网格推断特征…", icon: "rebuild" },
       { id: "openStepAssembly", label: "按装配体打开 STEP…", icon: "assemblyDoc" },
       { id: "recover", label: "恢复文档…", icon: "open" },
       { separator: true },
@@ -1428,6 +1429,12 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
         if (it.id === "view:perspective") return { ...it, checked:viewControls().perspective,
           disabled:latestTopBar.snapshot.docType === "drawing", reason:"透视图适用于零件与装配体" };
         if (it.id === "view:right") return { ...it, id: "view:" + sideView(), label: sideLabel() };
+        if (it.id === "inferFeatures") {
+          const { assembly, exactAvailable, exactReadiness } = latestTopBar.snapshot;
+          if (!assembly || !exactAvailable || !(exactReadiness?.meshOnlyCount || assembly.components.some(c=>c.solidWorks?.inferred) || assembly.leaves?.some(c=>c.solidWorks?.inferred))) {
+            return {...it,disabled:true,reason:"需要含缓存网格的装配体和 OCCT"};
+          }
+        }
         if (it.id === "openSolidWorksHistory" && !latestTopBar.snapshot.localSolidWorks) {
           return { ...it, disabled: true, reason: "需要本地 SLDPRT 读取器及 OCCT 组件" };
         }

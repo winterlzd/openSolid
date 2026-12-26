@@ -54,7 +54,7 @@ func (cp *PartCheckpoint) WriteBackup(w io.Writer) error {
 		return err
 	}
 	if d.Imported != nil {
-		if _, _, _, _, err := d.Imported.decode(false); err != nil {
+		if err := d.Imported.validateArchive(); err != nil {
 			return err
 		}
 	}

@@ -3935,6 +3935,11 @@ export interface Snapshot {
  * File holds a basename only. It is never used to resolve a document.
  */
 export interface SolidWorksInstance {
+  /** Saved Parasolid body after assembly machining. */
+  bodyPartition?: boolean;
+  /** New geometry fitted to a saved mesh, not original SOLIDWORKS history. */
+  inferred?: boolean;
+  meshOnly?: boolean;
   file?: string;
   instanceId?: string;
   configuration?: string;
@@ -4985,6 +4990,11 @@ export const Solid = {
    */
   importDrawingModelItems: bind<[string], Snapshot>("Solid.ImportDrawingModelItems", (viewID: string) => [viewID]),
   importModelItems: bind<[string, string, string, number], Snapshot>("Solid.ImportModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
+  /**
+   * InferAssemblyFeatures creates a new tab. The source retains every saved
+   * mesh, including those for which a different analytic model was inferred.
+   */
+  inferAssemblyFeatures: bind<[string, number, boolean], Snapshot>("Solid.InferAssemblyFeatures", (docID: string, revision: number, only: boolean) => [docID, revision, only]),
   /** InferMateKind returns the SolidWorks Quick Mates default mate kind and all valid kinds for (refA, refB). */
   inferMateKind: bind<[MateRef, MateRef], MateInferenceView>("Solid.InferMateKind", (refA: MateRef, refB: MateRef) => [refA, refB]),
   /** InsertComponent inserts a part, a preset or an assembly snapshot. */

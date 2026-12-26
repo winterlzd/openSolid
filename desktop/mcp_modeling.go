@@ -4103,6 +4103,30 @@ func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.F
 	return edges, faces
 }
 
+// Count distinct unresolved basenames across the whole occurrence tree, before
+// pagination. A reused part can account for hundreds of missing instances.
+func missingSWFileNames(items []*exchange.SolidWorksOccurrence) int {
+	names := map[string]bool{}
+	for _, item := range items {
+		if item.Status == "missing" && item.Source.File != "" {
+			names[strings.ToLower(item.Source.File)] = true
+		}
+	}
+	return len(names)
+}
+
+func inferredAssemblySummary(s Snapshot) map[string]any {
+	count := 0
+	for _, list := range [][]ComponentView{s.Assembly.Components, s.Assembly.Leaves} {
+		for _, c := range list {
+			if c.SolidWorks != nil && c.SolidWorks.Inferred && !c.Suppressed {
+				count++
+			}
+		}
+	}
+	return map[string]any{"docId": s.DocID, "revision": s.Revision, "title": s.Title, "inferredInstances": count, "exactCount": s.ExactReadiness.ExactCount, "meshOnlyCount": s.ExactReadiness.MeshOnlyCount, "exactReady": s.ExactReadiness.Ready, "message": s.Message}
+}
+
 func addConfigurationSummary(item map[string]any, rc *cad.ResolvedComponent) {
 	if rc.Comp.SolidWorks != nil {
 		item["solidWorks"] = rc.Comp.SolidWorks
@@ -4266,7 +4290,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	// Keep diagnostics scalar even if the WebView later adds raw samples.
 	if nav, ok := info["navigation"].(map[string]any); ok && info["docType"] != "drawing" {
 		summary := map[string]any{}
-		for _, key := range []string{"gesture", "adaptive", "fallback", "width", "height", "idleWidth", "idleHeight", "calls", "intervals", "meanMs", "medianMs", "p95Ms", "submitP95Ms", "fps", "over24Ms", "displayLink", "blurredFrames", "fenceFrames", "fenceMedianMs", "fenceP95Ms"} {
+		for _, key := range []string{"gesture", "adaptive", "fallback", "width", "height", "idleWidth", "idleHeight", "calls", "intervals", "meanMs", "medianMs", "p95Ms", "submitP95Ms", "fps", "over24Ms", "displayLink", "blurredFrames", "fenceFrames", "fenceMedianMs", "fenceP95Ms", "deferredAssemblyEdges", "culledAssemblyCopies"} {
 			switch v := nav[key].(type) {
 			case string, bool, float64, int, json.Number:
 				summary[key] = v
