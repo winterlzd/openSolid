@@ -1,3 +1,4 @@
+import { t, displayTitle, readinessText } from "./i18n";
 import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction } from "./native_workspace";
 import { blendEnd, expandDragFrame, expandViewportTriangles } from "./cad_transport";
 import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive } from "./ui";
@@ -1099,17 +1100,17 @@ const vp = new Viewport(canvas, overlay, {
     currentViewName = name;
     if(nativeCanvas)scheduleNative();
     const el = document.querySelector("#view-name");
-    if (el) el.textContent = name.startsWith("*") ? name : `*${name}`;
+    if (el) el.textContent = "*" + t(name.replace(/^\*/, ""));
   },
 
   onSketchCameraChange() {
-    sketch.refreshMobilityScale();
+    sketch.refreshOverlayScale();
   },
 
   onTriadClick(_axis, viewName) {
     currentViewName = viewName;
     const el = document.querySelector("#view-name");
-    if (el) el.textContent = viewName.startsWith("*") ? viewName : `*${viewName}`;
+    if (el) el.textContent = "*" + t(viewName.replace(/^\*/, ""));
   },
 
   onZoomArea() {
@@ -2338,6 +2339,12 @@ async function boot() {
   };
 
   document.documentElement.dataset.boot = "ready";
+  // A native Home dialog owns recovery and file choices on desktop. Catch an
+  // OS/MCP open between the first state request and listener registration.
+  if (nativeCanvas) {
+    if (snap.docType === "home") await syncDocumentFromBackend();
+    return;
+  }
   const recovery = await Solid.listRecovery().catch(() => []);
   if (recovery.some((entry) => !entry.backup)) {
     showToast("发现自动恢复副本，可在「文件 → 恢复文档」中打开");
@@ -2533,7 +2540,7 @@ function apply(nextRaw: Snapshot) {
 function showToast(err: unknown, warn = true) {
   const text = err instanceof Error ? err.message : String(err);
   if(nativeCanvas){void syncNative("notice",text);return}
-  toast($("#toast"), text, warn);
+  toast($("#toast"), t(text), warn);
 }
 
 function bindChrome() {
@@ -2624,6 +2631,15 @@ function currentUIOptions() {
 
 function render() {
   if (!snap) return;
+  if (snap.docType === "home") {
+    vp.releaseDisplay();
+    drawingCanvas?.dispose();
+    drawingCanvas = null;
+    $("#drawing-stage").hidden = true;
+    Object.assign(canvas.dataset, { kind: "home", doc: "", revision: snap.revision, features: 0, components: 0 });
+    scheduleNative();
+    return;
+  }
   if (asmPanel !== "motion") disposeStudy();
   pages.bind(snap,displayPolicy());
   if (snap.drawing) vp.releaseDisplay();
@@ -2653,6 +2669,7 @@ function render() {
   const docType = snap.docType || "part";
 
   if(!nativeCanvas){
+  $("#view-name").textContent = "*" + t(currentViewName.replace(/^\*/, ""));
   renderTopBar(
     {
       snapshot: snap,
@@ -5479,6 +5496,8 @@ let savingDocument = false;
 
 async function runCommand(id: string) {
   if (openingDocument || externalOpens) return;
+  if (snap?.docType === "home" && !["open", "new", "newDialog", "recover", "app:settings", "refresh"].includes(id)) return;
+  if (nativeCanvas && id.startsWith("render:")) { await syncNative("renderCommand", id.slice(7)); return; }
   if (id!=="sheet:unfold" && id!=="sheet:flat" && !id.startsWith("view:") && !id.startsWith("export:")) {
     ++flatViewSequence;
     closeFlatView?.();
@@ -6651,6 +6670,7 @@ function dismissOpenPopups() {
 function onKey(e: KeyboardEvent) {
   if (openingDocument || externalOpens) return;
   if (!snap || e.defaultPrevented) return;
+  if (snap.docType === "home") return;
   if (isNewDocDialogOpen() || document.querySelector("dialog[open]")) return;
   if (motionEditor && !hasOpenPopup() && motionEditor.key(e)) return;
   if (closeFlatView && e.key==="Escape" && !e.isComposing) {
@@ -9950,8 +9970,8 @@ function panelState(){
   if (kind === "material" && snap) {
     const m = materialsCache?.find(entry => entry.id === selectedMaterialId);
     const current = snap.materialSpecs?.[snap.bodyMaterials?.[materialTargetBodyId] ?? ""] ?? snap.material;
-    if (m) preview = [`当前材质  ${current?.nameZh ?? "未指定"}`, ...(!snap.bodyMaterials?.[materialTargetBodyId] && snap.sourceDensity ? [`源配置密度  ${snap.sourceDensity} kg/m³`] : []), `${m.category} · ${m.nameZh}`, `密度  ${m.density} kg/m³`,
-      `金属度  ${m.metalness}    粗糙度  ${m.roughness}`, ...(m.ior ? [`透射率  ${m.transmission}    折射率  ${m.ior}`] : [])].join("\n");
+    if (m) preview = [`${t("当前材质")}  ${t(current?.nameZh ?? "未指定")}`, ...(!snap.bodyMaterials?.[materialTargetBodyId] && snap.sourceDensity ? [`${t("源配置密度")}  ${snap.sourceDensity} kg/m³`] : []), `${t(m.category)} · ${t(m.nameZh)}`, `${t("密度")}  ${m.density} kg/m³`,
+      `${t("金属度")}  ${m.metalness}    ${t("粗糙度")}  ${m.roughness}`, ...(m.ior ? [`${t("透射率")}  ${m.transmission}    ${t("折射率")}  ${m.ior}`] : [])].join("\n");
   }
   const labels:Record<string,string>={pickPlane:"选择草图基准面",relinkPlane:"替换草图基准面",curve3d:"三维曲线",section:"剖面视图",refPlane:"基准面",sheetFormat:"图纸属性",material:"材质",mass:"质量属性",check:"检查几何体",measure:"测量",draftAnalysis:"拔模分析",mate:"配合",move:"移动零部件",insert:"插入零部件"};
   return {panel:draft?.sheetForm ? sheetFormLabel(draft.sheetForm.kind) : labels[kind]||title||kind,fields,choices:weld?.choices,actions,preview:draft?nativePreview:weld ? nativePreview||weld.preview : preview};
@@ -9959,14 +9979,38 @@ function panelState(){
 }
 let queued=false;
 let sending=false;
+let nativeFrame=0;
+let publishedRevision=-1;
+// A WebView with zero bounds on Home, or one under a native sheet, can stop
+// delivering animation frames. Document changes must still reach MyGo so it
+// can mount the workspace and give the canvas its bounds again.
+function flushNative() {
+  if (!queued || sending || !snap) return;
+  if (document.hidden || snap.revision !== publishedRevision || snap.docType === "home") {
+    if (nativeFrame) cancelAnimationFrame(nativeFrame);
+    nativeFrame=0;
+    queueMicrotask(()=>{ if (queued && !sending) void sendNativeState(); });
+  } else if (!nativeFrame) {
+    nativeFrame=requestAnimationFrame(()=>{ nativeFrame=0; void sendNativeState(); });
+  }
+}
+if (nativeCanvas) document.addEventListener("visibilitychange",flushNative);
 function scheduleNative(){
-  if(!nativeCanvas||!snap||queued)return;
+  if(!nativeCanvas||!snap)return;
+  if (queued && !nativeFrame) return;
   queued=true;
-  if(!sending)requestAnimationFrame(sendNativeState);
+  flushNative();
 }
 async function sendNativeState(){
   queued=false;
   if(!snap)return;
+  publishedRevision=snap.revision;
+  if (snap.docType === "home") {
+    sending=true;
+    try { await syncNative("state", {docType:"home", revision:snap.revision, platform:snap.platform, tabs:[]}); }
+    finally { sending=false; flushNative(); }
+    return;
+  }
   const opts=currentUIOptions();
   const disabled:Record<string,string>={},active:Record<string,boolean>={};
   for(const groups of Object.values(COMMAND_GROUPS))for(const g of groups)for(const item of g.items){
@@ -9978,9 +10022,10 @@ async function sendNativeState(){
   }
   const tree:{id:string;label:string;kind:string;icon:string;selected:boolean}[]=[];
   function add(kind:string,id:string,label:string,icon=kind){
+    if (["annotations","material","plane","origin"].includes(kind)) label = t(label);
     tree.push({kind,id,label,icon,selected:selectedTreeKeys.includes(canonicalTreeKey(kind,id))||drwSelected?.id===id});
   }
-  add("part","part",snap.title,"logo");
+  add("part","part",displayTitle(snap.title),"logo");
   if(snap.assembly){
     for(const a of snap.assembly.components??[])add("component",a.id,a.name,"logo");
     for(const a of snap.assembly.mates??[])add("mate",a.id,a.name);
@@ -10010,24 +10055,42 @@ async function sendNativeState(){
     sketchIssues:(sk?.conflictingIds?.length??0)+(sk?.redundantIds?.length??0)+(sk?.partialIds?.length??0)});
   const filters=activeFilterSet();
   const dimensions=snap.sketches?.flatMap(sketch=>constraintsOf(sketch).filter(isSketchDimension).map(d=>({id:d.id,kind:sketch.id,label:sketch.name+" · "+d.id+"  "+d.value})))??[];
+  const renderItems = tab !== "render" ? [] : visibleRenderItems(snap);
   const state={
+    renderItems,
     filters:filterBarOpen?filters?.kinds.map(id=>({id,label:filterLabels[id],selected:filters.has(id)})):[],
     configs:snap.design?.configurations?.map(a=>({id:a.id,label:a.name,selected:a.id===snap?.design?.activeId})),
     dimensions:[...dimensions,...(snap.modelDimensions??[]).map(a=>({id:a.spec.id,kind:"model",label:a.label}))],
     materials:evalPanel==="material"?materialsCache?.map(m=>({id:m.id,label:m.nameZh})):[],
-    style:displayStyle,side:sidePlane(),platform:snap.platform,docID:snap.docId,docType:snap.docType,title:snap.title,tab,manager:managerTab,units:currentUnits(),view:currentViewName,
-    tabs:snap.tabs?.map(t=>({id:t.id,label:(t.dirty&&!t.title.startsWith("*")?"*":"")+t.title,icon:t.kind==="part"?"logo":t.kind+"Doc",selected:t.active})),tree,disabled,active,
+    style:displayStyle,side:sidePlane(),platform:snap.platform,docID:snap.docId,docType:snap.docType,title:displayTitle(snap.title),tab,manager:managerTab,units:currentUnits(),view:currentViewName,
+    tabs:snap.tabs?.map(t=>({id:t.id,label:(t.dirty&&!t.title.startsWith("*")?"*":"")+displayTitle(t.title),icon:t.kind==="part"?"logo":t.kind+"Doc",selected:t.active})),tree,disabled,active,
     sheets:snap.drawing?.sheets?.map(t=>({id:t.id,label:t.name,selected:t.active})),
     selection:tree.filter(t=>t.selected).map(t=>t.label).join(" › "),canUndo:snap.canUndo,canRedo:snap.canRedo,dirty:snap.dirty,
-    revision:snap.revision,status:snap.exactReadiness?.summary||snap.message,tool:sk?.name||"",
+    revision:snap.revision,status:snap.exactReadiness ? readinessText(snap.exactReadiness) : snap.message,tool:sk?.name||"",
     editorID:editFeatureId || wmDraft?.editId || "", ...panelState()};
   sending=true;
-  try{await syncNative("state",state)}finally{sending=false;if(queued)requestAnimationFrame(sendNativeState)}
+  try{await syncNative("state",state)}finally{sending=false;flushNative()}
+}
+function visibleRenderItems(doc:SnapshotEx) {
+  if (doc.assembly) {
+    const roots = doc.assembly.components.filter(c=>!c.hidden && !c.suppressed);
+    const ids = new Set(roots.map(c=>c.id));
+    const leaves = (doc.assembly.leaves??[]).filter(c=>!c.hidden && !c.suppressed && ids.has(c.ownerId??""));
+    const parents = new Set(leaves.map(c=>c.ownerId));
+    return [...roots.filter(c=>!parents.has(c.id)), ...leaves].map(c=>({id:c.id,label:c.name||c.id}));
+  }
+  return [...(doc.bodies??[]), ...(doc.surfaces??[])].filter(b=>!b.hidden).map(b=>({id:b.id,label:b.name||b.id}));
 }
 async function nativeAction({kind,id,value}:NativeAction){
   if(kind === "settings") { applySettingsEdits(value); return; }
   if(!snap||openingDocument||externalOpens)return;
   switch(kind){
+    case "renderCamera": {
+      const {x,y,z,w}=vp.quat;
+      await syncNative("renderCamera", {action:id,docID:snap.docId,revision:snap.revision,colors:bodyAppearances,
+        camera:{target:vp.target,rotation:{x,y,z,w},distance:vp.distance,perspective:"fov" in vp.camera}});
+      return;
+    }
     case "tab":tab=id as Tab;break;
     case "filter":{const f=activeFilterSet();const k=f?.kinds.find(k=>k===id);if(k)f?.toggle(k);else f?.clear();refreshFilters();break}
     case "config":apply(await Solid.configure({action:"activate",id},snap.docId,snap.revision));break;

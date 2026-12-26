@@ -1,4 +1,5 @@
 import { Vector3 } from "three";
+import { t } from "./i18n";
 import { arcAngles, closestArcAngle, curveIntersections, isSnapLine, onSweep, quickSnapNames, radialPoint,
   sketchArc, tangentContacts, type QuickSnap } from "./sketch_snaps";
 import { ArcTransition, ArcSweep, ArcIntent, squareCorner, squareThird, type SketchPointer } from "./sketch_input";
@@ -192,6 +193,7 @@ interface DragState {
   circleCenter?: Vec2;
   moved: boolean;
   queued?: boolean;
+  bypassSnap?: boolean;
 }
 
 export class SketchController {
@@ -260,6 +262,7 @@ export class SketchController {
   // Smart dimension state
   private dimPending: DimTarget | null = null;
   private dimSecond: DimTarget | null = null;
+  private editingDimension: Vec2 | null = null;
   private dimDirLock: "auto" | "aligned" | "horizontal" | "vertical" = "auto";
   private arcDimensionKind: ArcDimensionKind = "radius";
 
@@ -360,6 +363,7 @@ export class SketchController {
     this.transition.reset();
     this.arcIntent.reset();
     this.lastClick = null;
+    this.editingDimension = null;
     this.dimPending = null;
     this.dimSecond = null;
     this.dimDirLock = "auto";
@@ -499,6 +503,7 @@ export class SketchController {
     this.transition.reset();
     this.arcIntent.reset();
     this.lastClick = null;
+    this.editingDimension = null;
     this.dimPending = null;
     this.dimSecond = null;
     this.dimDirLock = "auto";
@@ -548,9 +553,10 @@ export class SketchController {
     this.syncViewportSelection();
   }
 
+  private dimensionPixel = 0;
+
   /** Updates both 3D dimension witness lines + clickable relation glyphs. */
   syncAnnotations(sk: SketchViewEx | null) {
-    this.annotations.begin();
     if (!sk) {
       this.annotations.dispose();
       this.mobility.dispose();
@@ -558,28 +564,8 @@ export class SketchController {
       return;
     }
 
-    // Build 3D dimension extension lines, dimension line & arrowheads
-    const segs: number[] = [];
-    const selSegs: number[] = [];
-    const conflictSegs: number[] = [];
+    this.drawDimensionLines(sk);
     const find = (id: string) => this.index(sk).byId.get(id);
-
-    for (const c of constraintsOf(sk)) {
-      if (!isSketchDimensionKind(c.kind)) continue;
-      const geom = computeConstraintDimGeometry(sk, c, find);
-      if (!geom) continue;
-      const target =
-        sk.conflictingIds?.includes(c.id) ? conflictSegs : this.selectedDimId === c.id ? selSegs : segs;
-      for (const s of geom) {
-        const w0 = this.vp.toWorld(sk, s.a);
-        const w1 = this.vp.toWorld(sk, s.b);
-        target.push(w0.x, w0.y, w0.z, w1.x, w1.y, w1.z);
-      }
-    }
-
-    this.annotations.draw(segs, "#2664a8", 1.25);
-    this.annotations.draw(selSegs, "#00a8e8", 2);
-    this.annotations.draw(conflictSegs, "#d93025", 1.8);
     this.drawMobility(sk);
 
     const glyphs: RelationGlyphSpec[] = [];
@@ -605,8 +591,50 @@ export class SketchController {
     this.vp.invalidate();
   }
 
-  refreshMobilityScale() {
-    if (!this.dragging?.moved && this.mobility.active) this.drawMobility(this.currentSketch);
+  private drawDimensionLines(sk: SketchViewEx) {
+    this.annotations.begin();
+    this.dimensionPixel = this.worldPerPixel(sk);
+    // Build 3D dimension extension lines, dimension line & arrowheads
+    const segs: number[] = [];
+    const selSegs: number[] = [];
+    const conflictSegs: number[] = [];
+    const find = (id: string) => this.index(sk).byId.get(id);
+
+    for (const c of constraintsOf(sk)) {
+      if (!isSketchDimensionKind(c.kind)) continue;
+      const geom = computeConstraintDimGeometry(sk, c, find, this.dimensionPixel);
+      if (!geom) continue;
+      const target =
+        sk.conflictingIds?.includes(c.id) ? conflictSegs : this.selectedDimId === c.id ? selSegs : segs;
+      for (const s of geom) {
+        const w0 = this.vp.toWorld(sk, s.a);
+        const w1 = this.vp.toWorld(sk, s.b);
+        target.push(w0.x, w0.y, w0.z, w1.x, w1.y, w1.z);
+      }
+    }
+
+    this.annotations.draw(segs, "#2664a8", 1.25);
+    this.annotations.draw(selSegs, "#00a8e8", 2);
+    this.annotations.draw(conflictSegs, "#d93025", 1.8);
+  }
+
+  refreshOverlayScale() {
+    const sk = this.currentSketch;
+    if (!sk || this.dragging?.moved) return;
+    if (this.mobility.active) this.drawMobility(sk);
+    if (this.annotations.active && Math.abs(this.worldPerPixel(sk) - this.dimensionPixel) > this.dimensionPixel * 0.02) {
+      this.drawDimensionLines(sk);
+    }
+    if (!this.dimPending) return;
+    const p = this.lastPointer;
+    if (p?.sketch && !this.editingDimension) {
+      // Zoom and pan can change the suggested direction without a mousemove.
+      const point = this.vp.sketchPoint(p.x, p.y);
+      this.lastPointer = { ...p, sketch: point };
+      this.setCursor(point, sk, p);
+    } else {
+      this.renderPreview(sk);
+    }
   }
 
   // Show local instantaneous directions. Several handles can share a DOF.
@@ -1151,6 +1179,9 @@ export class SketchController {
   private automaticPlacement(sk: SketchView, p: Vec2, mods: Pick<SketchPointer, "ctrl" | "shift">): SnapResult {
     const plain = (pos: Vec2, hint = "", symbol = ""): SnapResult =>
       ({ p: pos, hint, symbol, inferred: [], guidelines: [] });
+    // Dimension references use picking. Its text follows the pointer, even
+    // near another curve or with grid snap enabled.
+    if (this.tool === "dimension") return plain(p);
     const a = this.pending[0], b = this.pending[1];
     if (mods.shift && a) {
       if (this.tool === "rect" || this.tool === "centerRect") return plain(squareCorner(a,p),"正方形","□");
@@ -1179,12 +1210,20 @@ export class SketchController {
 
   updateModifiers(ctrl: boolean, shift: boolean) {
     const p = this.lastPointer;
-    if (!p || !this.currentSketch || this.dragging || this.trimActive || this.tool === "select") return;
+    if (!p || !this.currentSketch || this.trimActive) return;
+    if (this.dragging) {
+      if (this.dragging.mode === "point" && this.dragging.moved && !!p.ctrl !== ctrl) {
+        this.onMove({ ...p, ctrl, shift }, this.currentSketch);
+      }
+      return;
+    }
+    if (this.tool === "select") return;
     this.lastPointer = { ...p, ctrl, shift };
     this.setCursor(p.sketch, this.currentSketch, this.lastPointer);
   }
 
   setCursor(p: Vec2 | null, sk: SketchView | null, mods: Pick<SketchPointer, "ctrl" | "shift"> = {}) {
+    if (this.editingDimension) return;
     this.cursor = p;
     if (p && sk) {
       const s = this.placement(sk, p, mods);
@@ -1249,7 +1288,13 @@ export class SketchController {
       }
     } else if (this.dimPending) {
       const spec = this.computeSmartDimSpec(sk, this.dimPending, this.dimSecond, this.cursor);
-      if (spec) readout = spec.label;
+      if (spec) {
+        const direction = spec.dir === "horizontal" ? "水平" : spec.dir === "vertical" ? "竖直"
+          : spec.dir === "aligned" && !spec.refs.length ? "对齐" : "";
+        readout = direction ? t(direction) + " " + spec.label : spec.label;
+      } else if (!this.dimSecond && this.dimPending.kind !== "entity") {
+        readout = t("选择第二个点或直线");
+      }
     }
     const sym = this.dimPending ? "" : this.snapSymbol;
     const hint = this.dimPending ? (this.pendingArc(sk) ? "右键切换半径、直径、弧长" : "")
@@ -1394,6 +1439,7 @@ export class SketchController {
       this.clearCursorSnap();
       return;
     }
+    if (this.editingDimension) return;
 
     if (this.trimActive && ev.sketch) {
       const last = this.trimTrail[this.trimTrail.length - 1];
@@ -1407,7 +1453,11 @@ export class SketchController {
 
     if (this.dragging && ev.sketch) {
       const drag = this.dragging;
-      if (drag.mode === "point" && !ev.ctrl) this.vp.updateSketchModelHover?.(ev.x,ev.y,true);
+      if (drag.mode === "point") {
+        drag.bypassSnap = !!ev.ctrl;
+        if (ev.ctrl) this.vp.updateSketchModelHover?.();
+        else this.vp.updateSketchModelHover?.(ev.x,ev.y,true);
+      }
       const snapped = this.dragTarget(sk, drag, ev.sketch, !!ev.ctrl);
       if (!this.dragging.moved && Math.hypot(ev.sketch.x - this.dragging.startSketch.x, ev.sketch.y - this.dragging.startSketch.y) > this.worldPerPixel(sk) * 2) {
         this.dragging.moved = true;
@@ -1448,23 +1498,26 @@ export class SketchController {
       return;
     }
 
-    const hoveredEntity = this.pickEntity(sk, ev.x, ev.y);
+    // Match the actual click target. Curve-only commands should keep
+    // highlighting the curve all the way to the end.
+    const pointTool = this.tool === "select" || this.tool === "dimension";
+    const curveTool = this.tool === "offset" || this.tool === "mirror" || this.tool === "extend";
+    const hoveredEntity = this.pickEntity(sk, ev.x, ev.y, this.tool === "dimension" || curveTool ? 9 : 7);
     const hoveredCurve = hoveredEntity ? this.index(sk).byId.get(hoveredEntity) : null;
     if (hoveredCurve?.kind === "arc" || hoveredCurve?.kind === "circle") this.revealCircleCenter(hoveredCurve.id);
-    if (this.tool === "select" || this.canQuickSnap || this.tool === "dimension") {
-      if (!hoveredEntity && !this.pickPoint(sk,ev.x,ev.y)) this.vp.updateSketchModelHover?.(ev.x,ev.y,this.tool !== "select");
+    const hp = pointTool || (!hoveredEntity && this.canQuickSnap) ? this.pickPoint(sk, ev.x, ev.y) : null;
+    if (pointTool || this.canQuickSnap) {
+      if (!hoveredEntity && !hp) this.vp.updateSketchModelHover?.(ev.x,ev.y,this.tool !== "select");
       else this.vp.updateSketchModelHover?.();
     }
 
-    // Hover highlight in Select / Dimension / Offset / Mirror modes
-    if (this.tool === "select" || this.tool === "dimension" || this.tool === "offset" || this.tool === "mirror" || this.tool === "extend") {
-      const hp = this.pickPoint(sk, ev.x, ev.y);
+    if (pointTool || curveTool) {
       const he = hp ? null : hoveredEntity;
       if (he !== this.hoverEntity || hp?.entity !== this.hoverPoint?.entity || hp?.point !== this.hoverPoint?.point) {
         this.hoverEntity = he;
         this.hoverPoint = hp;
         const axis = this.mirrorDraft?.axisId;
-        this.vp.setHighlightSketchEntities(axis ? [...this.selection, axis] : this.selection, hp?.entity === "" ? "" : he, sk, hp?.entity === "" ? 0 : undefined);
+        this.vp.setHighlightSketchEntities(axis ? [...this.selection, axis] : this.selection, hp?.entity ?? he, sk, hp?.point);
         this.host.onHoverChange?.(he, hp);
       }
     }
@@ -1602,11 +1655,14 @@ export class SketchController {
         let previewed: SnapResult | undefined;
         while (this.dragging === drag && drag.target && drag.target !== previewed) {
           previewed = drag.target;
+          const bypassSnap = drag.bypassSnap;
           const input = this.dragInput(drag, previewed.p, previewed.inferred);
           if (drag.mode === "circleRadius" && input.radius < 1e-9) continue;
           try {
             const view = await this.host.previewDrag(input);
-            if (this.dragging === drag && this.docId === input.docId && this.revision === input.revision) {
+            // Keep rendering during continuous motion, but discard a solve
+            // started before the user toggled snapping.
+            if (this.dragging === drag && drag.bypassSnap === bypassSnap && this.docId === input.docId && this.revision === input.revision) {
               this.host.showDragPreview(view);
             }
           } catch {
@@ -2076,11 +2132,17 @@ export class SketchController {
 
   cycleDimensionMode(sk: SketchViewEx): boolean {
     if (this.tool !== "dimension" || !this.dimPending) return false;
+    if (this.editingDimension) return true;
     if (this.pendingArc(sk)) {
       this.arcDimensionKind = arcDimensionKinds[(arcDimensionKinds.indexOf(this.arcDimensionKind) + 1) % arcDimensionKinds.length]!;
     } else {
       const order = ["auto", "horizontal", "vertical", "aligned"] as const;
-      this.dimDirLock = order[(order.indexOf(this.dimDirLock) + 1) % order.length]!;
+      // A zero projected length cannot be a driving dimension. Keep
+      // cycling instead of leaving the operator with an empty preview.
+      do {
+        this.dimDirLock = order[(order.indexOf(this.dimDirLock) + 1) % order.length]!;
+      } while (this.dimDirLock !== "auto" && this.cursor &&
+        !this.computeSmartDimSpec(sk, this.dimPending, this.dimSecond, this.cursor));
     }
     this.renderPreview(sk);
     this.updateCursorBadge(sk);
@@ -2094,6 +2156,8 @@ export class SketchController {
   }
 
   private async onDimensionClick(sk: SketchViewEx, sx: number, sy: number, skPos: Vec2) {
+    if (this.editingDimension) return;
+    this.cursor = skPos;
     const target = this.pickDimensionTarget(sk, sx, sy);
 
     if (!this.dimPending) {
@@ -2112,6 +2176,7 @@ export class SketchController {
         !(this.pendingArc(sk) && this.arcDimensionKind !== "radius")) {
       this.dimSecond = target;
       this.renderPreview(sk);
+      this.updateCursorBadge(sk);
       return;
     }
 
@@ -2121,23 +2186,33 @@ export class SketchController {
     const modelRefs = targets.flatMap(t => t.model ? [{id:t.model.shape.id,edge:t.model.edge}] : []);
     const reference = modelRefs.length > 0 && targets.every(t => t.model || t.kind === "origin" || this.index(sk).byId.get(t.entity)?.projection);
     const model = modelRefs.length ? { modelRefs, reference, docId:this.docId, sketchId:sk.id, ifRevision:this.revision } : undefined;
-    this.dimPending = null;
-    this.dimSecond = null;
-    this.dimDirLock = "auto";
-    this.clearCursorSnap();
-    this.renderPreview(sk);
-    if (!spec) return;
-    if (reference) {
-      await this.host.addDimension(spec.kind, spec.refs, spec.a, spec.b, spec.value, spec.dir, skPos, model);
+    if (!spec) {
+      this.clearPending();
       return;
     }
+    // Pin the witness lines and picks to the click until Modify closes.
+    // A tool switch or document change cancels this particular placement.
+    this.editingDimension = skPos;
+    this.clearCursorSnap();
+    this.renderPreview(sk);
+    try {
+      let value: number | null = spec.value;
+      if (!reference) {
+        // Let pointerdown finish before registering the outside-click handler.
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        if (this.editingDimension !== skPos) return;
+        value = await this.askDimension(sk, skPos, spec);
+      }
+      if (this.editingDimension !== skPos || value === null || value <= 0) return;
+      this.clearPending();
+      await this.host.addDimension(spec.kind, spec.refs, spec.a, spec.b, value, spec.dir, skPos, model);
+    } finally {
+      if (this.editingDimension === skPos) this.clearPending();
+    }
+  }
 
-    // Defer mounting `.dim-popover` until the current canvas pointerdown finishes bubbling
-    // so document-level outside-click handlers do not immediately close it.
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-
+  private async askDimension(sk: SketchView, skPos: Vec2, spec: DimSpec): Promise<number | null> {
     const sp = this.vp.project(this.vp.toWorld(sk, skPos));
-    let val: number | null = null;
     if (this.host.askDimensionValue) {
       const res = await this.host.askDimensionValue({
         id: null,
@@ -2149,29 +2224,19 @@ export class SketchController {
         screenY: sp.y,
         driving: true,
       });
-      val = res ? res.value : null;
-    } else {
-      val = await this.host.askNumber("智能尺寸", spec.label, round2(spec.value));
+      return res?.value ?? null;
     }
-    if (val !== null && val > 0) {
-      await this.host.addDimension(spec.kind, spec.refs, spec.a, spec.b, val, spec.dir, skPos, model);
-    }
+    return this.host.askNumber("智能尺寸", spec.label, round2(spec.value));
   }
 
   private pickDimensionTarget(sk: SketchView, x: number, y: number): DimTarget | null {
-    // 1) Origin (0,0)
-    const op = this.vp.project(this.vp.toWorld(sk, { x: 0, y: 0 }));
-    if (!op.behind && Math.hypot(op.x - x, op.y - y) < 10) {
-      return { kind: "origin", pt: { x: 0, y: 0 } };
-    }
-    // 2) Point
     const pt = this.pickPoint(sk, x, y);
     if (pt) {
-      const e = entitiesOf(sk).find((en) => en.id === pt.entity);
+      if (pt.entity === "") return { kind: "origin", pt: { x: 0, y: 0 } };
+      const e = this.index(sk).byId.get(pt.entity);
       const pos = e?.pts[pt.point];
       if (pos) return { kind: "point", entity: pt.entity, point: pt.point, pt: pos };
     }
-    // 3) Entity
     const eid = this.pickEntity(sk, x, y, 9);
     if (eid) return { kind: "entity", entity: eid };
     const hit = this.vp.pickSketchModel?.(x,y,false,"reference");
@@ -2214,31 +2279,10 @@ export class SketchController {
       if (!e) return null;
 
       if ((e.kind === "line" || e.kind === "centerline") && e.pts.length >= 2) {
-        const p0 = e.pts[0]!, p1 = e.pts[1]!;
-        let dir = this.dimDirLock;
-        if (dir === "auto") {
-          const minX = Math.min(p0.x, p1.x), maxX = Math.max(p0.x, p1.x);
-          const minY = Math.min(p0.y, p1.y), maxY = Math.max(p0.y, p1.y);
-          if (cursor.x < minX - 1 || cursor.x > maxX + 1) dir = "vertical";
-          else if (cursor.y < minY - 1 || cursor.y > maxY + 1) dir = "horizontal";
-          else dir = "aligned";
-        }
-        const value =
-          dir === "horizontal" ? Math.abs(p1.x - p0.x)
-          : dir === "vertical" ? Math.abs(p1.y - p0.y)
-          : Math.hypot(p1.x - p0.x, p1.y - p0.y);
-        if (value < 1e-6) return null;
-        return {
-          kind: "distance",
-          refs: [],
-          a: { entity: e.id, point: 0 },
-          b: { entity: e.id, point: 1 },
-          dir,
-          value,
-          label: `${round2(value)}`,
-          witnessA: p0,
-          witnessB: p1,
-        };
+        return pointPairDimSpec(
+          { entity: e.id, point: 0, pt: e.pts[0]! }, { entity: e.id, point: 1, pt: e.pts[1]! },
+          cursor, this.dimDirLock, this.worldPerPixel(sk),
+        );
       }
 
       if (e.kind === "circle" && e.pts[0]) {
@@ -2278,7 +2322,7 @@ export class SketchController {
     const line = e1?.kind === "line" || e1?.kind === "centerline" ? e1
       : e2?.kind === "line" || e2?.kind === "centerline" ? e2 : undefined;
     if (line) {
-      const point = resolveTargetPoint(sk, line === e1 ? t2 : t1);
+      const point = resolveTargetPoint(line === e1 ? t2 : t1, getEntity);
       const ends = point && normalWitness(line.pts, point.pt);
       if (point && ends) {
         const [foot, p] = ends;
@@ -2331,17 +2375,13 @@ export class SketchController {
           witnessB: e2.pts[0],
         };
       }
-      if ((e1.kind === "circle" || e1.kind === "arc") && (e2.kind === "circle" || e2.kind === "arc")) {
-        const c1 = e1.pts[0]!, c2 = e2.pts[0]!;
-        return pointPairDimSpec({ entity: e1.id, point: 0, pt: c1 }, { entity: e2.id, point: 0, pt: c2 }, cursor, this.dimDirLock);
-      }
     }
 
     // Point-to-point (or origin-to-point)
-    const p1 = resolveTargetPoint(sk, t1);
-    const p2 = resolveTargetPoint(sk, t2);
+    const p1 = resolveTargetPoint(t1, getEntity);
+    const p2 = resolveTargetPoint(t2, getEntity);
     if (p1 && p2) {
-      return pointPairDimSpec(p1, p2, cursor, this.dimDirLock);
+      return pointPairDimSpec(p1, p2, cursor, this.dimDirLock, this.worldPerPixel(sk));
     }
 
     return null;
@@ -2359,7 +2399,8 @@ export class SketchController {
   }
 
   private circleCenterVisible(id: string): boolean {
-    return this.revealedCenter === id || this.selectedPoints.some((p) => p.entity === id && p.point === 0);
+    return this.revealedCenter === id || (this.hoverPoint?.entity === id && this.hoverPoint.point === 0)
+      || this.selectedPoints.some((p) => p.entity === id && p.point === 0);
   }
 
   private modelSnap(sk: SketchView, p: Vec2, filter: QuickSnap | null): SnapResult | null {
@@ -2424,14 +2465,14 @@ export class SketchController {
         }
       }
     }
-    if (this.tool === "select") {
+    if (this.tool === "select" || this.tool === "dimension") {
       const origin = this.vp.project(this.vp.toWorld(sk, { x: 0, y: 0 }));
       const d = Math.hypot(origin.x - x, origin.y - y);
-      if (!origin.behind && d < 8) {
+      if (!origin.behind && d < (this.tool === "dimension" ? 10 : 8)) {
         others?.push({ entity: null, point: 0, d });
         // The solver uses an empty entity ID for the sketch origin.
         // Keep an endpoint editable when it lies exactly on the origin.
-        if (!best || d < best.d) best = { entity: "", point: 0, d };
+        if (!best || d < best.d || (this.tool === "dimension" && d === best.d)) best = { entity: "", point: 0, d };
       }
     }
     return best ? { entity: best.entity, point: best.point } : null;
@@ -2525,15 +2566,28 @@ export class SketchController {
 
     // 3) Smart Dimension live preview
     if (this.tool === "dimension" && this.dimPending && this.cursor) {
+      // Keep the references visible while the pointer moves away to
+      // place text. These are temporary picks, independent of selection.
+      const index = this.index(sk);
+      for (const target of [this.dimPending, this.dimSecond]) {
+        if (!target) continue;
+        if (target.kind === "entity") {
+          const e = target.model?.shape ?? index.byId.get(target.entity);
+          if (e && this.hoverEntity !== e.id) addPolyline(target.model ? sampleEntity(e) : index.polyline(e), "#00a8e8", false, 3);
+        } else {
+          const {x,y} = target.pt, r = this.worldPerPixel(sk) * 5;
+          addPolyline([{x:x-r,y:y-r},{x:x+r,y:y-r},{x:x+r,y:y+r},{x:x-r,y:y+r},{x:x-r,y:y-r}], "#00a8e8", false, 2);
+        }
+      }
       const spec = this.computeSmartDimSpec(sk, this.dimPending, this.dimSecond, this.cursor);
       if (spec) {
         const tempConstraint: Constraint = {
           id: "preview", kind: spec.kind, a: spec.a, b: spec.b,
           refs: spec.refs, value: spec.value, dir: spec.dir, driving: true, pos: this.cursor,
         };
-        const sources = [this.dimPending.model?.shape,this.dimSecond?.model?.shape].filter((e): e is Entity=>!!e);
-        const preview = sources.length ? {...sk,entities:[...entitiesOf(sk),...sources]} : sk;
-        const lines = computeConstraintDimGeometry(preview, tempConstraint) ?? (spec.witnessA && spec.witnessB ? [
+        const first = this.dimPending.model?.shape, second = this.dimSecond?.model?.shape;
+        const find = (id: string) => first?.id === id ? first : second?.id === id ? second : index.byId.get(id);
+        const lines = computeConstraintDimGeometry(sk, tempConstraint, find, this.worldPerPixel(sk)) ?? (spec.witnessA && spec.witnessB ? [
           { a: spec.witnessA, b: this.cursor }, { a: spec.witnessB, b: this.cursor },
         ] : []);
         for (const l of lines) addPolyline([l.a, l.b], "#1f74d1", true, 1.5);
@@ -3119,19 +3173,21 @@ function pointPairDimSpec(
   b: { entity: string; point: number; pt: Vec2 },
   cursor: Vec2,
   lock: "auto" | "aligned" | "horizontal" | "vertical",
+  worldPerPixel: number,
 ): DimSpec | null {
+  const dx = Math.abs(b.pt.x - a.pt.x), dy = Math.abs(b.pt.y - a.pt.y);
   let dir = lock;
   if (dir === "auto") {
-    const minX = Math.min(a.pt.x, b.pt.x), maxX = Math.max(a.pt.x, b.pt.x);
-    const minY = Math.min(a.pt.y, b.pt.y), maxY = Math.max(a.pt.y, b.pt.y);
-    if (cursor.x < minX - 1 || cursor.x > maxX + 1) dir = "vertical";
-    else if (cursor.y < minY - 1 || cursor.y > maxY + 1) dir = "horizontal";
-    else dir = "aligned";
+    // Keep the true span of an axis-aligned pair even when its text is
+    // outside both witnesses. At a corner choose the nearer extension.
+    const outsideX = Math.abs(cursor.x - (a.pt.x+b.pt.x)/2) - dx/2;
+    const outsideY = Math.abs(cursor.y - (a.pt.y+b.pt.y)/2) - dy/2;
+    if (dy < 1e-6) dir = "horizontal";
+    else if (dx < 1e-6) dir = "vertical";
+    else if (Math.max(outsideX,outsideY) <= 3 * worldPerPixel) dir = "aligned";
+    else dir = outsideX > outsideY ? "vertical" : "horizontal";
   }
-  const value =
-    dir === "horizontal" ? Math.abs(b.pt.x - a.pt.x)
-    : dir === "vertical" ? Math.abs(b.pt.y - a.pt.y)
-    : Math.hypot(b.pt.x - a.pt.x, b.pt.y - a.pt.y);
+  const value = dir === "horizontal" ? dx : dir === "vertical" ? dy : Math.hypot(dx, dy);
   if (value < 1e-6) return null;
   return {
     kind: "distance",
@@ -3146,10 +3202,10 @@ function pointPairDimSpec(
   };
 }
 
-function resolveTargetPoint(sk: SketchView, t: DimTarget): { entity: string; point: number; pt: Vec2 } | null {
+function resolveTargetPoint(t: DimTarget, find: FindEntity): { entity: string; point: number; pt: Vec2 } | null {
   if (t.kind === "origin") return { entity: "", point: 0, pt: { x: 0, y: 0 } };
   if (t.kind === "point") return { entity: t.entity, point: t.point, pt: t.pt };
-  const e = t.model?.shape ?? entitiesOf(sk).find((x) => x.id === t.entity);
+  const e = find(t.entity);
   if (!e || !e.pts[0]) return null;
   if (e.kind === "point" || e.kind === "circle" || e.kind === "arc") {
     return { entity: e.id, point: 0, pt: e.pts[0] };
@@ -3237,17 +3293,35 @@ function angleWitness(first: Entity, second: Entity, label?: Vec2): DimSegment[]
   return out;
 }
 
+// Open arrowheads stay the same size on screen. Short spans put the
+// wings outside the witnesses so the two tips remain distinguishable.
+function dimensionArrows(lines: DimSegment[], a: Vec2, b: Vec2, pixel: number, both: boolean) {
+  if (!pixel) return;
+  const length = Math.sqrt(dist2(a,b));
+  if (length < 1e-9) return;
+  const scale = (length < (both ? 24 : 12) * pixel ? -pixel : pixel) / length;
+  const x = (b.x-a.x)*scale, y = (b.y-a.y)*scale;
+  const tip = (p: Vec2, sign: number) => {
+    for (const w of [-2.5,2.5]) {
+      lines.push({a:p, b:{x:p.x + sign*8*x - w*y, y:p.y + sign*8*y + w*x}});
+    }
+  };
+  if (both) tip(a,1);
+  tip(b,-1);
+}
+
 // Continue the dimension line to outlying text instead of leaving the
 // label disconnected when it lies outside the two extension lines.
-function distanceLines(a: Vec2, b: Vec2, da: Vec2, db: Vec2, pos: Vec2): DimSegment[] {
+function distanceLines(a: Vec2, b: Vec2, da: Vec2, db: Vec2, pos: Vec2, pixel: number): DimSegment[] {
   const out = [{ a, b: da }, { a: b, b: db }, { a: da, b: db }];
+  dimensionArrows(out, da, db, pixel, true);
   const t = ((pos.x - da.x) * (db.x - da.x) + (pos.y - da.y) * (db.y - da.y)) / dist2(da, db);
   if (t < -1e-9 || t > 1 + 1e-9) out.push({ a: t < 0 ? da : db, b: pos });
   return out;
 }
 
 export function computeConstraintDimGeometry(sk: SketchView, c: Constraint,
-  find: FindEntity = id => entitiesOf(sk).find(x => x.id === id),
+  find: FindEntity = id => entitiesOf(sk).find(x => x.id === id), pixel = 0,
 ): { a: Vec2; b: Vec2 }[] | null {
 
   if (c.kind === "diameter" || c.kind === "radius" || c.kind === "arcLength") {
@@ -3283,6 +3357,7 @@ export function computeConstraintDimGeometry(sk: SketchView, c: Constraint,
       return out;
     }
     const out = [{ a: c.kind === "diameter" ? radialPoint(ctr, r, hitAngle + Math.PI) : ctr, b: onRim }];
+    dimensionArrows(out, out[0]!.a, onRim, pixel, c.kind === "diameter");
     if (offset > r || hitAngle !== angle) out.push({ a: onRim, b: labelPos });
     return out;
   }
@@ -3297,19 +3372,19 @@ export function computeConstraintDimGeometry(sk: SketchView, c: Constraint,
     if (c.dir === "horizontal") {
       const da = { x: pa.x, y: pos.y };
       const db = { x: pb.x, y: pos.y };
-      return distanceLines(pa, pb, da, db, pos);
+      return distanceLines(pa, pb, da, db, pos, pixel);
     }
     if (c.dir === "vertical") {
       const da = { x: pos.x, y: pa.y };
       const db = { x: pos.x, y: pb.y };
-      return distanceLines(pa, pb, da, db, pos);
+      return distanceLines(pa, pb, da, db, pos, pixel);
     }
     const dir = normalize2D({ x: pb.x - pa.x, y: pb.y - pa.y }) ?? { x: 1, y: 0 };
     const perp = { x: -dir.y, y: dir.x };
     const off = (pos.x - pa.x) * perp.x + (pos.y - pa.y) * perp.y;
     const da = { x: pa.x + perp.x * off, y: pa.y + perp.y * off };
     const db = { x: pb.x + perp.x * off, y: pb.y + perp.y * off };
-    return distanceLines(pa, pb, da, db, pos);
+    return distanceLines(pa, pb, da, db, pos, pixel);
   }
 
   if (c.kind === "angle") {

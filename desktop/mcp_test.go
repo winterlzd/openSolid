@@ -1100,15 +1100,16 @@ func TestMCPSystemSettings(t *testing.T) {
 	c := referenceClient(t, s)
 	read := func() map[string]any { return c.mustTool("workspace", map[string]any{"action": "settings"}) }
 	before := read()
-	if num(before, "recoveryMinutes") != 1 || before["backup"] != true || before["recoveryAvailable"] != true {
+	if before["language"] != "zh-CN" || num(before, "recoveryMinutes") != 1 || before["backup"] != true || before["recoveryAvailable"] != true {
 		t.Fatal(before)
 	}
 	ws := newWorkspace()
-	ws.applyPreferences(s, []settingsPage{{Rows: []settingRow{{Key: "backup", Value: "false"}, {Key: "recoveryMinutes", Value: "10"}, {Key: "windowBlur", Value: "false"}}}})
+	defer ws.setLanguage("zh-CN")
+	ws.applyPreferences(s, []settingsPage{{Rows: []settingRow{{Key: "language", Value: "ja"}, {Key: "backup", Value: "false"}, {Key: "recoveryMinutes", Value: "10"}, {Key: "windowBlur", Value: "false"}}}})
 	s.SetGBViews(true)
 	s.setRecoveryOptions(-1, true)
 	got := read()
-	if !ws.blurDisabled.Peek() || got["gbViews"] != true || got["backup"] != false || num(got, "recoveryMinutes") != 10 || s.recoveryInterval() != 10*time.Minute {
+	if got["language"] != "ja" || !ws.blurDisabled.Peek() || got["gbViews"] != true || got["backup"] != false || num(got, "recoveryMinutes") != 10 || s.recoveryInterval() != 10*time.Minute {
 		t.Fatal(got)
 	}
 	_, fid := buildPlateInActivePart(t, s, 12)
@@ -1129,6 +1130,144 @@ func TestMCPSystemSettings(t *testing.T) {
 	}
 	if entries, err := s.ListRecovery(); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
+	}
+}
+
+func TestMCPDesktopHome(t *testing.T) {
+	s := newDesktopSolid()
+	s.recoveryDir = t.TempDir()
+	c := referenceClient(t, s)
+	checkHome := func() {
+		t.Helper()
+		if status := c.mustTool("workspace", objMap{"action": "status"}); status["docType"] != "home" || status["activeDocId"] != "" {
+			t.Fatal(status)
+		}
+		if page := c.mustTool("inspect", objMap{"what": "summary", "start": 0}); page["docType"] != "home" {
+			t.Fatal(page)
+		}
+		if _, failed, _ := c.callTool("create_primitive", objMap{"kind": "box", "width": 10, "height": 10, "depth": 10}); !failed {
+			t.Fatal("modeled on Home")
+		}
+		state := c.mustTool("inspect", map[string]any{"what": "summary"})
+		if state["docType"] != "home" || state["docId"] != "" || len(s.ListOpenDocs()) != 0 || s.IsDirty() {
+			t.Fatal(state)
+		}
+	}
+	checkHome()
+	if entries, ok := c.mustTool("workspace", objMap{"action": "recent"})["entries"].([]any); !ok || len(entries) != 0 {
+		t.Fatal("expected empty recent list")
+	}
+	batch := objMap{"newPart": true, "dryRun": true, "ops": []any{objMap{"type": "primitive", "kind": "box", "width": 10, "height": 10, "depth": 10}}}
+	trial := c.mustTool("build_part", batch)
+	checkHome()
+	batch["dryRun"] = false
+	guard := trial["commitGuard"].(objMap)
+	batch["ifRevision"] = guard["ifRevision"]
+	c.mustTool("build_part", batch)
+	if len(s.ListOpenDocs()) != 1 || s.State().Volume < 999 {
+		t.Fatal("new part batch failed from Home")
+	}
+	c.mustTool("workspace", objMap{"action": "close"})
+	checkHome()
+	if _, failed, _ := c.callTool("build_part", batch); !failed {
+		t.Fatal("accepted stale Home preview")
+	}
+	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "assembly"})
+	if state := s.State(); state.DocType != "assembly" || len(state.Tabs) != 1 {
+		t.Fatal(state.Tabs)
+	}
+	path := filepath.Join(t.TempDir(), "case.osa")
+	c.mustTool("workspace", map[string]any{"action": "save", "path": path})
+	c.mustTool("workspace", map[string]any{"action": "close"})
+	checkHome()
+	entries := c.mustTool("workspace", map[string]any{"action": "recent"})["entries"].([]any)
+	if len(entries) != 1 || entries[0].(map[string]any)["path"] != path {
+		t.Fatal(entries)
+	}
+	c.mustTool("workspace", map[string]any{"action": "open", "path": path})
+	if state := s.State(); state.DocType != "assembly" || len(state.Tabs) != 1 {
+		t.Fatal(state.Tabs)
+	}
+}
+
+func TestMCPRenderImages(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	buildPlateInActivePart(t, s, 12)
+	part := s.State()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "plate.png")
+	opts := objMap{"width": 192, "height": 144, "samples": 4, "view": "front", "background": "transparent"}
+	params := objMap{"render": opts, "docId": part.DocID, "ifRevision": part.Revision}
+	args := objMap{"format": "render", "path": path, "params": params}
+	read := func() image.Image {
+		t.Helper()
+		out := c.mustTool("export", args)
+		data, err := os.ReadFile(args["path"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds() != image.Rect(0, 0, 192, 144) || num(out, "width") != 192 || out["renderer"] != "cpu-raytrace" {
+			t.Fatal(out, img.Bounds())
+		}
+		return img
+	}
+	img := read()
+	alpha := func(x, y int) uint32 { _, _, _, a := img.At(x, y).RGBA(); return a }
+	if alpha(0, 0) != 0 || alpha(96, 72) != 0 || alpha(46, 72) != 65535 {
+		t.Fatal("front view lost silhouette or central through hole")
+	}
+	opts["appearances"] = objMap{"": "brass", "body1": "copper"}
+	red, _, blue, _ := read().At(46, 72).RGBA()
+	if red <= blue || s.State().Material != nil {
+		t.Fatal("expected copper only in output", red, blue)
+	}
+	opts["appearances"] = objMap{"": "missing-material"}
+	if r := c.rpc("tools/call", objMap{"name": "export", "arguments": args}); r.Error == nil || r.Error.Code != mcp.ErrCodeInvalidParams {
+		t.Fatal("accepted missing material")
+	}
+	delete(opts, "appearances")
+	if s.State().Revision != part.Revision {
+		t.Fatal("render edited the part")
+	}
+	before, _ := os.ReadFile(path)
+	params["ifRevision"] = part.Revision + 1
+	if _, failed, _ := c.callTool("export", args); !failed {
+		t.Fatal("stale revision rendered")
+	}
+	params["ifRevision"] = part.Revision
+	opts["only"] = "missing"
+	if _, failed, _ := c.callTool("export", args); !failed {
+		t.Fatal("missing selection rendered")
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
+		t.Fatal("failed export replaced image")
+	}
+	delete(opts, "only")
+	delete(params, "ifRevision")
+	delete(params, "docId")
+	c.mustTool("workspace", objMap{"action": "new", "docKind": "assembly"})
+	for _, x := range []int{-52, 52} {
+		c.mustTool("assembly", objMap{"action": "insert", "sourceDocId": part.DocID, "pos": []int{x, 0, 0}})
+	}
+	img = read()
+	if alpha(20, 72) != 65535 || alpha(172, 72) != 65535 || alpha(96, 72) != 0 {
+		t.Fatal("assembly instance poses not applied")
+	}
+	args["path"] = filepath.Join(dir, "assembly.jpg")
+	if _, failed, _ := c.callTool("export", args); !failed {
+		t.Fatal("transparent JPEG was accepted")
+	}
+	opts["background"] = "solid"
+	opts["color"] = "#fa4010"
+	opts["ground"] = false
+	red, green, blue, _ := read().At(0, 0).RGBA()
+	if red < 60000 || green > 19000 || blue > 7000 {
+		t.Fatal(red, green, blue)
 	}
 }
 
@@ -6175,13 +6314,13 @@ func TestMCPSketchMovePreviewAndBatch(t *testing.T) {
 	var preview obj
 	unchangedSketch(t, s, func() {
 		preview = c.mustTool("sketch", args)
-		if preview["preview"] != true || !reflect.DeepEqual(preview["solvedPoint"], []any{30.0, 24.0}) {
+		if _, missed := preview["targetErrorMm"]; missed || preview["preview"] != true || !reflect.DeepEqual(preview["solvedPoint"], []any{30.0, 24.0}) {
 			t.Fatal(preview)
 		}
 	})
 	params["preview"] = false
 	done := c.mustTool("sketch", args)
-	if done["preview"] != false || done["revision"] == preview["revision"] || !reflect.DeepEqual(done["pts"], preview["pts"]) {
+	if _, missed := done["targetErrorMm"]; missed || done["preview"] != false || done["revision"] == preview["revision"] || !reflect.DeepEqual(done["pts"], preview["pts"]) {
 		t.Fatal(done)
 	}
 	unchangedSketch(t, s, func() {
@@ -6209,6 +6348,40 @@ func TestMCPSketchMovePreviewAndBatch(t *testing.T) {
 	circle := result.Sketches[0].Entities[0]
 	if math.Abs(circle.Radius-10) > 1e-6 || circle.Pts[0].Dist(cad.V2(6, 8)) > 1e-6 || len(result.Bodies) != 1 {
 		t.Fatalf("wrong move %+v", circle)
+	}
+}
+
+func TestMCPSketchMoveAcrossFixedPivot(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{{
+		"kind": "line", "pts": []cad.Vec2{{}, cad.V2(10, 0)}, "dimensions": []string{"length"},
+		"anchors": []obj{{"kind": "coincident", "point": 0}},
+	}}})
+	before := s.State()
+	args := obj{"action": "move", "entityId": "$1", "pointIndex": 1, "point": []int{-7, 0}, "ifRevision": before.Revision}
+	check := func(preview bool) {
+		t.Helper()
+		args["preview"] = preview
+		got := c.mustTool("sketch", args)
+		if got["preview"] != preview || !reflect.DeepEqual(got["solvedPoint"], []any{-10., 0.}) || got["targetErrorMm"] != 3.0 {
+			t.Fatal(got)
+		}
+	}
+	unchangedSketch(t, s, func() { check(true) })
+	check(false)
+	sk := s.State().Sketch
+	if !sk.Solved || sk.Dof != 1 || sk.Entities[0].Pts[0].Len() > 1e-7 || sk.Entities[0].Pts[1].Dist(cad.V2(-10, 0)) > 1e-7 {
+		t.Fatalf("unexpected pivot move: %+v", sk)
+	}
+	undone := s.Undo().Sketch
+	// Undo round-trips through JSON, which omits empty constraint refs.
+	want, _ := json.Marshal(before.Sketch.Constraints)
+	got, _ := json.Marshal(undone.Constraints)
+	if !reflect.DeepEqual(undone.Entities, before.Sketch.Entities) || !bytes.Equal(got, want) {
+		t.Fatalf("undo did not restore the dimensioned line: %+v, %s (want %s)", undone.Entities, got, want)
 	}
 }
 

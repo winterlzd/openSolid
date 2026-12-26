@@ -22,7 +22,7 @@ func nativeSearch(catalog *commandCatalog, docType, query string) []nativeSearch
 			return
 		}
 		seen[cmd.ID] = true
-		label, id := strings.ToLower(cmd.Label), strings.ToLower(cmd.ID)
+		label, id := strings.ToLower(tr(cmd.Label)), strings.ToLower(cmd.ID)
 		rank := 0
 		switch {
 		case q == "" || label == q || id == q:
@@ -32,12 +32,12 @@ func nativeSearch(catalog *commandCatalog, docType, query string) []nativeSearch
 			rank = 2
 		case strings.Contains(id, q):
 			rank = 3
-		case strings.Contains(strings.ToLower(cmd.Keywords+" "+cmd.Hint), q):
+		case strings.Contains(strings.ToLower(cmd.Label+" "+cmd.Keywords+" "+cmd.Hint), q):
 			rank = 4
 		default:
 			return
 		}
-		buckets[rank] = append(buckets[rank], nativeSearchResult{cmd.ID, catalog.Labels[tab] + "  ·  " + cmd.Label})
+		buckets[rank] = append(buckets[rank], nativeSearchResult{cmd.ID, tr(catalog.Labels[tab]) + "  ·  " + tr(cmd.Label)})
 	}
 	for _, tab := range nativeCommandTabs(docType) {
 		for _, group := range catalog.Groups[tab] {
@@ -66,7 +66,7 @@ func (s *nativeWorkspace) searchCommands() {
 		s.searchOpen.Set(false)
 		s.run(id)
 	}
-	ui.TextInput(s.query).Placeholder("搜索命令…").OnSubmit(func() {
+	ui.TextInput(s.query).Placeholder(tr("搜索命令…")).OnSubmit(func() {
 		if strings.TrimSpace(s.query.Peek()) == "" {
 			return
 		}
@@ -87,10 +87,10 @@ func (s *nativeWorkspace) searchCommands() {
 		}, func(key searchKey) {
 			items := nativeSearch(key.catalog, key.doc, key.query)
 			if len(items) == 0 {
-				ui.Text("没有匹配的命令")
+				ui.Text(tr("没有匹配的命令"))
 			}
 			for i, a := range items {
-				reason := func() string { return s.state.Get().Disabled[a.id] }
+				reason := func() string { return tr(s.state.Get().Disabled[a.id]) }
 				ui.Button(a.text).Disabled(func() bool { return reason() != "" }).Tooltip(reason).
 					OnClick(func() { activate(a.id) })
 				if i == 0 && strings.TrimSpace(key.query) != "" {

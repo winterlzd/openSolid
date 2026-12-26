@@ -53,6 +53,10 @@ func (s *Solid) recoveryInterval() time.Duration {
 
 func (s *Solid) startRecovery() func() {
 	root, err := os.UserConfigDir()
+	if os.Getenv("OPEN_SOLID_TEST_PACKAGED") == "1" {
+		// The package harness provides an isolated temporary directory on all hosts.
+		root, err = os.TempDir(), nil
+	}
 	if err != nil {
 		log.Printf("无法定位恢复目录：%v", err)
 		return func() {}
@@ -89,7 +93,7 @@ func (s *Solid) writeRecovery(title string, kind DocKind, id string, write func(
 	if err := os.MkdirAll(s.recoveryDir, 0700); err != nil {
 		return err
 	}
-	entry := RecoveryEntry{ID: id, Title: title, Kind: kind, SavedAt: time.Now().UTC().Format(time.RFC3339), Backup: strings.HasPrefix(id, "backup-")}
+	entry := RecoveryEntry{ID: id, Title: title, Kind: kind, SavedAt: time.Now().UTC().Format(time.RFC3339Nano), Backup: strings.HasPrefix(id, "backup-")}
 	return replaceFile(s.recoveryPath(id), func(f *os.File) error {
 		if err := json.NewEncoder(f).Encode(entry); err != nil {
 			return err

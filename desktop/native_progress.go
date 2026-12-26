@@ -237,6 +237,7 @@ func (h *windowProgress) refresh() {
 			continue
 		}
 		info := j.info
+		info.Operation, info.Stage = tr(info.Operation), tr(info.Stage)
 		if h.panel == nil && h.visible.Load() == nil {
 			h.panel = h.show()
 		}

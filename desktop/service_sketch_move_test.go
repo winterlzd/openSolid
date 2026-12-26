@@ -78,6 +78,44 @@ func TestDragAxisInferencePreviewCommitUndo(t *testing.T) {
 	}
 }
 
+func TestDragFixedLengthAcrossPivotWithAxisSnap(t *testing.T) {
+	for _, tc := range []struct {
+		axis string
+		end  cad.Vec2
+	}{{"horizontal", cad.V2(80, 0)}, {"vertical", cad.V2(0, 80)}} {
+		t.Run(tc.axis, func(t *testing.T) {
+			s := newSolid()
+			if _, err := s.BeginSketch("Front"); err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.AddEntityEx(EntityInput{
+				Kind: "line", Pts: []cad.Vec2{{}, tc.end}, Dimensions: []string{"length"},
+				Anchors: []SketchAnchor{{Kind: "coincident", Point: 0}},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := before.Sketch.Entities[0].ID
+			in := SketchMoveInput{
+				DocID: before.DocID, SketchID: before.SketchID, Revision: before.Revision, EntityID: id,
+				Mode: "point", PointIndex: 1, Target: tc.end.Scale(-.7),
+				Contacts: []RelationInput{{Kind: tc.axis, A: cad.PointRef{Entity: id, Point: 1}, RequireTouch: true, SnapTolerance: .5}},
+			}
+			view, err := s.PreviewSketchMove(in)
+			if err != nil || !view.Solved || view.Dof != 0 || view.Entities[0].Pts[1].Dist(tc.end.Scale(-1)) > 1e-7 {
+				t.Fatalf("axis preview %v: %+v", err, view)
+			}
+			after, err := s.CommitSketchMove(in)
+			if err != nil || !reflect.DeepEqual(view.Entities, after.Sketch.Entities) || !reflect.DeepEqual(view.Constraints, after.Sketch.Constraints) {
+				t.Fatalf("drop diverged from preview: %v", err)
+			}
+			if undo := s.Undo(); undo.Sketch.Dof != 1 || !reflect.DeepEqual(undo.Sketch.Entities, before.Sketch.Entities) {
+				t.Fatal("undo did not restore original direction and mobility")
+			}
+		})
+	}
+}
+
 func TestDimensionConflictGivesWitnesses(t *testing.T) {
 	sk := &cad.Sketch{ID: "s", Plane: cad.PlaneXY(), Entities: []*cad.Entity{{ID: "circle", Kind: cad.EntityCircle, Radius: 3, Pts: []cad.Vec2{{}}}}, Constraints: []*cad.Constraint{
 		{ID: "lock", Kind: cad.Fixed, Refs: []string{"circle"}}, {ID: "r1", Kind: cad.Radius, Driving: true, Value: 3, Refs: []string{"circle"}},

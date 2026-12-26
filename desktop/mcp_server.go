@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "3.1.0"
+	mcpServerVersion = "3.2.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -40,7 +40,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	srv.SetInstructions(
 		"openSolid (mm,Y-up). Planes (u,v)/normal: front=(+X,+Y)/+Z, top=(+X,-Z)/+Y, right=(-Z,+Y)/+X, left=(+Z,+Y)/-X. " +
 			"Top box width=u height=v depth=normal; cylinder/cones depth. " +
-			"Start with inspect what=summary then what=schema kind=index or a feature/action name. Use params for extra fields. " +
+			"Start with inspect what=summary. On home use workspace new/open first. Then inspect what=schema kind=index or an action. Use params for extra fields. " +
 			"build_part ops primitive|feature|sketch|configure|design_intent|ref_geom|pmi|manage_feature ($op1,$last). Try dryRun with inspect.what=validate_part and requireExact:true. Commit only after ok using commitGuard. " +
 			"Check views, pick, section_view, snapshot, holes, exact, manufacturability. Compare with inspect compare params.undoSteps. Preview repair_references before committing. " +
 			"docId/ifRevision guard the active tab. Switch first. Save increments revision, reuse its response. Assembly/drawing edits use docId and revision. " +
@@ -172,13 +172,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs/links/formulas",
+		Description: "Files/tabs/links/formulas. settings reads UI language, projection and recovery preferences.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"status", "settings", "new", "open", "save", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure", "design_intent"}},
+				"action":     map[string]any{"enum": []string{"status", "settings", "new", "open", "save", "recent", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure", "design_intent"}},
 				"title":      strT,
 				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing", "driveTrain"}},
 				"docId":      strT,
@@ -353,7 +353,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":       map[string]any{"type": "string", "description": "See inspect schema sketch."},
+				"action":       map[string]any{"type": "string", "description": "See inspect schema sketch or move."},
 				"sketchId":     strT,
 				"plane":        strT,
 				"faceTopoId":   strT,
@@ -378,7 +378,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
 				"params":   objT,
-				"format":   map[string]any{"enum": []string{"design-csv", "cut-csv", "motion-csv", "cam-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"enum": []string{"render", "design-csv", "cut-csv", "motion-csv", "cam-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,
 				"sketchId": strT,
@@ -754,6 +754,9 @@ func (a *mcpAdapter) compactActiveDoc() map[string]any {
 
 func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 	t := a.svc.ws.activeTab()
+	if t.kind == "home" {
+		return map[string]any{"docType": "home", "docId": "", "revision": t.rev, "tabs": []string{}, "next": "workspace action=new, open or recover"}
+	}
 	out := map[string]any{
 		"sideView":           strings.ToLower(a.svc.ws.sidePlane()),
 		"newSheetProjection": a.svc.ws.projectionMethod(),

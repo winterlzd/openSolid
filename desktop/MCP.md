@@ -4,13 +4,39 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 
 ## 新建和保存零件
 
+桌面应用无文档时，`workspace action=status` 和 `inspect what=summary` 返回 `docType: "home"`，活动文档 ID 为空。`inspect what=runtime` 可查询此时的 `homeVisible`。先用 `workspace` 的 `new`、`open` 或 `recover` 进入文档，也可直接用 `build_part newPart:true` 预演并提交。关闭最后一个桌面标签会回到主页。独立 `--mcp-stdio` 和 `--mcp-http` 会话仍从空零件开始。
+
+`workspace` 传入 `{"action":"recent"}` 可只读获取最近十条文件和恢复记录。普通文件带 `path`，有 `recoveryId` 的项目可用 `{"action":"recover","recoveryId":"…"}` 作为未保存副本打开，`backup:true` 表示上次保存的版本。完整恢复列表仍用 `list_recovery`。
+
 `workspace.save` 与桌面保存共用写入流程。已有写入任务时会返回忙碌错误。如果写入期间切换标签或文档版本改变，会放弃临时文件。重新读取 `workspace.status` 核对文档和修订号后再保存。
 
 未命名零件在工作区和摘要中统一显示为 `*零件`，请按 `docId` 区分同名标签。`dirty` 独立表示是否有未保存的编辑。可以通过 `workspace` 传入 `{"action":"new","docKind":"part","title":"支板"}`，或在 `build_part` 中同时指定 `newPart:true` 和 `title`。省略标题时不自动编号。
 
 首次保存必须提供带文件名的目标路径，例如 `{"action":"save","path":"/work/支板.osd"}`。标题可为桌面另存为对话框提供建议，保存后的标题以文件名为准。首次保存会拒绝空白名称、仅扩展名以及 `*零件` 占位名。后续保存可省略路径。
 
-使用 `workspace` 的 `{"action":"settings"}` 只读查询当前会话的投影习惯 `gbViews`、恢复目录可用状态 `recoveryAvailable`、自动恢复间隔 `recoveryMinutes` 和覆盖保存前备份 `backup`。独立进程未启动恢复服务时，`recoveryAvailable` 为 `false`。查询不修改偏好或文档，不返回本机字体和路径。
+使用 `workspace` 的 `{"action":"settings"}` 只读查询当前会话的界面语言 `language`（`zh-CN`、`en` 或 `ja`，独立进程默认 `zh-CN`）、投影习惯 `gbViews`、恢复目录可用状态 `recoveryAvailable`、自动恢复间隔 `recoveryMinutes` 和覆盖保存前备份 `backup`。独立进程未启动恢复服务时，`recoveryAvailable` 为 `false`。查询不修改偏好或文档，不返回本机字体和路径。
+
+## 渲染图片
+
+`inspect` 传入 `{"what":"schema","kind":"render"}` 查看可用设置。对活动零件或装配体调用 `export`，将示例路径和文档保护字段替换为实际值。
+
+```json
+{
+  "format": "render",
+  "path": "/work/支板.png",
+  "params": {
+    "docId": "p1",
+    "ifRevision": 6,
+    "render": {
+      "width": 1280, "height": 720, "samples": 9,
+      "view": "iso", "environment": "studio", "background": "gradient",
+      "appearances": {"body1": "brass"}
+    }
+  }
+}
+```
+
+每次调用使用独立设置，默认从等轴测视角自动取景。`only` 指定实体、曲面或装配零部件 ID。`appearances` 将对象 ID 映射到材料库 ID，空键代表整体外观，只作用于图片。尺寸每边 64–8192 像素，总计不超过 3400 万像素，`samples` 可选 1、4、9、16、36 或 64。文件名支持 `.png`、`.jpg` 和 `.jpeg`，`background:"transparent"` 需要 PNG。成功后返回路径、尺寸、采样数、文档 ID、修订号与 `renderer:"cpu-raytrace"`。取消或文档变动时保留原目标文件。需要普通视口截图时使用 `inspect what=snapshot`。
 
 ## 1. 服务概览与生命周期
 
@@ -18,7 +44,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "3.1.0"`
+- **服务标识**：`name: "openSolid"`，`version: "3.2.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -399,7 +425,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
-| `workspace` | 系统设置查询、多文档标签、文件读写、单位、撤销/重做、配置、设计意图与重建 | `action` 支持 `status` \| `settings` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `cancel_rebuild` \| `set_kernel` \| `configure` \| `design_intent`。可选 `docKind` (`part`\|`assembly`\|`drawing`\|`driveTrain`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace`、`params`。保存装配或工程图可传 `params.relativeSources`。取消重建需 `docId` 和 `ifRevision` |
+| `workspace` | 系统设置查询、多文档标签、文件读写、单位、撤销/重做、配置、设计意图与重建 | `action` 支持 `status` \| `settings` \| `recent` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `cancel_rebuild` \| `set_kernel` \| `configure` \| `design_intent`。可选 `docKind` (`part`\|`assembly`\|`drawing`\|`driveTrain`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace`、`params`。保存装配或工程图可传 `params.relativeSources`。取消重建需 `docId` 和 `ifRevision` |
 | `inspect` | 只读查询几何、拓扑、设计验收与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `ray` \| `holes` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `validate_part` \| `manufacturability` \| `profile` \| `flat` \| `wall` \| `cut_list` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards` \| `compare`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`direction`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50）；`compare` 支持 `params.undoSteps` |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `torus` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`majorRadius`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `plastic` \| `weldBead` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
@@ -407,7 +433,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `manage_feature` | 编辑、查询、删除或回退特征历史，以及修复失效拓扑引用 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `repair` \| `repair_references` \| `rename` \| `set_visible` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
 | `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action` 支持 `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `repair_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op` 指定 `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
-| `export` | 导出活动零件、装配体、草图或工程图到磁盘 | `format`: `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `motion-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId`；可用顶层或 `params` 内 `docId`/`ifRevision` 保护活动页，不选择其他标签 |
+| `export` | 导出活动零件、装配体、草图或工程图到磁盘 | `format`: `render` \| `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `motion-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；渲染设置使用 `params.render`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId`；可用顶层或 `params` 内 `docId`/`ifRevision` 保护活动页，不选择其他标签 |
 | `assembly` | 3D 装配体创建、配合、阵列、爆炸、装配体特征、标准件库、干涉/行程/间隙/孔对齐、质量评估与 BOM | `action`: `create_from_parts` \| `insert`（`pos` 或 `position:[x,y,z]` 绝对位置；未知字段报错，平移用 `move`） \| `insert_toolbox` \| `toolbox_catalog` \| `refresh` \| `set_configuration` \| `properties` \| `remove` \| `transform` \| `move` \| `rotate` \| `fix` \| `suppress` \| `mirror` \| `replace` \| `copy_with_mates` \| `mate` \| `drive_mate` \| `motion_study` \| `repair_mate` \| `update_mate` \| `delete_mate` \| `pattern` \| `explode` \| `assembly_cut` \| `assembly_hole_series` \| `delete_assembly_feature` \| `suppress_assembly_feature` \| `interference` \| `linear_travel` \| `clearance` \| `hole_alignment` \| `mass` \| `inspect` \| `generate_bom`；`docId`/`revision`（或 `ifRevision`）保护活动装配 |
 | `drawing` | 2D 工程图创建、高级视图、BOM、序号、GD&T/粗糙度、焊接/孔标/中心线/详图、表格与交付校验 | `action` 支持 `create_from_doc` \| `add_sheet` \| `switch_sheet` \| `update_sheet` \| `standard_3views` \| `add_view`（支持 `sectionLine.mode=straight\|offset\|half\|aligned`） \| `move_view` \| `delete_view` \| `auxiliary` \| `break` \| `crop` \| `broken_out` \| `alt_pos` \| `tangent` \| `hatch` \| `ordinate` \| `chamfer` \| `import_items` \| `import_pmi` \| `control` \| `add_dimension` \| `reattach_dimension` \| `move_dimension` \| `set_tolerance` \| `delete_dimension` \| `add_note` \| `update_note` \| `add_bom` \| `edit_bom` \| `refresh_bom` \| `auto_balloon` \| `auto_centermarks` \| `add_weld` \| `add_hole_callout` \| `add_centerline` \| `auto_centerlines` \| `add_hole_table` \| `add_revision_table` \| `add_revision_row` \| `cut_list_table` \| `delete_annotation` \| `inspect` \| `validate_drawing`（支持顶层或 `params` 传参） |
 
@@ -1963,7 +1989,8 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 - `dimensions` 根据输入几何创建驱动尺寸。直线、中心线和中点线支持 `length` 和 `angle`。方向角在草图局部坐标系内从 +X 逆时针计，示例为 315°，单线角度约束带 `dir:"xAxis"`。圆和圆弧可指定 `diameter` 或 `radius`，矩形可指定 `width` 和 `height`。固定宽高的旋转矩形使用两条边的长度。正方形只需一个长度和一条相等关系。
 - `midpointline` 依次给中点、端点。`rect` 可选 `mode` 为 `corner`、`center`、`threePt`、`threePtCenter` 或 `parallelogram`。`slot` 可选 `straight`、`centerStraight` 或 `arc`，给定 `width`。圆弧槽使用圆心、起点、终点和 `cw`。完整示例和参数可按需请求 `{"what":"schema","kind":"sketch"}`。
 - 对上例的第二条线，`{"action":"move","params":{"entityId":"$last","pointIndex":1,"point":[32,15],"preview":true}}` 只求解预览，响应返回实际位置、自由度和版本。确认后去掉 `preview` 再提交。一次只能选择点移动、整体 `delta:[dx,dy]` 或圆的 `radius`。点移动允许最多两个 `contacts`，例如 `[{"kind":"midpoint","targetEntity":"$1"}]`。移动和吸附可一次撤销。`build_part` 内的移动预览统一用批次级 `dryRun`。
-- 圆弧两端分别与弦的两个端点有重合关系时，移动圆心（`pointIndex:0`）到弦中点并指定上述 `midpoint` 接触即可生成半圆。预览和提交都返回 `solvedPoint`，单个中点接触还会返回解析后的目标图元 ID `midpointEntity`。
+- 点移动的预览和提交都返回实际位置 `solvedPoint`。实际位置到请求点的直线距离以 mm 计，四舍五入到小数点后四位，非零时返回 `targetErrorMm`。例如一条长 10 mm 的直线，起点与原点重合，终点为 `[10,0]`，仅约束长度时，将终点拖向 `[-7,0]` 会得到 `solvedPoint:[-10,0]` 和 `targetErrorMm:3`。
+- 圆弧两端分别与弦的两个端点有重合关系时，移动圆心（`pointIndex:0`）到弦中点并指定上述 `midpoint` 接触即可生成半圆。单个中点接触还会返回解析后的目标图元 ID `midpointEntity`。
 - 移动直线端点到水平或竖直位置时，单独传 `contacts:[{"kind":"horizontal"}]` 或 `contacts:[{"kind":"vertical"}]`，无需目标图元。试算与提交应使用相同的端点、坐标和 `contacts`。
 - 拖动端点到草图原点用 `point:[0,0]` 和 `contacts:[{"kind":"coincident"}]`，同时提交移动与重合关系。
 

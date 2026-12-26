@@ -58,7 +58,7 @@ func (s *Solid) ExportCamCSV(ctx context.Context, spec cad.TransmissionSpec, fli
 		}
 		return MotionExport{Name: name, CSV: buf.String()}, ctx.Err()
 	}
-	path, err := save(mygo.SaveDialogOptions{Parent: mygo.FocusedWindow(), Title: "导出凸轮运动曲线", DefaultPath: name, Filters: []mygo.FileFilter{{Name: "CSV 文件", Extensions: []string{"csv"}}}})
+	path, err := save(mygo.SaveDialogOptions{Parent: mygo.FocusedWindow(), Title: tr("导出凸轮运动曲线"), DefaultPath: name, Filters: []mygo.FileFilter{{Name: tr("CSV 文件"), Extensions: []string{"csv"}}}})
 	if err != nil || path == "" {
 		return MotionExport{}, err
 	}

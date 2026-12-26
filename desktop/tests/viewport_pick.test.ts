@@ -137,6 +137,40 @@ test("Select Other orders logical faces by depth and drops only hidden/clipped g
   expect(results()).toEqual([["body1",7]]);
 });
 
+test("parallel projection keeps the visible rim in front of a coincident sketch reference on resize", () => {
+  const {view,state,body} = scene(0);
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(80,60,18),new THREE.MeshBasicMaterial({side:THREE.DoubleSide}));
+  mesh.position.z = 9;
+  mesh.updateMatrixWorld();
+  state.bodies = new THREE.Group();
+  state.bodies.add(mesh);
+  state.raycaster = new THREE.Raycaster();
+  state.camera = new THREE.OrthographicCamera();
+  state.depthBounds = new THREE.Sphere(new THREE.Vector3(0,0,9),52);
+  state.target.z = 9;
+  state.distance = 38.4 / Math.tan(Math.PI / 10);
+  state.style = "shadedEdges";
+  state.sketchPlane = new THREE.Plane(new THREE.Vector3(0,0,1),-18);
+  state.sketchFilters = new SelectionFilters(sketchKinds);
+  const rim = (z:number) => ({a:{x:-40,y:-30,z}, b:{x:-40,y:30,z},topoId:`rim${z}`});
+  body.edgeSegments = [rim(18),rim(0)];
+  body.vertices = body.edgeSegments.map(edge => edge.a);
+  Object.assign(body,{mesh,projectionEdges:body.edgeSegments});
+  state.cssW = 1108;
+  for (const height of [730,760,788,804]) {
+    state.cssH = height;
+    state.quat.identity();
+    const front = view.project(new THREE.Vector3(-40,-8,18));
+    expect(view.pickSketchModel(front.x,front.y,false)?.id).toBe("rim18");
+    state.quat.set(0,1,0,0);
+    for (const y of [-8,-30]) {
+      const p = view.project(new THREE.Vector3(-40,y,0));
+      expect(view.pickSketchModel(p.x,p.y,false)).toBeNull();
+      expect(view.pickProjectionSource(p.x,p.y)?.edgeRef?.topoId).toBe("rim0");
+    }
+  }
+});
+
 test("filters apply in priority order, pause without clearing and yield to explicit command picks", () => {
   const { view, state } = scene(20000);
   const filters = view.modelFilters;

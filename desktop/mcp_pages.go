@@ -26,6 +26,9 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 	a.svc.mu.Lock()
 	defer a.svc.mu.Unlock()
 	t := a.svc.ws.activeTab()
+	if t.kind == "home" && (what == "" || what == "summary" || what == "state") && args.DocID == "" && args.IfRevision == nil {
+		return mcp.JSONResult(a.compactActiveDocLocked())
+	}
 	if conflict := args.conflictLocked(t); conflict != nil {
 		return conflict
 	}

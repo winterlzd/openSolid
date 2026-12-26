@@ -153,7 +153,7 @@ func (sol *solver) tryTangentPull(active []int, at []float64) bool {
 // pointer jump must not move its locked point to another isolated solution.
 // Treat both axes of a point together: one radial coordinate may have zero
 // first derivative along a circle even though the point itself is movable.
-func (sol *solver) filterRigidPulls(active []int) {
+func (sol *solver) resolveConstrainedPulls(active []int) {
 	if len(sol.pulls) == 0 || len(active) == 0 {
 		return
 	}
@@ -187,4 +187,72 @@ func (sol *solver) filterRigidPulls(active []int) {
 		}
 	}
 	sol.pulls = filtered
+	if sol.acceptRadialPull(movable) {
+		sol.pulls = nil
+	}
+}
+
+// A drag through the pivot of a fixed-length segment has zero tangential
+// gradient at the old endpoint, so LM alone can stall on the wrong side.
+// For a single circular handle the nearest point is the radial projection.
+// Only take this shortcut when the pivot and radius cannot move, and when
+// turning this handle alone preserves every hard equation.
+func (sol *solver) acceptRadialPull(movable map[int]bool) bool {
+	if len(sol.pulls) != 2 || sol.pulls[0].key != sol.pulls[1].key || sol.pulls[0].key.point < 0 {
+		return false
+	}
+	k := sol.pulls[0].key
+	p := PointRef{k.entity, k.point}
+	locked := func(center PointRef) bool {
+		i, ok := sol.index[varKey{center.Entity, center.Point}]
+		return center.Entity == "" || center.Entity == "__origin__" || ok && !movable[i] && !movable[i+1]
+	}
+	for _, c := range sol.s.Constraints {
+		var pivot PointRef
+		switch {
+		case c.Kind == Distance && c.Driving && c.pointDistance() && c.Value > 0 &&
+			c.Dir != "horizontal" && c.Dir != "vertical" && (c.A == p || c.B == p):
+			pivot = c.A
+			if pivot == p {
+				pivot = c.B
+			}
+		case c.Kind == PointOnCircle && c.A == p:
+			id := first(c.Refs)
+			radius, ok := sol.index[varKey{id, -1}]
+			if !ok || movable[radius] {
+				continue
+			}
+			pivot = PointRef{id, 0}
+		case (c.Kind == Radius || c.Kind == Diameter) && c.Driving && first(c.Refs) == k.entity &&
+			k.point > 0 && sol.entity(k.entity).Kind == EntityArc:
+			pivot = PointRef{k.entity, 0}
+		default:
+			continue
+		}
+		if !locked(pivot) {
+			continue
+		}
+		center := sol.point(pivot)
+		to := V2(sol.pulls[0].target, sol.pulls[1].target).Sub(center).Unit()
+		if to == (Vec2{}) {
+			// All angles are equally close at the pivot. Keep the old one.
+			return true
+		}
+		pt := &sol.entity(k.entity).Pts[k.point]
+		old := *pt
+		// A second solution can satisfy a parallel relation after a 180°
+		// flip. Probe a quarter turn to rule out rotating an endpoint in
+		// isolation when another entity must turn with it.
+		var r []float64
+		for _, offset := range [...]Vec2{old.Sub(center).Perp(), to.Scale(old.Dist(center))} {
+			*pt = center.Add(offset)
+			r, _ = sol.residualsInto(false, r[:0], false)
+			if !isFiniteVec2(*pt) || !(norm(r) <= sketchHardTolerance) {
+				*pt = old
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }

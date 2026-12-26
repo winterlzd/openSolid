@@ -101,6 +101,131 @@ test("Smart Dimension cycles radius, diameter and arc length before placement", 
   }
 });
 
+test("point preselection highlights just the endpoint and survives selection and center redraws", () => {
+  const sk = sketchView([{id:"line",kind:"line",pts:[{x:20,y:30},{x:100,y:30}]}]);
+  for (const tool of ["select","dimension"] as const) {
+    const hover = new Points();
+    const vp = controllerViewport(sk,new Points(),hover);
+    const lines = (vp as unknown as {sketchHoverLines: LineSegments2}).sketchHoverLines;
+    const controller = new SketchController(vp,{} as SketchHost);
+    controller.setTool(tool);
+    const move = (x:number,y:number) => controller.onMove({x,y,sketch:{x,y}},sk);
+    move(60,tool === "dimension" ? 38 : 30);
+    expect(lines.visible).toBeTrue();
+    move(99,32);
+    expect(hover.visible).toBeTrue();
+    expect(lines.visible).toBeFalse();
+    vp.setSelection([]);
+    vp.setSketchCenterHint(null);
+    expect(hover.visible).toBeTrue();
+    expect(Array.from(hover.geometry.getAttribute("position").array)).toEqual([100,30,0]);
+    expect(lines.visible).toBeFalse();
+    move(60,30);
+    expect(hover.visible).toBeFalse();
+    expect(lines.visible).toBeTrue();
+    move(60,80);
+    expect(lines.visible).toBeFalse();
+  }
+});
+
+test("Smart Dimension places axis-aligned lengths beyond either end without snapping the label", async () => {
+  for (const vertical of [false,true]) {
+    const p = (x:number,y:number) => vertical ? {x:y,y:x} : {x,y};
+    const sk = sketchView([{id:"line",kind:"line",pts:[p(20,30),p(100,30)]}]);
+    for (const pair of [false,true]) {
+      const vp = controllerViewport(sk);
+      let readout = "";
+      vp.setCursorBadge = badge => { readout = badge?.readout ?? ""; };
+      let resolve: (args: unknown[]) => void;
+      const promise = new Promise<unknown[]>(r => { resolve = r; });
+      let preview: Vec2 | null = null;
+      const controller = new SketchController(vp,{
+        askDimensionValue: async ({initial}) => ({value:initial}),
+        addDimension: async (...args) => resolve(args),
+        onCursorInfo: info => { preview = info.pos; },
+      } as SketchHost);
+      controller.setTool("dimension");
+      const event = (x:number,y:number) => ({...p(x,y),sketch:p(x,y),ctrl:false,shift:false});
+      controller.onDown(event(pair ? 20 : 60,30),sk);
+      if (pair) controller.onDown(event(100,30),sk);
+      const at = event(pair ? -17 : 137,3);
+      controller.onMove(at,sk);
+      expect(preview).toEqual(at.sketch);
+      expect(readout).toContain("80");
+      controller.onDown(at,sk);
+      expect((await promise).slice(4,7)).toEqual([80,vertical ? "vertical" : "horizontal",at.sketch]);
+    }
+  }
+});
+
+test("Smart Dimension refreshes the direction at a stationary pointer after zoom", () => {
+  const sk = sketchView([{id:"l",kind:"line",pts:[{x:20,y:30},{x:100,y:90}]}]);
+  const vp = controllerViewport(sk);
+  let scale = 1, readout = "";
+  vp.project = p => ({x:p.x*scale,y:p.y*scale,behind:false,ndcZ:0});
+  vp.sketchPoint = (x,y) => ({x:x/scale,y:y/scale});
+  vp.setCursorBadge = badge => { readout = badge?.readout ?? ""; };
+  const controller = new SketchController(vp,{} as SketchHost);
+  controller.setTool("dimension");
+  controller.onDown({x:60,y:60,sketch:{x:60,y:60},shift:false,ctrl:false},sk);
+  controller.onMove({x:80,y:120,sketch:{x:80,y:120}},sk);
+  expect(readout).toBe("水平 80");
+  scale = 2;
+  controller.refreshOverlayScale();
+  expect(readout).toBe("对齐 100");
+  controller.updateModifiers(true,false);
+  expect(readout).toBe("对齐 100");
+});
+
+test("Modify pins the aligned preview and ignores late confirmation after changing tools", async () => {
+  const sk = sketchView([{id:"l", kind:"line", pts:[{x:20,y:30},{x:100,y:30}]}]);
+  const vp = controllerViewport(sk);
+  let readout = "";
+  vp.setCursorBadge = badge => { readout = badge?.readout ?? ""; };
+  const opened = Promise.withResolvers<void>();
+  const value = Promise.withResolvers<{value:number}>();
+  let submitted = false;
+  const controller = new SketchController(vp,{
+    askDimensionValue: () => { opened.resolve(); return value.promise; },
+    addDimension: async () => { submitted = true; },
+  } as SketchHost);
+  const pointer = (x:number,y:number) => ({x,y,sketch:{x,y},ctrl:false,shift:false});
+  controller.setTool("dimension");
+  controller.onDown(pointer(60,30),sk);
+  controller.onMove(pointer(120,65),sk);
+  controller.cycleDimensionMode(sk);
+  expect(readout).toContain("水平");
+  controller.cycleDimensionMode(sk);
+  expect(readout).toContain("对齐"); // Skip a vertical span of zero.
+  controller.onDown(pointer(120,65),sk);
+  await opened.promise;
+  controller.onMove(pointer(100,30),sk);
+  controller.cycleDimensionMode(sk);
+  controller.refreshOverlayScale();
+  expect(readout).toBe("");
+  expect(vp.scene.children.some(child => child.visible && child.children.some(line => line.visible))).toBeTrue();
+  controller.setTool("select");
+  value.resolve({value:42});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(submitted).toBeFalse();
+});
+
+test("dimension arrows keep a constant pixel size and point inwards on short spans", () => {
+  const line = {id:"l",kind:"line",pts:[{x:10,y:10},{x:90,y:10}]};
+  const sk = sketchView([line]);
+  const c = {...dimension("distance",80),a:{entity:"l",point:0},b:{entity:"l",point:1},dir:"horizontal",pos:{x:50,y:30}};
+  for (const pixel of [0.25,1,5]) {
+    const geom = computeConstraintDimGeometry(sk,c,undefined,pixel)!;
+    expect(geom).toHaveLength(7);
+    const [left,right] = [geom[3]!,geom[5]!];
+    expect(left.a).toEqual({x:10,y:30});
+    expect(right.a).toEqual({x:90,y:30});
+    expect((left.b.x-left.a.x)/pixel).toBe(pixel===5 ? -8 : 8);
+    expect((right.b.x-right.a.x)/pixel).toBe(pixel===5 ? 8 : -8);
+    expect(Math.abs(left.b.y-left.a.y)/pixel).toBe(2.5);
+  }
+});
+
 test("Command-click adds and removes individual endpoint highlights in the viewport", async () => {
   const sk = sketchView([{ id: "line", kind: "line", pts: [{ x: 10, y: 30 }, { x: 70, y: 40 }] }]);
   const markers = new Points();
@@ -196,7 +321,7 @@ test("a coupled point draws one tangent, follows zoom and is hidden outside sele
   };
   checkTangent();
   scale = 5;
-  controller.refreshMobilityScale();
+  controller.refreshOverlayScale();
   checkTangent();
   controller.setTool("line");
   expect(active()).toHaveLength(0);
@@ -235,6 +360,20 @@ test("endpoint preview and drop use the same inferred alignment, Ctrl bypasses i
   expect(moves).toHaveLength(2);
   expect(moves[1]).toEqual(moves[0]);
   expect(moves[1]).toMatchObject({target:{x:10,y:120},contacts:[{kind:"vertical"}]});
+
+  moves.length = 0;
+  controller.onDown(pointer(90,60),sk);
+  controller.onMove(pointer(100,32),sk);
+  await controller.flushEdits();
+  controller.updateModifiers(true,false);
+  await controller.flushEdits();
+  expect(moves[1]).toEqual({target:{x:100,y:32},contacts:undefined});
+  controller.updateModifiers(false,false);
+  await controller.flushEdits();
+  await controller.finishDrag(true);
+  expect(moves).toHaveLength(4);
+  expect(moves[2]).toEqual(moves[0]);
+  expect(moves[3]).toEqual(moves[0]);
 });
 
 test("dragging an endpoint snaps to another segment instead of its own endpoint and attaches only on release", async () => {

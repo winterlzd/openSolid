@@ -24,10 +24,11 @@ import (
 )
 
 type windowRegistry struct {
-	mu      sync.Mutex
-	windows []*mygo.Window
-	menu    *mygo.Menu
-	svc     *Solid
+	mu         sync.Mutex
+	windows    []*mygo.Window
+	menu       *mygo.Menu
+	menuLabels map[*mygo.MenuItem]menuLabel
+	svc        *Solid
 }
 
 var (
@@ -67,7 +68,7 @@ func main() {
 		}
 	}
 
-	svc := newSolid()
+	svc := newDesktopSolid()
 	stopRecovery := svc.startRecovery()
 	defer stopRecovery()
 	appReg.svc = svc
@@ -103,6 +104,7 @@ func main() {
 		menu := buildAppMenu(svc)
 		appReg.mu.Lock()
 		appReg.menu = menu
+		appReg.menuLabels = menuSources(menu.Items())
 		appReg.mu.Unlock()
 		app.SetMenu(menu)
 
@@ -125,7 +127,7 @@ func main() {
 			_, err := svc.OpenPath(path)
 			finish()
 			if err != nil {
-				_, _ = mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning, Title: "打开零件", Message: "无法打开所选文档", Detail: err.Error(), Buttons: []string{"好"}})
+				_, _ = mygo.Dialog.Message(mygo.MessageOptions{Parent: w, Type: mygo.MessageWarning, Title: tr("打开零件"), Message: tr("无法打开所选文档"), Detail: err.Error(), Buttons: []string{tr("好")}})
 				return
 			}
 		}()
@@ -163,8 +165,8 @@ func (s *Solid) SetGBViews(enabled bool) {
 	if menu != nil {
 		label := strings.TrimSuffix(side.Label, "基准面")
 		menu.ItemByID("view.left").SetVisible(!enabled)
-		menu.ItemByID("view.side").SetLabel(label)
-		menu.ItemByID("sketch.side").SetLabel("新建草图（" + label + "）")
+		setMenuLabel(menu.ItemByID("view.side"), label, "")
+		setMenuLabel(menu.ItemByID("sketch.side"), "新建草图（"+label+"）", "")
 	}
 }
 
@@ -172,6 +174,7 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
 		{Label: "文件", Submenu: []*mygo.MenuItem{
+			{Label: "主页…", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "home") }},
 			{Label: "新建…", Accelerator: "CmdOrCtrl+N", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new") }},
 			{Label: "新建零件", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new:part") }},
 			{Label: "新建装配体", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "new:assembly") }},
@@ -284,9 +287,9 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 				mygo.Dialog.Message(mygo.MessageOptions{
 					Parent:  w,
 					Type:    mygo.MessageInfo,
-					Title:   "关于 openSolid",
+					Title:   tr("关于 openSolid"),
 					Message: "openSolid",
-					Detail:  "跨平台参数化 CAD 原型 · Go + mygo · 内核 openSolid/cad",
+					Detail:  tr("跨平台参数化 CAD 原型 · Go + mygo · 内核 openSolid/cad"),
 				})
 			}},
 		}},
@@ -402,6 +405,9 @@ func activeWindow() *mygo.Window {
 }
 
 func windowTitle(snap Snapshot) string {
+	if snap.DocType == "home" {
+		return "openSolid"
+	}
 	name := snap.Title
 	if name == "" {
 		name = "*零件"
@@ -424,26 +430,18 @@ func syncUI(snap Snapshot, emitChanged bool) {
 			required := snap.Kernel != nil && snap.Kernel.Required
 			it.SetEnabled(partReady && (snap.ExactAvailable || required))
 			if required {
-				it.SetLabel("关闭严格精确重建")
+				setMenuLabel(it, "关闭严格精确重建", "")
 			} else {
-				it.SetLabel("开启严格精确重建")
+				setMenuLabel(it, "开启严格精确重建", "")
 			}
 		}
 		if it := menu.ItemByID("edit.undo"); it != nil {
 			it.SetEnabled(snap.CanUndo)
-			if snap.UndoLabel != "" {
-				it.SetLabel("撤销 " + snap.UndoLabel)
-			} else {
-				it.SetLabel("撤销")
-			}
+			setMenuLabel(it, "撤销", snap.UndoLabel)
 		}
 		if it := menu.ItemByID("edit.redo"); it != nil {
 			it.SetEnabled(snap.CanRedo)
-			if snap.RedoLabel != "" {
-				it.SetLabel("重做 " + snap.RedoLabel)
-			} else {
-				it.SetLabel("重做")
-			}
+			setMenuLabel(it, "重做", snap.RedoLabel)
 		}
 	}
 
@@ -471,7 +469,7 @@ func run(w *mygo.Window, command string) {
 		}
 		return
 	}
-	if value, ok := workspaces.Load(w); ok && (command == "app:settings" || command == "newDialog") {
+	if value, ok := workspaces.Load(w); ok && (command == "app:settings" || command == "newDialog" || command == "home" || strings.HasPrefix(command, "new:") || command == "new" || command == "open") {
 		w.Update(func() { value.(*nativeWorkspace).run(command) })
 		return
 	}

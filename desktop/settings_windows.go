@@ -224,7 +224,7 @@ func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
 	d := &winSettings{pages: pages, fields: map[string]uint16{}, fonts: map[uint16]uintptr{}}
 	// WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT
 	t := optionsTemplate{0x0840 | 0x80, 0x80c8, 0, 0, 0, 0, 0, 446, 286, 0, 0}
-	t.text("openSolid 设置")
+	t.text(tr("openSolid 设置"))
 	t = append(t, 9)
 	t.text("Segoe UI")
 	t.add(0x83, winSidebar, 9, 10, 102, 236, winVisible|winTab|0x00a00101, "")
@@ -243,7 +243,7 @@ func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
 					t.add(0x85, id, 276, y, 152, 130, winTab|0x200003, "")
 				} else {
 					t.add(0x81, id, 276, y, 152, 15, winTab|0x800080, "")
-					t.add(0x82, id+2, 126, y+19, 302, 17, 0, "前视基准面   ·   Ø28.00 ±0.05   ·   剖面 A-A")
+					t.add(0x82, id+2, 126, y+19, 302, 17, 0, tr("前视基准面  ·  Ø28.00 ±0.05  ·  剖面 A-A"))
 					y += 20
 				}
 			}
@@ -251,10 +251,10 @@ func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
 			id += 3
 		}
 	}
-	t.add(0x80, 3, 9, 257, 64, 18, winVisible|winTab, "重置本页")
-	t.add(0x80, 4, 78, 257, 64, 18, winVisible|winTab, "全部重置")
-	t.add(0x80, 1, 304, 257, 62, 18, winVisible|winTab|1, "确定")
-	t.add(0x80, 2, 373, 257, 62, 18, winVisible|winTab, "取消")
+	t.add(0x80, 3, 9, 257, 64, 18, winVisible|winTab, tr("重置本页"))
+	t.add(0x80, 4, 78, 257, 64, 18, winVisible|winTab, tr("全部重置"))
+	t.add(0x80, 1, 304, 257, 62, 18, winVisible|winTab|1, tr("确定"))
+	t.add(0x80, 2, 373, 257, 62, 18, winVisible|winTab, tr("取消"))
 	previous := activeSettings
 	activeSettings = d
 	defer func() { activeSettings = previous }()

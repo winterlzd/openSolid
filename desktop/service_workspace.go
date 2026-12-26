@@ -108,6 +108,9 @@ type cachedDiskAsm struct {
 // for live cross-document associativity (Part -> Assembly -> Drawing).
 // All methods are called while Solid.mu is held.
 type WorkspaceManager struct {
+	// Empty desktop windows have a revision, but no document identity, model or tab.
+	empty         docTab
+	allowEmpty    bool
 	gbViews       bool // Preference for NEW views only, never part of document history.
 	tabs          []*docTab
 	activeID      string
@@ -120,16 +123,20 @@ type WorkspaceManager struct {
 }
 
 func newWorkspaceManager() *WorkspaceManager {
-	wm := &WorkspaceManager{
+	return &WorkspaceManager{
+		empty:         docTab{kind: "home", rev: 1},
 		tabs:          []*docTab{},
 		maxRev:        1,
 		diskPartCache: make(map[string]*cachedDiskPart),
 		diskAsmCache:  make(map[string]*cachedDiskAsm),
 	}
+}
+
+func (wm *WorkspaceManager) startPart() *docTab {
 	t := wm.createPartTab(cad.NewDocument(), "")
 	wm.tabs = append(wm.tabs, t)
 	wm.activeID = t.id
-	return wm
+	return t
 }
 
 func (wm *WorkspaceManager) nextTabID() string {
@@ -314,10 +321,7 @@ func (wm *WorkspaceManager) activeTab() *docTab {
 		wm.activeID = wm.tabs[0].id
 		return wm.tabs[0]
 	}
-	t := wm.createPartTab(cad.NewDocument(), "")
-	wm.tabs = append(wm.tabs, t)
-	wm.activeID = t.id
-	return t
+	return &wm.empty
 }
 
 func (wm *WorkspaceManager) findTab(id string) *docTab {
@@ -1079,7 +1083,7 @@ func (s *Solid) SwitchTab(docID string) (Snapshot, error) {
 	return s.unlockAndNotify(false), nil
 }
 
-// CloseTab closes the specified tab; if it was the last open tab, a fresh empty Part tab opens.
+// CloseTab returns an empty desktop to Home. Headless sessions keep their initial-part convention.
 func (s *Solid) CloseTab(docID string) (Snapshot, error) {
 	s.mu.Lock()
 	idx := -1
@@ -1099,10 +1103,10 @@ func (s *Solid) CloseTab(docID string) (Snapshot, error) {
 	// can be collected even when the remaining tabs stay open indefinitely.
 	s.ws.tabs = slices.Delete(s.ws.tabs, idx, idx+1)
 	if len(s.ws.tabs) == 0 {
-		fresh := s.ws.createPartTab(cad.NewDocument(), "")
-		fresh.last = "已新建零件"
-		s.ws.tabs = append(s.ws.tabs, fresh)
-		s.ws.activeID = fresh.id
+		s.ws.activeID = ""
+		if !s.ws.allowEmpty {
+			s.ws.startPart().last = "已新建零件"
+		}
 	} else if s.ws.activeID == docID {
 		nextIdx := idx
 		if nextIdx >= len(s.ws.tabs) {
@@ -1136,10 +1140,10 @@ func (s *Solid) ConfirmCloseTab(docID string) bool {
 	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent:             mygo.FocusedWindow(),
 		Type:               mygo.MessageWarning,
-		Title:              "保存更改",
-		Message:            fmt.Sprintf("是否保存对“%s”的更改？", title),
-		Detail:             "如果不保存，自上次保存以来的更改将会丢失。",
-		Buttons:            []string{"保存", "不保存", "取消"},
+		Title:              tr("保存更改"),
+		Message:            fmt.Sprintf(tr("是否保存对“%s”的更改？"), title),
+		Detail:             tr("如果不保存，自上次保存以来的更改将会丢失。"),
+		Buttons:            []string{tr("保存"), tr("不保存"), tr("取消")},
 		DefaultButton:      0,
 		CancelButton:       2,
 		DestructiveButtons: []int{1},
@@ -1389,6 +1393,7 @@ func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob
 		}
 	}
 
+	s.rememberDocument(path, kind)
 	// If the exact path is already open in a tab, replace it in place.
 	if existing := s.ws.findTabByPath(path); existing != nil {
 		newTab.id = existing.id

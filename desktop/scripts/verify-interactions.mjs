@@ -27,8 +27,9 @@ const rpc = async (name, ...args) => {
   return data.result;
 };
 const ready = async page => {
-  await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=webgl2]');
-  await page.waitForTimeout(380); // allow the 260ms Normal To / Fit transition to settle
+  // The final Normal To / Fit frame can arrive after the nominal duration
+  // on software WebGL. Only pick sketch geometry once that frame is drawn.
+  await page.waitForSelector('html[data-boot=ready] #canvas[data-renderer=webgl2]:not([data-camera-transition])');
 };
 async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "") {
   const page = await browser.newPage({ viewport: { width: 1520, height: 988 }, deviceScaleFactor: dpr });
@@ -55,6 +56,8 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
         // outbound panel model here. Geometry and edits still use the Go RPC.
         if (method === "Solid.WorkspaceSync" && location.pathname === "/canvas.html") {
           if (args[0] === "state") window.nativeState = JSON.parse(args[1]);
+          if (args[0] === "renderCamera") window.renderShot = JSON.parse(args[1]);
+          if (args[0] === "settings") window.nativeSettings = JSON.parse(args[1]);
           if (args[0] === "catalog") window.nativeCatalog = JSON.parse(args[1]);
           if (args[0] === "dialog") window.nativeDialog = JSON.parse(args[1]);
           if (args[0] === "restartSoftwareRendering") window.softwareRestartRequested = true;
@@ -251,16 +254,17 @@ async function mechanicalMotion() {
   const motor=key=>page.locator(`[data-motor="motor${key}"]`);
   const ms=id=>page.locator("#ms-"+id);
   const belt=page.locator('.node[data-kind="mate"]').filter({hasText:"皮带1"});
+  const menuItem=name=>page.locator(".ctx-list").getByRole("button",{name,exact:true});
   try{
     await page.setViewportSize({width:1170,height:760});
     await button("传动与运动").click();
     await belt.click({button:"right"});
-    await button("驱动配合…").click();
+    await menuItem("驱动配合…").click();
     await page.locator(".drive-dialog output").filter({hasText:/294\.4\d* mm/}).waitFor();
     await page.keyboard.press("Escape");
     await page.locator(".drive-dialog").waitFor({state:"detached"});
     await belt.click({button:"right"});
-    await button("运动研究…").click();
+    await menuItem("运动研究…").click();
     const graph=ms("frame");
     const slider=()=>graph.inputValue().then(Number);
     const ready=()=>ms("summary").filter({hasText:"61 帧"}).waitFor();
@@ -2110,6 +2114,68 @@ async function confirmSettings(page) {
   await page.locator("#settings-modal").waitFor({state:"detached"});
 }
 
+async function languages() {
+  await reset();
+  const page = await open();
+  const choose = async (code, confirm = true) => {
+    await page.locator("#tb-settings").click();
+    await page.locator("#set-language").selectOption(code);
+    await page.locator("#settings-modal footer button").nth(confirm ? 3 : 2).click();
+    await page.locator("#settings-modal").waitFor({state:"detached"});
+  };
+  await choose("ja", false);
+  assert.equal(await page.locator("html").getAttribute("lang"), "zh-CN");
+  for (const [code, heading, label, command, plane] of [
+    ["en", "Settings", "Language", "Extruded Boss/Base", "Front Plane"],
+    ["ja", "設定", "言語", "押し出しボス/ベース", "正面基準面"],
+    ["zh-CN", "设置", "语言", "拉伸凸台/基体", "前视基准面"],
+  ]) {
+    await choose(code);
+    assert.equal(await page.locator("html").getAttribute("lang"), code);
+    assert.equal(await page.locator('#commands [data-command="feature:extrude"]').innerText(), command);
+    assert.ok((await page.locator('[data-key="plane:Front"]').first().innerText()).includes(plane));
+    await page.reload();
+    await ready(page);
+    assert.equal(await page.locator("html").getAttribute("lang"), code);
+    for (const [width, height] of [[1020,640],[1920,1160]]) {
+      await page.setViewportSize({width, height});
+      await page.locator("#tb-settings").click();
+      const dialog = page.getByRole("dialog", {name:heading, exact:true});
+      assert.equal(await dialog.getByRole("combobox", {name:label,exact:true}).inputValue(), code);
+      for (const button of await dialog.locator("nav button").all()) {
+        await button.click();
+        const overflow = await dialog.evaluate(root => [...root.querySelectorAll("button, section, nav, label, footer")]
+          .filter(el => el.scrollWidth > el.clientWidth + 1 || (el.matches("button") && el.scrollHeight > el.clientHeight + 1))
+          .map(el => el.innerText.slice(0,40)));
+        assert.deepEqual(overflow, [], code + " " + width + " " + overflow);
+      }
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({state:"detached"});
+      for (const tab of await page.locator("#tabs .tab").evaluateAll(tabs => tabs.map(el => el.dataset.tab))) {
+        await page.locator(`#tabs [data-tab="${tab}"]`).click();
+        const clipped = await page.locator("#commands").evaluate(root => [...root.querySelectorAll("button, .cmd-group-label")]
+          .filter(el => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().bottom > root.getBoundingClientRect().bottom + 1)
+          .map(el => el.innerText));
+        assert.deepEqual(clipped, [], code + " " + tab + " " + clipped);
+      }
+      await page.locator('#tabs [data-tab="features"]').click();
+    }
+    await page.locator("#cmd-search").fill(command);
+    assert.ok((await page.locator("#cmd-search-results").innerText()).includes(command));
+    await page.keyboard.press("Escape");
+  }
+  await page.close();
+  const native = await open("linux", 1, "/canvas.html", "all");
+  for (const [code, title, plane] of [["ja","外観","上面基準面"], ["en","Appearance","Top Plane"], ["zh-CN","外观","上视基准面"]]) {
+    await native.evaluate(language => window.trigger("workspace:input",
+      JSON.stringify({kind:"settings", id:"", value:{language}})), code);
+    await native.waitForFunction(([title, plane]) => window.nativeSettings?.[0].title === title &&
+      window.nativeState?.tree?.some(node => node.id === "Top" && node.label === plane), [title, plane]);
+  }
+  await native.close();
+  console.log("PASS language selection, persistence, search, layout and native settings sync");
+}
+
 async function settings() {
   await reset();
   const page = await open("darwin");
@@ -2448,6 +2514,97 @@ async function sketchOnOffsetFace() {
     const converted = await waitForDocument(page,d=>d.sketch?.entities.length===1);
     assert.equal(converted.sketch.entities[0].projection.edgeTopoId,corner.topoId);
     console.log("PASS creating a sketch preserves the offset view and converts the corner beside a split face");
+  } finally { await page.close(); }
+}
+
+async function sketchFeedback() {
+  await reset();
+  await rpc("BeginSketch", "Front");
+  const page = await open();
+  try {
+    const box = await page.locator("#canvas").boundingBox();
+    const x = box.x + box.width/2, y = box.y + box.height/2;
+    const click = (a,b) => page.mouse.click(x+a,y-b);
+    const move = (a,b) => page.mouse.move(x+a,y-b);
+    const badge = page.locator(".vp-cursor-badge");
+    await page.keyboard.press("l");
+    await click(0,0);
+    await click(150,0);
+    const line = await waitForDocument(page,d => d.sketch.entities.length === 1);
+    await page.keyboard.press("Escape");
+    await page.locator('[data-command="sketch:dimension"]').first().click();
+    await click(75,0);
+    await move(215,80);
+    await badge.filter({hasText:"水平"}).waitFor();
+    await click(215,80);
+    const field = page.locator("#dp-val");
+    await field.fill("42");
+    await field.press("Enter");
+    const sized = await waitForDocument(page,d => d.sketch.constraints.some(c=>c.kind==="distance"));
+    assert.equal(sized.sketch.constraints.find(c=>c.kind==="distance").dir,"horizontal");
+    assert.ok(Math.abs(sized.sketch.entities[0].pts[1].x-42)<1e-6);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+z");
+    await waitForDocument(page,d => d.revision !== sized.revision && d.sketch.constraints.length === line.sketch.constraints.length);
+
+    // Keep the pointer still while the modifier changes. A preview cannot
+    // change the document or consume an undo step.
+    await page.keyboard.press("l");
+    await click(-250,-105);
+    await click(-112,-205);
+    const free = await waitForDocument(page,d=>d.sketch.entities.length===2);
+    await page.keyboard.press("Escape");
+    await move(-112,-205);
+    await page.mouse.down();
+    const preview = async action => {
+      const response = page.waitForResponse(r => r.url().endsWith("/Solid.PreviewSketchMove"));
+      await action();
+      const res = await response;
+      assert.ok(res.ok());
+      return (await res.json()).result.entities[1].pts;
+    };
+    const snapped = await preview(() => move(-90,-108));
+    assert.ok(Math.abs(snapped[0].y-snapped[1].y)<1e-6);
+    await badge.filter({hasText:"水平"}).waitFor();
+    const raw = await preview(() => page.keyboard.down("Control"));
+    assert.ok(Math.abs(raw[0].y-raw[1].y)>1e-3);
+    await badge.waitFor({state:"hidden"});
+    assert.deepEqual(await preview(() => page.keyboard.up("Control")),snapped);
+    assert.equal((await state()).revision,free.revision);
+    await page.mouse.up();
+    const drop = await waitForDocument(page,d=>d.revision!==free.revision);
+    assert.deepEqual(drop.sketch.entities[1].pts,snapped);
+    await page.keyboard.press("Control+z");
+    const undo = await waitForDocument(page,d=>d.revision!==drop.revision);
+    assert.deepEqual(undo.sketch.entities,free.sketch.entities);
+    console.log("PASS outlying Smart Dimension, Ctrl snap preview, drop and undo");
+
+    // A fixed length and automatic axis snap were individually feasible,
+    // but dropping inside the radius used to roll the whole gesture back.
+    await reset();
+    await rpc("BeginSketch","Front");
+    const pts = line.sketch.entities[0].pts;
+    const pivot = await rpc("AddEntityEx",{
+      kind:"line",pts,dimensions:["length"],anchors:[{kind:"coincident",point:0}],
+    },[]);
+    assert.equal(pivot.sketch.dof,1);
+    await page.reload();
+    await ready(page);
+    await move(150,0);
+    await page.mouse.down();
+    const projected = page.waitForResponse(r => r.url().endsWith("/Solid.PreviewSketchMove"));
+    await move(-100,1);
+    const result = (await (await projected).json()).result;
+    assert.ok(Math.abs(result.entities[0].pts[1].x + pts[1].x)<1e-6);
+    await page.mouse.up();
+    const rotated = await waitForDocument(page,d=>d.revision!==pivot.revision);
+    assert.equal(rotated.sketch.dof,0);
+    assert.deepEqual(rotated.sketch.entities[0].pts,result.entities[0].pts);
+    await page.keyboard.press("Control+z");
+    const original = await waitForDocument(page,d=>d.revision!==rotated.revision);
+    assert.equal(original.sketch.dof,1);
+    assert.deepEqual(original.sketch.entities[0].pts,pts);
+    console.log("PASS constrained endpoint across pivot with automatic horizontal relation");
   } finally { await page.close(); }
 }
 
@@ -3828,6 +3985,42 @@ async function linearTravel() {
   } finally { await canvas.close(); }
 }
 
+async function nativeRenderControls() {
+  await reset();
+  const {sketchId} = await rpc("BeginSketch", "Front");
+  await rpc("AddRectangle", {x:10,y:20}, {x:70,y:60});
+  await rpc("FinishSketch");
+  const doc = await rpc("AddFeature", {kind:"extrude",sketchId,op:"boss",depth:30});
+  const page = await open("darwin", 1, "/canvas.html");
+  const input = (kind,id) => page.evaluate(a => window.trigger("workspace:input",JSON.stringify(a)),{kind,id});
+  try {
+    const canvas = page.locator("#canvas");
+    const before = await canvas.screenshot();
+    await input("tab","render");
+    await page.waitForFunction(()=>window.nativeState?.tab==="render");
+    const panel = await page.evaluate(()=>window.nativeState);
+    assert.deepEqual(panel.renderItems.map(item=>item.id),doc.bodies.map(body=>body.id));
+    assert.ok(!panel.disabled["render:start"]);
+    assert.equal(await page.evaluate(()=>!!window.renderShot),false);
+    assert.ok(before.equals(await canvas.screenshot()),"render tab changed the modeling preview");
+    await input("renderCamera","capture");
+    await page.waitForFunction(()=>window.renderShot?.action==="capture");
+    const saved = await page.evaluate(()=>window.renderShot);
+    assert.equal(saved.docID,doc.docId);
+    assert.equal(saved.revision,doc.revision);
+    assert.ok(saved.camera.distance>0);
+    assert.deepEqual(saved.camera.target,{x:40,y:40,z:15});
+    await page.evaluate(()=>window.triggerAsync("command","view:front"));
+    await page.waitForSelector("#canvas:not([data-camera-transition])");
+    await input("renderCamera","start");
+    await page.waitForFunction(()=>window.renderShot?.action==="start");
+    const shot = await page.evaluate(()=>window.renderShot);
+    assert.notDeepEqual(shot.camera.rotation,saved.camera.rotation);
+    assert.equal((await state()).revision,doc.revision);
+    console.log("PASS native Render tab preserves viewport pixels and captures the current camera only on request");
+  } finally { await page.close(); }
+}
+
 async function materialDisplay() {
   await reset();
   const plate = await rpc("BeginSketch", "Front");
@@ -4502,13 +4695,16 @@ async function coreInteractions() {
   await networkControls();
   await nurbsControls();
   await openPart();
+  await nativeRenderControls();
   await materialDisplay();
   await boreShadow();
   await settings();
+  await languages();
   await nativeSketchControls();
   await faceSketchVisibility();
   await overlappingFaceSketchLines();
   await sketchOnOffsetFace();
+  await sketchFeedback();
   await sketch();
   await numericSketch();
   await profileRecovery();
@@ -4526,7 +4722,9 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-mirror") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-feedback") {
+    await sketchFeedback();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-mirror") {
     await sketchMirror(false);
     await sketchMirror(true);
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-controls") {
@@ -4622,10 +4820,14 @@ try {
     await assemblyDraw();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "navigation") {
     await navigate(process.env.OPEN_SOLID_NAV_PLATFORM);
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "render") {
+    await nativeRenderControls();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "materials") {
     await materialDisplay();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "travel") {
     await linearTravel();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "languages") {
+    await languages();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "settings") {
     await openPart();
     await settings();

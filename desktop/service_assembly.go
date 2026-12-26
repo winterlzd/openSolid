@@ -619,8 +619,8 @@ func (s *Solid) InsertComponentDialog() (Snapshot, error) {
 	}
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:  mygo.FocusedWindow(),
-		Title:   "插入零部件",
-		Filters: []mygo.FileFilter{{Name: "openSolid 零件和装配体", Extensions: []string{"osd", "osa", "json"}}},
+		Title:   tr("插入零部件"),
+		Filters: []mygo.FileFilter{{Name: tr("openSolid 零件和装配体"), Extensions: []string{"osd", "osa", "json"}}},
 	})
 	if err != nil {
 		return Snapshot{}, err

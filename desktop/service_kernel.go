@@ -109,7 +109,10 @@ func (s *Solid) checkedRebuildContext(parent context.Context, force bool, requir
 		s.mu.Unlock()
 		return state, err
 	}
-	if t == nil || docID != "" && t.id != docID || revision != 0 && t.rev != revision {
+	if t == nil || t.kind == "home" {
+		return fail(fmt.Errorf("请先新建或打开文档"))
+	}
+	if docID != "" && t.id != docID || revision != 0 && t.rev != revision {
 		return fail(fmt.Errorf("当前文档已经更改，请重新检查"))
 	}
 	if t.kind != DocKindPart {

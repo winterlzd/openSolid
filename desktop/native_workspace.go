@@ -31,9 +31,14 @@ type gestureState struct {
 // Model snapshots are immutable after publication. The atomic flag is only for
 // MCP callers off the UI thread. All signal writes run on the window thread.
 type nativeWorkspace struct {
+	studios                             map[string]*renderPanel
+	renderBusy                          *ui.Signal[bool]
+	renderCancel                        context.CancelFunc
+	home                                homeDialog
 	web                                 *mygo.WebView
 	canvasView                          *ui.Signal[*mygo.WebView]
 	ready                               atomic.Bool
+	homeVisible                         atomic.Bool
 	emit                                func(string)
 	state                               *ui.Signal[*workspaceState]
 	catalog                             *ui.Signal[*commandCatalog]
@@ -50,11 +55,14 @@ type nativeWorkspace struct {
 	showSettings                        func([]settingsPage) map[string]string
 	window                              *mygo.Window
 	settingsOpen                        bool
+	language                            int32
 	dialog                              *ui.Signal[*prompt]
 }
 
 func newWorkspace() *nativeWorkspace {
 	return &nativeWorkspace{
+		studios: map[string]*renderPanel{}, renderBusy: ui.NewSignal(false),
+		home:  newHomeDialog(),
 		state: ui.NewSignal(&workspaceState{}), catalog: ui.NewSignal(&commandCatalog{}),
 		icons: map[string]*ui.SVG{}, canvasView: ui.NewSignal[*mygo.WebView](nil),
 		width: ui.NewSignal(float32(268)), gesture: ui.NewSignal(&gestureState{}),
@@ -66,18 +74,48 @@ func newWorkspace() *nativeWorkspace {
 }
 
 func (s *nativeWorkspace) publish(next workspaceState) {
+	previous := s.state.Peek()
+	if previous.DocID != next.DocID || len(previous.Tabs) != len(next.Tabs) {
+		for id := range s.studios {
+			if id != next.DocID && !slices.ContainsFunc(next.Tabs, func(d treeItem) bool { return d.ID == id }) {
+				delete(s.studios, id)
+			}
+		}
+	}
+	if next.Tab == "render" && next.DocID != "" {
+		s.renderSettings(next.DocID)
+	}
 	s.state.Set(&next)
+	if next.DocType == "home" && previous.DocType != "home" {
+		s.newOpen.Set(false)
+		s.searchOpen.Set(false)
+		s.task.Set("")
+		s.showHome()
+	} else if next.DocID != "" && previous.DocID != next.DocID {
+		s.home.open.Set(false)
+	}
 	s.progress.presented(next.DocID, next.Revision)
 	s.ready.Store(true)
 }
 
 func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 	registerWorkspaceFonts()
+	if runtime.GOOS == "darwin" && os.Getenv("OPEN_SOLID_TEST_PACKAGED") == "1" {
+		// WKWebView's default data store is shared with the installed app.
+		// Exercise factory preferences without reading or changing user settings.
+		opts.Page.Session = mygo.NewEphemeralSession()
+		opts.StateKey = ""
+	}
 	s := newWorkspace()
 	opts.Content = ui.View(s.view)
 	w := mygo.NewWindow(opts)
 	s.window = w
 	s.attachProgress(w)
+	w.OnClosed(func() {
+		if s.renderCancel != nil {
+			s.renderCancel()
+		}
+	})
 	s.showSettings = s.settingsPresenter(w)
 	web, err := w.NewWebView(mygo.WebViewOptions{URL: workspaceCanvasURL(), Page: opts.Page, Transparent: opts.Transparent, BackgroundColor: opts.BackgroundColor})
 	if err != nil {
@@ -138,6 +176,7 @@ type workspaceState struct {
 	DocID, DocType, Title, Tab, Manager, Units, View, Panel, Status, Tool, Selection, Preview, Style, Side, Platform string
 	Configs, Dimensions, Filters, Materials                                                                          []treeItem
 	Tabs, Tree, Sheets                                                                                               []treeItem
+	RenderItems                                                                                                      []treeItem
 	Disabled                                                                                                         map[string]string
 	Active                                                                                                           map[string]bool
 	Fields                                                                                                           map[string]any
@@ -168,6 +207,12 @@ func (svc *Solid) WorkspaceSync(ctx context.Context, channel, data string) error
 	var target any
 	var update func()
 	switch channel {
+	case "renderCommand":
+		update = func() { s.renderCommand(data) }
+	case "renderCamera":
+		var shot renderCameraMessage
+		target = &shot
+		update = func() { s.handleCamera(svc, shot) }
 	case "restartSoftwareRendering":
 		if runtime.GOOS != "windows" || windowsSoftwareRendering {
 			return fmt.Errorf("当前无法切换到软件渲染")
@@ -212,13 +257,15 @@ func (svc *Solid) WorkspaceSync(ctx context.Context, channel, data string) error
 		update = s.openSettings
 	case "search":
 		update = func() { s.searchOpen.Set(true) }
+	case "home":
+		update = s.showHome
 	case "new":
 		update = func() { s.newOpen.Set(true) }
 	case "coords":
 		update = func() { s.coords.Set(data) }
 	case "notice":
 		update = func() {
-			s.notice.Set(data)
+			s.notice.Set(tr(data))
 			s.noticeSeq++
 			seq := s.noticeSeq
 			time.AfterFunc(4*time.Second, func() {
@@ -252,15 +299,35 @@ func (s *nativeWorkspace) send(kind, id string, value any) {
 	}
 }
 func (s *nativeWorkspace) run(id string) {
+	if strings.HasPrefix(id, "render:") {
+		s.renderCommand(strings.TrimPrefix(id, "render:"))
+		return
+	}
+	if strings.HasPrefix(id, "new:") {
+		s.send("new", strings.TrimPrefix(id, "new:"), nil)
+		return
+	}
 	switch id {
+	case "home":
+		s.showHome()
+	case "open":
+		if s.home.open.Peek() || s.state.Peek().DocType == "home" {
+			s.homeOpenFile("", recentDocument{})
+		} else {
+			s.send("command", id, nil)
+		}
 	case "help:shortcuts":
 		s.task.Set("帮助")
 	case "search":
 		s.searchOpen.Set(true)
 	case "app:settings":
 		s.openSettings()
-	case "newDialog":
-		s.newOpen.Set(true)
+	case "newDialog", "new":
+		if s.state.Peek().DocType == "home" {
+			s.showHome()
+		} else {
+			s.newOpen.Set(true)
+		}
 	default:
 		s.send("command", id, nil)
 	}
@@ -329,16 +396,28 @@ func (s *nativeWorkspace) menuItems(items []commandSpec) func(*ui.Menu) {
 	return func(m *ui.Menu) {
 		for _, a := range items {
 			reason := s.state.Peek().Disabled[a.ID]
-			m.Item(a.Label).Disabled(reason != "").Tooltip(reason).OnClick(func() {
+			m.Item(tr(a.Label)).Disabled(reason != "").Tooltip(tr(reason)).OnClick(func() {
 				s.run(a.ID)
 			})
 		}
 	}
 }
 func (s *nativeWorkspace) tool(a commandSpec, mode string) {
-	reason := func() string { return s.state.Get().Disabled[a.ID] }
+	a.Label, a.Hint = tr(a.Label), tr(a.Hint)
+	reason := func() string {
+		if a.ID == "render:start" && s.renderBusy.Get() {
+			return tr("正在渲染")
+		}
+		return tr(s.state.Get().Disabled[a.ID])
+	}
 	b := flat(a.Label).Disabled(func() bool { return reason() != "" }).Tooltip(func() string { return strings.TrimSpace(a.Label + " " + a.Hint + " " + reason()) }).
-		Checked(func() bool { return s.state.Get().Active[a.ID] }).
+		Checked(func() bool {
+			st := s.state.Get()
+			if p := s.studios[st.DocID]; p != nil && st.Tab == "render" && strings.HasPrefix(a.ID, "render:") {
+				return a.ID == "render:"+p.page.Get()
+			}
+			return st.Active[a.ID]
+		}).
 		Style(style.Checked(style.Background(style.Palette.Accent.Alpha(.17)), style.BorderWidth(1), style.BorderColor(style.Palette.Accent.Alpha(.7)), style.TextColor(style.Palette.Accent)))
 	switch mode {
 	case "icon":
@@ -362,14 +441,14 @@ func (s *nativeWorkspace) tool(a commandSpec, mode string) {
 		if mode == "small" {
 			h = 24
 		}
-		flat(a.Label+"选项").Style(style.Width(13), style.Height(h)).PopoverMenuButton(s.menuItems(a.Flyout)).Children(func() { ui.Text("▾").Style(style.FontSize(9), style.TextColor(style.Palette.TextMuted)) })
+		flat(a.Label+tr("选项")).Style(style.Width(13), style.Height(h)).PopoverMenuButton(s.menuItems(a.Flyout)).Children(func() { ui.Text("▾").Style(style.FontSize(9), style.TextColor(style.Palette.TextMuted)) })
 	}
 }
 
 // The window draws the traffic lights / caption buttons over this row.
 // Keep the draggable region clear of the system insets, including on resize
 // and when the window enters or leaves full screen.
-func (s *nativeWorkspace) titleBar(platform string) {
+func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 	c := ui.Current()
 	bar := c.TitleBar().Get()
 	width := c.Size().Get().Width
@@ -380,7 +459,7 @@ func (s *nativeWorkspace) titleBar(platform string) {
 	}
 	narrow := width-left-right < 820
 	button := func(id, label, icon string) ui.Element {
-		return flat(label).Style(style.Width(25), style.Height(25), style.NoShrink(true)).Children(func() { s.icon(icon, 17) }).OnClick(func() {
+		return flat(tr(label)).Style(style.Width(25), style.Height(25), style.NoShrink(true)).Children(func() { s.icon(icon, 17) }).OnClick(func() {
 			s.run(id)
 		})
 	}
@@ -395,8 +474,14 @@ func (s *nativeWorkspace) titleBar(platform string) {
 			ui.Text("openSolid").Style(style.FontSize(12.5), style.FontWeight(600), style.NoWrap(true), style.Padding(0, 7, 0, 0))
 		}
 		separator(16)
+		button("home", "主页", "home")
 		button("newDialog", "新建", "new")
 		button("open", "打开", "open")
+		if empty {
+			ui.Spacer()
+			button("app:settings", "设置", "settings")
+			return
+		}
 		button("save", "保存", "save")
 		separator(16)
 		button("undo", "撤销", "undo").Disabled(func() bool { return !s.state.Get().CanUndo })
@@ -408,9 +493,9 @@ func (s *nativeWorkspace) titleBar(platform string) {
 			kind := ui.NewMemo(func() string {
 				st := s.state.Get()
 				if st.Tool != "" {
-					return "草图"
+					return tr("草图")
 				}
-				return map[string]string{"assembly": "装配体", "drawing": "工程图", "part": "零件"}[st.DocType]
+				return tr(map[string]string{"assembly": "装配体", "drawing": "工程图", "part": "零件"}[st.DocType])
 			})
 			ui.Show(func() bool { return kind.Get() != "" }, func() {
 				ui.Text(kind).Style(style.NoWrap(true), style.NoShrink(true), style.FontSize(10.5), style.TextColor(style.Palette.Accent), style.Padding(3, 7), style.Background(style.Palette.Accent.Alpha(.13)), style.Radius(5))
@@ -428,10 +513,10 @@ func (s *nativeWorkspace) titleBar(platform string) {
 			}).Style(style.NoWrap(true), style.FontSize(12.5), style.FontWeight(500), style.MinWidth(0), style.Overflow(style.Clip))
 		})
 		if !narrow {
-			flat("搜索命令 (W)").Style(style.Width(162), style.Height(25), style.Padding(0, 8), style.Justify(style.Start), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6)).Children(func() {
+			flat(tr("搜索命令 (W)")).Style(style.Width(186), style.Height(25), style.Padding(0, 8), style.Justify(style.Start), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(6)).Children(func() {
 				row().Children(func() {
 					s.icon("zoomArea", 14)
-					ui.Text("搜索命令 (W)…").Style(style.TextColor(style.Palette.TextMuted), style.FontSize(11))
+					ui.Text(tr("搜索命令 (W)…")).Style(style.TextColor(style.Palette.TextMuted), style.FontSize(11))
 				})
 			}).OnClick(func() {
 				s.searchOpen.Set(true)
@@ -465,12 +550,12 @@ func (s *nativeWorkspace) documents() {
 						}).OnClick(func() {
 							s.send("switch", d.ID, nil)
 						})
-						flat("关闭文档").Style(style.Width(23), style.Height(21)).Children(func() { ui.Text("×").Style(style.FontSize(14), style.TextColor(style.Palette.TextMuted)) }).OnClick(func() {
+						flat(tr("关闭文档")).Style(style.Width(23), style.Height(21)).Children(func() { ui.Text("×").Style(style.FontSize(14), style.TextColor(style.Palette.TextMuted)) }).OnClick(func() {
 							s.send("close", d.ID, nil)
 						})
 					})
 				})
-				flat("新建文档").Style(style.Width(26), style.Height(25)).Children(func() { ui.Text("＋").Style(style.FontSize(15)) }).OnClick(func() {
+				flat(tr("新建文档")).Style(style.Width(26), style.Height(25)).Children(func() { ui.Text("＋").Style(style.FontSize(15)) }).OnClick(func() {
 					s.newOpen.Set(true)
 				})
 			})
@@ -481,24 +566,26 @@ func (s *nativeWorkspace) documents() {
 func nativeCommandTabs(docType string) []string {
 	switch docType {
 	case "assembly":
-		return []string{"assembly", "transmission", "evaluate", "view"}
+		return []string{"assembly", "transmission", "evaluate", "view", "render"}
 	case "drawing":
 		return []string{"drawingLayout", "annotation", "sheetFormat"}
 	}
-	return []string{"features", "sketch", "sheetMetal", "weldments", "plastics", "evaluate", "dimxpert", "surfaces", "view"}
+	return []string{"features", "sketch", "sheetMetal", "weldments", "plastics", "evaluate", "dimxpert", "surfaces", "view", "render"}
 }
 
 func (s *nativeWorkspace) ribbon(docType string, catalog *commandCatalog) {
 	tabs := nativeCommandTabs(docType)
 	selected := ui.NewSignal(max(0, slices.Index(tabs, s.state.Peek().Tab)))
 	ui.Watch(func() string { return s.state.Get().Tab }, func(key, _ string) { selected.Set(max(0, slices.Index(tabs, key))) })
-	parts := ui.TabsBase(selected)
-	parts.List.Style(style.Height(26), style.Align(style.End), style.Padding(0, 7), style.Gap(2)).OnChange(func() { s.send("tab", tabs[selected.Peek()], nil) }).Children(func() {
-		for _, key := range tabs {
-			label := catalog.Labels[key]
-			parts.Tab().Label(label).Style(style.Height(23), style.Padding(0, 12), style.Align(style.Center), style.Justify(style.Center), style.Radius(6, 6, 0, 0), style.TextColor(style.Palette.TextMuted),
-				style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Surface), style.TextColor(style.Palette.Accent), style.FontWeight(600))).Children(func() { ui.Text(label).Style(style.NoWrap(true), style.FontSize(11.5)) })
-		}
+	ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Height(26), style.NoShrink(true)).Children(func() {
+		parts := ui.TabsBase(selected)
+		parts.List.Style(style.NoShrink(true), style.Height(26), style.Align(style.End), style.Padding(0, 7), style.Gap(2)).OnChange(func() { s.send("tab", tabs[selected.Peek()], nil) }).Children(func() {
+			for _, key := range tabs {
+				label := tr(catalog.Labels[key])
+				parts.Tab().Label(label).Style(style.NoShrink(true), style.Height(23), style.Padding(0, 9), style.Align(style.Center), style.Justify(style.Center), style.Radius(6, 6, 0, 0), style.TextColor(style.Palette.TextMuted),
+					style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Surface), style.TextColor(style.Palette.Accent), style.FontWeight(600))).Children(func() { ui.Text(label).Style(style.NoWrap(true), style.FontSize(11.5)) })
+			}
+		})
 	})
 	ui.DynamicOn(selected.Get, func(index int) {
 		ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Height(79)).Children(func() {
@@ -524,7 +611,7 @@ func (s *nativeWorkspace) ribbon(docType string, catalog *commandCatalog) {
 								}
 							}
 						})
-						ui.Text(g.Label).Style(style.NoWrap(true), style.FontSize(10), style.TextColor(style.Palette.TextMuted))
+						ui.Text(tr(g.Label)).Style(style.NoWrap(true), style.FontSize(10), style.TextColor(style.Palette.TextMuted))
 					})
 				}
 			})
@@ -537,18 +624,44 @@ func (s *nativeWorkspace) view() {
 	c.SetThemes(workspaceTheme(ui.LightTheme()), workspaceTheme(ui.DarkTheme()))
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.When(func() bool { return !c.Vibrancy().Get() || s.blurDisabled.Get() }, style.Background(style.Palette.Background))).Children(func() {
 		platform := ui.NewMemo(func() string { return s.state.Get().Platform })
-		ui.Dynamic(func() { s.catalog.Get(); s.titleBar(platform.Get()) })
-		ui.Dynamic(func() { s.catalog.Get(); s.documents() })
-		ui.DynamicOn(func() string { return s.state.Get().DocType }, func(kind string) {
-			ui.DynamicOn(s.catalog.Get, func(cat *commandCatalog) { s.ribbon(kind, cat) })
+		empty := ui.NewMemo(func() bool { return s.state.Get().DocType == "home" })
+		ui.Dynamic(func() { s.catalog.Get(); s.titleBar(platform.Get(), empty.Get()) })
+		ui.Show(empty.Get, func() {
+			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
+				s.icon("logo", 56)
+				ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { ui.Button(tr("打开主页")).OnClick(s.showHome) })
+			})
 		})
-		ui.Row().Style(style.Align(style.Stretch), style.Grow(1), style.MinHeight(0)).Children(func() {
-			ui.Split(s.width, s.manager, s.canvas).Limits(ui.SplitLimits{FirstMin: 245, FirstMax: 520, SecondMin: 280}).Style(style.Grow(1), style.MinWidth(0))
-			type taskContext struct{ docType, side string }
-			context := ui.NewMemo(func() taskContext { st := s.state.Get(); return taskContext{st.DocType, st.Side} })
-			ui.Dynamic(func() { s.catalog.Get(); ctx := context.Get(); s.tasks(ctx.docType, ctx.side) })
+		ui.Show(func() bool { return !empty.Get() }, func() {
+			ui.Dynamic(func() { s.catalog.Get(); s.documents() })
+			ui.DynamicOn(func() string { return s.state.Get().DocType }, func(kind string) {
+				ui.DynamicOn(s.catalog.Get, func(cat *commandCatalog) { s.ribbon(kind, cat) })
+			})
 		})
-		ui.Dynamic(func() { s.catalog.Get(); s.status() })
+		ui.Row().Style(style.Align(style.Stretch), style.Grow(1), style.MinHeight(0), style.When(empty.Get, style.Height(0), style.Grow(0), style.Overflow(style.Clip))).Children(func() {
+			ui.Split(s.width, func() { ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.manager() }) }, s.canvas).Limits(ui.SplitLimits{FirstMin: 245, FirstMax: 520, SecondMin: 280}).Style(style.Grow(1), style.MinWidth(0))
+			type taskContext struct{ docType, side, studioID string }
+			context := ui.NewMemo(func() taskContext {
+				st := s.state.Get()
+				ctx := taskContext{docType: st.DocType, side: st.Side}
+				if st.Tab == "render" {
+					ctx.studioID = st.DocID
+				}
+				return ctx
+			})
+			ui.Dynamic(func() {
+				s.catalog.Get()
+				ctx := context.Get()
+				if ctx.studioID != "" {
+					s.renderPane(s.studios[ctx.studioID])
+				} else {
+					s.tasks(ctx.docType, ctx.side)
+				}
+			})
+		})
+		ui.Show(func() bool { return !empty.Get() }, func() { ui.Dynamic(func() { s.catalog.Get(); s.status() }) })
 	})
+	ui.Watch(s.home.open.Get, func(open, _ bool) { s.homeVisible.Store(open) })
+	ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.homeView() })
 	s.modals()
 }

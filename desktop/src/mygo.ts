@@ -4775,7 +4775,7 @@ export const Solid = {
   clearInterference: bind<[], Snapshot>("Solid.ClearInterference", () => []),
   /** ClearMaterial clears the assigned material from the part or a specific body. */
   clearMaterial: bind<[string], Snapshot>("Solid.ClearMaterial", (bodyID: string) => [bodyID]),
-  /** CloseTab closes the specified tab; if it was the last open tab, a fresh empty Part tab opens. */
+  /** CloseTab returns an empty desktop to Home. Headless sessions keep their initial-part convention. */
   closeTab: bind<[string], Snapshot>("Solid.CloseTab", (docID: string) => [docID]),
   /** CommitSketchMove applies a validated move and optional endpoint contact together. */
   commitSketchMove: bind<[SketchMoveInput], Snapshot>("Solid.CommitSketchMove", (in_: SketchMoveInput) => [in_]),
