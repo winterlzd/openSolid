@@ -21,6 +21,12 @@ import { dimensionMenu } from "./ui_tolerance";
 
 // ---- Labels & Formatting --------------------------------------------------
 
+export function drawingVectorLabel(scope: string): string {
+  if (scope === "format") return "仅图框与表格图元";
+  if (scope === "linework") return "线稿（不含着色或位图）";
+  return "静态矢量图纸";
+}
+
 export const VIEW_ORIENT_LABELS: Record<string, string> = {
   front: "前视",
   back: "后视",
@@ -506,7 +512,15 @@ export function renderSheetTabs(
 
   const meta = document.createElement("div");
   meta.className = "sheet-tabs-meta";
-  meta.textContent = drw.background ? `${drw.paperSize} · 已保存图纸预览 · ${drw.background.width}×${drw.background.height} px · 无模型关联` : `${drw.paperSize} (${drw.width}×${drw.height} mm) · 比例 ${formatScaleRatio(drw.scale)} · ${drw.projectionMethod === "thirdAngle" ? "第三视角" : "第一视角 (GB/ISO)"}`;
+  const bg = drw.background;
+  if (bg) {
+    const label = bg.mode === "vector"
+      ? drawingVectorLabel(bg.vectorScope ?? "")
+      : `图纸预览 ${bg.width}×${bg.height} px${bg.vectorScope ? " · 可在图纸属性切换矢量底图" : ""}`;
+    meta.textContent = `${drw.paperSize} · ${label} · 无模型关联`;
+  } else {
+    meta.textContent = `${drw.paperSize} (${drw.width}×${drw.height} mm) · 比例 ${formatScaleRatio(drw.scale)} · ${drw.projectionMethod === "thirdAngle" ? "第三视角" : "第一视角 (GB/ISO)"}`;
+  }
 
   root.append(strip, add, meta);
 }
@@ -595,6 +609,7 @@ export function renderSheetFormatPM(
 ) {
   host.replaceChildren();
   const tb: TitleBlock = { ...drw.titleBlock };
+  const bg = drw.background;
   let paperSize = drw.paperSize || "A3";
   let orientation = drw.orientation || "landscape";
   let scale = drw.scale || 1;
@@ -617,6 +632,18 @@ export function renderSheetFormatPM(
       <div class="pm-group">
         <div class="pm-group-hd">图纸大小与投影标准</div>
         <div class="pm-group-body">
+          ${bg?.vectorScope ? `<div class="pm-row">
+            <label for="sf-background">参考底图</label>
+            <select id="sf-background">
+              ${bg.width > 0 ? `<option value="preview">整页预览</option>` : ""}
+              <option value="vector" ${bg.mode === "vector" ? "selected" : ""}>${drawingVectorLabel(bg.vectorScope)}</option>
+            </select>
+          </div>
+          <div class="pm-hint">${bg.vectorScope === "format" ? "矢量底图不含模型视图。" : ""}底图仅供审阅，导出 PDF 和 SVG 时使用当前选择。</div>` : ""}
+          ${drw.staticItemNames?.length ? `<details class="pm-hint">
+            <summary>原图明细（只读） · ${drw.staticItemNames.length}</summary>
+            <ol>${drw.staticItemNames.map(name => `<li>${escapeHTML(name)}</li>`).join("")}</ol>
+          </details>` : ""}
           <div class="pm-row">
             <label>图幅大小</label>
             <select id="sf-size">
@@ -698,6 +725,7 @@ export function renderSheetFormatPM(
     };
     handlers.apply({
       sheetId: drw.activeSheetId,
+      backgroundMode: wrap.querySelector<HTMLSelectElement>("#sf-background")?.value,
       paperSize,
       orientation,
       scale,

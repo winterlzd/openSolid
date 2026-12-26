@@ -1,6 +1,7 @@
 package exchange
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/xml"
 	"math"
@@ -71,6 +72,131 @@ func TestSWFeatureAssociations(t *testing.T) {
 		mutate(idx)
 		if partial, _, err := idx.candidate(d, ref); err == nil || partial != nil || len(d.Features) > 0 {
 			t.Fatal("accepted an incomplete, ambiguous or invalid history")
+		}
+	}
+}
+
+func TestSWDirectionalHistory(t *testing.T) {
+	requireOCCT(t)
+	for _, rule := range []string{"twoDir", "partialRevolve"} {
+		for _, reverse := range []bool{false, true} {
+			src := cad.NewDocument()
+			var key swKeyword
+			xmlKey := `<Extrusion id="9" Name="Base" Type="Boss-Extrude"><Dimension Name="D2">3</Dimension><Dimension Name="D1">8</Dimension></Extrusion>`
+			sk := addRectSketch(src, "Sketch1", cad.PlaneXY(), 2, 1, 6, 5)
+			sk.SolidWorks = &cad.SolidWorksSketch{ID: 8}
+			sk.SupportRef = &cad.SupportRef{Kind: "standard", ID: "Front"}
+			feature := &cad.Feature{ID: "ref", Kind: cad.FeatExtrude, Op: "boss", SketchID: sk.ID, Depth: 8, Depth2: 3, Both: true, Reverse: reverse}
+			if rule == "partialRevolve" {
+				xmlKey = `<Feature id="9" Name="Base" Type="Revolve"><Dimension Name="D1">125°</Dimension></Feature>`
+				sk.Entities = append(sk.Entities, &cad.Entity{ID: "axis", Kind: cad.EntityLine, Construction: true, Pts: []cad.Vec2{cad.V2(0, 0), cad.V2(0, 10)}})
+				feature = &cad.Feature{ID: "ref", Kind: cad.FeatRevolve, Op: "boss", SketchID: sk.ID, Angle: 125, AxisEntityID: "axis", Reverse: reverse}
+			}
+			if err := xml.Unmarshal([]byte(xmlKey), &key); err != nil {
+				t.Fatal(err)
+			}
+			idx := &swFeatureIndex{items: []swKeyword{{ID: 8, Name: sk.Name, XMLName: xml.Name{Local: "Sketch"}}, key}, hits: map[*swKeyword]int{}}
+			for i := range idx.items {
+				k := &idx.items[i]
+				idx.records = append(idx.records, swFeatureRecord{key: k})
+				idx.hits[k] = 1
+			}
+			ref := cad.NewDocument()
+			ref.Sketches, ref.Features = []*cad.Sketch{sk.Clone()}, []*cad.Feature{feature}
+			plan, err := ref.ExactHistory(ref.Rebuild())
+			if err != nil {
+				t.Fatal(rule, err)
+			}
+			src.Imported, err = RebuildPart(plan)
+			if err != nil {
+				t.Fatal(rule, err)
+			}
+			src.Imported.Format = "sldprt"
+			src.Imported.Parasolid = &cad.ParasolidInfo{SketchStatus: "geometry", SketchesFound: 1, SketchesRecovered: 1}
+			got, err := idx.reconstruct(src)
+			if err != nil {
+				t.Fatal(rule, reverse, err)
+			}
+			raw, err := got.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err = cad.UnmarshalDocument(raw)
+			if err != nil || got.Reconstruction.Steps[0].Rule != rule || got.Features[0].Reverse != reverse || got.Imported != nil {
+				t.Fatal(rule, reverse, err)
+			}
+			if rule == "partialRevolve" {
+				got.Features[0].Angle = 120
+			} else {
+				got.Features[0].Depth2 = 2
+			}
+			build := got.Rebuild()
+			if err := ActivatePart(got, build, nil); err != nil || !(build.ReportedVolume() < got.Reconstruction.Initial.Volume) {
+				t.Fatal("edit failed", rule, reverse, err)
+			}
+			idx.items[1].Dims[0].Value = "0"
+			if bad, err := idx.reconstruct(src); err == nil || bad != nil {
+				t.Fatal("accepted invalid source dimension")
+			}
+		}
+	}
+}
+
+func TestSWThinRingWitnesses(t *testing.T) {
+	const index = `<Keywords><Sketch id="42" Name="S"><Dimension Name="D2">Ø10</Dimension></Sketch>
+	<Extrusion id="53" Name="Base" Type="Extrude-Thin" DissectableChildren="42"><Dimension Name="D5">1</Dimension><Dimension Name="D1">3</Dimension></Extrusion></Keywords>`
+	u := binary.LittleEndian
+	put := func(b []byte, at int, x float64) { u.PutUint64(b[at:], math.Float64bits(x)) }
+	for _, tc := range []struct {
+		side        string
+		depth, endZ float64
+	}{{"one", .003, -.002}, {"reverse", -.003, 0}} {
+		b := make([]byte, 64)
+		u.PutUint32(b[8:], 53)
+		u.PutUint32(b[51:], 14000)
+		u.PutUint32(b[59:], 14000)
+		add := func(name string, meters float64, points [6]float64) {
+			d := make([]byte, 109)
+			copy(d, swString(name))
+			put(d, 8, 2)
+			u.PutUint32(d[16:], 0xffffffff)
+			u.PutUint32(d[24:], 0xfffeff)
+			put(d, 30, meters)
+			for i, x := range points {
+				put(d, 61+8*i, x)
+			}
+			b = append(b, d...)
+		}
+		// Off-centre top-plane sketch. Axial and radial dimensions use
+		// different points of the same circle in model coordinates.
+		add("D1", .003, [6]float64{.007, 0, .004, .007, tc.depth, .004})
+		add("D5", .001, [6]float64{.002, 0, -.001, .002, 0, tc.endZ})
+		src := cad.NewDocument()
+		src.Imported = &cad.ImportedBody{Parasolid: &cad.ParasolidInfo{}}
+		records := append(swCircleLayout(14000), swString("Base")...)
+		idx := recoverSketches(src, []byte(index), append(records, b...))
+		part, steps, err := idx.candidate(src, nil)
+		if err != nil || len(steps) != 1 || steps[0].Rule != "thinRing" || steps[0].SketchSourceID != 42 {
+			t.Fatal(tc, steps, err)
+		}
+		f := part.Features[0]
+		if !f.Thin || f.ThinType != tc.side || f.ThinThickness != 1 || f.Reverse != (tc.depth < 0) || f.Depth != 3 {
+			t.Fatal(tc, f)
+		}
+		for _, alter := range []func([]byte) []byte{
+			func(d []byte) []byte { return d[:len(d)-1] },
+			func(d []byte) []byte { d[59] ^= 1; return d },
+			func(d []byte) []byte { return append(d, swString("D5")...) },
+			func(d []byte) []byte { put(d, 64+30, .004); return d },
+			func(d []byte) []byte { put(d, 64+85, .009); return d },
+			func(d []byte) []byte { put(d, 64+109+61, .003); return d },
+			func(d []byte) []byte { put(d, 64+109+93, .001); return d },
+			func(d []byte) []byte { put(d, 64+109+101, math.NaN()); return d },
+		} {
+			idx.records[1].data = alter(bytes.Clone(b))
+			if bad, _, err := idx.candidate(src, nil); err == nil || bad != nil || len(src.Features) != 0 {
+				t.Fatal("accepted incomplete or inconsistent witnesses", tc)
+			}
 		}
 	}
 }

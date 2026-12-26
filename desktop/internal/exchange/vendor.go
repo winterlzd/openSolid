@@ -57,7 +57,10 @@ func vendorRoot(format string) (string, error) {
 
 // Only private copies with fixed extensions cross the application boundary.
 // The document, UI and MCP cannot supply a command, script, or plugin path.
-func convertVendor(format, src, dst string) error {
+func convertVendor(parent context.Context, format, src, dst string) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	if format == "sldprt" && !strings.EqualFold(filepath.Ext(src), ".step") {
 		return fmt.Errorf("仅导出 SLDPRT 时可调用 SOLIDWORKS")
 	}
@@ -78,20 +81,23 @@ func convertVendor(format, src, dst string) error {
 	base := filepath.Base(dir)
 	input := filepath.Join(dir, base+"-in."+from)
 	output := filepath.Join(dir, base+"-out."+to)
-	if err = createPartFile(input, func(w io.Writer) error { return copyPartFile(w, src) }); err != nil {
+	if err = createPartFile(input, func(w io.Writer) error { return copyPartFile(contextWriter{parent, w}, src) }); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	if format == "f3d" {
 		err = runFusion(ctx, dir, from)
 	} else {
 		err = runSolidWorks(ctx, dir, solidWorksScript, input, output)
 	}
+	if parent.Err() != nil {
+		return parent.Err()
+	}
 	if err != nil {
 		return err
 	}
-	return createPartFile(dst, func(w io.Writer) error { return copyPartFile(w, output) })
+	return createPartFile(dst, func(w io.Writer) error { return copyPartFile(contextWriter{parent, w}, output) })
 }
 
 func runFusion(ctx context.Context, dir, from string) error {

@@ -2,12 +2,41 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestNativeViewOrientationButton(t *testing.T) {
+	s := newWorkspace()
+	s.publish(workspaceState{DocType: "part"})
+	var sent string
+	s.emit = func(data string) { sent = data }
+	const width = 860
+	tt := ui.NewTester(s.canvas, width, 540)
+	defer checkBindings(t, tt)
+	button, ok := tt.Find("视图定向")
+	if !ok {
+		t.Fatal("missing view orientation button")
+	}
+	if err := tt.Click("视图定向"); err != nil {
+		t.Fatal(err)
+	}
+	var action struct {
+		Kind, ID string
+		Value    struct{ FromRight, Top float32 }
+	}
+	if err := json.Unmarshal([]byte(sent), &action); err != nil {
+		t.Fatal(err)
+	}
+	if action.Kind != "command" || action.ID != "view:orient" ||
+		action.Value.FromRight != width-button.X || action.Value.Top != button.Y+button.H+6 {
+		t.Fatalf("wrong view orientation anchor: %s, button %+v", sent, button)
+	}
+}
 
 func TestNativeDocumentOpening(t *testing.T) {
 	s := newWorkspace()
@@ -71,6 +100,47 @@ func TestNativeWorkspace(t *testing.T) {
 	}
 	if s.settingsOpen {
 		t.Error("settings remained open")
+	}
+}
+
+func TestNativeSketchFlyoutIcon(t *testing.T) {
+	s := newWorkspace()
+	s.catalog.Set(&commandCatalog{Icons: map[string]string{
+		"rectCenter": `<rect x="4" y="6" width="16" height="12" fill="#5cb2f7"/>`,
+	}})
+	s.publish(workspaceState{DocType: "part", Tab: "sketch"})
+	var sent string
+	s.emit = func(data string) { sent = data }
+	tt := ui.NewTester(func() {
+		s.tool(commandSpec{ID: "sketch:rect", Label: "矩形", Flyout: []commandSpec{
+			{ID: "sketch:rectCenter", Label: "中心矩形", Icon: "rectCenter"},
+		}}, "large")
+	}, 480, 360)
+	defer checkBindings(t, tt)
+	if err := tt.Click("矩形" + tr("选项")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	item, ok := tt.Find(tr("中心矩形"))
+	if !ok {
+		t.Fatal("missing center rectangle menu item")
+	}
+	pixels := tt.Image()
+	blue := false
+	for x := int(item.X); x < int(item.X)+25; x++ {
+		for y := int(item.Y); y < int(item.Y+item.H); y++ {
+			c := pixels.RGBAAt(x, y)
+			blue = blue || (c.R == 0x5c && c.G == 0xb2 && c.B == 0xf7)
+		}
+	}
+	if !blue {
+		t.Fatal("center rectangle menu item did not draw its colored icon")
+	}
+	if err := tt.Click(tr("中心矩形")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sent, `"id":"sketch:rectCenter"`) {
+		t.Fatalf("wrong sketch command: %s", sent)
 	}
 }
 

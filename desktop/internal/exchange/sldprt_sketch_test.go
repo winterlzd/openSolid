@@ -16,12 +16,16 @@ import (
 const swCircleIndex = `<Keywords><Sketch id="42" Name="S"><Dimension Name="D2">&lt;MOD-DIAM&gt;10</Dimension></Sketch></Keywords>`
 
 func swCircleRecord() []byte {
+	return swCircleLayout(17000)
+}
+
+func swCircleLayout(layout uint32) []byte {
 	b := make([]byte, 169)
 	u := binary.LittleEndian
 	put := func(b []byte, at int, x float64) { u.PutUint64(b[at:], math.Float64bits(x)) }
 	u.PutUint32(b[8:], 42)
-	u.PutUint32(b[49:], 17000)
-	u.PutUint32(b[57:], 17000)
+	u.PutUint32(b[49:], layout)
+	u.PutUint32(b[57:], layout)
 	u.PutUint16(b[157:], 0x8211)
 	u.PutUint32(b[159:], 2)
 	object := func(size int) []byte {
@@ -66,14 +70,24 @@ func swCircleRecord() []byte {
 		}
 		u.PutUint16(e[66:], 0x8a78)
 		u.PutUint32(e[70:], 0xffffffff)
+		if layout == 14000 || layout == 16000 {
+			e = append(e[:53], e[54:]...)
+		}
 		b = append(b, e...)
 	}
-	// Compact transform. Sketch coordinates are in metres, with the
-	// support translated by +12 mm along the normal.
 	m := make([]byte, 130)
 	n := len(m) - 2
-	m[n-50] = 1
-	put(m, n-17, -.012)
+	if layout == 14000 {
+		// Standard top plane, stored as a datum reference and a full rotation.
+		m[n-120], m[n-116], m[n-110], m[n-106] = 3, 1, 2, 1
+		put(m, n-105, 1)
+		put(m, n-65, 1)
+		put(m, n-49, -1)
+	} else {
+		// Compact transform, translated by +12 mm along the normal.
+		m[n-50] = 1
+		put(m, n-17, -.012)
+	}
 	put(m, n-9, 1)
 	b = append(b, m...)
 	b = append(b, 4, 0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0)
@@ -111,6 +125,38 @@ func TestSWSelectedContourSketch(t *testing.T) {
 	idx.records[0].data = data[6:]
 	if _, _, err := idx.candidate(src, nil); err == nil {
 		t.Fatal("selected regions treated as whole sketch")
+	}
+}
+
+func TestSWCircleDimensionLayouts(t *testing.T) {
+	for _, layout := range []uint32{14000, 16000} {
+		data := swCircleLayout(layout)
+		d := recoverCircle(swCircleIndex, data)
+		if len(d.Sketches) != 1 || d.Imported.Parasolid.DrivingDimensions != 1 || d.Sketches[0].Constraints[0].SourceDimension != "D2" {
+			t.Fatal(layout, d.Imported.Parasolid)
+		}
+		if layout == 14000 {
+			sk := d.Sketches[0]
+			if sk.Plane != cad.PlaneXZ() || sk.SupportRef == nil || sk.SupportRef.ID != "Top" {
+				t.Fatal(sk)
+			}
+			for _, at := range []int{120, 116, 110, 106, 105, 25} {
+				mut := bytes.Clone(data)
+				mut[len(data)-14-at] ^= 1
+				if len(recoverCircle(swCircleIndex, mut).Sketches) != 0 {
+					t.Fatal("accepted conflicting top datum", at)
+				}
+			}
+		}
+		pos := bytes.LastIndex(data, swString("D2")) + 8
+		for _, at := range []int{pos + 59, pos + 67, pos - 141 + 59} {
+			mut := bytes.Clone(data)
+			mut[at] ^= 1
+			d := recoverCircle(swCircleIndex, mut)
+			if len(d.Sketches) != 1 || d.Imported.Parasolid.DrivingDimensions != 0 {
+				t.Fatal("bound an inactive, misdirected or ambiguous dimension", layout, at)
+			}
+		}
 	}
 }
 

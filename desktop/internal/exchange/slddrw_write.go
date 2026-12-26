@@ -71,6 +71,7 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 	var names, formats, views []string
 	var checks [][32]byte
 	var active string
+	var modes strings.Builder
 	var keywords struct {
 		XMLName xml.Name `xml:"Keywords"`
 		Sheets  []struct {
@@ -122,6 +123,18 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 			return err
 		}
 		cad.PlotDrawingSheet(sh, build, plot)
+		// A raster underlay or shaded view is missing from the vector stream.
+		// Keep the complete preview authoritative on those sheets.
+		switch bg := sh.Background; {
+		case bg != nil && bg.Mode != "vector":
+			modes.WriteByte('P')
+		case bg != nil && bg.VectorScope == "format":
+			modes.WriteByte('F')
+		case plot.raster || bg != nil && bg.VectorScope == "linework":
+			modes.WriteByte('L')
+		default:
+			modes.WriteByte('V')
+		}
 		if plot.err != nil {
 			return fmt.Errorf("%s：%w", sh.Name, plot.err)
 		}
@@ -159,6 +172,7 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 		return err
 	}
 	if err = a.properties([2]string{"SW-Sheet Name", active}, [2]string{"SW-All Sheet Names", strings.Join(names, "@") + "@"},
+		[2]string{"openSolid-Plot-Modes", modes.String()},
 		[2]string{"SW-All Sheet Format Data", strings.Join(formats, "@@")},
 		[2]string{"SW-Config-Model-View-Sheet-List", fmt.Sprintf("%d:@@%s@", len(views)/4, strings.Join(views, "@"))}); err != nil {
 		return err

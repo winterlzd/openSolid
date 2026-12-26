@@ -88,6 +88,94 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
   return page;
 }
 
+async function viewOrientation() {
+  for (const native of [false, true]) {
+    await reset();
+    let model;
+    if (native) {
+      model = await rpc("NewDoc", "driveTrain");
+    } else {
+      const { sketchId } = await rpc("BeginSketch", "Front");
+      await rpc("AddEntity", { kind: "rect", pts: [{ x: -44, y: -23 }, { x: 44, y: 23 }] });
+      await rpc("FinishSketch");
+      model = await rpc("AddFeature", { kind: "extrude", sketchId, op: "boss", depth: 32 });
+    }
+    const page = await open("darwin", 1, native ? "/canvas.html" : "");
+    try {
+      await page.setViewportSize({ width: 1050, height: 740 });
+      const panel = page.locator("#view-orientation-panel");
+      const cube = page.locator(".orient-cube");
+      const trigger = page.locator('#headsup-bar [data-command="view:orient"]');
+      const openPanel = async () => {
+        if (native) {
+          await page.evaluate(() => window.triggerAsync("workspace:input", JSON.stringify({
+            kind: "command", id: "view:orient", value: { fromRight: 184, top: 40 },
+          })));
+        } else await trigger.click();
+        await panel.waitFor();
+        await cube.waitFor();
+      };
+      const expectView = async name => {
+        await ready(page);
+        if (native) await page.waitForFunction(view => window.nativeState?.view === view, name);
+        else await page.waitForFunction(view => document.querySelector("#view-name").textContent === "*" + view, name);
+      };
+
+      await openPanel();
+      const bounds = await panel.boundingBox();
+      if (native) {
+        assert.equal(bounds.y, 40);
+        assert.equal(bounds.x + bounds.width + 4, 1050);
+      } else {
+        const button = await trigger.boundingBox();
+        assert.equal(bounds.y, button.y + button.height + 5);
+        assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+      }
+      assert.equal(await panel.locator(".orient-grid button").count(), 8);
+      assert.ok(await cube.locator(".orient-cube-bevel").count() > 0);
+      if (native && process.env.OPEN_SOLID_ORIENTATION_SCREENSHOT) {
+        await page.screenshot({ path: process.env.OPEN_SOLID_ORIENTATION_SCREENSHOT });
+      }
+      await cube.getByRole("button", { name: "上视", exact: true }).click();
+      await expectView("上视");
+      await panel.waitFor({ state: "detached" });
+      await cube.waitFor({ state: "detached" });
+
+      await openPanel();
+      const edge = cube.getByRole("button", { name: "右视 · 上视", exact: true });
+      await edge.press("Enter");
+      await expectView("自定义");
+      const live = await page.evaluate(() => window.__openSolidCapture({ view: "current", width: 320, height: 240 }));
+      assert.equal(live.renderer, "webgl");
+      assert.match(live.dataUrl, /^data:image\//);
+
+      await openPanel();
+      await panel.getByRole("button", { name: "上一视图" }).click();
+      await expectView("上视");
+      await openPanel();
+      await panel.getByRole("button", { name: "下视" }).click();
+      await expectView("下视");
+
+      await openPanel();
+      await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "detached" });
+      if (!native) assert.equal(await trigger.getAttribute("aria-expanded"), "false");
+      await page.locator("#canvas").focus();
+      await page.keyboard.press("Space");
+      await panel.waitFor();
+      const viewport = await page.locator("#viewport").boundingBox();
+      await page.mouse.click(viewport.x + 12, viewport.y + viewport.height - 100);
+      await panel.waitFor({ state: "detached" });
+      await cube.waitFor({ state: "detached" });
+      await expectView("下视");
+      assert.equal((await state()).revision, model.revision);
+    } finally {
+      await page.close();
+    }
+  }
+  console.log("PASS view orientation toolbar, face and keyboard bevel selection, live capture and dismissal");
+}
+
 async function linuxPreview() {
   await reset();
   const page = await open("linux", 1, "", "all");
@@ -1724,6 +1812,11 @@ async function linuxSampling(){
   const observe=async id=>{
     await canvas.waitFor();
     await page.waitForSelector("#canvas[data-renderer=webgl2]:not([data-motion-backend])");
+    // Startup layout can temporarily use the adaptive navigation buffer.
+    await page.waitForFunction(()=>{
+      const c=document.getElementById("canvas"), rect=c.getBoundingClientRect();
+      return Math.abs(c.width-2*rect.width)<2 && Math.abs(c.height-2*rect.height)<2;
+    });
     const r=await canvas.evaluate(c=>{
       const gl=c.getContext("webgl2"), rect=c.getBoundingClientRect();
       return {profile:c.dataset.webglProfile,samples:gl.getParameter(gl.SAMPLES),
@@ -2253,18 +2346,39 @@ async function settings() {
 
 async function solidWorksExport() {
   const page = await open("darwin");
+  const plate = await rpc("OpenPath", "testdata/r2/countersunk-plate.osd");
+  await page.reload();
+  await ready(page);
+  async function exportPlate(format, status) {
+    const pending = page.waitForResponse("**/rpc/Solid.ExportFileInFrame");
+    await page.evaluate(id => window.trigger("command", id), "export:"+format);
+    const output = await (await pending).json();
+    assert.ok(output.result?.endsWith(format === "iges" ? "export.iges" : "export.step"), JSON.stringify(output));
+    const current = await state();
+    assert.equal(current.revision, plate.revision);
+    assert.ok(current.message.includes(status),current.message);
+  }
+  await exportPlate("step-exact", "已跳过回读校验");
   const option = page.getByLabel("默认保存为 SOLIDWORKS 文件（实验性）", {exact:true});
+  const verify = page.getByLabel("导出精确 STEP 或 IGES 后回读校验（较慢）", {exact:true});
   await openSettings(page, "保存");
   assert.equal(await option.isChecked(), false);
+  assert.equal(await verify.isChecked(), false);
+  await verify.check();
   await option.check();
   const change = page.waitForResponse("**/rpc/Solid.SetDefaultSolidWorks");
+  const verification = page.waitForResponse("**/rpc/Solid.SetVerifyExactExport");
   await confirmSettings(page);
   assert.deepEqual((await change).request().postDataJSON(),[true]);
+  assert.deepEqual((await verification).request().postDataJSON(),[true]);
   await page.reload();
   await ready(page);
   await openSettings(page, "保存");
   assert.ok(await option.isChecked());
+  assert.ok(await verify.isChecked());
   await settingsButton(page,"取消").click();
+  await exportPlate("iges", "已导出并回读");
+  console.log("PASS default quick STEP and persisted IGES readback");
   for (const [file, ext] of [["r2/countersunk-plate.osd","sldprt"], ["r5/flanged-slide.osa","sldasm"], ["r6/inspection-plate.osdrw","slddrw"]]) {
     const source = await rpc("OpenPath", "testdata/"+file);
     const visible = () => ext === "slddrw" ? page.waitForSelector('html[data-boot=ready] #drawing-stage svg .drw-sheet-bg') : ready(page);
@@ -2287,8 +2401,42 @@ async function solidWorksExport() {
     assert.ok(loaded.dirty);
     await page.reload();
     await visible();
-    if (ext === "slddrw") await page.waitForSelector("#drawing-stage svg image");
+    if (ext === "slddrw") {
+      const image = "#drawing-stage svg .drw-sheet-bg image";
+      const lines = "#drawing-stage svg .drw-cached-vectors line";
+      await page.waitForSelector(image);
+      assert.equal(loaded.drawing.background.vectorScope, "linework");
+      await page.evaluate(()=>window.trigger("command", "drw:sheetProps"));
+      await page.locator("#sf-background").selectOption("vector");
+      await page.locator("#sf-apply").click();
+      await page.waitForSelector(lines, {state:"attached"});
+      assert.equal(await page.locator(image).count(), 0);
+      assert.ok(await page.locator(".drw-cached-vectors text").count() > 5);
+      await page.evaluate(()=>window.trigger("command", "undo"));
+      await page.waitForSelector(image);
+      assert.equal(await page.locator(lines).count(), 0);
+    }
     console.log("PASS export and reopen", ext);
+  }
+  if (process.env.OPEN_SOLID_SW_ITEM_DRAWING) {
+    const source = await rpc("OpenPath", process.env.OPEN_SOLID_SW_ITEM_DRAWING);
+    assert.equal(source.drawing.background.mode, "preview");
+    assert.ok(source.drawing.staticItemNames.length > 0);
+    await page.reload();
+    await page.waitForSelector("html[data-boot=ready] #drawing-stage svg .drw-sheet-bg image");
+    await page.evaluate(() => window.trigger("command", "drw:sheetProps"));
+    const list = page.locator(".property details").filter({hasText:"原图明细（只读）"});
+    await list.locator("summary").click();
+    assert.deepEqual(await list.locator("li").allTextContents(), source.drawing.staticItemNames);
+    await page.locator("#sf-background").selectOption("vector");
+    await page.locator("#sf-apply").click();
+    await page.waitForSelector(".drw-cached-vectors text");
+    const labels = await page.locator(".drw-cached-vectors text").allTextContents();
+    for (const name of source.drawing.staticItemNames) assert.ok(labels.includes(name));
+    await page.evaluate(() => window.trigger("command", "undo"));
+    await page.waitForSelector("#drawing-stage svg .drw-sheet-bg image");
+    assert.deepEqual((await state()).drawing.staticItemNames, source.drawing.staticItemNames);
+    console.log("PASS static item list, vector labels, preview undo", source.drawing.staticItemNames.length);
   }
   await openSettings(page,"保存");
   await settingsButton(page,"重置本页").click();
@@ -2296,6 +2444,29 @@ async function solidWorksExport() {
   const reset = page.waitForResponse("**/rpc/Solid.SetDefaultSolidWorks");
   await confirmSettings(page);
   assert.deepEqual((await reset).request().postDataJSON(),[false]);
+  // Exercise the separate native property panel bridge on the same sheet.
+  // Without the optional parts list fixture this is the linework sample.
+  const before = await state();
+  await page.goto(url + "/canvas.html");
+  await page.waitForSelector("html[data-boot=ready] #drawing-stage svg .drw-sheet-bg image");
+  const input = (kind, id, value) => page.evaluate(action => window.trigger("workspace:input", JSON.stringify(action)), {kind, id, value});
+  await input("command", "drw:sheetProps");
+  await page.waitForFunction(() => window.nativeState?.fields?.backgroundMode === "preview");
+  const panel = await page.evaluate(() => window.nativeState);
+  assert.deepEqual(panel.choices.backgroundMode.map(c => c.id), ["preview", "vector"]);
+  for (const [i, name] of (before.drawing.staticItemNames ?? []).slice(0,12).entries()) {
+    assert.ok(panel.preview.split("\n").includes(`${i + 1}  ${name}`));
+  }
+  await input("field", "backgroundMode", "vector");
+  await page.waitForFunction(() => window.nativeState?.fields?.backgroundMode === "vector");
+  assert.equal((await state()).revision, before.revision);
+  await input("action", "apply");
+  await page.waitForSelector(".drw-cached-vectors text");
+  assert.equal((await state()).drawing.background.mode, "vector");
+  await input("command", "undo");
+  await page.waitForSelector("#drawing-stage svg .drw-sheet-bg image");
+  assert.deepEqual((await state()).drawing.staticItemNames, before.drawing.staticItemNames);
+  console.log("PASS native drawing properties, staged layer change and undo", before.drawing.background.vectorScope);
   await page.close();
   console.log("PASS SOLIDWORKS export, reopen, paired save and default preference");
 }
@@ -4461,6 +4632,30 @@ async function solidWorksSketches() {
     await page.evaluate(() => window.trigger("command", "undo"));
     await waitForDocument(page, d => d.docId === shell.docId && Math.abs(d.kernel?.metrics?.volume - 424) < 1e-6);
     console.log("PASS legacy OLE sketch, editable shell thickness, frozen evidence and undo");
+    if (process.env.OPEN_SOLID_SW_PUMP_DIR) {
+      await page.evaluate(path => {
+        const call = window.mygo.callWith;
+        window.mygo.callWith = (method, args) => method === "Solid.PickSolidWorksPath" ? Promise.resolve(path) : call(method, args);
+        window.trigger("command", "openSolidWorksHistory");
+      }, `${process.env.OPEN_SOLID_SW_PUMP_DIR}/Wassel.SLDPRT`);
+      const ring = await waitForDocument(page, d => d.reconstruction?.steps[0]?.rule === "thinRing");
+      assert.equal(ring.reconstruction.source.drivingDimensions, 1);
+      await page.locator(".reconstruction-record summary").click();
+      await page.locator(".reconstruction-record").filter({hasText:"圆环薄壁拉伸"}).waitFor();
+      const feature = page.locator('.node[data-kind="feature"]').filter({hasText:"Extrude-Thin1"});
+      await feature.dblclick();
+      assert.equal(await page.inputValue("#f-thin-side"), "reverse");
+      assert.equal(Number(await page.inputValue("#f-thin-t")), 1.9);
+      await page.selectOption("#f-thin-side", "one");
+      await page.fill("#f-thin-t", "1.5");
+      await page.press("#f-thin-t", "Tab");
+      await page.locator("#pm-ok").click();
+      const volume = Math.PI * (6**2 - 4.5**2) * .7;
+      await waitForDocument(page, d => d.docId === ring.docId && Math.abs(d.kernel?.metrics?.volume - volume) < 1e-6);
+      await page.evaluate(() => window.trigger("command", "undo"));
+      await waitForDocument(page, d => d.docId === ring.docId && Math.abs(d.kernel?.metrics?.volume - ring.reconstruction.initial.volume) < 1e-6);
+      console.log("PASS native thin ring, wall side, thickness edit and undo");
+    }
   } finally {
     await page.close();
   }
@@ -4908,6 +5103,7 @@ async function coreInteractions() {
   await selectOther();
   await loops();
   await filters();
+  await viewOrientation();
   await navigate();
   await motionDraw();
   await componentDrag();
@@ -4915,7 +5111,9 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "solidworks-export") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "orientation") {
+    await viewOrientation();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "solidworks-export") {
     await solidWorksExport();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "sketch-feedback") {
     await sketchFeedback();

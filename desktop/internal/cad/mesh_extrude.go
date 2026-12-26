@@ -12,10 +12,12 @@ import (
 const fitTol = 0.00005
 
 type extrusionRail struct {
-	start, end int
-	points     []Vec2
-	entity     *Entity
-	lo, hi     float64
+	start, end       int
+	points           []Vec2
+	topStart, topEnd int
+	topPoints        []Vec2
+	entity           *Entity
+	lo, hi           float64
 }
 
 type extrusionLoop struct {
@@ -157,6 +159,7 @@ func extrudeInFrame(m *Mesh, faces []map[int]bool, boundary [][][2]int, frame Pl
 		heights[i] = p.Dot(n)
 	}
 	var rails []extrusionRail
+	rims := make(map[int]*Entity)
 	for i, ids := range faces {
 		lo, hi := math.Inf(1), math.Inf(-1)
 		for v := range ids {
@@ -188,11 +191,26 @@ func extrudeInFrame(m *Mesh, faces []map[int]bool, boundary [][][2]int, frame Pl
 			return nil
 		}
 		rail.lo, rail.hi = lo, hi
+		if rail.entity.Kind == EntityCircle {
+			for _, row := range [][][2]int{lower, upper} {
+				for _, edge := range row {
+					v := edge[0]
+					if prev := rims[v]; prev != nil && (prev.Radius != rail.entity.Radius || prev.Pts[0] != rail.entity.Pts[0]) {
+						return nil
+					}
+					rims[v] = rail.entity
+				}
+			}
+		}
 		rails = append(rails, rail)
 	}
 	// Trace only unambiguous cycles, using shared vertex IDs, never proximity.
 	next := map[int]int{}
-	for i, r := range rails {
+	for i := range rails {
+		r := &rails[i]
+		if !r.joinRims(rims) {
+			return nil
+		}
 		if _, dup := next[r.start]; dup {
 			return nil
 		}
@@ -331,33 +349,68 @@ func fitRail(m *Mesh, frame Plane, lower, upper [][2]int) (extrusionRail, bool) 
 		r.entity = &Entity{Kind: EntityCircle, Pts: []Vec2{c}, Radius: rad}
 		return r, true
 	}
-	if a.Dist(b) < fitTol || a.Dist(top.points[0]) > fitTol || b.Dist(top.points[len(top.points)-1]) > fitTol {
-		return r, false
+	r.topStart, r.topEnd, r.topPoints = top.start, top.end, top.points
+	ok = r.fitOpen(a, b)
+	return r, ok
+}
+
+// A wall ending on a fitted cylinder must still meet it after converting
+// float32 display coordinates to exact curves. Even a sub-micron gap can
+// leave a sliver that fails STEP readback. Only follow shared vertex IDs.
+func (r *extrusionRail) joinRims(rims map[int]*Entity) bool {
+	if r.start == r.end || len(rims) == 0 {
+		return true
 	}
-	if len(pts) == 2 && len(top.points) == 2 {
+	a, b := r.points[0], r.points[len(r.points)-1]
+	project := func(p Vec2, lower, upper int) (Vec2, bool) {
+		q := p
+		for _, id := range [2]int{lower, upper} {
+			if rim := rims[id]; rim != nil {
+				c := rim.Pts[0]
+				x := c.Add(p.Sub(c).Unit().Scale(rim.Radius))
+				if p.Dist(x) > fitTol || id == upper && rims[lower] != nil && q.Dist(x) > 1e-9 {
+					return p, false
+				}
+				q = x
+			}
+		}
+		return q, true
+	}
+	x, ok := project(a, r.start, r.topStart)
+	y, good := project(b, r.end, r.topEnd)
+	return ok && good && (x == a && y == b || r.fitOpen(x, y))
+}
+
+// Check both original rows again when fitting an arc to corrected endpoints.
+func (r *extrusionRail) fitOpen(a, b Vec2) bool {
+	pts, top := r.points, r.topPoints
+	if a.Dist(b) < fitTol || a.Dist(top[0]) > fitTol || b.Dist(top[len(top)-1]) > fitTol {
+		return false
+	}
+	if len(pts) == 2 && len(top) == 2 {
 		r.entity = &Entity{Kind: EntityLine, Pts: []Vec2{a, b}}
-		return r, true
+		return true
 	}
-	if len(pts) < 3 || len(top.points) < 3 {
-		return r, false
+	if len(pts) < 3 || len(top) < 3 {
+		return false
 	}
 	lift := func(p Vec2) Vec3 { return V3(p.X, p.Y, 0) }
 	center, normal, radius, ok := circleFrom3Points(lift(a), lift(pts[len(pts)/2]), lift(b))
 	if !ok {
-		return r, false
+		return false
 	}
 	c := V2(center.X, center.Y)
 	cw := normal.Z < 0
-	for _, row := range [][]Vec2{pts, top.points} {
+	for _, row := range [][]Vec2{pts, top} {
 		for i, p := range row {
 			if math.Abs(c.Dist(p)-radius) > fitTol {
-				return r, false
+				return false
 			}
 			if i > 0 && (row[i-1].Dist(p) > radius*.36 || (row[i-1].Sub(c).Cross(p.Sub(c)) < 0) != cw) {
-				return r, false
+				return false
 			}
 		}
 	}
 	r.entity = &Entity{Kind: EntityArc, Pts: []Vec2{c, a, b}, CW: cw}
-	return r, true
+	return true
 }

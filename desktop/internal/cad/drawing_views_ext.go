@@ -2613,8 +2613,12 @@ func writeDrawPrimsSVG(bw *bufio.Writer, prims []DrawPrim, fy func(float64) floa
 				if anc == "" {
 					anc = "start"
 				}
-				fmt.Fprintf(bw, `      <text x="%.3f" y="%.3f" fill="%s" stroke="none" font-size="%.2f" text-anchor="%s">%s</text>`+"\n",
-					p.Pts[0].X, fy(p.Pts[0].Y), col, sz, anc, xmlEscapeText(p.Text))
+				transform := ""
+				if p.Rot != 0 {
+					transform = fmt.Sprintf(` transform="rotate(%.6f %.3f %.3f)"`, -p.Rot, p.Pts[0].X, fy(p.Pts[0].Y))
+				}
+				fmt.Fprintf(bw, `      <text x="%.3f" y="%.3f" fill="%s" stroke="none" font-size="%.2f" text-anchor="%s"%s>%s</text>`+"\n",
+					p.Pts[0].X, fy(p.Pts[0].Y), col, sz, anc, transform, xmlEscapeText(p.Text))
 			}
 		}
 	}
@@ -2810,7 +2814,13 @@ func renderPDFDrawPrims(c *pdfCanvas, prims []DrawPrim) {
 					anc = "start"
 				}
 				c.setFillHex(col)
-				c.text(p.Pts[0].X, p.Pts[0].Y, sz, p.Style == "section" || p.Style == "visible", anc, p.Text)
+				at := p.Pts[0]
+				if p.Rot != 0 {
+					sn, cs := math.Sincos(p.Rot * math.Pi / 180)
+					fmt.Fprintf(&c.buf, "%.9f %.9f %.9f %.9f %s %s cm\n", cs, sn, -sn, cs, pdfNum(at.X*pdfMMToPt), pdfNum(at.Y*pdfMMToPt))
+					at = Vec2{}
+				}
+				c.text(at.X, at.Y, sz, p.Style == "section" || p.Style == "visible", anc, p.Text)
 			}
 		}
 		c.restore()

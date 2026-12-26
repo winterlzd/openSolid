@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -581,6 +582,7 @@ type Solid struct {
 	recoveryMinutes   int
 	backupDisabled    bool
 	defaultSolidWorks bool
+	verifyExactExport bool
 	recoveryChanged   chan struct{}
 	slicerDir         string
 	saveDialog        func(mygo.SaveDialogOptions) (string, error)
@@ -1126,6 +1128,9 @@ func (s *Solid) exportDialog(format string, target exportTarget) (string, error)
 	}
 	frameID := target.frameID
 	s.mu.Lock()
+	// Capture the desktop preference with the document and selection. Explicit
+	// ExportPath and MCP jobs keep their own verification policy.
+	target.skipReadback = allowsQuickExport(ext) && !s.verifyExactExport
 	t := s.ws.activeTab()
 	kind := t.kind
 	title := t.title()
@@ -1223,6 +1228,9 @@ func (s *Solid) exportDialog(format string, target exportTarget) (string, error)
 		}
 	}
 	if err := s.exportPathTo(spec.exportFmt, path, target); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return "", nil // Same outcome as cancelling the save picker.
+		}
 		return "", err
 	}
 	return path, nil

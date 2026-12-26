@@ -12,25 +12,32 @@ import (
 )
 
 type SolidWorksDrawingSheet struct {
-	Name        string                 `json:"name"`
-	WidthMM     float64                `json:"widthMm,omitempty"`
-	HeightMM    float64                `json:"heightMm,omitempty"`
-	Scale       float64                `json:"scale,omitempty"`
-	Preview     string                 `json:"preview,omitempty"`
-	PixelWidth  int                    `json:"pixelWidth,omitempty"`
-	PixelHeight int                    `json:"pixelHeight,omitempty"`
-	Views       []cad.SavedDrawingView `json:"views,omitempty"`
+	Name            string                 `json:"name"`
+	WidthMM         float64                `json:"widthMm,omitempty"`
+	HeightMM        float64                `json:"heightMm,omitempty"`
+	Scale           float64                `json:"scale,omitempty"`
+	Preview         string                 `json:"preview,omitempty"`
+	PixelWidth      int                    `json:"pixelWidth,omitempty"`
+	PixelHeight     int                    `json:"pixelHeight,omitempty"`
+	Views           []cad.SavedDrawingView `json:"views,omitempty"`
+	VectorScope     string                 `json:"vectorScope,omitempty"`
+	VectorCount     int                    `json:"vectorCount,omitempty"`
+	TextCount       int                    `json:"textCount,omitempty"`
+	StaticItemCount int                    `json:"staticItemCount,omitempty"`
+	plotMode        byte                   // offline plot coverage, independent of native display-list versions
 }
 
 type SolidWorksDrawingReport struct {
-	File        string                   `json:"file"`
-	Format      string                   `json:"format"`
-	ActiveSheet string                   `json:"activeSheet,omitempty"`
-	Sheets      []SolidWorksDrawingSheet `json:"sheets"`
-	Models      []string                 `json:"models,omitempty"`
-	NoteCount   int                      `json:"indexedNotes,omitempty"`
-	Available   int                      `json:"cachedSheets"`
-	Associative bool                     `json:"associative"`
+	File         string                   `json:"file"`
+	Format       string                   `json:"format"`
+	ActiveSheet  string                   `json:"activeSheet,omitempty"`
+	Sheets       []SolidWorksDrawingSheet `json:"sheets"`
+	Models       []string                 `json:"models,omitempty"`
+	NoteCount    int                      `json:"indexedNotes,omitempty"`
+	Available    int                      `json:"cachedSheets"`
+	VectorSheets int                      `json:"vectorSheets"`
+	FormatSheets int                      `json:"formatSheets"`
+	Associative  bool                     `json:"associative"`
 }
 
 // Use the saved sheet and view table. The model field is never followed and
@@ -138,8 +145,15 @@ func swSheetIndex(c swContainer, report *SolidWorksDrawingReport) {
 		byName[name] = len(byName)
 	}
 	report.Sheets = make([]SolidWorksDrawingSheet, len(names))
+	modes := props["openSolid-Plot-Modes"]
 	for i, name := range names {
 		report.Sheets[i].Name = name
+		if modes != "" {
+			report.Sheets[i].plotMode = 'P'
+			if len(modes) == len(names) && strings.IndexByte("VLF", modes[i]) >= 0 {
+				report.Sheets[i].plotMode = modes[i]
+			}
+		}
 	}
 	if _, ok := byName[report.ActiveSheet]; !ok && len(names) > 0 {
 		if n, _ := strconv.Atoi(props["SW-Current Sheet"]); n > 0 && n <= len(names) {
@@ -202,9 +216,16 @@ func swSheetIndex(c swContainer, report *SolidWorksDrawingReport) {
 	num, table, ok := strings.Cut(props["SW-Config-Model-View-Sheet-List"], ":@@")
 	if n, err := strconv.Atoi(num); ok && err == nil && n > 0 && n <= 4096 {
 		values := strings.Split(strings.TrimSuffix(table, "@"), "@")
-		if len(values) == 4*n {
-			for k := 0; k < len(values); k += 4 {
-				cfg, model, view, sheet := values[k], swFileBase(values[k+1]), values[k+2], values[k+3]
+		// Native view tables can include an additional numeric configuration ID.
+		stride := len(values) / n
+		if len(values) == stride*n && (stride == 4 || stride == 5) {
+			for k := 0; k < len(values); k += stride {
+				if stride == 5 {
+					if _, err := strconv.ParseUint(values[k+1], 10, 32); err != nil {
+						continue
+					}
+				}
+				cfg, model, view, sheet := values[k], swFileBase(values[k+stride-3]), values[k+stride-2], values[k+stride-1]
 				i, ok := byName[sheet]
 				if !ok || !validSWLabel(view) || !addModel(model) {
 					continue

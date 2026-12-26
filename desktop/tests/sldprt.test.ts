@@ -1,18 +1,100 @@
 import { expect, test } from "bun:test";
 import { spunConic, analyticIntersections, ruledCircle } from "../integrations/sldprt/conics.js";
 import { joinSphereSeams } from "../integrations/sldprt/sphere-seams.js";
+import { splitWithCaps } from "../integrations/sldprt/spindle-caps.js";
+import { transferCounts } from "../integrations/sldprt/reader.js";
 import { orientTrims } from "../integrations/sldprt/trim-charts.js";
 import { resolveEdgeBlends } from "../integrations/sldprt/blends.js";
 import { projectSpine, evaluateSpine, fullBlendRange, blendStationError, cachedStation } from "../integrations/sldprt/project.js";
 import { bicubic } from "../integrations/sldprt/bicubic.js";
+import { projectionGrid, gridDistance } from "../integrations/sldprt/surface-grid.js";
 import { interp } from "sldprt/src/brep/fit.js";
-import { bsplineCurve, curveProject, curvePoint, bsplineSurface } from "sldprt/src/geom/eval.js";
+import { bsplineCurve, curveProject, curvePoint, bsplineSurface, dist } from "sldprt/src/geom/eval.js";
 
 // Rotating (1,t,t) about Z gives x²+y²=1+z². The section in y=0
 // has two branches. The selected one must stay on x>0 or x<0.
 const spun = {type:"spun", a:[0,0,1], c:[0,0,0], curve:{type:"line",p:[1,0,0],d:[0,1,1]}};
 const plane = {type:"plane", n:[0,1,0],p:[0,0,0]};
 const a = [1,0,0], b = [Math.sqrt(2),0,1];
+
+test("spindle caps retain the trimmed meridian, pole and common cylinder rim", () => {
+  const c = [0,0,0], x = [1,0,0], axis = [0,0,1];
+  const torus = {type:"torus", a:axis, c, x, R:0.001, r:0.005};
+  const ring = (id:number, z:number) => ({id, v:null, t0:0, t1:Math.PI*2, sameSense:true,
+    curve:{type:"circle", c:[0,0,z], n:axis, x, r:0.004}});
+  const loop = (edge:number, sense:boolean) => ({coedges:[{edge,sense}]});
+  const h = Math.sqrt(24)*0.001;
+  const model = {
+    vertices:new Map([[1,{p:[0,0,h]}],[2,{p:[0,0,-h]}]]),
+    edges:new Map([[3,ring(3,0.004)],[4,ring(4,-0.004)]]),
+    faces:[{id:5,surface:torus,sameSense:true,loops:[loop(3,true),{coedges:[],vertex:1}]},
+      {id:6,surface:torus,sameSense:true,loops:[loop(4,false),{coedges:[],vertex:2}]},
+      {id:7,surface:{type:"cylinder",a:axis,p:c,x,r:0.004},sameSense:true,loops:[loop(4,true),loop(3,false)]}],
+    bodies:[{type:"solid",regions:[{type:"solid",shells:[{faces:[5,6,7],reversed:[]}]}]}],
+  };
+  const m = splitWithCaps(model);
+  expect(transferCounts(m)).toEqual({solids:1,faces:6,surfaceFaces:0});
+  const uses = new Map<number, number[]>();
+  for (const f of m.faces) {
+    for (const l of f.loops) for (const co of l.coedges) {
+      const signs = uses.get(co.edge) ?? [];
+      signs.push(co.sense ? 1 : -1);
+      uses.set(co.edge,signs);
+    }
+    if (f.source === 7) continue;
+    expect(f.surface.type).toBe("spun");
+    expect(f.loops[0].coedges.length).toBe(3);
+    for (let i=0;i<=12;i++) {
+      const [r,,z] = curvePoint(f.surface.curve, i/12);
+      expect(Math.hypot(r-0.001,z)).toBeCloseTo(0.005,13);
+      expect(r).toBeGreaterThanOrEqual(0);
+      expect(Math.sign(z)).toBe(f.source === 5 ? 1 : -1);
+    }
+  }
+  for (const signs of uses.values()) expect(signs.sort()).toEqual([-1,1]);
+  model.vertices.get(1)!.p[0] = 0.001;
+  expect(() => splitWithCaps(model)).toThrow(/极点/);
+});
+
+test("solid and independent sheet transfers require unambiguous face ownership", () => {
+  const faces = [{id:1},{id:2},{id:3}];
+  const sheet = {type:"sheet",regions:[{type:"void",shells:[{faces:[2],reversed:[3]}]}]};
+  const solid = {type:"solid",regions:[{type:"solid",shells:[{faces:[1],reversed:[]}]}]};
+  expect(transferCounts({faces,bodies:[sheet,solid]})).toEqual({solids:1,faces:3,surfaceFaces:2});
+  expect(transferCounts({faces:faces.slice(1),bodies:[sheet]})).toEqual({solids:0,faces:2,surfaceFaces:2});
+  expect(() => transferCounts({faces,bodies:[solid]})).toThrow();
+  expect(() => transferCounts({faces,bodies:[solid,sheet,sheet]})).toThrow();
+  expect(() => transferCounts({faces,bodies:[solid,{...sheet,type:"wire"}]})).toThrow();
+});
+test("projection grids reuse the same rational samples and preserve distance ordering", () => {
+  const s = {du:1,dv:2,ku:[-2,-2,1,1],kv:[1,1,1,3,3,3],
+    weights:[[1,Math.SQRT1_2,1],[1,Math.SQRT1_2,1]],
+    ctrl:[0,1].map(z=>[[1,0,z],[1,1,z],[0,1,z]])};
+  let calls = 0;
+  const sample = (surf: typeof s,u: number,v: number) => {
+    calls++;
+    return bsplineSurface(surf,u,v);
+  };
+  const g=24, h=36;
+  const grid=projectionGrid(s,g,h,sample);
+  expect(calls).toBe((g+1)*(h+1));
+  expect(projectionGrid({...s},g,h,bsplineSurface)).not.toBe(grid);
+  expect(projectionGrid(s,g,h,sample)).toBe(grid);
+  expect(projectionGrid(s,1024,1024,sample)).toBeNull();
+  expect(calls).toBe((g+1)*(h+1));
+  for (const p of [[0,0,0.5],[0.57,0.81,1.000001]]) {
+    const actual:number[]=[], expected:number[]=[];
+    for (let i=0;i<=g;i++) for (let j=0;j<=h;j++) {
+      const q=bsplineSurface(s,-2+3*i/g,1+2*j/h).p;
+      actual.push(gridDistance(grid,i*(h+1)+j,p));
+      expected.push(dist(p,q));
+    }
+    expect(actual).toEqual(expected);
+  }
+  expect(projectionGrid(s,h,g,sample)).not.toBe(grid);
+  expect(calls).toBe(2*(g+1)*(h+1));
+});
+
 test("Bezier span acceleration agrees with the independent spline evaluator at knots and tangent extensions", () => {
   const s = {du:3,dv:3,ku:[-1,-1,-1,-1,0.2,0.2,0.2,3,3,3,3],kv:[0,0,0,0,2,2,2,2],
     ctrl:Array.from({length:7},(_,i)=>Array.from({length:4},(_,j)=>[i+j*i,Math.sin(i*j),Math.cos(i+j)]))};

@@ -8,6 +8,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/src/assets/fonts"
 )
 
 type dxfLinetypeSpec struct {
@@ -426,7 +428,7 @@ func (dw *drawingDXFWriter) writeTables(w io.Writer) {
 	writeDXFTag(w, 50, "0.0")
 	writeDXFInt(w, 71, 0)
 	writeDXFTag(w, 42, "2.5")
-	writeDXFTag(w, 3, "txt")
+	writeDXFTag(w, 3, fonts.DrawingFilename)
 	writeDXFTag(w, 4, "")
 	writeDXFTag(w, 0, "ENDTAB")
 
@@ -666,7 +668,7 @@ func WriteDrawingDXF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		return fmt.Errorf("未找到图纸")
 	}
 	if sh.Background != nil {
-		return fmt.Errorf("图纸含缓存预览，DXF 不能保留此底图，请导出 PDF 或 SVG")
+		return fmt.Errorf("图纸含缓存预览或静态矢量底图，不可导出加工 DXF，请导出 PDF 或 SVG")
 	}
 	ensureSheetNonNil(sh)
 	if build == nil {

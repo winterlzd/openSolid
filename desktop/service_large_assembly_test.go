@@ -415,13 +415,12 @@ func TestLargeSTEPAssemblyRoundTrip(t *testing.T) {
 }
 
 // Cancel a real HTTP request after the packaged app has shown the native
-// progress sheet. Use a slow STEP file so the worker is still converting it.
-func checkPackagedSTEPAbort(t *testing.T, c, observer *mcpTestClient, source string) {
+// progress sheet. Use a model large enough to outlast the reveal delay.
+func checkPackagedSTEPAbort(t *testing.T, c, observer *mcpTestClient, tool string, args map[string]any, operation, stage string) {
 	t.Helper()
 	type obj = map[string]any
 	before := observer.mustTool("workspace", obj{"action": "status"})
-	args := obj{"action": "open", "docKind": "assembly", "path": source}
-	body, err := json.Marshal(obj{"jsonrpc": "2.0", "id": c.nextID, "method": "tools/call", "params": obj{"name": "workspace", "arguments": args}})
+	body, err := json.Marshal(obj{"jsonrpc": "2.0", "id": c.nextID, "method": "tools/call", "params": obj{"name": tool, "arguments": args}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,19 +448,20 @@ func checkPackagedSTEPAbort(t *testing.T, c, observer *mcpTestClient, source str
 		return p
 	}
 	for {
-		if p := progress(); p["operation"] == "导入 STEP 装配体" && p["cancelable"] == true && p["system"] == true {
+		if p := progress(); p["operation"] == operation && (stage == "" || p["stage"] == stage) && p["cancelable"] == true && p["system"] == true {
+			t.Log("native sheet", p)
 			break
 		}
 		select {
 		case err := <-done:
-			t.Fatal("import ended before cancellable progress appeared", err)
+			t.Fatal(operation, "ended before cancellable progress appeared", err)
 		case <-time.After(30 * time.Millisecond):
 		}
 	}
 	start := time.Now()
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatal("HTTP import was not canceled", err)
+		t.Fatal(operation, "HTTP request was not canceled", err)
 	}
 	for progress() != nil {
 		if time.Since(start) > 5*time.Second {
@@ -471,9 +471,9 @@ func checkPackagedSTEPAbort(t *testing.T, c, observer *mcpTestClient, source str
 	}
 	after := observer.mustTool("workspace", obj{"action": "status"})
 	if before["activeDocId"] != after["activeDocId"] || before["revision"] != after["revision"] || !reflect.DeepEqual(before["tabs"], after["tabs"]) {
-		t.Fatal("canceled STEP import changed the workspace", before, after)
+		t.Fatal(operation, "changed workspace after cancellation", before, after)
 	}
-	t.Logf("%s canceled, progress closed and original workspace confirmed in %v", filepath.Base(source), time.Since(start))
+	t.Logf("%s canceled, progress closed and original workspace confirmed in %v", operation, time.Since(start))
 }
 
 // Use the pinned AS1 array to exercise import, persistence, native workspace,

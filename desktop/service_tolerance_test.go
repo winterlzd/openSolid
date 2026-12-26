@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,21 @@ import (
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
+
+func containsDimensionLabel(data []byte, format, label string) bool {
+	if format != "pdf" && format != "pdf-all" {
+		return bytes.Contains(data, []byte(label))
+	}
+	// The embedded drawing font uses Identity-H and BMP code points as CIDs.
+	// Match a complete text operator so a font mapping alone cannot pass.
+	var text bytes.Buffer
+	text.WriteByte('<')
+	for _, r := range label {
+		fmt.Fprintf(&text, "%04X", r)
+	}
+	text.WriteString("> Tj")
+	return bytes.Contains(data, text.Bytes())
+}
 
 func TestDrawingToleranceEditAndIsolation(t *testing.T) {
 	s, _, _, _, v := plateDrawing(t)
@@ -113,7 +129,7 @@ func TestLinkedDrawingToleranceDelivery(t *testing.T) {
 			t.Fatal(fmtName, err)
 		}
 		b, err := os.ReadFile(path)
-		if err != nil || !bytes.Contains(b, []byte(want)) {
+		if err != nil || !containsDimensionLabel(b, fmtName, want) {
 			t.Errorf("%s missing %s, %v", fmtName, want, err)
 		}
 		files[fmtName] = b
@@ -218,14 +234,11 @@ func TestToleranceDrawingSample(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ext == "pdf" {
-			if !bytes.HasPrefix(b, []byte("%PDF")) || !bytes.Contains(b, []byte(expected[0])) {
-				t.Fatal("pdf dimension")
-			}
-			continue
+		if ext == "pdf" && !bytes.HasPrefix(b, []byte("%PDF")) {
+			t.Fatal("invalid PDF header")
 		}
 		for _, label := range expected {
-			if !bytes.Contains(b, []byte(label)) {
+			if !containsDimensionLabel(b, ext, label) {
 				t.Fatal(ext, label)
 			}
 		}

@@ -6,7 +6,7 @@ import { assemble, streams, readBody } from "sldprt/src/parasolid/partition.js";
 import { topology } from "sldprt/src/parasolid/topology.js";
 import { build } from "sldprt/src/brep/native.js";
 import { resolve } from "sldprt/src/brep/procedural.js";
-import { split } from "sldprt/src/brep/split.js";
+import { splitWithCaps } from "./spindle-caps.js";
 import { write } from "sldprt/src/step/write.js";
 import { niceUp } from "sldprt/src/step/export.js";
 import { joinSphereSeams } from "./sphere-seams.js";
@@ -50,6 +50,31 @@ function selectedBody(bytes, id) {
   return {...assemble(all, name, codec, {}), configuration: {name, by: "requested"}, partitions: matches};
 }
 
+// Verify that each split face has exactly one owner in the transfer. A
+// solid's exterior void repeats its faces in reverse and is not written.
+export function transferCounts(model) {
+  const ids = new Set(model.faces.map(f => f.id));
+  if (!ids.size || ids.size !== model.faces.length) throw Error("零件面标识无效");
+  let solids = 0, surfaceFaces = 0;
+  for (const b of model.bodies) {
+    const sheet = b.type === "sheet";
+    if (sheet ? b.regions.length !== 1 || b.regions[0].type !== "void" : b.type !== "solid")
+      throw Error("不支持该零件的几何区域类型");
+    const regions = b.regions.filter(r => sheet || r.type === "solid");
+    if (regions.length !== 1 || !regions[0].shells.length) throw Error("零件壳体缺失或区域不唯一");
+    if (!sheet) solids++;
+    for (const sh of regions[0].shells) {
+      if (!sh.faces.length && !sh.reversed.length) throw Error("存在空壳体");
+      for (const id of [...sh.faces, ...sh.reversed]) {
+        if (!ids.delete(id)) throw Error("零件面归属不唯一");
+        if (sheet) surfaceFaces++;
+      }
+    }
+  }
+  if (ids.size) throw Error("存在未被壳体引用的面");
+  return {solids, surfaceFaces, faces:model.faces.length};
+}
+
 globalThis.translate = function (bytes, configurationId) {
   const body = selectedBody(bytes, configurationId);
   if (body.parsed.error) throw new Error(body.parsed.error);
@@ -70,13 +95,14 @@ globalThis.translate = function (bytes, configurationId) {
   if (!Number.isFinite(report.maxError) || !Number.isFinite(report.maxEdgeGap) ||
       report.maxError > 1e-6 || report.maxEdgeGap > 1e-6)
     throw new Error("曲面拟合偏差或边界间隙超过 0.001 mm");
-  const model = split(resolved);
+  const model = splitWithCaps(resolved);
   joinSphereSeams(model);
   const deviationMM = Math.max(report.maxError, report.maxEdgeGap) * 1000;
-  const text = write(model, {uncertainty: Math.max(1e-5, niceUp(deviationMM))});
+  const counts = transferCounts(model);
+  const text = write(model, {surfaceFaces: counts.surfaceFaces, uncertainty: Math.max(1e-5, niceUp(deviationMM))});
   if (!model.bodies.length || text.length > 128 * 1024 * 1024) throw new Error("实体为空或超出容量");
   return { text, summary: JSON.stringify({
-    solids: model.bodies.length, faces: model.faces.length,
+    ...counts,
     sketchDirectory: sketchDirectory(bytes, body.configuration?.name),
     configuration: body.configuration?.name?.match(/Config-(\d+)-Partition$/)?.[1],
     fitted: report.fittedCurves + report.fittedSurfaces,

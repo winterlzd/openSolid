@@ -7,6 +7,8 @@ import type { LineSettings } from "./sketch_size";
 import { quickSnapNames, type QuickSnap } from "./sketch_snaps";
 import { gbViewsEnabled, viewControls } from "./settings";
 import { planeName, sideLabel, sidePlane, sideView, standardPlanes, type StandardPlaneID } from "./standard_planes";
+import { orientationCube, orientationFaceIcon } from "./view_orientation";
+import type { Quaternion, Vector3 } from "three";
 import { coplanar, regionPatch, selectedCells } from "./extrude_regions";
 import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
@@ -205,6 +207,7 @@ export const ICON_SVG: Record<string, string> = {
   refCsys: `<path d="M7 17V5M7 17h12M7 17l-3 3" fill="none" stroke="#4ea8f5" stroke-width="1.8" stroke-linecap="round"/><circle cx="7" cy="17" r="2" fill="#f2c64d"/>`,
 
   sketch: `<rect x="4" y="6" width="13" height="13" fill="none" stroke="#5cb2f7" stroke-width="1.5"/><path d="M13 13l6-6 2 2-6 6-3 1Z" fill="#f3c752" stroke="#855b0c" stroke-width="1.1" stroke-linejoin="round"/>`,
+  sketch3d: `<path d="M4 17l7-4 8 3M11 13V4m0 9 7-6" fill="none" stroke="#5cb2f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="11" cy="13" r="2" fill="#f3c752"/><circle cx="18" cy="7" r="2" fill="#47c976"/>`,
   exitSketch: `<path d="M4 17h8v-5H7l6-7 6 7h-5v5" fill="#46a3f0" stroke="#1b548f" stroke-width="1.2" stroke-linejoin="round"/><path d="M4 20h16" stroke="#47c976" stroke-width="2" stroke-linecap="round"/>`,
   select: `<path d="M6 4l11 8-5 1.5 2.5 5-2 1-2.5-5L6 18Z" fill="#e6edf5" stroke="#2c3e50" stroke-width="1.3" stroke-linejoin="round"/>`,
   line: `<line x1="5" y1="19" x2="19" y2="5" stroke="#5cb2f7" stroke-width="2"/><circle cx="5" cy="19" r="2.1" fill="#f3c752" stroke="#315985" stroke-width="1"/><circle cx="19" cy="5" r="2.1" fill="#f3c752" stroke="#315985" stroke-width="1"/>`,
@@ -214,14 +217,21 @@ export const ICON_SVG: Record<string, string> = {
   circle3pt: `<circle cx="12" cy="12" r="7.2" fill="none" stroke="#5cb2f7" stroke-width="1.7"/><circle cx="5" cy="12" r="1.9" fill="#f3c752"/><circle cx="16" cy="6" r="1.9" fill="#f3c752"/><circle cx="16" cy="18" r="1.9" fill="#f3c752"/>`,
   arc: `<path d="M5 17A9 9 0 0 1 19 8" fill="none" stroke="#5cb2f7" stroke-width="2"/><circle cx="12" cy="14" r="1.8" fill="#47c976"/><circle cx="5" cy="17" r="1.9" fill="#f3c752"/><circle cx="19" cy="8" r="1.9" fill="#f3c752"/>`,
   arcTangent: `<line x1="4" y1="18" x2="10" y2="18" stroke="#9fb6cc" stroke-width="1.6"/><path d="M10 18a7 7 0 0 0 7-7" fill="none" stroke="#5cb2f7" stroke-width="2"/><circle cx="10" cy="18" r="2" fill="#47c976"/>`,
+  arc3pt: `<path d="M4 17a8 8 0 0 1 16 0" fill="none" stroke="#5cb2f7" stroke-width="2"/><g fill="#f3c752"><circle cx="4" cy="17" r="2"/><circle cx="12" cy="9" r="2"/><circle cx="20" cy="17" r="2"/></g>`,
   rect: `<rect x="5" y="6" width="14" height="12" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.8"/><circle cx="5" cy="6" r="1.8" fill="#f3c752"/><circle cx="19" cy="18" r="1.8" fill="#f3c752"/>`,
   rectCenter: `<rect x="5" y="6" width="14" height="12" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.8"/><path d="M5 6l14 12M19 6L5 18" stroke="#90c6f5" stroke-width="1" stroke-dasharray="2 2"/><circle cx="12" cy="12" r="2" fill="#f3c752"/>`,
   rect3pt: `<polygon points="5,15 14,5 20,10 11,20" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.7"/><circle cx="5" cy="15" r="1.7" fill="#f3c752"/><circle cx="14" cy="5" r="1.7" fill="#f3c752"/><circle cx="20" cy="10" r="1.7" fill="#f3c752"/>`,
-  parallelogram: `<polygon points="7,7 20,7 17,17 4,17" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.7"/>`,
+  threePtCenterRect: `<polygon points="3,13 15,4 21,12 9,21" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.8"/><path d="M3 13l18-1M15 4L9 21M9 8.5l3 4" stroke="#90c6f5" stroke-width="1.2" stroke-dasharray="2 2"/><g fill="#f3c752"><circle cx="12" cy="12.5" r="2.1"/><circle cx="9" cy="8.5" r="1.8"/><circle cx="15" cy="4" r="1.8"/></g>`,
+  parallelogram: `<polygon points="8,6 21,6 16,18 3,18" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.7"/><g fill="#f3c752"><circle cx="3" cy="18" r="1.7"/><circle cx="8" cy="6" r="1.7"/><circle cx="21" cy="6" r="1.7"/></g>`,
   slot: `<rect x="4" y="8" width="16" height="8" rx="4" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.8"/><line x1="8" y1="12" x2="16" y2="12" stroke="#f3c752" stroke-width="1.4" stroke-dasharray="2 1.5"/>`,
-  slotArc: `<path d="M6 16a8 8 0 0 1 12-5" fill="none" stroke="#5cb2f7" stroke-width="5.5" stroke-linecap="round"/><path d="M6 16a8 8 0 0 1 12-5" fill="none" stroke="#f3c752" stroke-width="1.4" stroke-dasharray="2 1.5"/>`,
+  slotCenter: `<rect x="3" y="7" width="18" height="10" rx="5" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.8"/><path d="M7 12h10" stroke="#90c6f5" stroke-width="1.2" stroke-dasharray="2 2"/><circle cx="12" cy="12" r="2.3" fill="#f3c752"/>`,
+  slotArc: `<path d="M6 16a6 6 0 0 1 12 0" fill="none" stroke="#5cb2f7" stroke-width="6" stroke-linecap="round"/><g fill="#f3c752"><circle cx="6" cy="16" r="1.6"/><circle cx="12" cy="10" r="1.6"/><circle cx="18" cy="16" r="1.6"/></g>`,
+  slotCenterArc: `<path d="M5 14a8 8 0 0 1 14 0" fill="none" stroke="#5cb2f7" stroke-width="5.5" stroke-linecap="round"/><path d="M5 14l7 4 7-4" fill="none" stroke="#90c6f5" stroke-width="1.2" stroke-dasharray="2 2"/><circle cx="12" cy="18" r="2.1" fill="#f3c752"/>`,
   polygon: `<polygon points="12,4 19.5,9.5 16.5,18.5 7.5,18.5 4.5,9.5" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.7"/><circle cx="12" cy="12" r="1.8" fill="#f3c752"/>`,
   ellipse: `<ellipse cx="12" cy="12" rx="8.5" ry="5" fill="#5cb2f7" fill-opacity="0.16" stroke="#5cb2f7" stroke-width="1.8"/><circle cx="12" cy="12" r="1.7" fill="#f3c752"/>`,
+  partialEllipse: `<path d="M4 12a8 5 0 1 1 8 5" fill="none" stroke="#5cb2f7" stroke-width="2"/><g fill="#f3c752"><circle cx="4" cy="12" r="1.9"/><circle cx="12" cy="17" r="1.9"/></g>`,
+  parabola: `<path d="M4 5Q12 31 20 5" fill="none" stroke="#5cb2f7" stroke-width="2"/><path d="M12 4v13" stroke="#90c6f5" stroke-width="1.2" stroke-dasharray="2 2"/><circle cx="12" cy="18" r="2" fill="#f3c752"/>`,
+  conic: `<path d="M4 18 7 4 21 8" fill="none" stroke="#90c6f5" stroke-width="1.3" stroke-dasharray="2 2"/><path d="M4 18Q7 4 21 8" fill="none" stroke="#5cb2f7" stroke-width="2"/><g fill="#f3c752"><circle cx="4" cy="18" r="1.8"/><circle cx="21" cy="8" r="1.8"/></g><circle cx="7" cy="4" r="1.8" fill="#47c976"/>`,
   spline: `<path d="M4 17C7 5 12 20 20 6" fill="none" stroke="#5cb2f7" stroke-width="2"/><circle cx="4" cy="17" r="1.8" fill="#f3c752"/><circle cx="11" cy="11" r="1.8" fill="#47c976"/><circle cx="20" cy="6" r="1.8" fill="#f3c752"/>`,
   point: `<path d="M12 5v14M5 12h14" stroke="#5cb2f7" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="12" r="2.2" fill="#47c976"/>`,
   surfaceFinish: `<path d="M2.5 12l5 8L17 4h5" fill="none" stroke="#5cb2f7" stroke-width="1.8" stroke-linejoin="round"/><path d="M2.5 12h10" stroke="#f3c752" stroke-width="1.8"/><path d="M16 9h5m-5 4h3" stroke="#b7cde4" stroke-width="1.3"/>`,
@@ -229,6 +239,9 @@ export const ICON_SVG: Record<string, string> = {
   geometric: `<rect x="1.5" y="4" width="21" height="10" fill="none" stroke="#5cb2f7" stroke-width="1.4"/><path d="M11 4v10m7-10v10M17 14l-7 6H4" fill="none" stroke="#5cb2f7" stroke-width="1.3"/><circle cx="6.25" cy="9" r="2.4" stroke="#47c976" fill="none"/><path d="M2.7 9h7M6.25 5.5v7M13 9h3" stroke="#47c976" stroke-width="1.2"/><path d="M2 20l5-2v4Z" fill="#f3c752"/>`,
   dimension: `<path d="M5 4v14M19 4v14M5 11h14" stroke="#47c976" stroke-width="1.6" stroke-linecap="round"/><path d="M8 8.5L5 11l3 2.5M16 8.5L19 11l-3 2.5" fill="none" stroke="#47c976" stroke-width="1.4" stroke-linejoin="round"/><rect x="8.5" y="14" width="7" height="5" rx="1" fill="#5cb2f7"/>`,
   trim: `<circle cx="7" cy="18" r="2.2" fill="none" stroke="#f3c752" stroke-width="1.5"/><circle cx="17" cy="18" r="2.2" fill="none" stroke="#f3c752" stroke-width="1.5"/><path d="M8.5 16L16 4M15.5 16L8 4" stroke="#e45d4a" stroke-width="1.7" stroke-linecap="round"/>`,
+  sketchSplit: `<path d="M4 20l5-5m6-6 5-5" stroke="#5cb2f7" stroke-width="2" stroke-linecap="round"/><path d="m8 8 8 8" stroke="#f3c752" stroke-width="1.8" stroke-dasharray="2 1.4"/><circle cx="12" cy="12" r="2" fill="#f3c752"/>`,
+  dynamicMirror: `<path d="M12 3v18" stroke="#90c6f5" stroke-width="1.3" stroke-dasharray="2 2"/><path d="M3 17l5-9v9Z" fill="#5cb2f7" fill-opacity="0.3" stroke="#5cb2f7" stroke-width="1.6"/><path d="M21 17l-5-9v9Z" fill="none" stroke="#47c976" stroke-width="1.6" stroke-dasharray="2 1.4"/>`,
+  circularPattern: `<circle cx="12" cy="12" r="8" fill="none" stroke="#90c6f5" stroke-width="1.3" stroke-dasharray="2 2"/><g fill="#5cb2f7"><rect x="2" y="10" width="4" height="4" rx="1"/><rect x="18" y="10" width="4" height="4" rx="1"/><rect x="10" y="18" width="4" height="4" rx="1"/></g><rect x="10" y="2" width="4" height="4" rx="1" fill="#f3c752"/><circle cx="12" cy="12" r="1.5" fill="#f3c752"/>`,
   extend: `<line x1="4" y1="16" x2="13" y2="16" stroke="#5cb2f7" stroke-width="1.8"/><line x1="13" y1="16" x2="19" y2="16" stroke="#47c976" stroke-width="1.8" stroke-dasharray="2 1.5"/><line x1="19" y1="6" x2="19" y2="20" stroke="#f3c752" stroke-width="1.8"/>`,
   offset: `<path d="M5 18V8h10" fill="none" stroke="#859bb3" stroke-width="1.6"/><path d="M9 20V12h10" fill="none" stroke="#5cb2f7" stroke-width="2"/>`,
   convert: `<polygon points="4,8 14,4 20,8 20,17 10,20 4,17" fill="#c0cedc" stroke="#5b7085" stroke-width="1.2"/><path d="M10 12l10-4M10 12v8" stroke="#5cb2f7" stroke-width="2.1"/>`,
@@ -245,6 +258,7 @@ export const ICON_SVG: Record<string, string> = {
   viewFit: `<rect x="4" y="4" width="16" height="16" rx="2" fill="none" stroke="#54687d" stroke-width="1.3" stroke-dasharray="3 2"/><rect x="8" y="8" width="8" height="8" fill="#7fc1f7" stroke="#225e99" stroke-width="1.2"/><path d="M5 5l3 3M19 5l-3 3M5 19l3-3M19 19l-3-3" stroke="#225e99" stroke-width="1.3"/>`,
   zoomArea: `<circle cx="10" cy="10" r="5.5" fill="#e6f2fd" stroke="#3c7ec4" stroke-width="1.5"/><path d="M14.5 14.5L20 20" stroke="#3c7ec4" stroke-width="2" stroke-linecap="round"/><rect x="7" y="7" width="6" height="6" fill="none" stroke="#f0a830" stroke-width="1.2"/>`,
   prevView: `<path d="M9 7L4 12l5 5" fill="none" stroke="#3c7ec4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 12h11a4 4 0 0 1 0 8h-2" fill="none" stroke="#3c7ec4" stroke-width="1.8" stroke-linecap="round"/>`,
+  perspectiveView: `<path d="M3 5l10 3 7-4v15l-7-3-10 3z M13 8v8 M3 5l17 14 M3 19L20 4" fill="#84bde9" fill-opacity=".27" stroke="#3876ac" stroke-width="1.3" stroke-linejoin="round"/>`,
   normalTo: `<polygon points="4,15 10,6 20,9 14,18" fill="#82c2f7" fill-opacity="0.55" stroke="#236bb5" stroke-width="1.3"/><path d="M12 12V3M9.5 5.5L12 3l2.5 2.5" fill="none" stroke="#e55a47" stroke-width="1.8" stroke-linecap="round"/>`,
   viewOrient: `<polygon points="12,3 20,7.5 12,12 4,7.5" fill="#86c5f9" stroke="#245d96" stroke-width="1.2"/><polygon points="4,7.5 12,12 12,21 4,16.5" fill="#5fa5e5" stroke="#245d96" stroke-width="1.2"/><polygon points="20,7.5 12,12 12,21 20,16.5" fill="#f3c752" stroke="#7d5910" stroke-width="1.2"/>`,
   shadedEdges: `<polygon points="12,3 20,7.5 12,12 4,7.5" fill="#dfe8f2" stroke="#374859" stroke-width="1.3"/><polygon points="4,7.5 12,12 12,21 4,16.5" fill="#9eb0c4" stroke="#374859" stroke-width="1.3"/><polygon points="20,7.5 12,12 12,21 20,16.5" fill="#bccad9" stroke="#374859" stroke-width="1.3"/>`,
@@ -497,7 +511,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
           keywords: "sketch new edit 3d",
           flyout: [
             { id: "sketch:new", label: "2D 草图绘制", icon: "sketch" },
-            { id: "sketch:new3d", label: "3D 草图", icon: "sketch" }, // port-sketch3d
+            { id: "sketch:new3d", label: "3D 草图", icon: "sketch3d" }, // port-sketch3d
           ],
         },
         { id: "sketch:dimension", label: "智能尺寸", icon: "dimension", hint: "D / 选中圆弧后右键切换半径、直径、弧长", keywords: "smart dimension size" },
@@ -529,7 +543,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
             { id: "sketch:rect", label: "边角矩形", icon: "rect", hint: "R" },
             { id: "sketch:rectCenter", label: "中心矩形", icon: "rectCenter" },
             { id: "sketch:rect3pt", label: "3点边角矩形", icon: "rect3pt" },
-            { id: "sketch:threePtCenterRect", label: "3点中心矩形", icon: "rect3pt" },
+            { id: "sketch:threePtCenterRect", label: "3点中心矩形", icon: "threePtCenterRect" },
             { id: "sketch:parallelogram", label: "平行四边形", icon: "parallelogram" },
           ],
         },
@@ -553,7 +567,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
           flyout: [
             { id: "sketch:arc", label: "圆心/起/终点圆弧", icon: "arc", hint: "A" },
             { id: "sketch:arcTangent", label: "切线弧", icon: "arcTangent" },
-            { id: "sketch:arc3pt", label: "3点圆弧", icon: "arc" },
+            { id: "sketch:arc3pt", label: "3点圆弧", icon: "arc3pt" },
           ],
         },
         {
@@ -563,9 +577,9 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
           keywords: "slot straight arc",
           flyout: [
             { id: "sketch:slot", label: "直槽口", icon: "slot" },
-            { id: "sketch:slotCenter", label: "中心点直槽口", icon: "slot" },
+            { id: "sketch:slotCenter", label: "中心点直槽口", icon: "slotCenter" },
             { id: "sketch:slotArc", label: "三点圆弧槽口", icon: "slotArc" },
-            { id: "sketch:slotCenterArc", label: "中心点圆弧槽口", icon: "slotArc" }, // port-sketch3d
+            { id: "sketch:slotCenterArc", label: "中心点圆弧槽口", icon: "slotCenterArc" }, // port-sketch3d
           ],
         },
         {
@@ -578,9 +592,9 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
               size: "small",
               flyout: [
                 { id: "sketch:ellipse", label: "椭圆", icon: "ellipse" },
-                { id: "sketch:partialEllipse", label: "部分椭圆", icon: "ellipse" }, // port-sketch3d
-                { id: "sketch:parabola", label: "抛物线", icon: "spline" }, // port-sketch3d
-                { id: "sketch:conic", label: "圆锥曲线 (Rho)", icon: "spline" }, // port-sketch3d
+                { id: "sketch:partialEllipse", label: "部分椭圆", icon: "partialEllipse" }, // port-sketch3d
+                { id: "sketch:parabola", label: "抛物线", icon: "parabola" }, // port-sketch3d
+                { id: "sketch:conic", label: "圆锥曲线 (Rho)", icon: "conic" }, // port-sketch3d
               ],
             },
           ],
@@ -607,7 +621,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
           keywords: "power trim split",
           flyout: [
             { id: "sketch:trim", label: "强力剪裁", icon: "trim" },
-            { id: "sketch:split", label: "分割实体", icon: "trim" }, // port-sketch3d
+            { id: "sketch:split", label: "分割实体", icon: "sketchSplit" }, // port-sketch3d
           ],
         },
         {
@@ -628,7 +642,7 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
               keywords: "mirror sketch entities",
               flyout: [
                 { id: "sketch:mirror", label: "镜像实体", icon: "mirror" },
-                { id: "sketch:dynamicMirror", label: "动态镜像实体", icon: "mirror" }, // port-sketch3d
+                { id: "sketch:dynamicMirror", label: "动态镜像实体", icon: "dynamicMirror" }, // port-sketch3d
               ],
             },
             {
@@ -1157,7 +1171,7 @@ function ensureGlobalDismiss() {
     (e) => {
       const t = e.target as HTMLElement | null;
       if (!t) return;
-      if (t.closest(".sw-popover, .menubar, .cmd-flyout-trigger, .htool, .cmd-search-wrap, .stat-unit-wrap")) return;
+      if (t.closest(".sw-popover, .orient-cube polygon, .menubar, .cmd-flyout-trigger, .htool, .cmd-search-wrap, .stat-unit-wrap")) return;
       hideAllPopups();
       const sr = document.querySelector<HTMLElement>("#cmd-search-results");
       if (sr) sr.hidden = true;
@@ -1712,7 +1726,10 @@ export function renderCommandBar(
         const stackEl = document.createElement("div");
         stackEl.className = "cmd-stack";
         for (const spec of entry.stack) {
-          stackEl.appendChild(makeSmallCmdBtn(spec, opts));
+          const button = makeSmallCmdBtn(spec, opts);
+          stackEl.appendChild(activeTab === "sketch" && spec.flyout?.length
+            ? wrapCommandButton(button, spec, opts, onCommand)
+            : button);
         }
         itemsEl.appendChild(stackEl);
       } else {
@@ -1890,9 +1907,6 @@ function makeLargeCmdBtn(spec: CommandSpec, opts: UIOptions, onCommand?: (id: st
       : spec.id === "sketch:new" && opts.snapshot.sketch
         ? "草图激活"
         : (variant?.label ?? spec.label));
-  const wrap = document.createElement("div");
-  wrap.className = `cmd-wrap ${active ? "active" : ""} ${disabled ? "disabled" : ""}`;
-
   const b = document.createElement("button");
   b.className = `cmd ${active ? "active" : ""}`;
   if (disabled) b.disabled = true;
@@ -1900,6 +1914,12 @@ function makeLargeCmdBtn(spec: CommandSpec, opts: UIOptions, onCommand?: (id: st
   const tip = variant ? variant.hint : spec.hint;
   b.title = disabled ? `${effectiveLabel} — ${t(reason ?? "尚未实现")}` : tip ? `${effectiveLabel} (${t(tip)})` : effectiveLabel;
   b.innerHTML = `${icon(effectiveIcon)}<span>${escapeHTML(effectiveLabel)}</span>`;
+  return wrapCommandButton(b, spec, opts, onCommand);
+}
+
+function wrapCommandButton(b: HTMLButtonElement, spec: CommandSpec, opts: UIOptions, onCommand?: (id: string) => void): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = `cmd-wrap ${b.classList.contains("active") ? "active" : ""} ${b.disabled ? "disabled" : ""}`;
   wrap.appendChild(b);
 
   if (spec.flyout?.length) {
@@ -1908,7 +1928,7 @@ function makeLargeCmdBtn(spec: CommandSpec, opts: UIOptions, onCommand?: (id: st
     care.type = "button";
     care.textContent = "▾";
     care.title = t(spec.label) + t("选项");
-    if (disabled) care.disabled = true;
+    care.disabled = b.disabled;
     care.addEventListener("click", (e) => {
       e.stopPropagation();
       hideAllPopups();
@@ -2232,6 +2252,7 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     record.open = !!keepRecordOpen;
     const rules: Record<string, string> = { blind: "给定深度", midplane: "两侧对称", through: "贯穿",
       upToSurface: "至指定面", rootFillet: "柱根圆角", inwardShell: "单面向内抽壳", revolve: "整周旋转",
+      twoDir: t("非对称双向拉伸"), partialRevolve: t("部分旋转"), thinRing: t("圆环薄壁拉伸"),
       inferredRevolve: "识别回转轮廓", inferredCrossHole: "识别横向贯穿孔" };
     const summary = document.createElement("summary");
     summary.textContent = `特征重建记录（${info.steps.length} 项）`;
@@ -4234,7 +4255,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   if (renderedAdv) {
     // Wire selbox focus switching below
   } else if (draft.kind === "extrude") {
-    const endCond = draft.endCondition ?? (draft.midplane ? "midplane" : draft.through ? "through" : "blind");
+    const endCond = draft.endCondition === "twoDir" ? "blind" : draft.endCondition ?? (draft.midplane ? "midplane" : draft.through ? "through" : "blind");
     const dVal = toUserUnit(draft.depth, units);
     body.appendChild(makeGroupBox("f-dir1", "方向 1", `
       <div class="pm-row"><label>${t("草图轮廓")}</label><select id="f-sketch">${sketchOptions || `<option value="">${t("（无草图）")}</option>`}</select></div>
@@ -4293,8 +4314,14 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     `));
 
     const thinVal = toUserUnit(draft.thinThickness ?? 2, units);
+    const ring = draft.thin && primary?.entities?.length === 1 && primary.entities[0]?.kind === "circle" &&
+      (!draft.thinType || ["one", "oneDir", "reverse"].includes(draft.thinType));
     body.appendChild(makeGroupBox("f-thin", "薄壁特征", `
       <label class="pm-check"><input type="checkbox" id="f-thin-en" ${draft.thin ? "checked" : ""}/>${t("薄壁特征")}</label>
+      ${ring ? `<div class="pm-row"><label for="f-thin-side">${t("薄壁方向")}</label><select id="f-thin-side">
+        <option value="one" ${draft.thinType !== "reverse" ? "selected" : ""}>${t("向外偏置")}</option>
+        <option value="reverse" ${draft.thinType === "reverse" ? "selected" : ""}>${t("向内偏置")}</option>
+      </select></div>` : ""}
       <div class="pm-row"><label>${t("壁厚")}</label><input type="number" id="f-thin-t" value="${thinVal}" step="0.5" min="0.05" ${!draft.thin ? "disabled" : ""}/><span class="unit">${u}</span></div>
     `));
   } else if (draft.kind === "revolve") {
@@ -4550,6 +4577,8 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   bindLinear("f-depth", "depth");
   bindLinear("f-depth2", "depth2");
   bindLinear("f-thin-t", "thinThickness");
+  body.querySelector<HTMLSelectElement>("#f-thin-side")?.addEventListener("change", e =>
+    handlers.update({ thinType: (e.target as HTMLSelectElement).value }));
   body.querySelector<HTMLSelectElement>("#f-cmode")?.addEventListener("change", e => {
     handlers.update({ chamferType: (e.target as HTMLSelectElement).value as FeatureDraft["chamferType"] });
   });
@@ -4606,7 +4635,10 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     el?.addEventListener("change", () => handlers.update({ [key]: el.checked } as Partial<FeatureDraft>));
   };
   checkbox("f-reverse", "reverse");
-  checkbox("f-both", "both");
+  body.querySelector<HTMLInputElement>("#f-both")?.addEventListener("change", e => {
+    const both = (e.target as HTMLInputElement).checked;
+    handlers.update({ both, ...(!both && draft.endCondition === "twoDir" ? { endCondition: "blind" } : {}) });
+  });
   body.querySelector<HTMLInputElement>("#f-through")?.addEventListener("change", e => {
     const through = (e.target as HTMLInputElement).checked;
     handlers.update({ through, endCondition: through ? "through" : "blind" });
@@ -5020,6 +5052,7 @@ export function renderHeadsUpToolbar(
   root = document.querySelector<HTMLElement>("#headsup-bar"),
   state: HeadsUpState,
   onCommand: (cmd: string) => void,
+  onOrientation: (button: HTMLButtonElement) => void,
 ) {
   if (!root) return;
   root.replaceChildren();
@@ -5032,10 +5065,17 @@ export function renderHeadsUpToolbar(
     btn.className = `htool vtool ${active ? "active" : ""}`;
     btn.dataset.command = cmd;
     btn.title = t(title);
-    btn.innerHTML = `${icon(ic)}${menuItems ? `<span class="htool-caret">▾</span>` : ""}`;
+    const orientation = cmd === "view:orient";
+    if (orientation) {
+      btn.setAttribute("aria-expanded", "false");
+      btn.setAttribute("aria-controls", "view-orientation-panel");
+    }
+    btn.innerHTML = `${icon(ic)}${menuItems || orientation ? `<span class="htool-caret">▾</span>` : ""}`;
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (menuItems) {
+      if (orientation) {
+        onOrientation(btn);
+      } else if (menuItems) {
         hideAllPopups();
         const r = btn.getBoundingClientRect();
         showContextMenu(menuItems(), r.left, r.bottom + 4, onCommand, "menu-dropdown");
@@ -5058,17 +5098,7 @@ export function renderHeadsUpToolbar(
   addTool("view:prev", "prevView", "上一视图");
   addTool("view:section", "section", "剖面视图", !!state.sectionActive);
   addSep();
-  addTool("view:orient", "viewOrient", "视图定向 (Space)", false, () => [
-    { id: "view:normalTo", label: "正视于", icon: "normalTo", shortcut: "Ctrl+8" },
-    { separator: true },
-    { id: "view:front", label: "前视", icon: "plane", shortcut: "Ctrl+1" },
-    { id: "view:back", label: "后视", icon: "plane", shortcut: "Ctrl+2" },
-    ...(gbViewsEnabled() ? [] : [{ id: "view:left", label: "左视", icon: "plane", shortcut: "Ctrl+3" }]),
-    { id: "view:" + sideView(), label: sideLabel(), icon: "plane", shortcut: "Ctrl+4" },
-    { id: "view:top", label: "上视", icon: "plane", shortcut: "Ctrl+5" },
-    { id: "view:bottom", label: "下视", icon: "plane", shortcut: "Ctrl+6" },
-    { id: "view:iso", label: "等轴测", icon: "viewOrient", shortcut: "Ctrl+7" },
-  ]);
+  addTool("view:orient", "viewOrient", "视图定向 (Space)");
   addTool(`style:${state.displayStyle}`, state.displayStyle, `显示样式 (${styleDisplayName(state.displayStyle)})`, false, () => [
     { id: "style:shadedEdges", label: "带边线上色", icon: "shadedEdges", checked: state.displayStyle === "shadedEdges" },
     { id: "style:shaded", label: "上色", icon: "shaded", checked: state.displayStyle === "shaded" },
@@ -5442,40 +5472,138 @@ export function showShortcutBar(opts: {
 }
 
 export function showViewOrientationPopup(opts: {
-  x: number;
-  y: number;
+  viewport: HTMLElement;
+  anchor?: () => { x: number; y: number };
+  trigger?: HTMLElement;
+  rotation: Quaternion;
+  currentView: string;
+  canPrevious: boolean;
   onCommand: (cmd: string) => void;
+  onDirection: (normal: Vector3) => void;
 }) {
-  if(nativeCanvas){void nativeDialog("视图定向","",["front","back","left","right","top","bottom","iso","normalTo"].map((k,i)=>({id:"view:"+k,label:["前视","后视","左视","右视","上视","下视","等轴测","正视于"][i]!}))).then(r=>{if(r.id)opts.onCommand(r.id)});return;}
+  if (document.getElementById("view-orientation-panel")) {
+    hideAllPopups();
+    return;
+  }
   hideAllPopups();
   const pop = document.createElement("div");
+  pop.id = "view-orientation-panel";
   pop.className = "orient-popover";
-  const views: { id: string; label: string; icon: string; key: string }[] = [
-    { id: "view:front", label: "前视", icon: "plane", key: "Ctrl+1" },
-    { id: "view:top", label: "上视", icon: "plane", key: "Ctrl+5" },
-    { id: "view:" + sideView(), label: sideLabel(), icon: "plane", key: "Ctrl+4" },
-    { id: "view:back", label: "后视", icon: "plane", key: "Ctrl+2" },
-    { id: "view:bottom", label: "下视", icon: "plane", key: "Ctrl+6" },
-    ...(gbViewsEnabled() ? [] : [{ id: "view:left", label: "左视", icon: "plane", key: "Ctrl+3" }]),
-    { id: "view:iso", label: "等轴测", icon: "viewOrient", key: "Ctrl+7" },
-    { id: "view:normalTo", label: "正视于", icon: "normalTo", key: "Ctrl+8" },
-    { id: "view:fit", label: "适合窗口", icon: "viewFit", key: "F" },
+  pop.tabIndex = -1;
+  pop.setAttribute("role", "group");
+  pop.setAttribute("aria-label", t("视图定向"));
+  const views: readonly (readonly [view: string, label: string, markup: string, key: string, area: string])[] = [
+    ["iso", "等轴测", icon("viewOrient"), "Ctrl+7", "iso"],
+    ["top", "上视", orientationFaceIcon("top"), "Ctrl+5", "top"],
+    ["left", "左视", orientationFaceIcon("left"), gbViewsEnabled() ? "Ctrl+3 / Ctrl+4" : "Ctrl+3", "left"],
+    ["front", "前视", orientationFaceIcon("front"), "Ctrl+1", "front"],
+    ["right", "右视", orientationFaceIcon("right"), gbViewsEnabled() ? "" : "Ctrl+4", "right"],
+    ["back", "后视", orientationFaceIcon("back"), "Ctrl+2", "back"],
+    ["bottom", "下视", orientationFaceIcon("bottom"), "Ctrl+6", "bottom"],
+    ["normalTo", "正视于", icon("normalTo"), "Ctrl+8", "normal"],
+    ["prev", "上一视图", icon("prevView"), "", ""],
+    ["fit", "适合窗口", icon("viewFit"), "F", ""],
+    ["perspective", "透视图", icon("perspectiveView"), "", ""],
   ];
-  pop.innerHTML = `<div class="orient-hd"><span>视图定向 (Space)</span><button type="button" class="iconbtn cancel" id="op-close">✕</button></div><div class="orient-grid"></div>`;
+  pop.innerHTML = `<div class="orient-hd"><span>${escapeHTML(t("视图定向"))}</span><button type="button" class="orient-close" aria-label="${escapeHTML(t("关闭"))}" title="Esc">×</button></div><div class="orient-grid"></div><div class="orient-actions"></div>`;
   const grid = pop.querySelector<HTMLElement>(".orient-grid")!;
-  for (const v of views) {
+  const actions = pop.querySelector<HTMLElement>(".orient-actions")!;
+  const focusBack = () => {
+    const target = opts.trigger?.isConnected ? opts.trigger : opts.viewport.querySelector<HTMLElement>("#canvas");
+    target?.focus({ preventScroll: true });
+  };
+  const dismiss = () => {
+    hideAllPopups();
+    focusBack();
+  };
+  const selectView = (view: string) => {
+    dismiss();
+    opts.onCommand("view:" + view);
+  };
+  for (const [view, label, markup, key, area] of views) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "orient-btn";
-    b.innerHTML = `${icon(v.icon)}<span>${escapeHTML(v.label)}</span><span class="shortcut">${v.key}</span>`;
-    b.addEventListener("click", () => {
-      hideAllPopups();
-      opts.onCommand(v.id);
-    });
-    grid.appendChild(b);
+    b.dataset.view = view;
+    b.setAttribute("aria-label", t(label));
+    b.title = key ? `${t(label)} (${key})` : t(label);
+    if (area) b.style.gridArea = area;
+    if (view === "perspective") b.setAttribute("aria-pressed", String(viewControls().perspective));
+    else if (area && view !== "normalTo") b.setAttribute("aria-pressed", String(opts.currentView === label));
+    b.disabled = view === "prev" && !opts.canPrevious;
+    b.innerHTML = markup;
+    b.addEventListener("click", () => selectView(view));
+    (area ? grid : actions).appendChild(b);
   }
-  pop.querySelector("#op-close")!.addEventListener("click", hideAllPopups);
-  mountPopup(pop, opts.x - 120, opts.y - 40);
+  pop.querySelector(".orient-close")!.addEventListener("click", dismiss);
+  const cube = orientationCube(opts.rotation, selectView, normal => {
+    dismiss();
+    opts.onDirection(normal);
+  });
+  opts.viewport.appendChild(cube);
+  const position = () => {
+    const viewport = opts.viewport.getBoundingClientRect();
+    const { width, height } = pop.getBoundingClientRect();
+    const { x, y } = opts.anchor?.() ?? { x: viewport.right - width - 12, y: viewport.top + 42 };
+    const left = Math.max(viewport.left + 4, Math.min(viewport.right - width - 4, x));
+    const top = Math.max(viewport.top + 4, Math.min(viewport.bottom - height - 4, y));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+
+    let centerX = viewport.width / 2;
+    let centerY = viewport.height / 2;
+    let size = Math.min(viewport.width * .78, viewport.height * .82, 700);
+    const panelX = left - viewport.left;
+    const panelY = top - viewport.top;
+    const radius = size / 2;
+    if (panelX < centerX + radius && panelX + width > centerX - radius &&
+        panelY < centerY + radius && panelY + height > centerY - radius) {
+      const below = viewport.height - panelY - height - 8;
+      const right = viewport.width - panelX - width - 8;
+      const left = panelX - 8;
+      if (below >= Math.min(size, Math.max(left, right))) {
+        centerY = viewport.height - below / 2;
+        size = Math.min(size, below);
+      } else {
+        centerX = left >= right ? left / 2 : viewport.width - right / 2;
+        size = Math.min(size, Math.max(left, right));
+      }
+    }
+    Object.assign(cube.style, { left: `${centerX}px`, top: `${centerY}px`, width: `${size}px`, height: `${size}px` });
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.isComposing) return;
+    if (e.key === "Escape" || (e.key === " " && e.target === pop)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) dismiss();
+      return;
+    }
+    if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const controls = [...pop.querySelectorAll<HTMLButtonElement>("button:enabled"), ...cube.querySelectorAll<SVGElement>("polygon")];
+      const index = controls.indexOf(document.activeElement as HTMLButtonElement | SVGElement);
+      const next = e.shiftKey ? index < 1 ? controls.length - 1 : index - 1 : (index + 1) % controls.length;
+      controls[next]?.focus();
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+  const resize = new ResizeObserver(position);
+  const cleanup = () => {
+    resize.disconnect();
+    window.removeEventListener("resize", position);
+    window.removeEventListener("keydown", onKey, true);
+    opts.trigger?.setAttribute("aria-expanded", "false");
+    cube.remove();
+    pop.remove();
+  };
+  mountPopup(pop, 0, 0, 4, cleanup);
+  position();
+  resize.observe(opts.viewport);
+  window.addEventListener("resize", position);
+  window.addEventListener("keydown", onKey, true);
+  opts.trigger?.setAttribute("aria-expanded", "true");
+  pop.focus({ preventScroll: true });
 }
 
 export function showContextToolbar(items: ContextAction[], x: number, y: number, onAction: (id: string) => void) {

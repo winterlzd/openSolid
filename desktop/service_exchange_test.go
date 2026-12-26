@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
@@ -34,6 +37,43 @@ func BenchmarkOpenOSD(b *testing.B) {
 			b.Fatal(err)
 		}
 		b.Logf("open %v (%s), snapshot %v (%d bytes), %d bodies, volume %.8f", opened.Sub(start), snap.Kernel.Source, time.Since(opened), len(data), len(snap.Bodies), snap.reportedVolume())
+	}
+}
+
+// Time an already-open model through the desktop export command. Replace only
+// the path picker, keeping request preparation, OCCT, sync and atomic rename.
+func BenchmarkExactExport(b *testing.B) {
+	path := os.Getenv("OPEN_SOLID_BENCH_EXPORT")
+	if path == "" {
+		b.Skip("set OPEN_SOLID_BENCH_EXPORT to a local .osd or .osa file")
+	}
+	s := newSolid()
+	opened, err := s.OpenPath(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	formats := []string{"step-exact"}
+	if opened.DocType == string(DocKindPart) {
+		formats = append(formats, "iges")
+	}
+	for _, format := range formats {
+		for _, mode := range []string{"quick", "verified"} {
+			b.Run(format+"/"+mode, func(b *testing.B) {
+				out := filepath.Join(b.TempDir(), "model."+resolveExportFormatSpec(format).ext)
+				s.saveDialog = func(mygo.SaveDialogOptions) (string, error) { return out, nil }
+				s.SetVerifyExactExport(mode == "verified")
+				for b.Loop() {
+					if got, err := s.ExportFile(format); err != nil || got != out {
+						b.Fatalf("export %q: %v", got, err)
+					}
+				}
+				info, err := os.Stat(out)
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.ReportMetric(float64(info.Size()), "bytes/file")
+			})
+		}
 	}
 }
 
@@ -128,6 +168,40 @@ func TestExactModelFailurePreservesFile(t *testing.T) {
 	tab.partDoc.Features[0].Draft2 = 2 // independent second angle requires two directions
 	if _, err := tab.partDoc.ExactHistory(tab.partBuild); err == nil || !strings.Contains(err.Error(), tab.partDoc.Features[0].Name) {
 		t.Fatal("unsupported feature lost history position")
+	}
+}
+
+func TestInteractiveExactExportReadback(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	before := s.State()
+	for _, format := range []string{"step-exact", "iges"} {
+		path := filepath.Join(t.TempDir(), "带孔板."+resolveExportFormatSpec(format).ext)
+		s.saveDialog = func(mygo.SaveDialogOptions) (string, error) { return path, nil }
+		for _, verify := range []bool{false, true} {
+			if verify {
+				s.SetVerifyExactExport(true)
+			}
+			got, err := s.ExportFileInFrame(format, "")
+			after := s.State()
+			if err != nil || got != path || after.Revision != before.Revision || after.UndoLabel != before.UndoLabel || after.Dirty != before.Dirty {
+				t.Fatal(format, verify, got, err, after.Message)
+			}
+			if strings.Contains(after.Message, tr("已导出并回读")) != verify || strings.Contains(after.Message, tr("已跳过回读校验")) == verify {
+				t.Fatal("incorrect verification status", after.Message)
+			}
+			body, err := exchange.Import(path, exchangeFormat(path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			metrics, _, err := body.ExchangeData()
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkExactVolume(t, metrics, (80*60-100*math.Pi)*12)
+		}
+		s.SetVerifyExactExport(false)
 	}
 }
 
@@ -361,7 +435,7 @@ func TestAssemblyExactStaleSnapshotPreservesFile(t *testing.T) {
 	}
 	s.SetVisible("component", "c3", false)
 	err = stageFile(out, func(w *os.File) error { _, e := w.WriteString("obsolete"); return e },
-		func(tmp, dst string) error { return s.publishExact(job, tmp, dst, exchange.Report{}) })
+		func(tmp, dst string) error { return s.publishExact(t.Context(), job, tmp, dst, exchange.Report{}) })
 	if err == nil {
 		t.Fatal("published obsolete assembly")
 	}
@@ -370,6 +444,39 @@ func TestAssemblyExactStaleSnapshotPreservesFile(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Dir(out)); len(entries) != 1 {
 		t.Fatal("staging file left behind")
+	}
+}
+
+func TestCancelExactBeforePublish(t *testing.T) {
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	before := s.State()
+	job, err := s.exactPlan(exportTarget{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "plate.step")
+	if err := os.WriteFile(dst, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err = stageFile(dst, func(f *os.File) error { _, err := f.WriteString("new"); return err }, func(tmp, dst string) error {
+		cancel()
+		return s.publishExact(ctx, job, tmp, dst, exchange.Report{})
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(dst); string(data) != "keep" {
+		t.Fatal("canceled replacement changed original")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatal("staging file left behind")
+	}
+	if after := s.State(); after.Revision != before.Revision || after.Message != before.Message || after.Dirty != before.Dirty {
+		t.Fatal("cancellation changed workspace")
 	}
 }
 

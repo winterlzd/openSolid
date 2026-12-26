@@ -3,8 +3,7 @@ import { nativeCanvas, syncNative } from "./native_workspace";
 import type { DisplayStyle } from "./viewport";
 // Application settings for openSolid Desktop.
 // UI chrome always uses the system font (--font) and is intentionally not configurable.
-// 3D viewport and engineering drawings default to the bundled FangSong font (openSolidFangSong)
-// and can be switched to other fonts here.
+// The built-in preset uses the GB lettering face on drawings and FangSong in the 3D viewport.
 
 export type FontPresetId =
   | "fangsong"
@@ -23,6 +22,7 @@ export interface FontPresetSpec {
 
 export const BUILTIN_FANGSONG_CSS =
   '"openSolidFangSong", "Zhuque Fangsong", "STFangsong", "FangSong", "仿宋", "FangSong_GB2312", serif';
+const BUILTIN_DRAWING_CSS = '"openSolid Drawing GB", ' + BUILTIN_FANGSONG_CSS;
 
 export const FONT_PRESETS: FontPresetSpec[] = [
   {
@@ -124,6 +124,7 @@ export interface AppSettings {
   recoveryMinutes: number;
   backup: boolean;
   defaultSolidWorks: boolean;
+  verifyExactExport: boolean;
   viewLabels: boolean;
   adaptiveNavigation: boolean;
   softwareSampling: "auto" | "quality" | "speed";
@@ -143,6 +144,7 @@ export function defaultSettings(): AppSettings {
   return {
     language: "zh-CN",
     defaultSolidWorks: false,
+    verifyExactExport: false,
     adaptiveNavigation: true, softwareSampling: "auto",
     lightweight: false, memoryMiB: 512, gpuMiB: 256,
     windowBlur: true, displayStyle: "shadedEdges", recoveryMinutes: 1, backup: true, viewLabels: true,
@@ -212,7 +214,8 @@ const scales = [50, 75, 100, 125, 150, 200];
 const degrees = [1, 5, 10, 15, 30, 45, 90];
 const percent = scales.map(n => `${n}%`);
 function fonts(group: "viewportFont" | "drawingFont", label: string) {
-  return [option(`${group}.preset`, label, FONT_PRESETS.map(f => f.id), ["仿宋（内置）", "系统字体", "宋体", "黑体", "楷体", "等宽字体", "自定义字体"]),
+  const builtin = group === "drawingFont" ? "国标制图字体（内置）" : "仿宋（内置）";
+  return [option(`${group}.preset`, label, FONT_PRESETS.map(f => f.id), [builtin, "系统字体", "宋体", "黑体", "楷体", "等宽字体", "自定义字体"]),
     option(`${group}.customFamily`, "自定义字体名称", [], [], `${group}.preset`, "custom")];
 }
 const pages = [
@@ -243,7 +246,7 @@ const pages = [
   { title: "工程图", icon: "doc.richtext", note: "第一角法在主视图下方放俯视图，右侧放左视图。投影习惯也用于标准侧视、基准面和 MCP 多视图，已有图纸和草图保持原方向。", rows: [
     option("gbViews", "使用国标习惯（第一角法）"), option("viewLabels", "从视图调色板插入单个视图时显示标签"),
   ] },
-  { title: "字体", icon: "textformat", note: "默认使用内置朱雀仿宋。自定义字体需已安装，界面始终使用系统字体。", rows: [
+  { title: "字体", icon: "textformat", note: "工程图默认使用长仿宋汉字和 B 型直体字母数字。3D 视图默认使用朱雀仿宋，自定义字体需已安装。", rows: [
     ...fonts("viewportFont", "3D 视图字体"), ...fonts("drawingFont", "工程图字体"),
   ] },
   { title: "性能", icon: "speedometer", note: "导航停止后恢复完整分辨率。轻量化时在树中选择组件以加载几何。预算按视口几何估算，超出时显示包围盒。", rows: [
@@ -255,6 +258,7 @@ const pages = [
   ] },
   { title: "保存", icon: "square.and.arrow.down", note: "首次保存和另存为时按文档类型推荐 SLDPRT、SLDASM 或 SLDDRW，同时保留可编辑的 openSolid 副本。离线文件尚未通过原厂验证，回读不保留特征历史、装配配合或图纸关联。", rows: [
     option("defaultSolidWorks", "默认保存为 SOLIDWORKS 文件（实验性）"),
+    option("verifyExactExport", "导出精确 STEP 或 IGES 后回读校验（较慢）"),
   ] },
   { title: "备份与恢复", icon: "clock.arrow.circlepath", note: "自动恢复定期保存已修改文档的副本。通过“文件 → 恢复文档”找回副本或上次保存的版本。关闭备份会保留已有副本。", rows: [
     option("recoveryMinutes", "自动恢复间隔", [1, 3, 5, 10, 15, 30], [1, 3, 5, 10, 15, 30].map(n => `${n} 分钟`)),
@@ -318,7 +322,14 @@ export function getViewportFontFamily(): string {
 }
 
 export function getDrawingFontFamily(): string {
-  return resolveFontFamily(cachedSettings.drawingFont);
+  return resolveDrawingFontFamily(cachedSettings.drawingFont);
+}
+
+function resolveDrawingFontFamily(setting: AppFontSetting): string {
+  if (setting.preset === "fangsong" || (setting.preset === "custom" && !sanitizeCustomFamily(setting.customFamily))) {
+    return BUILTIN_DRAWING_CSS;
+  }
+  return resolveFontFamily(setting);
 }
 
 export function applyAppSettings(next?: AppSettings): void {
@@ -379,7 +390,8 @@ export function openSettingsModal() {
       }
       for (const node of panel.querySelectorAll<HTMLElement>("[data-preview]")) {
         const settings = normalizeSettings(cachedSettings, Object.fromEntries(page.rows.map(r => [r.key, r.value])));
-        node.style.fontFamily = resolveFontFamily(node.dataset.preview === "viewportFont" ? settings.viewportFont : settings.drawingFont);
+        node.style.fontFamily = node.dataset.preview === "viewportFont"
+          ? resolveFontFamily(settings.viewportFont) : resolveDrawingFontFamily(settings.drawingFont);
       }
     };
     for (const row of page.rows) {

@@ -432,12 +432,45 @@ func testPackagedDesktop(t *testing.T, progressSource string) {
 		return
 	}
 	if source := os.Getenv("OPEN_SOLID_TEST_CANCEL_ASSEMBLY"); source != "" {
-		checkPackagedSTEPAbort(t, c, newMCPTestClient(t, addr), source)
+		args := map[string]any{"action": "open", "docKind": "assembly", "path": source}
+		checkPackagedSTEPAbort(t, c, newMCPTestClient(t, addr), "workspace", args, "导入 STEP 装配体", "")
 		awaitFrame(0)
 		c.mustTool("create_primitive", map[string]any{"kind": "box", "width": 30, "height": 20, "depth": 10})
 		awaitFrame(1)
 		c.mustTool("workspace", map[string]any{"action": "undo"})
 		awaitFrame(0)
+		return
+	}
+	if source := os.Getenv("OPEN_SOLID_TEST_CANCEL_EXPORT"); source != "" {
+		c.mustTool("workspace", map[string]any{"action": "open", "path": source})
+		awaitDisplay("assembly", "webgl2", nil)
+		dir := t.TempDir()
+		out := filepath.Join(dir, "assembly.step")
+		observer := newMCPTestClient(t, addr)
+		for _, verify := range []bool{false, true} {
+			if err := os.WriteFile(out, []byte("original"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := map[string]any{"format": "step-exact", "path": out}
+			stage := "正在转换并回读校验几何…"
+			if !verify {
+				args["params"] = map[string]any{"skipReadback": true}
+				stage = "正在写出精确几何…"
+			}
+			checkPackagedSTEPAbort(t, c, observer, "export", args, "导出精确模型", stage)
+			if data, err := os.ReadFile(out); err != nil || string(data) != "original" {
+				t.Fatal("destination changed on cancel", err)
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+				t.Fatal("staging file left after cancel", files, err)
+			}
+			if result := c.mustTool("export", args); result["readbackVerified"] != verify {
+				t.Fatal("wrong verification mode on retry", result)
+			}
+			if data, err := os.ReadFile(out); err != nil || !strings.HasPrefix(string(data), "ISO-10303-21") {
+				t.Fatal("could not retry STEP export", err)
+			}
+		}
 		return
 	}
 	if os.Getenv("OPEN_SOLID_NAV_MODEL") == "as1-array" {

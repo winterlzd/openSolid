@@ -34,43 +34,89 @@ func (idx *swFeatureIndex) reconstruct(source *cad.Document) (*cad.Document, err
 	if err := source.CheckModel(reference); err != nil {
 		return nil, err
 	}
-	var doc *cad.Document
-	var steps []cad.ReconstructedStep
-	if defeatured {
-		doc, steps, err = swTurnedPart(reference, uint32(idx.items[0].ID))
-	} else {
-		doc, steps, err = idx.candidate(source, reference)
+	// A display dimension gives the two lengths or the angle but omits
+	// direction. Test both signs of one such step, rebuilding the entire
+	// downstream history. A symmetric result cannot determine that sign.
+	trials := 1
+	for _, rec := range idx.records {
+		k := rec.key
+		if k.XMLName.Local == "Extrusion" && len(k.Dims) == 2 {
+			a, ea := k.value("D1", "", "")
+			b, eb := k.value("D2", "", "")
+			if ea == nil && eb == nil && a != b {
+				trials++
+			}
+		} else if k.XMLName.Local == "Feature" && k.Type == "Revolve" {
+			if angle, e := k.value("D1", "", "°"); e == nil && angle < 360 {
+				trials++
+			}
+		}
 	}
-	if err != nil {
-		return nil, err
+	if trials > 2 {
+		return nil, fmt.Errorf("暂只支持一项需核对方向的非对称双向拉伸或部分旋转")
 	}
+	var matched *cad.Document
+	var failure error
+	for trial := range trials {
+		var doc *cad.Document
+		var steps []cad.ReconstructedStep
+		if defeatured {
+			doc, steps, err = swTurnedPart(reference, uint32(idx.items[0].ID))
+		} else {
+			doc, steps, err = idx.candidateDirection(source, reference, trial == 1)
+		}
+		if err != nil {
+			failure = err
+			continue
+		}
+		diff, err := verifySWHistory(doc, brep)
+		if err != nil {
+			return nil, err
+		}
+		if !diff.Match {
+			failure = fmt.Errorf("重建几何与导入实体不一致，缺少 %.9g mm³，多出 %.9g mm³，表面积差 %.9g mm²", diff.Missing.Volume, diff.Extra.Volume, diff.Candidate.Area-diff.Reference.Area)
+			continue
+		}
+		if matched != nil {
+			return nil, fmt.Errorf("正反两个方向均与最终实体一致，无法唯一确定特征方向")
+		}
+		doc.Reconstruction = &cad.SolidWorksReconstruction{Source: *info, Reference: diff.Reference, Initial: diff.Candidate, ToleranceMM: diff.Tolerance, Steps: steps}
+		doc.MaterialID, doc.SourceDensity = source.MaterialID, source.SourceDensity
+		matched = doc
+	}
+	if matched == nil {
+		return nil, failure
+	}
+	return matched, nil
+}
+
+func verifySWHistory(doc *cad.Document, brep []byte) (PartDifference, error) {
 	// Start from scratch, just as after save/open. No incremental state from
 	// the imported reference or exploratory builds may influence the result.
 	doc.RequireExact = true
 	build := doc.Rebuild()
 	plan, err := doc.ExactHistory(build)
 	if err != nil {
-		return nil, err
+		return PartDifference{}, err
 	}
 	if len(plan.BRep) != 0 || len(plan.Steps) == 0 {
-		return nil, fmt.Errorf("候选历史中仍含导入基体或缺少建模步骤")
+		return PartDifference{}, fmt.Errorf("候选历史中仍含导入基体或缺少建模步骤")
 	}
 	diff, err := CompareParts(plan, &cad.ExactPlan{BRep: brep})
 	if err != nil {
-		return nil, fmt.Errorf("重建几何校验失败：%w", err)
+		return PartDifference{}, fmt.Errorf("重建几何校验失败：%w", err)
 	}
-	if !diff.Match {
-		return nil, fmt.Errorf("重建几何与导入实体不一致，缺少 %.9g mm³，多出 %.9g mm³，表面积差 %.9g mm²", diff.Missing.Volume, diff.Extra.Volume, diff.Candidate.Area-diff.Reference.Area)
-	}
-	doc.Reconstruction = &cad.SolidWorksReconstruction{Source: *info, Reference: diff.Reference, Initial: diff.Candidate, ToleranceMM: diff.Tolerance, Steps: steps}
-	doc.MaterialID, doc.SourceDensity = source.MaterialID, source.SourceDensity
-	return doc, nil
+	return diff, nil
 }
 
 // The XML groups records by category. Creation order comes exclusively
 // from the active configuration's ResolvedFeatures. A Cut may consume an
 // older sketch even when another sketch was added more recently.
 func (idx *swFeatureIndex) candidate(source *cad.Document, reference *cad.BuildResult) (*cad.Document, []cad.ReconstructedStep, error) {
+	return idx.candidateDirection(source, reference, false)
+}
+
+func (idx *swFeatureIndex) candidateDirection(source *cad.Document, reference *cad.BuildResult, reverse bool) (*cad.Document, []cad.ReconstructedStep, error) {
 	doc := cad.NewDocument()
 	doc.NextID = source.NextID
 	sketches := map[uint32]*cad.Sketch{}
@@ -173,9 +219,18 @@ func (idx *swFeatureIndex) candidate(source *cad.Document, reference *cad.BuildR
 			if k.Type == "Revolve" {
 				step.Rule = "revolve"
 				err = rec.addRevolve(f, sk)
+				if err == nil && f.Angle < 360 {
+					step.Rule, f.Reverse = "partialRevolve", reverse
+				}
 			} else {
 				err = rec.addExtrusion(f, sk, prev, reference, legacy)
 				step.Rule = f.EndCondition
+				if f.Thin {
+					step.Rule = "thinRing"
+				}
+				if f.Both {
+					f.Reverse = reverse
+				}
 			}
 		default:
 			return nil, nil, fmt.Errorf("暂不支持 %s（%s %s）的特征重建", k.Name, k.XMLName.Local, k.Type)
@@ -327,8 +382,10 @@ func (r swFeatureRecord) addExtrusion(f *cad.Feature, sk *cad.Sketch, prev, refe
 	k := r.key
 	f.Kind = cad.FeatExtrude
 	switch {
+	case k.Type == "Extrude-Thin" && prev == nil:
+		return r.addThinRing(f, sk)
 	case k.Type == "Boss-Extrude":
-	case k.Type == "" && k.Children != "" && prev != nil:
+	case (k.Type == "" || k.Type == "Cut-Extrude") && k.Children != "" && prev != nil:
 		f.Op, f.Merge = "cut", false
 	default:
 		return fmt.Errorf("拉伸类型无法确认")
@@ -345,9 +402,10 @@ func (r swFeatureRecord) addExtrusion(f *cad.Feature, sk *cad.Sketch, prev, refe
 			return err
 		}
 		if a != b {
-			return fmt.Errorf("双向拉伸的方向和深度不对称")
+			f.EndCondition, f.Depth, f.Depth2, f.Both = "twoDir", a, b, true
+		} else {
+			f.EndCondition, f.Depth, f.Midplane = "midplane", a+b, true
 		}
-		f.EndCondition, f.Depth, f.Midplane = "midplane", a+b, true
 	case 1:
 		depth, err := k.value("D1", "", "")
 		if err != nil {
@@ -393,10 +451,60 @@ func (r swFeatureRecord) addExtrusion(f *cad.Feature, sk *cad.Sketch, prev, refe
 	return nil
 }
 
+// The two displayed lengths alone do not identify the side of a thin wall.
+// Check both 3D witness-point pairs in the feature against the source circle.
+// D1 starts on the circle and runs along the normal. D5 starts on the same
+// circle and runs radially in its plane. The full solid is compared separately.
+func (r swFeatureRecord) addThinRing(f *cad.Feature, sk *cad.Sketch) error {
+	bad := fmt.Errorf("无法核对单圆薄壁拉伸的深度、壁厚或偏移方向")
+	b := r.data
+	if len(b) < 63 || len(b) > 1<<20 || b.long(51) != 14000 || b.long(59) != 14000 || len(r.key.Dims) != 2 ||
+		len(sk.Entities) != 1 || sk.Entities[0].Kind != cad.EntityCircle || sk.Entities[0].Construction || len(sk.Entities[0].Pts) != 1 {
+		return bad
+	}
+	circle := sk.Entities[0]
+	center, normal := sk.Plane.ToWorld(circle.Pts[0]), sk.Plane.Normal()
+	length := func(name string, axial bool) (float64, bool) {
+		mm, err := r.key.value(name, "", "")
+		label := swString(name)
+		i := bytes.Index(b, label)
+		if err != nil || i < 63 || i+109 > len(b) || bytes.Contains(b[i+len(label):], label) {
+			return 0, false
+		}
+		d := b[i:]
+		if d.real(8) != 2 || d.long(16) != 0xffffffff || d.long(24) != 0xfffeff || !(math.Abs(d.real(30)*1000-mm) < 1e-8) {
+			return 0, false
+		}
+		point := func(j int) cad.Vec3 { return cad.V3(d.real(j), d.real(j+8), d.real(j+16)).Scale(1000) }
+		radial := point(61).Sub(center)
+		if !(math.Abs(radial.Len()-circle.Radius) < 1e-7 && math.Abs(radial.Dot(normal)) < 1e-7) {
+			return 0, false
+		}
+		axis := radial.Unit()
+		if axial {
+			axis = normal
+		}
+		delta := point(85).Sub(point(61))
+		signed := math.Copysign(mm, delta.Dot(axis))
+		return signed, delta.Dist(axis.Scale(signed)) < 1e-7
+	}
+	depth, ok := length("D1", true)
+	wall, valid := length("D5", false)
+	if !ok || !valid || circle.Radius+wall <= 1e-7 {
+		return bad
+	}
+	f.EndCondition, f.Depth, f.Reverse = "blind", math.Abs(depth), depth < 0
+	f.Thin, f.ThinThickness, f.ThinType = true, math.Abs(wall), "one"
+	if wall < 0 {
+		f.ThinType = "reverse"
+	}
+	return nil
+}
+
 func (r swFeatureRecord) addRevolve(f *cad.Feature, sk *cad.Sketch) error {
 	angle, err := r.key.value("D1", "", "°")
-	if err != nil || len(r.key.Dims) != 1 || angle != 360 {
-		return fmt.Errorf("仅支持完整旋转")
+	if err != nil || len(r.key.Dims) != 1 || angle > 360 {
+		return fmt.Errorf("需要唯一的旋转角度，范围为大于 0° 至 360°")
 	}
 	for _, e := range sk.Entities {
 		if e.Construction && (e.Kind == cad.EntityLine || e.Kind == cad.EntityCenterline) && len(e.Pts) == 2 {

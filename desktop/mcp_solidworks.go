@@ -67,7 +67,7 @@ func (a *mcpAdapter) openSolidWorksAssembly(ctx context.Context, args mcpWorkspa
 
 func (a *mcpAdapter) openSolidWorksDrawing(args mcpWorkspaceArgs) (*mcp.ToolResult, error) {
 	if args.DocKind != "" && !strings.EqualFold(args.DocKind, "drawing") || args.ConfigurationID != "" || args.Configuration != "" || args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || len(args.SearchRoots) > 0 || args.OnlyIssues || args.SketchMode != "" {
-		return nil, mcp.InvalidParamsError("SLDDRW opens as a drawing with saved non-associative previews")
+		return nil, mcp.InvalidParamsError("SLDDRW opens as a drawing with static previews or vectors")
 	}
 	if args.Offset < 0 || args.Limit < 0 || args.Limit > 64 || !args.ReportOnly && (args.Offset != 0 || args.Limit != 0) {
 		return nil, mcp.InvalidParamsError("pagination needs reportOnly, offset >= 0 and limit <= 64")
@@ -106,5 +106,5 @@ func (a *mcpAdapter) openSolidWorksDrawing(args mcpWorkspaceArgs) (*mcp.ToolResu
 			More       bool `json:"more"`
 		}{r, count, total, trimmed, start, end < count}), nil
 	}
-	return mcp.JSONResult(map[string]any{"docId": state.DocID, "docType": state.DocType, "revision": state.Revision, "title": state.Title, "format": r.Format, "cachedSheets": r.Available, "sheetCount": len(r.Sheets), "modelCount": len(r.Models), "associative": false, "message": state.Message}), nil
+	return mcp.JSONResult(map[string]any{"docId": state.DocID, "docType": state.DocType, "revision": state.Revision, "title": state.Title, "format": r.Format, "cachedSheets": r.Available, "vectorSheets": r.VectorSheets, "formatSheets": r.FormatSheets, "sheetCount": len(r.Sheets), "modelCount": len(r.Models), "associative": false, "message": state.Message}), nil
 }

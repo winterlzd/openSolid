@@ -2,7 +2,10 @@ package exchange
 
 import (
 	"bytes"
+	"compress/flate"
+	"context"
 	"encoding/binary"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +13,37 @@ import (
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
+
+type cancelArchiveSink struct {
+	cancel  context.CancelFunc
+	written int
+}
+
+func (w *cancelArchiveSink) Write(p []byte) (int, error) {
+	w.written += len(p)
+	w.cancel()
+	return len(p), nil
+}
+
+func TestCancelArchiveCompression(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sink := &cancelArchiveSink{cancel: cancel}
+	// Stored DEFLATE blocks produce output during the first chunk even
+	// when the input contains only zeros. No wall-clock assumptions.
+	data := make([]byte, 1<<20)
+	if err := deflateEntry(ctx, sink, data, flate.NoCompression); !errors.Is(err, context.Canceled) || sink.written == 0 || sink.written >= len(data) {
+		t.Fatal("compression continued after cancel", err, sink.written)
+	}
+	copy(data, "PS\x00\x00")
+	if _, err := swPartition(ctx, data); !errors.Is(err, context.Canceled) {
+		t.Fatal("partition ignored cancellation", err)
+	}
+	var a swArchive
+	if err := a.addContext(ctx, "VirtualComp/Part0", data); !errors.Is(err, context.Canceled) || a.count != 0 || a.data.Len() != 0 {
+		t.Fatal("canceled archive entry published", err)
+	}
+}
 
 func TestSWSheetHostInput(t *testing.T) {
 	doc := cad.NewDrawingDoc("安装图", "A3", "landscape")
@@ -114,11 +148,11 @@ func TestSWNonAxialNested(t *testing.T) {
 			}
 		}
 	}
-	if err = checkHostOccurrences(plan, loaded); err != nil {
+	if err = checkHostOccurrences(t.Context(), plan, loaded); err != nil {
 		t.Fatal(err)
 	}
 	loaded.Instances[0].Pose.Pos.X += 0.1
-	if err = checkHostOccurrences(plan, loaded); err == nil {
+	if err = checkHostOccurrences(t.Context(), plan, loaded); err == nil {
 		t.Fatal("failed to detect a displaced component")
 	}
 }

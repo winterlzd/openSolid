@@ -298,6 +298,29 @@ TopTools_IndexedMapOfShape freeFaces(const TopoDS_Shape &shape) {
 // volume. An adaptive rule driven by volume alone can converge prematurely
 // on a periodic elliptical surface.
 using Moments = std::array<double, 10>;
+void checkClosedShells(const TopoDS_Shape &solid) {
+    for (TopExp_Explorer it(solid, TopAbs_SHELL); it.More(); it.Next()) {
+        BRepCheck_Shell shell(TopoDS::Shell(it.Current()));
+        require(shell.Closed(Standard_False) == BRepCheck_NoError, "Open shell in solid");
+    }
+}
+
+// The writer needs a valid source B-Rep, but no mass, face areas or display
+// mesh. Check each distinct assembly definition once, before XDE places it.
+void checkExportShape(const TopoDS_Shape &shape) {
+    require(!shape.IsNull(), "Missing B-Rep");
+    const auto faces = countShapes(shape, TopAbs_FACE);
+    require(faces && BRepCheck_Analyzer(shape, Standard_True, faces >= 256).IsValid(),
+            "B-Rep validation failed");
+    Bnd_Box bounds;
+    BRepBndLib::Add(shape, bounds, Standard_False);
+    require(!bounds.IsVoid() && !bounds.IsOpen(), "Invalid export bounds");
+    for (TopExp_Explorer it(shape, TopAbs_SOLID); it.More(); it.Next()) {
+        require(TopExp_Explorer(it.Current(), TopAbs_FACE).More(), "Empty solid");
+        checkClosedShells(it.Current());
+    }
+}
+
 Moments moments(const TopoDS_Shape &solid) {
     Bnd_Box bounds;
     BRepBndLib::Add(solid, bounds, Standard_False);
@@ -306,10 +329,7 @@ Moments moments(const TopoDS_Shape &solid) {
     gp_Trsf shift;
     shift.SetTranslation(gp_Vec(origin).Reversed());
     const auto local = solid.Moved(TopLoc_Location(shift));
-    for (TopExp_Explorer it(local, TopAbs_SHELL); it.More(); it.Next()) {
-        BRepCheck_Shell shell(TopoDS::Shell(it.Current()));
-        require(shell.Closed(Standard_False) == BRepCheck_NoError, "Open shell in solid");
-    }
+    checkClosedShells(local);
     Moments wall{};
     if (opensolid_desktop::offsetWallMoments(local,wall)) {
         wall[1]+=origin.X(); wall[2]+=origin.Y(); wall[3]+=origin.Z();
@@ -542,7 +562,7 @@ void compareParts(std::istream &in, std::ostream &out) {
 }
 
 void execute(const std::string &mode) {
-    const bool iges = mode == "export-iges" || mode == "import-iges";
+    const bool iges = mode == "export-iges" || mode == "write-iges" || mode == "import-iges";
     std::ofstream out("result.bin", std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);
     if (mode == "import-assembly") {
@@ -563,8 +583,9 @@ void execute(const std::string &mode) {
         describe(shape, out, true, nullptr, &areas);
         display(imported.data, shape, out, areas);
     } else {
-        const bool assembly = mode == "inspect-assembly" || mode == "export-assembly";
-        require(assembly || mode == "measure" || mode == "check-assembly" || mode == "compare" || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
+        const bool writeOnly = mode == "write-step" || mode == "write-iges" || mode == "write-assembly";
+        const bool assembly = mode == "inspect-assembly" || mode == "export-assembly" || mode == "write-assembly";
+        require(writeOnly || assembly || mode == "measure" || mode == "check-assembly" || mode == "compare" || mode == "rebuild-part" || mode == "inspect" || mode == "export-step" || mode == "export-iges", "Invalid command");
         std::ifstream in("request.bin", std::ios::binary | std::ios::ate);
         in.exceptions(std::ios::badbit | std::ios::failbit);
         require(in.tellg() <= (224 << 20), "Request exceeds limit");
@@ -599,19 +620,20 @@ void execute(const std::string &mode) {
         std::vector<Moments> products;
         std::vector<double> materialTable;
         if (assembly) {
-            shape = opensolid_desktop::assemble(in, [&products](std::istream &request) {
+            shape = opensolid_desktop::assemble(in, [&products, writeOnly](std::istream &request) {
                 History part;
                 part.load(request);
                 auto product = part.evaluate();
-                products.push_back(moments(product));
+                if (writeOnly) checkExportShape(product);
+                else products.push_back(moments(product));
                 return product;
-            }, mode == "export-assembly" ? "output.step" : nullptr);
+            }, mode == "inspect-assembly" ? nullptr : "output.step");
         } else {
             job.load(in);
             // OMB1 is an optional body matching table after the part history.
             // It never enters the geometry cache or the exported document.
             if (in.peek() != std::char_traits<char>::eof()) {
-                require(mode != "rebuild-part", "Unexpected trailing data");
+                require(!writeOnly && mode != "rebuild-part", "Unexpected trailing data");
                 require(read<uint32_t>(in) == 0x31424d4f, "Expected OMB1 body supports");
                 const auto n = read<uint32_t>(in);
                 require(n > 0 && n <= (1u<<20), "Invalid body matching table size");
@@ -643,13 +665,24 @@ void execute(const std::string &mode) {
                 return;
             }
         }
+        const char *path = iges ? "output.iges" : "output.step";
+        if (writeOnly) {
+            if (!assembly) {
+                checkExportShape(shape);
+                job.save(shape, iges, path);
+            }
+            // Acknowledge only after the writer successfully closed its file.
+            // This response intentionally carries no measurement records.
+            out.write("OSW1", 4);
+            out.close();
+            return;
+        }
         const auto before = describe(shape, out, true, assembly || !materialTable.empty() ? nullptr : &products);
         if (!materialTable.empty()) {
             for (const auto &solid : opensolid_desktop::materialBodies(shape, materialTable))
                 products.push_back(moments(solid));
         }
         if (mode != "inspect" && mode != "inspect-assembly") {
-            const char *path = iges ? "output.iges" : "output.step";
             if (!assembly) job.save(shape, iges, path);
             Import check;
             const auto verified = check.load(iges, path);

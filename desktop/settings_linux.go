@@ -175,6 +175,9 @@ func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
 				sensitive(controls[r.Key], !r.Disabled && (r.Requires == "" || values[r.Requires] == r.When))
 				if preview := previews[r.Requires]; preview != 0 && r.Kind == "text" {
 					family := map[string]string{"custom": values[r.Key], "heiti": "Sans", "mono": "Monospace", "songti": "Serif", "kaiti": "KaiTi", "fangsong": "FangSong, Serif", "system": "Sans"}[values[r.Requires]]
+					if r.Requires == "drawingFont.preset" && values[r.Requires] == "fangsong" {
+						family = "openSolid Drawing GB, FangSong, Serif"
+					}
 					markup(preview, `<span font_family="`+html.EscapeString(family)+`" size="large">`+html.EscapeString(tr("前视基准面  ·  Ø28.00 ±0.05  ·  剖面 A-A"))+`</span>`)
 				}
 			}

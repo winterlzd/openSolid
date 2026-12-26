@@ -463,6 +463,8 @@ func (a *mcpAdapter) validateDrawing(ctx context.Context, args mcpDrawingArgs) (
 				severity = "error"
 			}
 			appendDrawingIssue(&sheetIssues, &sheetCount, "bom_missing", severity, "Assembly view exists without a BOM table.", map[string]any{"sheetId": sh.ID})
+		} else if args.RequireBom && len(sh.BOMTables) == 0 && len(sh.Background.StaticItemNames()) > 0 {
+			appendDrawingIssue(&sheetIssues, &sheetCount, "bom_missing", "error", "The saved item list is read-only. BOM verification requires a table linked to an assembly view.", map[string]any{"sheetId": sh.ID})
 		}
 		var exportReady any = nil
 		if built && build != nil {

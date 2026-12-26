@@ -118,6 +118,9 @@ func (d *winSettings) refresh() {
 			continue
 		}
 		family := map[string]string{"custom": values[r.Key], "fangsong": "Zhuque Fangsong", "heiti": "Microsoft YaHei", "songti": "SimSun", "mono": "Consolas", "kaiti": "KaiTi", "system": "Segoe UI"}[values[r.Requires]]
+		if r.Requires == "drawingFont.preset" && values[r.Requires] == "fangsong" {
+			family = "openSolid Drawing GB"
+		}
 		face := append(utf16.Encode([]rune(family)), 0)
 		var rect = windowsRect{Bottom: 11}
 		windowsUser32DLL.NewProc("MapDialogRect").Call(d.dialog, uintptr(unsafe.Pointer(&rect)))
@@ -258,10 +261,12 @@ func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
 	previous := activeSettings
 	activeSettings = d
 	defer func() { activeSettings = previous }()
-	var count uint32
-	font, _, _ := settingsGDI.NewProc("AddFontMemResourceEx").Call(uintptr(unsafe.Pointer(&fangSong[0])), uintptr(len(fangSong)), 0, uintptr(unsafe.Pointer(&count)))
-	if font != 0 {
-		defer settingsGDI.NewProc("RemoveFontMemResourceEx").Call(font)
+	for _, data := range [][]byte{fangSong, drawingFont} {
+		var count uint32
+		font, _, _ := settingsGDI.NewProc("AddFontMemResourceEx").Call(uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), 0, uintptr(unsafe.Pointer(&count)))
+		if font != 0 {
+			defer settingsGDI.NewProc("RemoveFontMemResourceEx").Call(font)
+		}
 	}
 	status, _, err := windowsUser32DLL.NewProc("DialogBoxIndirectParamW").Call(0, uintptr(unsafe.Pointer(&t[0])), owner, settingsProc, 0)
 	for _, f := range d.fonts {

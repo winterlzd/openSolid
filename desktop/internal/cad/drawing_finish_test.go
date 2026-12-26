@@ -80,10 +80,12 @@ func TestDrawingFinishAssociativityAndRecovery(t *testing.T) {
 			t.Fatal(ex.n, err)
 		}
 		s := buf.String()
+		label, allowance := "Ra 0.8-1.6", "0.3"
 		if ex.n == "PDF" {
 			s = pdfContentStream(t, buf.Bytes())
+			label, allowance = pdfBMPText(label), pdfBMPText(allowance)
 		}
-		if !strings.Contains(s, "Ra 0.8-1.6") || !strings.Contains(s, "0.3") {
+		if !strings.Contains(s, label) || !strings.Contains(s, allowance) {
 			t.Fatal("missing finish labels", ex.n)
 		}
 	}

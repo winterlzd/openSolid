@@ -9,6 +9,10 @@ export default defineConfig({
         type: "asset", fileName: "licenses/openSolid.txt",
         source: readFileSync(new URL("../LICENSE", import.meta.url), "utf8"),
       });
+      this.emitFile({
+        type: "asset", fileName: "licenses/OFL-Zhuque.txt",
+        source: readFileSync(new URL("./src/assets/fonts/OFL-Zhuque.txt", import.meta.url), "utf8"),
+      });
     },
   }],
   build: {

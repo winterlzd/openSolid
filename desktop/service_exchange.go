@@ -175,12 +175,24 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (o
 }
 
 type exportTarget struct {
-	flat        bool
-	stock       *cad.WeldmentStockOptions
-	bodyIndices []int
-	frameID     string
-	id          string
-	rev         int
+	skipReadback bool
+	flat         bool
+	stock        *cad.WeldmentStockOptions
+	bodyIndices  []int
+	frameID      string
+	id           string
+	rev          int
+}
+
+// SetVerifyExactExport controls the next interactive STEP or IGES export.
+func (s *Solid) SetVerifyExactExport(enabled bool) {
+	s.mu.Lock()
+	s.verifyExactExport = enabled
+	s.mu.Unlock()
+}
+
+func allowsQuickExport(format string) bool {
+	return format == "step-exact" || format == "iges"
 }
 
 func (t *docTab) usablePartGeometry() error {
@@ -197,6 +209,9 @@ func (t *docTab) usablePartGeometry() error {
 }
 
 func (target exportTarget) checkFormat(format string) error {
+	if target.skipReadback && (!allowsQuickExport(format) || target.flat) {
+		return fmt.Errorf("仅精确 STEP 和 IGES 模型导出可跳过回读校验")
+	}
 	if target.stock != nil && format != "cut-csv" {
 		return fmt.Errorf("排料参数仅用于 cut-csv")
 	}
@@ -307,11 +322,11 @@ func (s *Solid) ExactReadiness() (cad.ExactReadinessSummary, error) {
 	return summary, nil
 }
 
-func (j exactJob) evaluate(format string, w io.Writer) (exchange.Report, error) {
+func (j exactJob) evaluate(ctx context.Context, format string, w io.Writer) (exchange.Report, error) {
 	if j.assembly != nil {
-		return exchange.EvaluateAssembly(j.assembly, format, w)
+		return exchange.EvaluateAssemblyContext(ctx, j.assembly, format, w)
 	}
-	return exchange.Evaluate(j.part, format, w)
+	return exchange.EvaluateContext(ctx, j.part, format, w)
 }
 
 // InspectExact leaves the renderer, revision, saved file and undo stack intact.
@@ -343,7 +358,7 @@ func (s *Solid) inspectExactTarget(density float64, target exportTarget) (exchan
 		if density != 0 {
 			return report, fmt.Errorf("精确装配质量使用各零件密度，请省略统一密度")
 		}
-		report, err = j.evaluate("", nil)
+		report, err = j.evaluate(context.Background(), "", nil)
 	} else {
 		report, err = exchange.InspectPart(j.part, density)
 	}
@@ -364,9 +379,28 @@ func (s *Solid) exportExact(format, path string) (exchange.Report, error) {
 }
 
 func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchange.Report, error) {
+	return s.exportExactContext(context.Background(), format, path, target)
+}
+
+func (s *Solid) exportExactContext(parent context.Context, format, path string, target exportTarget) (exchange.Report, error) {
 	progress := s.startProgress("导出精确模型", "正在准备精确几何…")
+	return s.stageExact(parent, progress, format, path, target)
+}
+
+func (s *Solid) stageExact(parent context.Context, progress *progressJob, format, path string, target exportTarget) (report exchange.Report, err error) {
 	defer progress.finish()
-	var report exchange.Report
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	progress.allowCancel(cancel)
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			report = exchange.Report{}
+			err = fmt.Errorf("导出已取消，未替换目标文件：%w", ctx.Err())
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
 	if err := target.checkFormat(format); err != nil {
 		return report, err
 	}
@@ -379,6 +413,9 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 	}
 	j, err := s.exactPlan(target)
 	if err != nil {
+		return report, err
+	}
+	if err := ctx.Err(); err != nil {
 		return report, err
 	}
 	if exchange.IsSolidWorksFormat(format) {
@@ -397,8 +434,16 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 	}
 	err = stageFile(path, func(out *os.File) error {
 		var e error
-		progress.stage("正在转换并回读校验几何…")
-		report, e = j.evaluate(format, out)
+		if target.skipReadback {
+			progress.stage("正在写出精确几何…")
+			report, e = exchange.WriteExactContext(ctx, j.part, j.assembly, format, out)
+		} else {
+			progress.stage("正在转换并回读校验几何…")
+			report, e = j.evaluate(ctx, format, out)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if e == nil && target.flat && math.Abs(report.Model.Volume-j.blankVolume) > math.Max(1e-6, j.blankVolume*1e-8) {
 			return fmt.Errorf("展开几何与毛坯净面积乘板厚不符")
 		}
@@ -411,12 +456,12 @@ func (s *Solid) exportExactTo(format, path string, target exportTarget) (exchang
 				return err
 			}
 		}
-		return s.publishExact(j, tmp, dst, report)
+		return s.publishExact(ctx, j, tmp, dst, report)
 	})
 	return report, err
 }
 
-func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report) error {
+func (s *Solid) publishExact(ctx context.Context, j exactJob, tmp, dst string, report exchange.Report) error {
 	s.mu.Lock()
 	if err := s.checkSWDestinationLocked(dst, nil); err != nil {
 		s.mu.Unlock()
@@ -426,15 +471,26 @@ func (s *Solid) publishExact(j exactJob, tmp, dst string, report exchange.Report
 		s.mu.Unlock()
 		return fmt.Errorf("文档已更改，已保留原文件。请重新导出")
 	}
+	// Cancellation can arrive during fsync or while waiting for the workspace.
+	// Once the atomic rename succeeds the result must be reported as published.
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	if err := os.Rename(tmp, dst); err != nil {
 		s.mu.Unlock()
 		return err
 	}
-	summary := exchangeSummary(report.Model)
+	summary := tr("已跳过回读校验")
+	label := tr("已导出")
+	if report.Readback != nil {
+		summary = exchangeSummary(report.Model)
+		label = tr("已导出并回读")
+	}
 	if report.Instances > 0 {
 		summary = fmt.Sprintf("%d 个零件实例 · %s", report.Instances, summary)
 	}
-	j.tab.last = fmt.Sprintf("已导出并回读 %s · %s", filepath.Base(dst), summary)
+	j.tab.last = fmt.Sprintf("%s %s · %s", label, filepath.Base(dst), summary)
 	if exchange.IsSolidWorksFormat(extensionOf(dst)) {
 		j.tab.last += " · 实验性，仅保留实体和位置"
 	}
@@ -521,7 +577,7 @@ func (s *Solid) openSolidWorksDrawing(path string, reportOnly bool) (out Snapsho
 	t.importSource = path
 	t.dirty = true
 	t.savedJSON = ""
-	t.last = fmt.Sprintf("已导入 %s · %d/%d 张缓存图纸 · 无模型关联，不可据此量测", report.File, report.Available, len(report.Sheets))
+	t.last = fmt.Sprintf("已导入 %s · %d/%d 张缓存图纸 · %d 张矢量页，%d 张含矢量图框 · 无模型关联，不可据此量测", report.File, report.Available, len(report.Sheets), report.VectorSheets, report.FormatSheets)
 	s.rememberDocument(path, t.kind)
 	s.attachOpenedTabLocked(t)
 	return s.unlockAndNotify(false), report, nil
@@ -573,6 +629,9 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · %s · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), count, mates)
 	if report != nil {
 		t.last += " · 配置 " + report.Configuration
+		if report.MixedInstances > 0 {
+			t.last += fmt.Sprintf(" · %d 个实例还含独立曲面，装配只显示实体。可打开零件查看曲面，整机精确导出受限", report.MixedInstances)
+		}
 		if report.PartitionInstances > 0 {
 			t.last += fmt.Sprintf(" · %d 个实例使用装配内嵌实体", report.PartitionInstances)
 		}

@@ -36,6 +36,7 @@ type swAssemblyModel struct {
 	Name     string            `xml:"swName,attr"`
 	Config   string            `xml:"swConfigurationName,attr"`
 	ConfigID string            `xml:"swConfigurationId,attr"`
+	Modified string            `xml:"swLastModifiedStamp,attr,omitempty"`
 	Affected string            `xml:"swAssemblyFeatureEffectedComponents,attr"`
 	Refs     []swOccurrence    `xml:"swReference"`
 	Users    []swUserComponent `xml:"swUserComponentList>swUserComponent"`

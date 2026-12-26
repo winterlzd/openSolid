@@ -110,7 +110,7 @@ func makeSolidOSM1ImportedBodyWithExtraTris(t testing.TB, name string, dx, dy, d
 }
 
 // makeMixedSolidAndSurfaceOSM2Body builds an OSM2 archive containing both a
-// closed solid and an open surface face (which assembly import must reject).
+// closed solid and an open surface face.
 func makeMixedSolidAndSurfaceOSM2Body(t *testing.T, name string) *ImportedBody {
 	t.Helper()
 	// Start from a valid 10x10x10 solid box and add 1 open surface face (2 tris).
@@ -181,6 +181,45 @@ func makeMixedSolidAndSurfaceOSM2Body(t *testing.T, name string) *ImportedBody {
 		t.Fatalf("NewImportedBody(mixed): %v", err)
 	}
 	return imp
+}
+
+func TestSolidWorksMixedAssemblyRetainsSheet(t *testing.T) {
+	sheet := importedSheetDoc(t).Imported
+	sheet.Format, sheet.Parasolid = "sldprt", &ParasolidInfo{Configuration: "0"}
+	if _, err := NewImportedAssembly("Sheet", []*ImportedBody{sheet}, []ImportedNode{{Name: "Sheet", Part: 0, Pose: IdentityPose()}}); err == nil {
+		t.Fatal("opened a surface-only part as an assembly solid")
+	}
+	part := makeMixedSolidAndSurfaceOSM2Body(t, "Mixed")
+	part.Format = "sldprt"
+	part.Parasolid = &ParasolidInfo{Configuration: "0"}
+	a, err := NewImportedAssembly("Mixed", []*ImportedBody{part}, []ImportedNode{{Name: "Mixed", Part: 0, Pose: IdentityPose()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := MarshalAssembly(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := UnmarshalAssembly(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range []*AssemblyDoc{a, reopened} {
+		build := doc.Rebuild(nil)
+		if err := doc.CheckModel(build); err != nil {
+			t.Fatal(err)
+		}
+		rc := build.Components[0]
+		if len(rc.LocalMeshes) != 1 || len(rc.PartBuild.Surfaces) != 1 || rc.PartBuild.ImportedMetrics.SurfaceArea != 100 || rc.PartBuild.Volume != 1000 || math.Abs(rc.Volume-1000) > 1e-7 || !bytes.Equal(rc.PartDoc.Imported.Archive, part.Archive) {
+			t.Fatal("lost surface or included it in assembly mass")
+		}
+		if r, _ := doc.ExactReadiness(build); !r.HasOpenSurface || r.Ready {
+			t.Fatal(r)
+		}
+		if _, err := doc.ExactAssembly(build); err == nil {
+			t.Fatal("silently dropped a surface from assembly export")
+		}
+	}
 }
 
 func assertImportedPoseNear(t *testing.T, label string, got, want Pose) {

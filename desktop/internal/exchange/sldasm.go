@@ -45,6 +45,7 @@ type SolidWorksOccurrence struct {
 
 type SolidWorksAssemblyReport struct {
 	CachedInstances     int                        `json:"cachedInstances,omitempty"`
+	CacheSource         string                     `json:"cacheSource,omitempty"`
 	MeshInstances       int                        `json:"meshInstances,omitempty"`
 	InferredInstances   int                        `json:"inferredInstances,omitempty"`
 	PartitionInstances  int                        `json:"partitionInstances,omitempty"`
@@ -57,6 +58,7 @@ type SolidWorksAssemblyReport struct {
 	Count               int                        `json:"count"`
 	Parts               int                        `json:"partInstances"`
 	Loaded              int                        `json:"loadedInstances"`
+	MixedInstances      int                        `json:"mixedInstances,omitempty"`
 	Definitions         int                        `json:"loadedDefinitions"`
 	Subassemblies       int                        `json:"subassemblies"`
 	Suppressed          int                        `json:"suppressed"`
@@ -67,6 +69,7 @@ type SolidWorksAssemblyReport struct {
 	Flexible            bool                       `json:"flexible,omitempty"`
 	Preview             bool                       `json:"preview"`
 	MateRecords         int                        `json:"mateRecords,omitempty"`
+	MateKinds           map[cad.MateKind]int       `json:"indexedMateKinds,omitempty"`
 	RecoveredMates      []SolidWorksMate           `json:"recoveredMates,omitempty"`
 	Instances           []*SolidWorksOccurrence    `json:"instances,omitempty"`
 }
@@ -96,6 +99,8 @@ type swPartKey struct {
 
 type swPartResult struct {
 	index int
+	mixed bool
+	used  bool
 	err   error
 }
 
@@ -157,11 +162,21 @@ func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksA
 		return nil, report, err
 	}
 	report.Count = len(report.Instances)
-	report.Definitions = len(s.parts)
 	var records []swMateRecord
 	if opts.ReportOnly || opts.RecoverMates {
 		records = swMateRecords(streams.read("Contents/Config-"+cfg.ID+"-MatesList", 8<<20), t.Version)
+		if len(records) > 0 && len(t.Configs) == 1 && cfg.ID == "0" && m.Config == cfg.Name && (t.Version == "14000" || t.Version == "16000") {
+			verifySWMateCatalog(streams.read("SwDocContentMgr/SwDocContentMgrInfo", 2<<20), scene.root, m, records)
+		}
 		report.MateRecords = len(records)
+		for _, record := range records {
+			if record.kind != "" {
+				if report.MateKinds == nil {
+					report.MateKinds = make(map[cad.MateKind]int)
+				}
+				report.MateKinds[record.kind]++
+			}
+		}
 	}
 	incomplete := report.Missing > 0 || report.Unsupported > 0
 	// DisplayLists belongs to the last saved configuration only.
@@ -198,7 +213,16 @@ func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksA
 		}
 	}
 	if err == nil && opts.RecoverMates {
-		if err := recoverSWMates(doc, m, report, records); err != nil {
+		var alias string
+		if t.Version == "14000" || t.Version == "16000" {
+			alias = swMateRootAlias(streams.read("Contents/CMgr", 2<<20), scene.root, m.Name)
+		}
+		var split map[*SolidWorksOccurrence]*swSplitPart
+		if scene.hasSplitDisplay() && (len(t.Configs) == 1 || bool(cfg.Recent)) {
+			display, _ := swDisplayRecords(scene, report)
+			split = swSplitDisplay(scene, report, display)
+		}
+		if err := recoverSWMates(doc, m, report, records, alias, split); err != nil {
 			return nil, report, err
 		}
 	}
@@ -250,7 +274,7 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 		src.InstanceID, src.ConfigurationID, src.Configuration, src.Virtual = r.ID, r.ConfigID, r.Config, bool(r.Virtual)
 		node := cad.ImportedNode{Name: name, PartName: r.Name, Part: cad.ImportedPlaceholder, Suppressed: true, Pose: cad.IdentityPose(), Hidden: item.Hidden, ExcludeFromBOM: item.Excluded, SolidWorks: src}
 		m := scene.tree.models[r.Ref]
-		if s.options.ReportOnly || s.options.UseCachedMeshes {
+		if s.options.ReportOnly || s.options.UseCachedMeshes || s.options.RecoverMates && scene.hasSplitDisplay() {
 			item.displayPath = displayPrefix + r.Name + "-" + r.Number + "@" + parent.Name
 			item.displayModel = m
 		}
@@ -448,7 +472,7 @@ func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOc
 			s.fail(item, false, fmt.Errorf("独立零件配置超过 256 个"))
 			return
 		}
-		result.index, result.err = s.translatePart(key, src.File)
+		result.index, result.mixed, result.err = s.translatePart(key, src.File)
 		s.partCache[key] = result
 	}
 	if result.err != nil {
@@ -460,6 +484,13 @@ func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOc
 		s.fail(item, false, fmt.Errorf("引用配置名称与源文件不符"))
 		return
 	}
+	// A translated definition is not loaded until at least one occurrence
+	// agrees with its saved configuration name.
+	if !result.used {
+		result.used = true
+		s.partCache[key] = result
+		s.report.Definitions++
+	}
 	node.Style.Material = meta.Material
 	if meta.MaterialDensity > 0 {
 		node.Style.Density = meta.MaterialDensity
@@ -469,19 +500,22 @@ func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOc
 	node.Part, node.Suppressed = result.index, false
 	item.Status = "loaded"
 	s.report.Loaded++
+	if result.mixed {
+		s.report.MixedInstances++
+	}
 }
 
-func (s *swImport) translatePart(key swPartKey, name string) (int, error) {
+func (s *swImport) translatePart(key swPartKey, name string) (int, bool, error) {
 	file, size, handle, err := s.source(key.swFileKey)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if handle != nil {
 		defer handle.Close()
 	}
 	streams := swStreams(file, size)
 	if streams["Contents/Config-"+key.id+"-Partition"] == nil {
-		return 0, fmt.Errorf("没有配置 %s 的已保存实体分区", key.id)
+		return 0, false, fmt.Errorf("没有配置 %s 的已保存实体分区", key.id)
 	}
 	var header struct {
 		Created string `xml:"id,attr"`
@@ -489,19 +523,26 @@ func (s *swImport) translatePart(key swPartKey, name string) (int, error) {
 	if keywords := streams.read("swXmlContents/KeyWords", 2<<20); len(keywords) > 0 &&
 		xml.Unmarshal(bytes.TrimPrefix(keywords, []byte{0x86}), &header) == nil &&
 		swWrongSource(key.created, header.Created) {
-		return 0, fmt.Errorf("同名零件创建标识与装配引用不符")
+		return 0, false, fmt.Errorf("同名零件创建标识与装配引用不符")
 	}
 	doc, _, err := readSolidWorksPart(s.ctx, name, "skip", key.id, nil, func(w io.Writer) error {
 		_, e := io.CopyN(w, io.NewSectionReader(file, 0, size), size)
 		return e
 	})
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if len(doc.Imported.Archive) > partLimit-s.archiveBytes {
-		return 0, fmt.Errorf("装配实体归档累计超限")
+		return 0, false, fmt.Errorf("装配实体归档累计超限")
+	}
+	metrics, _, err := doc.Imported.ExchangeData()
+	if err != nil {
+		return 0, false, err
+	}
+	if metrics.Solids == 0 {
+		return 0, false, fmt.Errorf("零件仅含开放曲面，装配需要封闭实体")
 	}
 	s.archiveBytes += len(doc.Imported.Archive)
 	s.parts = append(s.parts, doc.Imported)
-	return len(s.parts) - 1, nil
+	return len(s.parts) - 1, metrics.SurfaceFaces > 0, nil
 }

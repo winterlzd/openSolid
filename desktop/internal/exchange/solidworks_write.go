@@ -58,8 +58,16 @@ type swArchive struct {
 }
 
 func (a *swArchive) add(key string, raw []byte) error {
+	return a.addContext(context.Background(), key, raw)
+}
+
+func (a *swArchive) addContext(ctx context.Context, key string, raw []byte) error {
 	if len(raw) > partLimit || len(key) == 0 || len(key) > 1024 || a.count >= 65535 {
 		return fmt.Errorf("SOLIDWORKS 数据流超限")
+	}
+	var compressed bytes.Buffer
+	if err := deflateEntry(ctx, &compressed, raw, flate.BestCompression); err != nil {
+		return err
 	}
 	if a.count == 0 {
 		rand.Read(a.tokens[:])
@@ -69,17 +77,6 @@ func (a *swArchive) add(key string, raw []byte) error {
 	name := []byte(key)
 	for i, c := range name {
 		name[i] = bits.RotateLeft8(c, -4)
-	}
-	var compressed bytes.Buffer
-	z, err := flate.NewWriter(&compressed, flate.BestCompression)
-	if err != nil {
-		return err
-	}
-	if _, err = z.Write(raw); err != nil {
-		return err
-	}
-	if err = z.Close(); err != nil {
-		return err
 	}
 	if a.data.Len()+compressed.Len()+a.directory.Len()+2*len(name)+98 > partLimit {
 		return fmt.Errorf("SOLIDWORKS 文件超过 128 MiB")
@@ -148,13 +145,16 @@ func (a *swArchive) properties(items ...[2]string) error {
 
 // Each partition section consists of a GUID, bounded zlib chunks and a
 // terminating pair of zero lengths. The outer stream uses raw DEFLATE.
-func swPartition(data []byte) ([]byte, error) {
+func swPartition(ctx context.Context, data []byte) ([]byte, error) {
 	if !bytes.HasPrefix(data, []byte("PS\x00\x00")) || len(data) > partLimit {
 		return nil, fmt.Errorf("无效的 Parasolid 分区")
 	}
 	var b bytes.Buffer
 	b.Write([]byte{0, 0, 0, 0, 0x23, 0x1d, 0xd5, 0x71, 0xda, 0x81, 0x48, 0xa2, 0xa8, 0x58, 0x98, 0xb2, 0x1b, 0x89, 0xef, 0x99})
 	for len(data) > 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		n := min(1<<20, len(data))
 		at := b.Len()
 		b.Write(make([]byte, 8))
@@ -195,7 +195,7 @@ func (a *swArchive) partConfiguration(style cad.ProductStyle) error {
 	return a.add("swXmlContents/KeyWords", []byte(keys))
 }
 
-func writeSWPart(step, dst string, style cad.ProductStyle) error {
+func writeSWPart(parent context.Context, step, dst string, style cad.ProductStyle) error {
 	exe, err := solidWorksReader()
 	if err != nil {
 		return err
@@ -205,10 +205,10 @@ func writeSWPart(step, dst string, style cad.ProductStyle) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	if err = createPartFile(filepath.Join(dir, "input.step"), func(w io.Writer) error { return copyPartFile(w, step) }); err != nil {
+	if err = createPartFile(filepath.Join(dir, "input.step"), func(w io.Writer) error { return copyPartFile(contextWriter{parent, w}, step) }); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--write-partition")
 	configureWorker(cmd)
@@ -216,6 +216,9 @@ func writeSWPart(step, dst string, style cad.ProductStyle) error {
 	var log errorLog
 	cmd.Stderr = &log
 	if err = cmd.Run(); err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("SLDPRT 写入超时")
 		}
@@ -225,12 +228,15 @@ func writeSWPart(step, dst string, style cad.ProductStyle) error {
 	if err != nil {
 		return err
 	}
-	partition, err := swPartition(raw)
+	partition, err := swPartition(parent, raw)
 	if err != nil {
 		return err
 	}
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	var a swArchive
-	if err = a.add("Contents/Config-0-Partition", partition); err != nil {
+	if err = a.addContext(parent, "Contents/Config-0-Partition", partition); err != nil {
 		return err
 	}
 	if err = a.partConfiguration(style); err != nil {

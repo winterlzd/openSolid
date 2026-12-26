@@ -64,8 +64,12 @@ func swPlane(b swRecord) (cad.Plane, bool) {
 		return pl, false
 	}
 	pl = cad.PlaneXY()
+	// Layout 14000 can store a reference to the standard top plane
+	// (plane ID, creation stamp, reserved word, type) before its matrix.
+	// Require the resulting transform to agree with that specific datum.
+	top := b.long(49) == 14000 && b.long(n-120) == 3 && b.long(n-116) != 0 && b.word(n-112) == 0 && b.long(n-110) == 2
 	switch {
-	case b[n-106] == 1 && b.long(n-122) == 1 && b.long(n-118) == 0 && b.long(n-114) == 0 && b.long(n-110) == 0:
+	case b[n-106] == 1 && (top || b.long(n-122) == 1 && b.long(n-118) == 0 && b.long(n-114) == 0 && b.long(n-110) == 0):
 		col := func(k int) cad.Vec3 {
 			j := n - 105 + 8*k
 			return cad.V3(b.real(j), b.real(j+24), b.real(j+48))
@@ -85,6 +89,9 @@ func swPlane(b swRecord) (cad.Plane, bool) {
 	// Apply the inverse rigid transform once and preserve the local points.
 	pl.Origin = pl.XDir.Scale(-1000 * b.real(n-33)).
 		Add(pl.YDir.Scale(-1000 * b.real(n-25))).Add(pl.Normal().Scale(-1000 * b.real(n-17)))
+	if top && pl != cad.PlaneXZ() {
+		return cad.Plane{}, false
+	}
 	return pl, swCoordinate(pl.Origin.Len())
 }
 
@@ -93,9 +100,10 @@ func swProfileData(b swRecord) (swRecord, cad.Plane) {
 		return nil, cad.Plane{}
 	}
 	headerSize := 169
-	if b.long(49) == 4700 && b.long(41) == 4700 {
+	layout := b.long(49)
+	if layout == 4700 && b.long(41) == 4700 {
 		headerSize = 153
-	} else if b.long(49) < 15000 || b.long(49) > 19000 || b.long(57) != b.long(49) {
+	} else if (layout != 14000 && layout < 15000) || layout > 19000 || b.long(57) != layout {
 		return nil, cad.Plane{}
 	}
 	if len(b) < headerSize+256 || b.word(headerSize-12)&0x8000 == 0 {

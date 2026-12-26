@@ -18,7 +18,8 @@ const (
 	backgroundDrawingVersion = 11
 	flexibleDrawingVersion   = 12
 	measuredDrawingVersion   = 13 // measured BOM volumes, projected rims and bolt circles
-	DrawingVersion           = measuredDrawingVersion
+	vectorDrawingVersion     = 14 // static paper-space display lists
+	DrawingVersion           = vectorDrawingVersion
 )
 
 // PaperDimensions returns the ISO/GB sheet width and height in millimetres.
@@ -358,6 +359,9 @@ func marshalDrawing(d *DrawingDoc, archives map[string][]byte) ([]byte, error) {
 		}
 		if sh.Background != nil {
 			cp.Version = max(cp.Version, backgroundDrawingVersion)
+			if len(sh.Background.Primitives) > 0 {
+				cp.Version = max(cp.Version, vectorDrawingVersion)
+			}
 		}
 		if len(sh.Controls) > 0 {
 			cp.Version = max(cp.Version, 7)

@@ -1,6 +1,8 @@
 package exchange
 
 import (
+	"compress/flate"
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -12,6 +14,33 @@ import (
 )
 
 const partLimit = 128 << 20
+
+// Both offline archive formats need a compressed size before writing each
+// entry. Bound the time between cancellation checks even for a single large
+// B-Rep or cached assembly display stream.
+func deflateEntry(ctx context.Context, dst io.Writer, data []byte, level int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	z, err := flate.NewWriter(dst, level)
+	if err != nil {
+		return err
+	}
+	for len(data) > 0 {
+		n := min(len(data), 256<<10)
+		if _, err := z.Write(data[:n]); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data = data[n:]
+	}
+	if err := z.Close(); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
 
 func IsPartFormat(format string) bool {
 	return format == "fcstd" || format == "sldprt" || format == "f3d"
@@ -49,7 +78,7 @@ func copyPartFile(w io.Writer, path string) error {
 	return err
 }
 
-func importForeignPart(path, format string) (*cad.ImportedBody, error) {
+func importForeignPart(ctx context.Context, path, format string) (*cad.ImportedBody, error) {
 	dir, err := os.MkdirTemp("", "opensolid-import-*")
 	if err != nil {
 		return nil, err
@@ -67,16 +96,16 @@ func importForeignPart(path, format string) (*cad.ImportedBody, error) {
 		// Reuse the isolated worker's analytic B-Rep reader and STEP
 		// validation. The normal STEP import supplies the display cache.
 		err = createPartFile(step, func(w io.Writer) error {
-			_, e := Evaluate(&cad.ExactPlan{BRep: raw}, "step", w)
+			_, e := EvaluateContext(ctx, &cad.ExactPlan{BRep: raw}, "step", w)
 			return e
 		})
 	} else {
-		err = convertVendor(format, path, step)
+		err = convertVendor(ctx, format, path, step)
 	}
 	if err != nil {
 		return nil, err
 	}
-	body, err := Import(step, "step")
+	body, _, err := importWithContext(ctx, step, "step", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +115,7 @@ func importForeignPart(path, format string) (*cad.ImportedBody, error) {
 
 // Stage native output independently of the destination. Reopen the actual
 // generated file through the same import path before allowing publication.
-func exportForeignPart(plan *cad.ExactPlan, format string, w io.Writer, style cad.ProductStyle, onVerified func(*cad.ImportedBody) error) (Report, error) {
+func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, w io.Writer, style cad.ProductStyle, onVerified func(*cad.ImportedBody) error) (Report, error) {
 	var report Report
 	if err := CheckPartHost(format); err != nil {
 		return report, err
@@ -99,7 +128,7 @@ func exportForeignPart(plan *cad.ExactPlan, format string, w io.Writer, style ca
 	step := filepath.Join(dir, "model.step")
 	err = createPartFile(step, func(out io.Writer) error {
 		var e error
-		report, e = Evaluate(plan, "step", out)
+		report, e = EvaluateContext(ctx, plan, "step", out)
 		return e
 	})
 	if err != nil {
@@ -111,7 +140,7 @@ func exportForeignPart(plan *cad.ExactPlan, format string, w io.Writer, style ca
 	dst := filepath.Join(dir, "part."+format)
 	offline := format == "sldprt" && !useSolidWorksHost()
 	if format == "fcstd" {
-		body, e := Import(step, "step")
+		body, _, e := importWithContext(ctx, step, "step", nil)
 		if e != nil {
 			return Report{}, e
 		}
@@ -119,7 +148,7 @@ func exportForeignPart(plan *cad.ExactPlan, format string, w io.Writer, style ca
 		if e != nil {
 			return Report{}, e
 		}
-		err = createPartFile(dst, func(out io.Writer) error { return writeFreeCAD(out, raw) })
+		err = createPartFile(dst, func(out io.Writer) error { return writeFreeCAD(ctx, out, raw) })
 	} else if offline {
 		style.Material = strings.TrimSpace(style.Material)
 		if style.Density == 0 {
@@ -128,14 +157,14 @@ func exportForeignPart(plan *cad.ExactPlan, format string, w io.Writer, style ca
 		if style.Material == "" && style.Density != 7850 {
 			style.Material = fmt.Sprintf("%g kg/m³", style.Density)
 		}
-		err = writeSWPart(step, dst, style)
+		err = writeSWPart(ctx, step, dst, style)
 	} else {
-		err = convertVendor(format, step, dst)
+		err = convertVendor(ctx, format, step, dst)
 	}
 	if err != nil {
 		return Report{}, err
 	}
-	check, err := Import(dst, format)
+	check, _, err := importWithContext(ctx, dst, format, nil)
 	if err != nil {
 		return Report{}, fmt.Errorf("零件回读失败：%w", err)
 	}
@@ -151,7 +180,7 @@ func exportForeignPart(plan *cad.ExactPlan, format string, w io.Writer, style ca
 		return Report{}, fmt.Errorf("零件回读的实体数、体积或面积发生变化，已中止导出")
 	}
 	if format == "sldprt" && before.Solids == 1 {
-		diff, err := CompareParts(&cad.ExactPlan{BRep: brep}, plan)
+		diff, err := comparePartsContext(ctx, &cad.ExactPlan{BRep: brep}, plan)
 		if err != nil {
 			return Report{}, fmt.Errorf("SLDPRT 双向差集检查失败：%w", err)
 		}
@@ -160,7 +189,7 @@ func exportForeignPart(plan *cad.ExactPlan, format string, w io.Writer, style ca
 		}
 	} else if format == "sldprt" {
 		// A translation of one disconnected solid can preserve volume and area.
-		if err := checkSolidWorksMoments(plan, &cad.ExactPlan{BRep: brep}); err != nil {
+		if err := checkSolidWorksMoments(ctx, plan, &cad.ExactPlan{BRep: brep}); err != nil {
 			return Report{}, err
 		}
 	}
@@ -170,16 +199,16 @@ func exportForeignPart(plan *cad.ExactPlan, format string, w io.Writer, style ca
 		}
 	}
 	report.Readback = &after
-	return report, copyPartFile(w, dst)
+	return report, copyPartFile(contextWriter{ctx, w}, dst)
 }
 
 // Use a uniform density, independent of the document's material assignments.
-func checkSolidWorksMoments(want, got *cad.ExactPlan) error {
-	a, err := InspectPart(want, 1000)
+func checkSolidWorksMoments(ctx context.Context, want, got *cad.ExactPlan) error {
+	a, err := evaluatePartContext(ctx, want, "", nil, 1000)
 	if err != nil {
 		return err
 	}
-	b, err := InspectPart(got, 1000)
+	b, err := evaluatePartContext(ctx, got, "", nil, 1000)
 	if err != nil {
 		return err
 	}

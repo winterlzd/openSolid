@@ -249,16 +249,24 @@ func TestMCPPrimitiveCircleDesignParameters(t *testing.T) {
 	byDiameter := c.mustTool("workspace", objMap{"action": "configure", "docId": docID, "ifRevision": rev, "params": objMap{
 		"action": "set", "variables": objMap{"pinD": "12mm"}, "parameters": objMap{fid + ".diameter": "pinD", fid + ".depth": "20"},
 	}})
-	want := math.Pi * 6 * 6 * 20
-	if math.Abs(num(byDiameter, "volume")/want-1) > 0.003 {
-		t.Fatalf("diameter parameter volume %v, want %.3f", byDiameter["volume"], want)
+	checkCylinder := func(result objMap, radius float64) {
+		t.Helper()
+		want := math.Pi * radius * radius * 20
+		if !exchange.Available() {
+			// Without OCCT the reported volume is the inscribed prism's.
+			// Use the reference radius, independently of the configured sketch.
+			circle := cad.Entity{Kind: cad.EntityCircle, Pts: []cad.Vec2{{}}, Radius: radius}
+			n := float64(len(circle.Polyline()))
+			want = n * radius * radius * math.Sin(2*math.Pi/n) / 2 * 20
+		}
+		if got := num(result, "volume"); math.Abs(got-want) > 0.0001 {
+			t.Fatalf("configured radius %g volume %v, want %.4f", radius, got, want)
+		}
 	}
+	checkCylinder(byDiameter, 6)
 	rev = num(byDiameter, "revision")
 	byRadius := c.mustTool("workspace", objMap{"action": "configure", "docId": docID, "ifRevision": rev, "params": objMap{"action": "set", "parameters": objMap{fid + ".radius": "5mm"}}})
-	wantRadius := math.Pi * 5 * 5 * 20
-	if math.Abs(num(byRadius, "volume")/wantRadius-1) > 0.003 {
-		t.Fatalf("radius parameter volume %v, want %.3f", byRadius["volume"], wantRadius)
-	}
+	checkCylinder(byRadius, 5)
 	state := c.mustTool("inspect", objMap{"what": "design"})
 	rows := parameterMap(state)
 	if math.Abs(rows[fid+".radius"]-5) > 1e-9 || math.Abs(rows[fid+".diameter"]-10) > 1e-9 {

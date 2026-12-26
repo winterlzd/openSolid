@@ -5855,7 +5855,6 @@ export class Viewport {
   }
 
   setStandardView(name: StandardView, animate = true) {
-    this.pushViewHistory();
     let dir: THREE.Vector3;
     let up = new THREE.Vector3(0, 1, 0);
 
@@ -5892,10 +5891,18 @@ export class Viewport {
         break;
     }
 
+    this.orientCamera(dir, up, STANDARD_VIEW_NAMES[name], animate);
+  }
+
+  setObliqueView(normal: THREE.Vector3) {
+    this.orientCamera(normal.clone().normalize(), new THREE.Vector3(0, 1, 0), "自定义", true);
+  }
+
+  private orientCamera(dir: THREE.Vector3, up: THREE.Vector3, label: string, animate: boolean) {
+    this.pushViewHistory();
     const right = new THREE.Vector3().crossVectors(up, dir).normalize();
     const trueUp = new THREE.Vector3().crossVectors(dir, right).normalize();
     const toQuat = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, trueUp, dir));
-    const label = STANDARD_VIEW_NAMES[name];
 
     if (animate && viewControls().fitStandard) {
       const { center, dist } = this.fitBounds("all", toQuat);

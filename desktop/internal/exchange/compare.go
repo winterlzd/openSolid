@@ -2,6 +2,7 @@ package exchange
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -31,11 +32,15 @@ type DifferenceMaterial struct {
 }
 
 func CompareParts(candidate, reference *cad.ExactPlan) (PartDifference, error) {
+	return comparePartsContext(context.Background(), candidate, reference)
+}
+
+func comparePartsContext(ctx context.Context, candidate, reference *cad.ExactPlan) (PartDifference, error) {
 	if candidate == nil || reference == nil {
 		return PartDifference{}, fmt.Errorf("零件比较需要两个精确模型")
 	}
 	var report PartDifference
-	err := run("compare", prepareHistory(func(w io.Writer) error {
+	err := runContext(ctx, "compare", prepareHistoryContext(ctx, func(w io.Writer) error {
 		if err := writeRequest(w, candidate); err != nil {
 			return err
 		}

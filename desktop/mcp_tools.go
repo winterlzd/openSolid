@@ -1473,6 +1473,15 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	case cad.FeatDome:
 		item["reverse"], item["elliptical"], item["faceCount"] = f.Reverse, f.Elliptical, len(f.TargetFaces)
 	case cad.FeatExtrude, cad.FeatRib:
+		if f.Kind == cad.FeatExtrude && (f.Both || f.EndCondition == "twoDir") {
+			item["both"], item["depth2"] = true, round4(f.Depth2)
+		}
+		if f.Kind == cad.FeatExtrude && f.Reverse {
+			item["reverse"] = true
+		}
+		if f.Thin {
+			item["thin"], item["thinThickness"], item["thinType"] = true, f.ThinThickness, f.ThinType
+		}
 		if f.Kind == cad.FeatRib {
 			item["ribMode"], item["reverse"], item["merge"] = f.RibMode, f.Reverse, f.Merge
 			if f.RibMode == "" {
@@ -3294,8 +3303,9 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 // --- 9. export ---
 
 type mcpExportArgs struct {
-	Render json.RawMessage           `json:"render,omitempty"`
-	Stock  *cad.WeldmentStockOptions `json:"stock,omitempty"`
+	SkipReadback bool                      `json:"skipReadback,omitempty"`
+	Render       json.RawMessage           `json:"render,omitempty"`
+	Stock        *cad.WeldmentStockOptions `json:"stock,omitempty"`
 	mcpRevisionGuard
 	BodyIndex   *int           `json:"bodyIndex,omitempty"`
 	BodyIndices mcpBodyIndices `json:"bodyIndices,omitempty"`
@@ -3315,6 +3325,9 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 	path := strings.TrimSpace(args.Path)
 	if format == "" || path == "" {
 		return nil, mcp.InvalidParamsError("format and path are required")
+	}
+	if args.SkipReadback && !allowsQuickExport(format) {
+		return nil, mcp.InvalidParamsError("params.skipReadback requires step-exact or iges")
 	}
 	if format == "render" {
 		if args.FrameID != "" || args.SketchID != "" || args.Stock != nil || args.BodyIndex != nil || args.BodyIndices != nil {
@@ -3368,7 +3381,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		a.svc.mu.Unlock()
 		return conflict, nil
 	}
-	target := exportTarget{frameID: args.FrameID, id: active.id, rev: active.rev, bodyIndices: indices, stock: args.Stock}
+	target := exportTarget{frameID: args.FrameID, id: active.id, rev: active.rev, bodyIndices: indices, stock: args.Stock, skipReadback: args.SkipReadback}
 	if err := target.checkFormat(format); err != nil {
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
@@ -3390,15 +3403,17 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 	a.svc.mu.Unlock()
 
 	var metrics any
+	var verified bool
 	if err := validatePartExtension(format, path); err != nil {
 		return mcp.ErrorResult(err.Error()), nil
 	}
 	if isExactFormat(format) {
-		report, err := a.svc.exportExactTo(format, path, target)
+		report, err := a.svc.exportExactContext(ctx, format, path, target)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		metrics = compactExact(report)
+		verified = report.Readback != nil
 	} else if format == "cam-csv" {
 		in, err := decodeCamInput(raw, true)
 		if err != nil {
@@ -3430,6 +3445,9 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		size = fi.Size()
 	}
 	response := map[string]any{"docId": target.id, "revision": target.rev, "docKind": kind, "path": path, "format": format, "bytes": size}
+	if allowsQuickExport(format) {
+		response["readbackVerified"] = verified
+	}
 	if exchange.IsSolidWorksFormat(format) {
 		response["experimental"], response["readbackVerified"] = true, true
 		response["scope"] = map[string]string{"sldprt": "saved solids", "sldasm": "fixed instances", "slddrw": "non-associative sheets"}[format]
@@ -3575,7 +3593,11 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(map[string]any{"docId": state.DocID, "revision": state.Revision, "docType": state.DocType, "title": state.Title, "features": len(state.Features), "sketches": len(state.Sketches), "exactReady": state.ExactReadiness != nil && state.ExactReadiness.Ready}), nil
+		part := map[string]any{"docId": state.DocID, "revision": state.Revision, "docType": state.DocType, "title": state.Title, "features": len(state.Features), "sketches": len(state.Sketches), "exactReady": state.ExactReadiness != nil && state.ExactReadiness.Ready}
+		if state.Imported != nil && state.Imported.Metrics.SurfaceFaces > 0 {
+			part["importedSurfaceFaces"] = state.Imported.Metrics.SurfaceFaces
+		}
+		return mcp.JSONResult(part), nil
 	}
 	if action == "infer_features" {
 		state, err := a.svc.inferAssemblyFeatures(ctx, args.DocID, args.Revision, args.InferredOnly)
@@ -4278,6 +4300,12 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 		if m.RefB.SubPath != "" {
 			item["subPathB"] = m.RefB.SubPath
 		}
+		if m.Kind == cad.MateWidth && m.RefC != nil && m.RefD != nil &&
+			m.RefC.ComponentID == m.RefA.ComponentID && m.RefC.SubPath == m.RefA.SubPath &&
+			m.RefD.ComponentID == m.RefB.ComponentID && m.RefD.SubPath == m.RefB.SubPath &&
+			m.RefA.TopoID != "" && m.RefB.TopoID != "" && m.RefC.TopoID != "" && m.RefD.TopoID != "" {
+			item["widthFaces"] = [2][2]cad.TopoID{{m.RefA.TopoID, m.RefC.TopoID}, {m.RefB.TopoID, m.RefD.TopoID}}
+		}
 		if t.asmBuild != nil {
 			item["status"] = t.asmBuild.Solve.MateStates[m.ID].Status
 		}
@@ -4425,6 +4453,7 @@ type mcpDrawingArgs struct {
 	Scale            float64                 `json:"scale,omitempty"`
 	Standard         string                  `json:"standard,omitempty"`
 	ProjectionMethod string                  `json:"projectionMethod,omitempty"`
+	BackgroundMode   string                  `json:"backgroundMode,omitempty"`
 	ViewID           string                  `json:"viewId,omitempty"`
 	ViewKind         string                  `json:"viewKind,omitempty"`
 	DisplayStyle     string                  `json:"displayStyle,omitempty"`
@@ -4460,6 +4489,9 @@ func (a *mcpAdapter) handleDrawing(ctx context.Context, raw json.RawMessage) (*m
 	args, err := mcp.DecodeArgs[mcpDrawingArgs](flat)
 	if err != nil {
 		return nil, err
+	}
+	if args.BackgroundMode != "" && !strings.EqualFold(strings.TrimSpace(args.Action), "update_sheet") {
+		return nil, mcp.InvalidParamsError("backgroundMode requires update_sheet")
 	}
 	if args.IfRevision != nil {
 		if *args.IfRevision <= 0 {
@@ -4535,6 +4567,7 @@ func (a *mcpAdapter) handleDrawing(ctx context.Context, raw json.RawMessage) (*m
 	case "update_sheet":
 		if _, err := a.svc.updateDrawingSheet(DrawingSheetInput{
 			DocID: args.DocID, Revision: args.Revision,
+			BackgroundMode:   args.BackgroundMode,
 			SheetID:          args.SheetID,
 			Name:             args.Name,
 			PaperSize:        args.PaperSize,
@@ -4817,6 +4850,9 @@ func (a *mcpAdapter) handleDrawing(ctx context.Context, raw json.RawMessage) (*m
 			out["controls"] = compactControls(t.drwBuild, args.ViewID)
 			if args.IncludeAnnotations {
 				out["annotations"] = compactAnnotations(sh, args.Start, args.Limit)
+				if page := compactStaticItems(sh.Background, args.Start, args.Limit); page != nil {
+					out["staticItems"] = page
+				}
 			}
 			if args.ViewID != "" && t.drwBuild != nil && args.DimensionID == "" {
 				if p := t.drwBuild.Views[args.ViewID]; p != nil {
@@ -4902,6 +4938,17 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 		"sheets":        sheets,
 	}
 	if sh := t.drwDoc.Sheet(t.activeSheetID); sh != nil {
+		if bg := sh.Background; bg != nil {
+			mode := bg.Mode
+			if mode == "" {
+				mode = "preview"
+			}
+			info := map[string]any{"mode": mode, "preview": bg.PNG != "", "vectorScope": bg.VectorScope, "vectorCount": len(bg.Primitives), "associative": false}
+			if n := len(bg.StaticItemNames()); n > 0 {
+				info["staticItemCount"] = n
+			}
+			out["background"] = info
+		}
 		views := make([]map[string]any, 0, len(sh.Views))
 		for _, v := range sh.Views {
 			var bounds []float64

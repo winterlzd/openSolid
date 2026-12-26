@@ -28,10 +28,11 @@ type swPlot struct {
 	font          *opentype.Font
 	scale, height float64
 	pen           string
+	raster        bool
 	err           error
 }
 
-var swTypeface = sync.OnceValues(func() (*opentype.Font, error) { return opentype.Parse(fonts.FangSong) })
+var swTypeface = sync.OnceValues(func() (*opentype.Font, error) { return opentype.Parse(fonts.Drawing) })
 
 func newSWPlot(data *bytes.Buffer, sh *cad.DrawingSheet, build *cad.DrawingBuildResult, pixels int) (*swPlot, error) {
 	w, h := cad.PaperDimensions(sh.PaperSize, sh.Orientation)
@@ -43,7 +44,21 @@ func newSWPlot(data *bytes.Buffer, sh *cad.DrawingSheet, build *cad.DrawingBuild
 		return nil, err
 	}
 	p := &swPlot{data: data, image: img, font: typeface, scale: scale, height: h}
-	if bg := sh.Background; bg != nil {
+	if bg := sh.Background; bg != nil && bg.Mode == "vector" {
+		for _, v := range bg.PaperVectors(w, h) {
+			layer := strings.ToUpper(v.Style)
+			switch v.Kind {
+			case "line":
+				p.Line(layer, v.Pts[0], v.Pts[1])
+			case "circle":
+				p.Circle(layer, v.Pts[0], v.R)
+			case "fill":
+				p.Triangle(layer, v.Pts[0], v.Pts[1], v.Pts[2])
+			case "text":
+				p.TextAligned(layer, v.Pts[0], v.Size, v.Text, v.Rot, 0, 0)
+			}
+		}
+	} else if bg != nil {
 		im, rect, err := bg.SheetImage(w, h)
 		if err != nil {
 			return nil, err
@@ -63,6 +78,7 @@ func newSWPlot(data *bytes.Buffer, sh *cad.DrawingSheet, build *cad.DrawingBuild
 }
 
 func (p *swPlot) place(src image.Image, x0, y0, x1, y1 float64) {
+	p.raster = true
 	r := image.Rect(int(x0*p.scale), int(y0*p.scale), int(x1*p.scale), int(y1*p.scale))
 	draw.BiLinear.Scale(p.image, r, src, src.Bounds(), draw.Over, nil)
 }
@@ -228,7 +244,7 @@ func (p *swPlot) TextAligned(layer string, at cad.Vec2, size float64, s string, 
 	defer face.Close()
 	angle := degrees * math.Pi / 180
 	sn, cs := math.Sincos(angle)
-	p.record(126, 10, append(swDoubles(size/1000, 0, 0, 0), swString("FangSong")...))
+	p.record(126, 10, append(swDoubles(size/1000, 0, 0, 0), swString(fonts.DrawingFamily)...))
 	for i, line := range strings.Split(strings.ReplaceAll(s, "\r", ""), "\n") {
 		if line == "" {
 			continue

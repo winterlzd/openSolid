@@ -9,6 +9,48 @@ import (
 	"testing"
 )
 
+func TestInferredRailSharedRim(t *testing.T) {
+	// The line and arc meet at one vertex on the adjacent cylindrical wall.
+	// Their float32 samples sit just outside its fitted radius.
+	rim := &Entity{Kind: EntityCircle, Pts: []Vec2{{}}, Radius: 10}
+	p := V2(10.0000007, 0)
+	points := []Vec2{p}
+	for i := 1; i <= 6; i++ {
+		points = append(points, V2(6, 0).Add(V2(4, 0).Rotate(.2*float64(i))))
+	}
+	arc := extrusionRail{start: 1, end: 7, points: points, topStart: 11, topEnd: 17, topPoints: append([]Vec2(nil), points...)}
+	line := extrusionRail{start: 8, end: 1, points: []Vec2{V2(9, 0), p}, topStart: 18, topEnd: 11, topPoints: []Vec2{V2(9, 0), p}}
+	if !arc.fitOpen(p, points[6]) || !line.fitOpen(line.points[0], p) {
+		t.Fatal("source curves")
+	}
+	if !arc.joinRims(map[int]*Entity{99: rim}) || arc.entity.Pts[1] != p {
+		t.Fatal("unrelated vertex moved")
+	}
+	for _, id := range []int{1, 11} {
+		rims := map[int]*Entity{id: rim}
+		if !line.joinRims(rims) || !arc.joinRims(rims) || arc.entity.Pts[1] != V2(10, 0) || line.entity.Pts[1] != arc.entity.Pts[1] {
+			t.Fatal("lost shared endpoint", id)
+		}
+		c := arc.entity.Pts[0]
+		if math.Abs(c.Dist(arc.entity.Pts[1])-c.Dist(arc.entity.Pts[2])) > 1e-10 || arc.points[0] != p {
+			t.Fatal("arc no longer circular or display samples changed")
+		}
+	}
+	other := *rim
+	other.Radius -= .00001
+	if arc.joinRims(map[int]*Entity{1: rim, 11: &other}) {
+		t.Fatal("conflicting rims")
+	}
+	other.Radius -= .01
+	if line.joinRims(map[int]*Entity{1: &other}) {
+		t.Fatal("endpoint outside fit tolerance")
+	}
+	arc.topPoints[2].X += .001
+	if arc.joinRims(map[int]*Entity{1: rim}) {
+		t.Fatal("ignored inconsistent samples on opposite side")
+	}
+}
+
 func TestInferCrossBore(t *testing.T) {
 	// A rectangular plate centred on the origin, drilled along Y. Its two
 	// annular walls have different normals but share the same projected rim.

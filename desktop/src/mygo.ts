@@ -1180,7 +1180,7 @@ export interface DrawPrim {
 }
 
 /**
- * DrawingBackground is a saved, non-associative reference image. Native
+ * DrawingBackground is a saved, non-associative reference layer. Native
  * views, notes and review annotations can be placed on top of it. Source
  * labels are informational. They never resolve model files or dimensions.
  */
@@ -1193,6 +1193,11 @@ export interface DrawingBackground {
   sourceHeightMm?: number;
   sourceScale?: number;
   views?: SavedDrawingView[];
+  /** sheet, linework (no raster) or format (no model views) */
+  vectorScope?: string;
+  primitives?: DrawPrim[];
+  /** empty on legacy previews */
+  mode?: string;
 }
 
 /** DrawingBalloon is an item-number callout linked to a BOM row on an assembly view. */
@@ -1428,6 +1433,7 @@ export interface DrawingSheetInput {
   standard?: string;
   projectionMethod?: string;
   titleBlock?: TitleBlock;
+  backgroundMode?: string;
 }
 
 /** DrawingSheetSummary summarizes one sheet tab inside a Drawing document. */
@@ -1442,6 +1448,7 @@ export interface DrawingSheetSummary {
 /** DrawingSheetView is the full 2D sheet payload sent to the frontend DrawingCanvas & tree. */
 export interface DrawingSheetView {
   background?: DrawingBackground;
+  staticItemNames?: string[];
   sheets: DrawingSheetSummary[];
   activeSheetId: string;
   name: string;
@@ -3408,7 +3415,7 @@ export interface Report {
   instances?: number;
   subassemblies?: number;
   kernel: string;
-  model: ExactMetrics;
+  model?: ExactMetrics;
   readback?: ExactMetrics;
 }
 
@@ -5302,6 +5309,8 @@ export const Solid = {
   setRequireExact: bind<[boolean, string, number], Snapshot>("Solid.SetRequireExact", (required: boolean, docID: string, revision: number) => [required, docID, revision]),
   /** SetUnits changes the active document's display/working unit tag. */
   setUnits: bind<[string], Snapshot>("Solid.SetUnits", (unit: string) => [unit]),
+  /** SetVerifyExactExport controls the next interactive STEP or IGES export. */
+  setVerifyExactExport: bind<[boolean], void>("Solid.SetVerifyExactExport", (enabled: boolean) => [enabled]),
   /** SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component. */
   setVisible: bind<[string, string, boolean], Snapshot>("Solid.SetVisible", (kind: string, id: string, visible: boolean) => [kind, id, visible]),
   /**

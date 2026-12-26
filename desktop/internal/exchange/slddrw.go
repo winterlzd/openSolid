@@ -10,7 +10,7 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
-// ImportSolidWorksDrawing preserves only images demonstrably linked to the
+// ImportSolidWorksDrawing preserves only graphics demonstrably linked to the
 // requested sheet. A document preview belongs to the saved active sheet.
 // No referenced file, macro, table expression or embedded object is opened.
 func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *SolidWorksDrawingReport, error) {
@@ -36,6 +36,7 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 	doc.ActiveSheetID = ""
 	doc.Sheets = nil
 	doc.NextID = 0
+	scope, vectors := swSheetVectors(c, r)
 	var totalPixels, totalBytes int
 	for i := range r.Sheets {
 		sh := &r.Sheets[i]
@@ -59,6 +60,41 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 			break
 		}
 		if bg == nil {
+			bg = &cad.DrawingBackground{Source: r.File}
+		}
+		bg.SourceWidthMM, bg.SourceHeightMM, bg.SourceScale = sh.WidthMM, sh.HeightMM, sh.Scale
+		bg.Views = sh.Views
+		if prims := vectors[sh.Name]; len(prims) > 0 {
+			bg.Primitives, bg.VectorScope, bg.Mode = prims, scope, "vector"
+			if scope == "sheet" {
+				switch sh.plotMode {
+				case 'F':
+					bg.VectorScope = "format"
+				case 'L', 0:
+					bg.VectorScope = "linework"
+				}
+			}
+			if bg.VectorScope != "sheet" && bg.PNG != "" {
+				bg.Mode = "preview"
+			}
+			if bg.ValidateVectors() != nil {
+				bg.Primitives, bg.VectorScope, bg.Mode = nil, "", ""
+			} else {
+				sh.VectorScope, sh.VectorCount = bg.VectorScope, len(prims)
+				sh.StaticItemCount = len(bg.StaticItemNames())
+				for _, p := range prims {
+					if p.Kind == "text" {
+						sh.TextCount++
+					}
+				}
+				if bg.VectorScope == "format" {
+					r.FormatSheets++
+				} else {
+					r.VectorSheets++
+				}
+			}
+		}
+		if bg.PNG == "" && len(bg.Primitives) == 0 {
 			continue
 		}
 		totalPixels += bg.Width * bg.Height
@@ -70,8 +106,6 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 		if reportOnly {
 			continue
 		}
-		bg.SourceWidthMM, bg.SourceHeightMM, bg.SourceScale = sh.WidthMM, sh.HeightMM, sh.Scale
-		bg.Views = sh.Views
 		size, orientation := swPreviewSheetSize(sh)
 		out := cad.NewDrawingDoc(title, size, orientation).ActiveSheet()
 		out.Background = bg
@@ -89,7 +123,7 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 		return nil, r, nil
 	}
 	if r.Available == 0 {
-		return nil, r, fmt.Errorf("SLDDRW 无可校验的图纸预览，可用 reportOnly 查看保留的图纸和模型引用")
+		return nil, r, fmt.Errorf("SLDDRW 无可校验的图纸预览或矢量底图，可用 reportOnly 查看保留的图纸和模型引用")
 	}
 	return doc, r, nil
 }

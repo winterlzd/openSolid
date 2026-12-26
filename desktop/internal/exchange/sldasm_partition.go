@@ -99,7 +99,7 @@ func (s *swImport) matchBodyPartitions(scene *swScene, meshes map[*SolidWorksOcc
 		}
 		build := part.Rebuild()
 		metrics := build.ImportedMetrics
-		if build.Error != "" || metrics == nil || metrics.Solids != 1 || metrics.Shells != 1 || len(build.Bodies) != 1 {
+		if build.Error != "" || metrics == nil || metrics.Solids != 1 || metrics.SurfaceFaces != 0 || metrics.Shells != 1 || len(build.Bodies) != 1 {
 			continue
 		}
 		var hits []*SolidWorksOccurrence

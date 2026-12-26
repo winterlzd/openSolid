@@ -62,7 +62,7 @@ func TestFreeCADSequentialZIP(t *testing.T) {
 	// in a trailing descriptor. Verify local headers as well as Go readback.
 	var buf bytes.Buffer
 	brep := []byte("CASCADE Topology V3")
-	if err := writeFreeCAD(&buf, brep); err != nil {
+	if err := writeFreeCAD(t.Context(), &buf, brep); err != nil {
 		t.Fatal(err)
 	}
 	data := buf.Bytes()

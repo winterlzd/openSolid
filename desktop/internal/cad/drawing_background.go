@@ -8,9 +8,11 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"strings"
+	"unicode"
 )
 
-// DrawingBackground is a saved, non-associative reference image. Native
+// DrawingBackground is a saved, non-associative reference layer. Native
 // views, notes and review annotations can be placed on top of it. Source
 // labels are informational. They never resolve model files or dimensions.
 type DrawingBackground struct {
@@ -22,6 +24,9 @@ type DrawingBackground struct {
 	SourceHeightMM float64            `json:"sourceHeightMm,omitempty"`
 	SourceScale    float64            `json:"sourceScale,omitempty"`
 	Views          []SavedDrawingView `json:"views,omitempty"`
+	VectorScope    string             `json:"vectorScope,omitempty"` // sheet, linework (no raster) or format (no model views)
+	Primitives     []DrawPrim         `json:"primitives,omitempty"`
+	Mode           string             `json:"mode,omitempty"` // empty on legacy previews
 }
 
 type SavedDrawingView struct {
@@ -31,9 +36,82 @@ type SavedDrawingView struct {
 }
 
 const (
-	maxDrawingPNG    = 8 << 20
-	maxDrawingPixels = 8 << 20
+	maxDrawingPNG        = 8 << 20
+	maxDrawingPixels     = 8 << 20
+	MaxDrawingPrimitives = 50000
 )
+
+func (bg *DrawingBackground) SupportsMode(mode string) bool {
+	return bg != nil && (mode == "vector" && len(bg.Primitives) > 0 || mode == "preview" && bg.PNG != "")
+}
+
+// ValidateVectors restricts persisted graphics to the same inert primitives
+// accepted on import. No arbitrary paint, SVG attributes, or object references.
+func (bg *DrawingBackground) ValidateVectors() error {
+	if len(bg.Primitives) == 0 {
+		if bg.VectorScope != "" || bg.Mode != "" && bg.Mode != "preview" {
+			return fmt.Errorf("图纸缺少矢量底图")
+		}
+		return nil
+	}
+	if !bg.SupportsMode(bg.Mode) || bg.VectorScope != "sheet" && bg.VectorScope != "format" && bg.VectorScope != "linework" ||
+		len(bg.Primitives) > MaxDrawingPrimitives || len(bg.Source) > 1024 || len(bg.Views) > 4096 ||
+		!(bg.SourceWidthMM >= 1 && bg.SourceWidthMM <= 10000 && bg.SourceHeightMM >= 1 && bg.SourceHeightMM <= 10000) {
+		return fmt.Errorf("图纸矢量底图的来源、范围或尺寸无效")
+	}
+	for _, p := range bg.Primitives {
+		valid := p.Owner == "" && p.Anchor == "" && (p.Style == "thin" || p.Style == "center" || p.Style == "hidden")
+		for _, v := range p.Pts {
+			valid = valid && math.Abs(v.X) < 10000 && math.Abs(v.Y) < 10000
+		}
+		if p.Kind != "text" && (p.Text != "" || p.Rot != 0 || p.Size != 0) || p.Kind != "circle" && p.R != 0 || p.Kind != "fill" && p.Fill != "" {
+			valid = false
+		}
+		switch p.Kind {
+		case "line":
+			valid = valid && len(p.Pts) == 2 && p.Pts[0] != p.Pts[1]
+		case "circle":
+			valid = valid && len(p.Pts) == 1 && p.R > 0 && p.R < 10000
+		case "fill":
+			valid = valid && len(p.Pts) == 3 && p.Fill == "#111111"
+		case "text":
+			valid = valid && len(p.Pts) == 1 && p.Size > 0 && p.Size < 100 && math.Abs(p.Rot) <= 360 &&
+				len(p.Text) > 0 && len(p.Text) <= 8192 && !strings.ContainsAny(p.Text, "\uFFFD\uFFFE\uFFFF") && strings.IndexFunc(p.Text, unicode.IsControl) < 0
+		default:
+			valid = false
+		}
+		if !valid {
+			return fmt.Errorf("图纸矢量底图含无效图元")
+		}
+	}
+	return nil
+}
+
+// PaperVectors maps immutable source coordinates into the review page,
+// reserving the same 8 mm legend as the PNG. Sheet scale is model metadata.
+func (bg *DrawingBackground) PaperVectors(w, h float64) []DrawPrim {
+	if bg == nil || bg.Mode != "vector" {
+		return nil
+	}
+	k := math.Min(w/bg.SourceWidthMM, (h-8)/bg.SourceHeightMM)
+	origin := V2((w-bg.SourceWidthMM*k)/2, 8+(h-8-bg.SourceHeightMM*k)/2)
+	out := make([]DrawPrim, len(bg.Primitives))
+	first, centers := bg.itemTable()
+	for i, p := range bg.Primitives {
+		pts := make([]Vec2, len(p.Pts))
+		for j, pt := range p.Pts {
+			// Native table text uses a cell origin. Our canvas and exporters
+			// use a baseline. Keep the original coordinates in the document.
+			if i >= first && i < first+2*len(centers) {
+				pt.Y = centers[(i-first)/2] - .35*p.Size
+			}
+			pts[j] = origin.Add(pt.Scale(k))
+		}
+		p.Pts, p.Size, p.R = pts, p.Size*k, p.R*k
+		out[i] = p
+	}
+	return out
+}
 
 func readDrawingImage(data []byte) (image.Image, error) {
 	if len(data) == 0 || len(data) > maxDrawingPNG {
@@ -86,7 +164,7 @@ func (bg *DrawingBackground) decode() (image.Image, error) {
 }
 
 func (d *DrawingDoc) checkBackgrounds(version int) error {
-	var stored, pixels int
+	var stored, pixels, primitives int
 	for _, sheet := range d.Sheets {
 		if sheet == nil || sheet.Background == nil {
 			continue
@@ -95,6 +173,16 @@ func (d *DrawingDoc) checkBackgrounds(version int) error {
 			return fmt.Errorf("缓存图纸需要工程图版本 %d", backgroundDrawingVersion)
 		}
 		bg := sheet.Background
+		primitives += len(bg.Primitives)
+		if primitives > MaxDrawingPrimitives || len(bg.Primitives) > 0 && version < vectorDrawingVersion {
+			return fmt.Errorf("矢量底图需要工程图版本 %d，整册最多 %d 个图元", vectorDrawingVersion, MaxDrawingPrimitives)
+		}
+		if err := bg.ValidateVectors(); err != nil {
+			return err
+		}
+		if bg.PNG == "" && bg.Mode == "vector" && bg.Width == 0 && bg.Height == 0 {
+			continue
+		}
 		if bg.Width <= 0 || bg.Height <= 0 || bg.Width > 8192 || bg.Height > 8192 {
 			return fmt.Errorf("图像尺寸超限")
 		}

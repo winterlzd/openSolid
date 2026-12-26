@@ -12,6 +12,17 @@ test("experimental SOLIDWORKS saves require explicit opt-in and survive persiste
   expect(row?.reset).toBe("false");
 });
 
+test("exact export verification is opt-in for new and existing profiles", () => {
+  expect(defaultSettings().verifyExactExport).toBe(false);
+  expect(normalizeSettings({ defaultSolidWorks: true }).verifyExactExport).toBe(false);
+  expect(normalizeSettings(JSON.parse('{"verifyExactExport":"true"}')).verifyExactExport).toBe(false);
+  const on = normalizeSettings({}, { verifyExactExport: "true" });
+  expect(normalizeSettings(JSON.parse(JSON.stringify(on))).verifyExactExport).toBe(true);
+  const row = settingsPages(on).find(p => p.title === "保存")?.rows.find(r => r.key === "verifyExactExport");
+  expect(row?.label).toContain("STEP");
+  expect(row?.reset).toBe("false");
+});
+
 test("each system setting has one control with a valid reset value", () => {
   const defaults = defaultSettings();
   const keys = Object.entries(defaults).flatMap(([k, v]) => typeof v === "object" ? Object.keys(v).map(f => `${k}.${f}`) : [k]);

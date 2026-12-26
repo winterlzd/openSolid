@@ -90,7 +90,7 @@ func swInstanceTree(p *cad.ExactAssemblyPlan) ([]byte, error) {
 	return append([]byte(xml.Header), data...), nil
 }
 
-func writeSWAssembly(path string, plan *cad.ExactAssemblyPlan) error {
+func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPlan) error {
 	var a swArchive
 	x, err := swInstanceTree(plan)
 	if err != nil {
@@ -109,6 +109,9 @@ func writeSWAssembly(path string, plan *cad.ExactAssemblyPlan) error {
 		return err
 	}
 	for i, part := range plan.Parts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var buf bytes.Buffer
 		capture := func(body *cad.ImportedBody) error {
 			tess.WriteString(fmt.Sprintf("part%04d", i))
@@ -125,14 +128,14 @@ func writeSWAssembly(path string, plan *cad.ExactAssemblyPlan) error {
 		if len(plan.Styles) > 0 {
 			style = plan.Styles[i]
 		}
-		if _, err := exportForeignPart(part, "sldprt", &buf, style, capture); err != nil {
+		if _, err := exportForeignPart(ctx, part, "sldprt", &buf, style, capture); err != nil {
 			return fmt.Errorf("组件 %s：%w", plan.PartNames[i], err)
 		}
-		if err := a.add(fmt.Sprintf("VirtualComp/Part%d", i), buf.Bytes()); err != nil {
+		if err := a.addContext(ctx, fmt.Sprintf("VirtualComp/Part%d", i), buf.Bytes()); err != nil {
 			return err
 		}
 	}
-	if err := a.add("FaceTessellations/Config-0", tess.Bytes()); err != nil {
+	if err := a.addContext(ctx, "FaceTessellations/Config-0", tess.Bytes()); err != nil {
 		return err
 	}
 	return a.save(path)
@@ -184,7 +187,7 @@ func swSamePose(a, b cad.Pose) bool {
 	return true
 }
 
-func exportSWAssembly(plan *cad.ExactAssemblyPlan, w io.Writer) (Report, error) {
+func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Writer) (Report, error) {
 	if len(plan.Parts) > 256 || len(plan.Instances)+max(0, len(plan.Groups)-1) > 4096 {
 		return Report{}, fmt.Errorf("SLDASM 最多 256 个零件定义、4096 个组件")
 	}
@@ -200,16 +203,16 @@ func exportSWAssembly(plan *cad.ExactAssemblyPlan, w io.Writer) (Report, error) 
 		step := filepath.Join(dir, filepath.Base(dir)+"-in.step")
 		err = createPartFile(step, func(w io.Writer) error {
 			var e error
-			before, e = EvaluateAssembly(plan, "step", w)
+			before, e = EvaluateAssemblyContext(ctx, plan, "step", w)
 			return e
 		})
 		if err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			err = runSolidWorks(ctx, dir, solidWorksScript, step, path)
+			hostCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			err = runSolidWorks(hostCtx, dir, solidWorksScript, step, path)
+			cancel()
 		}
 	} else {
-		before, err = EvaluateAssembly(plan, "", nil)
+		before, err = EvaluateAssemblyContext(ctx, plan, "", nil)
 		if err == nil {
 			if len(plan.Groups) == 0 {
 				cp := *plan
@@ -219,13 +222,16 @@ func exportSWAssembly(plan *cad.ExactAssemblyPlan, w io.Writer) (Report, error) 
 				}
 				plan = &cp
 			}
-			err = writeSWAssembly(path, plan)
+			err = writeSWAssembly(ctx, path, plan)
 		}
+	}
+	if ctx.Err() != nil {
+		return Report{}, ctx.Err()
 	}
 	if err != nil {
 		return Report{}, err
 	}
-	doc, r, err := ImportSolidWorksAssembly(context.Background(), path, SolidWorksAssemblyOptions{})
+	doc, r, err := ImportSolidWorksAssembly(ctx, path, SolidWorksAssemblyOptions{})
 	if err != nil {
 		return Report{}, fmt.Errorf("SLDASM 回读失败：%w", err)
 	}
@@ -237,13 +243,13 @@ func exportSWAssembly(plan *cad.ExactAssemblyPlan, w io.Writer) (Report, error) 
 		return Report{}, err
 	}
 	if host {
-		if err = checkHostOccurrences(plan, loaded); err != nil {
+		if err = checkHostOccurrences(ctx, plan, loaded); err != nil {
 			return Report{}, err
 		}
 	} else if err = checkOfflineOccurrences(plan, r); err != nil {
 		return Report{}, err
 	}
-	after, err := EvaluateAssembly(loaded, "", nil)
+	after, err := EvaluateAssemblyContext(ctx, loaded, "", nil)
 	if err != nil {
 		return Report{}, err
 	}
@@ -254,7 +260,7 @@ func exportSWAssembly(plan *cad.ExactAssemblyPlan, w io.Writer) (Report, error) 
 		return Report{}, fmt.Errorf("SLDASM 回读质量不符")
 	}
 	before.Readback = &after.Model
-	return before, copyPartFile(w, path)
+	return before, copyPartFile(contextWriter{ctx, w}, path)
 }
 
 func checkOfflineOccurrences(plan *cad.ExactAssemblyPlan, r *SolidWorksAssemblyReport) error {
@@ -297,14 +303,14 @@ func checkOfflineOccurrences(plan *cad.ExactAssemblyPlan, r *SolidWorksAssemblyR
 
 // MakeVirtual2 renames components and SOLIDWORKS can reorder instances. Match
 // every occurrence once by world placement and local geometric moments.
-func checkHostOccurrences(want, got *cad.ExactAssemblyPlan) error {
+func checkHostOccurrences(ctx context.Context, want, got *cad.ExactAssemblyPlan) error {
 	if len(want.Instances) != len(got.Instances) {
 		return fmt.Errorf("SLDASM 回读实例数不符")
 	}
 	measures := make(map[*cad.ExactPlan]Report)
 	for _, p := range []*cad.ExactAssemblyPlan{want, got} {
 		for _, part := range p.Parts {
-			r, err := InspectPart(part, 1000)
+			r, err := evaluatePartContext(ctx, part, "", nil, 1000)
 			if err != nil {
 				return err
 			}

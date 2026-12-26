@@ -43,6 +43,7 @@ type nativeWorkspace struct {
 	state                               *ui.Signal[*workspaceState]
 	catalog                             *ui.Signal[*commandCatalog]
 	icons                               map[string]*ui.SVG
+	menuIcons                           map[string]*mygo.MenuIcon
 	gesture                             *ui.Signal[*gestureState]
 	toolbar                             *ui.Signal[[]commandSpec]
 	width                               *ui.Signal[float32]
@@ -65,6 +66,7 @@ func newWorkspace() *nativeWorkspace {
 		home:  newHomeDialog(),
 		state: ui.NewSignal(&workspaceState{}), catalog: ui.NewSignal(&commandCatalog{}),
 		icons: map[string]*ui.SVG{}, canvasView: ui.NewSignal[*mygo.WebView](nil),
+		menuIcons: map[string]*mygo.MenuIcon{},
 		width: ui.NewSignal(float32(268)), gesture: ui.NewSignal(&gestureState{}),
 		toolbar: ui.NewSignalFunc[[]commandSpec](nil, nil), dialog: ui.NewSignal[*prompt](nil),
 		searchOpen: ui.NewSignal(false), newOpen: ui.NewSignal(false), blurDisabled: ui.NewSignal(false),
@@ -233,7 +235,11 @@ func (svc *Solid) WorkspaceSync(ctx context.Context, channel, data string) error
 		return nil
 	case "catalog":
 		target = &cat
-		update = func() { clear(s.icons); s.catalog.Set(&cat) }
+		update = func() {
+			clear(s.icons)
+			clear(s.menuIcons)
+			s.catalog.Set(&cat)
+		}
 	case "settings":
 		target = &prefs
 		update = func() { s.applyPreferences(svc, prefs) }
@@ -333,17 +339,20 @@ func (s *nativeWorkspace) run(id string) {
 	}
 }
 func row() ui.Element { return ui.Row().Style(style.Align(style.Center), style.Gap(5)) }
-func (s *nativeWorkspace) icon(name string, size float32) {
+func (s *nativeWorkspace) iconSVG(name string) *ui.SVG {
 	raw := s.catalog.Peek().Icons[name]
 	if raw == "" {
-		return
+		return nil
 	}
 	img, ok := s.icons[name]
 	if !ok {
 		img, _ = ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">` + raw + `</svg>`))
 		s.icons[name] = img
 	}
-	if img != nil {
+	return img
+}
+func (s *nativeWorkspace) icon(name string, size float32) {
+	if img := s.iconSVG(name); img != nil {
 		ui.Image(img).Style(style.Width(size), style.Height(size))
 	}
 }
@@ -396,9 +405,21 @@ func (s *nativeWorkspace) menuItems(items []commandSpec) func(*ui.Menu) {
 	return func(m *ui.Menu) {
 		for _, a := range items {
 			reason := s.state.Peek().Disabled[a.ID]
-			m.Item(tr(a.Label)).Disabled(reason != "").Tooltip(tr(reason)).OnClick(func() {
+			item := m.Item(tr(a.Label)).Disabled(reason != "").Tooltip(tr(reason)).OnClick(func() {
 				s.run(a.ID)
 			})
+			if strings.HasPrefix(a.ID, "sketch:") {
+				icon, cached := s.menuIcons[a.Icon]
+				if !cached {
+					if svg := s.iconSVG(a.Icon); svg != nil {
+						icon, _ = mygo.NewMenuIconSVG(svg, false)
+					}
+					s.menuIcons[a.Icon] = icon
+				}
+				if icon != nil {
+					item.Icon(icon)
+				}
+			}
 		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 )
 
 var fangSong = fonts.FangSong
+var drawingFont = fonts.Drawing
 var registerWorkspaceFonts = sync.OnceFunc(func() {
 	if err := ui.RegisterFont(fangSong, "openSolidFangSong"); err != nil {
 		log.Print(err)

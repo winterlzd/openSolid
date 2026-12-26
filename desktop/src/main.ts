@@ -148,6 +148,7 @@ import {
   type ToolboxDraft,
 } from "./ui_assembly";
 import {
+  drawingVectorLabel,
   makeDrawingViewInput,
   renderBOMPM,
   renderDrawingToolPM,
@@ -2145,9 +2146,14 @@ async function boot() {
   let preferredSide = sidePlane();
   await syncInitialViews();
   let preferSolidWorks = getAppSettings().defaultSolidWorks;
-  await Solid.setDefaultSolidWorks(preferSolidWorks);
+  let verifyExport = getAppSettings().verifyExactExport;
+  await Promise.all([Solid.setDefaultSolidWorks(preferSolidWorks), Solid.setVerifyExactExport(verifyExport)]);
   onAppSettingsChange(() => {
-    const nextSave = getAppSettings().defaultSolidWorks;
+    const { defaultSolidWorks: nextSave, verifyExactExport } = getAppSettings();
+    if (verifyExport !== verifyExactExport) {
+      verifyExport = verifyExactExport;
+      void Solid.setVerifyExactExport(verifyExport).catch(error => showToast(error, true));
+    }
     if (preferSolidWorks !== nextSave) {
       preferSolidWorks = nextSave;
       void Solid.setDefaultSolidWorks(nextSave).catch(error => showToast(error, true));
@@ -2409,7 +2415,8 @@ function resetTransientWorkspaceState() {
 
 function apply(nextRaw: Snapshot) {
   expandViewportTriangles(nextRaw.bodies ?? []);
-  if (document.querySelector(".other-menu")) hideAllPopups();
+  if (document.querySelector(".other-menu") ||
+      (snap?.docId !== nextRaw.docId && document.getElementById("view-orientation-panel"))) hideAllPopups();
   const next = nextRaw as SnapshotEx;
   if (evalPanel === "profile" && snap?.sketchRev !== next.sketchRev) {
     profileResult = null;
@@ -4407,7 +4414,23 @@ function renderHeadsUp() {
       scenePreset,
     },
     (cmd) => void runCommand(cmd),
+    (button) => openViewOrientation(() => {
+      const rect = button.getBoundingClientRect();
+      return { x: rect.left, y: rect.bottom + 5 };
+    }, button),
   );
+}
+
+function openViewOrientation(anchor?: () => { x: number; y: number }, trigger?: HTMLElement) {
+  if (!snap || (snap.docType !== "part" && snap.docType !== "assembly")) return;
+  showViewOrientationPopup({
+    viewport: $("#viewport"), anchor, trigger,
+    rotation: vp.quat,
+    currentView: currentViewName,
+    canPrevious: vp.canPreviousView(),
+    onCommand: (cmd) => void runCommand(cmd),
+    onDirection: (normal) => vp.setObliqueView(normal),
+  });
 }
 
 function confirmationMode() {
@@ -5527,12 +5550,13 @@ let savingDocument = false;
 async function runCommand(id: string) {
   if (openingDocument || externalOpens) return;
   if (snap?.docType === "home" && !["open", "new", "newDialog", "recover", "app:settings", "refresh"].includes(id)) return;
+  if (id === "view:orient") { openViewOrientation(); return; }
   if (nativeCanvas && id.startsWith("render:")) { await syncNative("renderCommand", id.slice(7)); return; }
   if (id!=="sheet:unfold" && id!=="sheet:flat" && !id.startsWith("view:") && !id.startsWith("export:")) {
     ++flatViewSequence;
     closeFlatView?.();
   }
-  if (id === "view:side" || id === "view:right") id = "view:" + sideView();
+  if (id === "view:side") id = "view:" + sideView();
   if (id === "sketch:Side" || id === "sketch:Right") id = "sketch:" + sidePlane();
   if (!snap && id !== "refresh") return;
   if (snap?.sketch && !id.startsWith("view:")) await sketch.flushEdits();
@@ -5643,11 +5667,6 @@ async function runCommand(id: string) {
       }
       if (sub === "prev") { vp.previousView(); renderHeadsUp(); return; }
       if (sub === "zoomArea") { vp.setZoomToAreaMode(true); showToast("拖动框选放大区域", false); return; }
-      if (sub === "orient") {
-        const lp = vp.getLastPointer();
-        showViewOrientationPopup({ x: lp.clientX || window.innerWidth / 2, y: lp.clientY || window.innerHeight / 2, onCommand: (c) => void runCommand(c) });
-        return;
-      }
       if (sub === "section") {
         if (sectionCfg.enabled && evalPanel !== "section") {
           sectionCfg = { ...sectionCfg, enabled: false, editing: false };
@@ -7009,14 +7028,9 @@ function onKey(e: KeyboardEvent) {
     if(nativeCanvas)void syncNative("search");else focusCommandSearch();
     return;
   }
-  if (e.key === " ") {
+  if (e.key === " " && !(e.target instanceof HTMLButtonElement) && snap.docType !== "drawing") {
     e.preventDefault();
-    const lp = vp.getLastPointer();
-    showViewOrientationPopup({
-      x: lp.clientX || window.innerWidth * 0.5,
-      y: lp.clientY || window.innerHeight * 0.45,
-      onCommand: (cmd) => void runCommand(cmd),
-    });
+    if (!e.repeat) void runCommand("view:orient");
     return;
   }
   if (key === "s") {
@@ -9301,7 +9315,8 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
     managerTab = "props";
     renderManagerTabsOnly();
     const docId = snap!.docId, revision = snap!.revision;
-    if(nativeCanvas)nativeSheet={sheetId:drw.activeSheetId,name:drw.name,paperSize:drw.paperSize,orientation:drw.orientation,scale:drw.scale,standard:drw.standard,projectionMethod:drw.projectionMethod,titleBlock:drw.titleBlock};
+    if(nativeCanvas)nativeSheet={sheetId:drw.activeSheetId,name:drw.name,paperSize:drw.paperSize,orientation:drw.orientation,scale:drw.scale,standard:drw.standard,projectionMethod:drw.projectionMethod,titleBlock:drw.titleBlock,
+      backgroundMode:drw.background?.vectorScope ? drw.background.mode : undefined};
     bindProperties(renderSheetFormatPM,panel, drw, {
       async apply(input: DrawingSheetInput) {
         try {
@@ -10022,6 +10037,18 @@ function panelState(){
   let preview=result?Object.entries(result).filter(([,v])=>typeof v==="string"||typeof v==="number").map(([k,v])=>k+"  "+v).join("\n"):"";
   if (kind==="profile" && profileResult) preview=[profileResult.summary,...(profileResult.issues??[]).slice(0,6).map(i=>i.message)].join("\n");
   if (kind==="草图" && snap?.sketch?.dof) preview=`${snap.sketch.dof} 个自由度。选择图元查看青色可动方向，多个箭头可能联动。`;
+  if (kind === "sheetFormat" && snap?.drawing?.background?.vectorScope) {
+    const bg = snap.drawing.background;
+    const modes = [{id:"vector", label:drawingVectorLabel(bg.vectorScope!)}];
+    if (bg.width > 0) modes.unshift({id:"preview", label:"整页预览"});
+    preview = (bg.vectorScope === "format" ? t("矢量底图不含模型视图。") : "") + t("底图仅供审阅，导出 PDF 和 SVG 时使用当前选择。");
+    const items = snap.drawing.staticItemNames;
+    if (items?.length) {
+      preview += `\n\n${t("原图明细（只读）")} · ${items.length}\n` + items.slice(0, 12).map((name, i) => `${i + 1}  ${name}`).join("\n");
+      if (items.length > 12) preview += "\n…";
+    }
+    return {panel:"图纸属性", fields, choices:{backgroundMode:modes}, actions, preview};
+  }
   if (kind === "material" && snap) {
     const m = materialsCache?.find(entry => entry.id === selectedMaterialId);
     const current = snap.materialSpecs?.[snap.bodyMaterials?.[materialTargetBodyId] ?? ""] ?? snap.material;
@@ -10147,6 +10174,11 @@ function visibleRenderItems(doc:SnapshotEx) {
 async function nativeAction({kind,id,value}:NativeAction){
   if(kind === "settings") { applySettingsEdits(value); return; }
   if(!snap||openingDocument||externalOpens)return;
+  if (kind === "command" && id === "view:orient") {
+    openViewOrientation(value ? () => ({ x: innerWidth - value.fromRight, y: value.top }) : undefined);
+    return;
+  }
+  if (document.getElementById("view-orientation-panel")) hideAllPopups();
   switch(kind){
     case "renderCamera": {
       const {x,y,z,w}=vp.quat;

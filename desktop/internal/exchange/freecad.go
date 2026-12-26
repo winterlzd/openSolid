@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"hash/crc32"
@@ -170,7 +171,7 @@ func freeCADShape(path string) ([]byte, error) {
 
 // A single static Part::Feature can contain a compound of several solids.
 // Omit GUI state so FreeCAD creates the default view provider on open.
-func writeFreeCAD(out io.Writer, brep []byte) error {
+func writeFreeCAD(ctx context.Context, out io.Writer, brep []byte) error {
 	const doc = `<?xml version="1.0" encoding="UTF-8"?>
 <Document SchemaVersion="4" ProgramVersion="0.21R0" FileVersion="1">
  <Properties Count="0"/>
@@ -196,14 +197,7 @@ func writeFreeCAD(out io.Writer, brep []byte) error {
 		// FreeCAD reads the ZIP sequentially. It needs sizes and CRC in
 		// each local header, not a trailing ZIP data descriptor.
 		var buf bytes.Buffer
-		compressor, err := flate.NewWriter(&buf, flate.DefaultCompression)
-		if err != nil {
-			return err
-		}
-		if _, err = compressor.Write(entry.data); err != nil {
-			return err
-		}
-		if err = compressor.Close(); err != nil {
+		if err := deflateEntry(ctx, &buf, entry.data, flate.DefaultCompression); err != nil {
 			return err
 		}
 		w, err := z.CreateRaw(&zip.FileHeader{Name: entry.name, Method: zip.Deflate,

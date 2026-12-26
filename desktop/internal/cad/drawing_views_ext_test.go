@@ -640,7 +640,7 @@ func TestDrawingViewsExtFullExportParityAndRoundTrip(t *testing.T) {
 	if !strings.HasPrefix(pdf, "%PDF-1.4") || !strings.Contains(pdf, "%%EOF") {
 		t.Fatalf("invalid PDF output")
 	}
-	if !strings.Contains(pdf, "0.00") || !strings.Contains(pdf, "45") {
+	if !strings.Contains(pdf, pdfBMPText("0.00")) || !strings.Contains(pdf, pdfBMPText("45")) {
 		t.Errorf("PDF missing expected W2-E annotation text")
 	}
 }
@@ -792,7 +792,7 @@ func TestDrawingExtAnnotationsWeldHoleCalloutCenterlinesTablesAndExports(t *test
 		t.Fatalf("PDF header/footer invalid")
 	}
 	for _, want := range []string{"TIG", "A1", "A2"} {
-		if !strings.Contains(pdf, want) {
+		if !strings.Contains(pdf, pdfBMPText(want)) {
 			t.Errorf("PDF missing expected annotation text %q", want)
 		}
 	}

@@ -456,56 +456,8 @@ func finishTriIntersectsOpenBox(a, b, c, minPt, maxPt Vec2) bool {
 		finishSegIntersectsOpenBox(c, a, minPt, maxPt)
 }
 
-// finishEstimateTextWidthMM returns a conservative text advance width in mm
-// that covers both the shared estimator and actual Adobe Helvetica AFM metrics
-// so wide ASCII glyphs (W, @, %, M, G/O/Q, etc.) never overflow the symbol body.
 func finishEstimateTextWidthMM(s string, sizeMM float64) float64 {
-	return math.Max(estimateTextWidthMM(s, sizeMM, false), finishHelveticaWidthMM(s, sizeMM))
-}
-
-func finishHelveticaWidthMM(s string, sizeMM float64) float64 {
-	total := 0.0
-	for _, r := range s {
-		if !isWinAnsiRune(r) {
-			total += 1.0
-			continue
-		}
-		switch r {
-		case ' ', 'i', 'l', 'I', '.', ',', ':', ';', '!', '\'', '|':
-			total += 0.278
-		case 'f', 'j', 'r', 't', '(', ')', '[', ']', '-', '/':
-			total += 0.333
-		case '"':
-			total += 0.355
-		case 'W':
-			total += 0.944
-		case 'M', 'm':
-			total += 0.833
-		case 'w':
-			total += 0.722
-		case '@':
-			total += 1.015
-		case '%':
-			total += 0.889
-		case '&', 'A', 'B', 'E', 'F', 'K', 'P', 'S', 'V', 'X', 'Y':
-			total += 0.667
-		case 'G', 'O', 'Q', 'Ø':
-			total += 0.778
-		case 'C', 'D', 'H', 'N', 'R', 'U':
-			total += 0.722
-		case 'L', 'T', 'Z':
-			total += 0.556
-		case 'J':
-			total += 0.500
-		case '+', '=', '<', '>', '~', '×':
-			total += 0.584
-		case 'ø':
-			total += 0.611
-		default:
-			total += 0.556
-		}
-	}
-	return total * sizeMM
+	return estimateTextWidthMM(s, sizeMM, false)
 }
 
 func finishPrecision(p int) int {

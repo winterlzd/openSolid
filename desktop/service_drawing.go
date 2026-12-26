@@ -40,6 +40,7 @@ type DrawingLabel struct {
 // DrawingSheetView is the full 2D sheet payload sent to the frontend DrawingCanvas & tree.
 type DrawingSheetView struct {
 	Background       *cad.DrawingBackground   `json:"background,omitempty"`
+	StaticItemNames  []string                 `json:"staticItemNames,omitempty"`
 	Sheets           []DrawingSheetSummary    `json:"sheets"`
 	ActiveSheetID    string                   `json:"activeSheetId"`
 	Name             string                   `json:"name"`
@@ -86,6 +87,7 @@ type DrawingSheetInput struct {
 	Standard         string          `json:"standard,omitempty"`
 	ProjectionMethod string          `json:"projectionMethod,omitempty"`
 	TitleBlock       *cad.TitleBlock `json:"titleBlock,omitempty"`
+	BackgroundMode   string          `json:"backgroundMode,omitempty"`
 }
 
 // DrawingViewInput creates or edits a drawing view on the active sheet.
@@ -256,7 +258,13 @@ func (s *Solid) updateDrawingSheet(in DrawingSheetInput, fields map[string]*stri
 		}
 		in.TitleBlock = &tb
 	}
+	if in.BackgroundMode != "" && !sh.Background.SupportsMode(in.BackgroundMode) {
+		return reject(fmt.Errorf("图纸没有所选底图，请选择可用的预览或矢量图元"))
+	}
 	t.pushUndo("更新图纸属性")
+	if in.BackgroundMode != "" {
+		sh.Background.Mode = in.BackgroundMode
+	}
 	if strings.TrimSpace(in.Name) != "" {
 		sh.Name = strings.TrimSpace(in.Name)
 	}
@@ -1898,8 +1906,19 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 			}
 		}
 
+		// Send only the selected layer. Its vectors are already in paper mm.
+		var background *cad.DrawingBackground
+		if bg := sh.Background; bg != nil {
+			copy := *bg
+			copy.Primitives = bg.PaperVectors(w, h)
+			if bg.Mode == "vector" {
+				copy.PNG = ""
+			}
+			background = &copy
+		}
 		drwView = &DrawingSheetView{
-			Background:       sh.Background,
+			Background:       background,
+			StaticItemNames:  sh.Background.StaticItemNames(),
 			Sheets:           sheetSummaries,
 			ActiveSheetID:    sh.ID,
 			Name:             sh.Name,

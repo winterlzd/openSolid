@@ -34,8 +34,14 @@ func (e swRecord) handle(at int) swHandle {
 // Deleted dimensions often have the same name and even the same value as
 // current ones. Require the active flag, the displayed value in the index,
 // a unique local handle and agreement with the native geometry.
-func swDimensionRecords(data swRecord) map[string]swAttribute {
+func swDimensionRecords(data swRecord, layout uint32) map[string]swAttribute {
 	out := map[string]swAttribute{}
+	// These records have one fewer byte before the dimension type. Select
+	// the layout from the checked sketch header, never by probing handles.
+	kindAt := 54
+	if layout == 14000 || layout == 16000 {
+		kindAt = 53
+	}
 	var slots [2]int
 	knownSlots := true
 	for pos := 0; pos+96 <= len(data); {
@@ -63,10 +69,10 @@ func swDimensionRecords(data swRecord) map[string]swAttribute {
 			continue
 		}
 		e := data[pos+n*2:]
-		if e.real(0) != 2 || e.long(8) != 0xffffffff || e.long(16) != 0xfffeff || e.word(58) != 2 || e.word(64) != 0 {
+		if e.real(0) != 2 || e.long(8) != 0xffffffff || e.long(16) != 0xfffeff || e.word(kindAt+4) != 2 || e.word(kindAt+10) != 0 {
 			continue
 		}
-		a := swAttribute{kind: int(e.long(54)), name: string(label[:n]), value: e.real(22), a: e.handle(66), b: e.handle(78)}
+		a := swAttribute{kind: int(e.long(kindAt)), name: string(label[:n]), value: e.real(22), a: e.handle(kindAt + 12), b: e.handle(kindAt + 24)}
 		// Display handles address two different arrays. Inactive entries
 		// consume a slot but must never create a driving constraint.
 		group := 0
@@ -82,7 +88,7 @@ func swDimensionRecords(data swRecord) map[string]swAttribute {
 		if !knownSlots {
 			a.slot = -1
 		}
-		if e.long(60) != 0 {
+		if e.long(kindAt+6) != 0 {
 			continue
 		}
 		if a.kind == 1 && pos >= 27 {
@@ -156,7 +162,7 @@ func (g swGeometry) attributes(doc *cad.Document, sk *cad.Sketch, objects []swRe
 	if legacy {
 		rels = swLegacyRelations(data)
 	} else {
-		dims, rels = swDimensionRecords(data), swRelations(data)
+		dims, rels = swDimensionRecords(data, profile.long(49)), swRelations(data)
 	}
 	tags := *known
 	for _, d := range dims {

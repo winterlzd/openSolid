@@ -456,6 +456,11 @@ func (sh *DrawingSheet) CheckDimensionLinks() error {
 // CheckExport prevents an unresolved source view from being exported as a
 // blank drawing. Annotation-only sheets have no source views to validate.
 func (sh *DrawingSheet) CheckExport(build *DrawingBuildResult) error {
+	if sh.Background != nil {
+		if err := sh.Background.ValidateVectors(); err != nil {
+			return err
+		}
+	}
 	for _, bom := range sh.BOMTables {
 		if bom == nil || bom.MassError != "" {
 			return fmt.Errorf("明细表质量失效，请重新生成明细表")

@@ -311,6 +311,24 @@ func TestSolidWorksDrawingBookAndSaveCollision(t *testing.T) {
 	if err != nil || len(doc.Sheets) != 2 || doc.ActiveSheet().Name != "第二张" || r.NoteCount != 1 || r.Sheets[1].HeightMM != 297 || r.Sheets[1].Scale != .5 || r.Sheets[0].Preview == r.Sheets[1].Preview {
 		t.Fatal(r, err)
 	}
+	if r.VectorSheets != 2 || r.FormatSheets != 0 {
+		t.Fatal("incomplete plot", r)
+	}
+	for i, sh := range doc.Sheets {
+		bg := sh.Background
+		if bg.Mode != "vector" || bg.VectorScope != "sheet" || bg.PNG == "" || len(bg.Primitives) != r.Sheets[i].VectorCount {
+			t.Fatal("incorrect page", i)
+		}
+		found := false
+		for _, p := range bg.Primitives {
+			if p.Text == "检查孔径 Ø20" {
+				found = true
+			}
+		}
+		if found != (i == 1) {
+			t.Fatal("note crossed sheet boundary", i)
+		}
+	}
 	before, _ := os.ReadFile(path)
 	if err = os.WriteFile(path+".osdrw", []byte("other"), 0600); err != nil {
 		t.Fatal(err)

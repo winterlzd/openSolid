@@ -130,7 +130,11 @@ func (load *AssemblyLoad) NewImportedAssembly(title string, parts []*ImportedBod
 		if err != nil {
 			return nil, fmt.Errorf("零件 %d（%s）：%w", idx, partName, err)
 		}
-		if part.hasSurfaces() || !part.MeshOnly() && display.metrics.Solids == 0 || display.metrics.SurfaceFaces > 0 || len(display.parts) == 0 || display.sheet != nil {
+		// A verified SLDPRT can include construction sheets alongside its
+		// solids. Retain the entire part for open_part. Assembly display and
+		// mass use the solids, and ExactAssembly still refuses open sheets.
+		mixed := part.Format == "sldprt" && part.Parasolid != nil && display.metrics.Solids > 0 && display.sheet != nil
+		if len(display.parts) == 0 || !part.MeshOnly() && display.metrics.Solids == 0 || part.hasSurfaces() && !mixed {
 			return nil, fmt.Errorf("零件 %d（%s）仅支持封闭实体，不能包含开放曲面或非实体几何", idx, partName)
 		}
 		var triangles int
@@ -144,7 +148,12 @@ func (load *AssemblyLoad) NewImportedAssembly(title string, parts []*ImportedBod
 				return nil, fmt.Errorf("导入装配体缓存网格超出三角面上限")
 			}
 		} else {
-			triCount := max(int(binary.LittleEndian.Uint32(part.Archive[48:52])), triangles)
+			offset := 48
+			if mixed {
+				offset += 12
+				triangles += len(display.sheet.Tris)
+			}
+			triCount := max(int(binary.LittleEndian.Uint32(part.Archive[offset:])), triangles)
 			if triCount <= 0 {
 				return nil, fmt.Errorf("零件 %d（%s）缺少有效的实体显示网格", idx, partName)
 			}

@@ -22,6 +22,10 @@ import (
 // 10 and 14 mm. Only the saved mate metadata is synthesized. Use the real
 // reader and OCCT to produce the supporting faces and their persistent IDs.
 func swDistanceFixture(t *testing.T, distance float64) string {
+	return swPlaneMateFixture(t, "moMateDistanceDim_c", distance, false)
+}
+
+func swPlaneMateFixture(t *testing.T, mateClass string, distance float64, sideFace bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	part, err := os.ReadFile("node_modules/sldprt/samples/sw2022/C00_cube_10mm.SLDPRT")
@@ -52,7 +56,7 @@ func swDistanceFixture(t *testing.T, distance float64) string {
 			mates = le.AppendUint16(mates, v)
 		}
 	}
-	class("moMateDistanceDim_c")
+	class(mateClass)
 	mates = append(mates, 7, 128)
 	label("装配间隙")
 	header := make([]byte, 180)
@@ -75,16 +79,22 @@ func swDistanceFixture(t *testing.T, distance float64) string {
 		p := make([]byte, 237+48)
 		le.PutUint64(p[16:], math.Float64bits(0.010+float64(i)*0.004))
 		le.PutUint64(p[40:], math.Float64bits(1-float64(i)*2))
+		if i == 1 && sideFace {
+			le.PutUint64(p[40:], 0)
+			le.PutUint64(p[24:], math.Float64bits(-1))
+		}
 		copy(p[237:], p[:48])
 		mates = append(mates, p...)
 	}
-	label("D1")
-	d := make([]byte, 77)
-	le.PutUint64(d, math.Float64bits(2))
-	le.PutUint32(d[8:], 0xffffffff)
-	le.PutUint64(d[22:], math.Float64bits(distance/1000))
-	le.PutUint64(d[69:], math.Float64bits(distance/1000))
-	mates = append(mates, d...)
+	if mateClass == "moMateDistanceDim_c" {
+		label("D1")
+		d := make([]byte, 77)
+		le.PutUint64(d, math.Float64bits(2))
+		le.PutUint32(d[8:], 0xffffffff)
+		le.PutUint64(d[22:], math.Float64bits(distance/1000))
+		le.PutUint64(d[69:], math.Float64bits(distance/1000))
+		mates = append(mates, d...)
+	}
 	return swAssemblyFixture(t, dir, map[string][]byte{"swXmlContents/COMPINSTANCETREE": []byte(tree), "Contents/Config-0-MatesList": mates})
 }
 
@@ -153,14 +163,24 @@ func swNestedDisplayFixture(t *testing.T, b []byte) string {
 // Emit one strip per triangle in each display face. A full name without
 // geometry represents an occurrence which shares a saved model definition.
 func swDisplayBox(name string, height float64) []byte {
+	b := swDisplayName(name)
+	if height == 0 {
+		return b
+	}
+	return append(b, swBoxStrips(height)...)
+}
+
+func swDisplayName(name string) []byte {
 	chars := utf16.Encode([]rune(name))
 	b := []byte{255, 254, 255, byte(len(chars))}
 	for _, ch := range chars {
 		b = binary.LittleEndian.AppendUint16(b, ch)
 	}
-	if height == 0 {
-		return b
-	}
+	return b
+}
+
+func swBoxStrips(height float64) []byte {
+	var b []byte
 	m := cad.BoxMesh(cad.V3(2, 3, 7), cad.V3(12, 23, 7+height))
 	words := func(v ...uint32) {
 		for _, w := range v {
@@ -373,6 +393,30 @@ func TestSolidWorksMixedMeshAssembly(t *testing.T) {
 	if _, err = tab.asmDoc.ExactSelection(tab.asmBuild, []string{parts[1].ID}); err == nil {
 		t.Fatal("mesh accepted for exact selection")
 	}
+	t.Run("configuration names determine loaded definitions", func(t *testing.T) {
+		// The reader can translate configuration 0 even when the assembly
+		// has an outdated name for it. Only count a matching occurrence.
+		bad := strings.Replace(tree, `swConfigurationName="Default"`, `swConfigurationName="Outdated"`, 1)
+		load := func(xml string) *exchange.SolidWorksAssemblyReport {
+			t.Helper()
+			file := swAssemblyFixture(t, dir, map[string][]byte{
+				"swXmlContents/COMPINSTANCETREE": []byte(xml),
+				"Contents/DisplayLists":          swCachedPlate("cube-1@fixture"),
+			})
+			_, report, err := exchange.ImportSolidWorksAssembly(t.Context(), file, exchange.SolidWorksAssemblyOptions{UseCachedMeshes: true, SkipInference: true, AllowPartial: true})
+			if err != nil || report.Unsupported != 1 || report.MeshInstances != 1 || !strings.Contains(report.Instances[0].Issue, "配置名称") {
+				t.Fatal(report, err)
+			}
+			return report
+		}
+		if r := load(bad); r.Loaded != 0 || r.Definitions != 0 {
+			t.Fatal("unused definition counted", r)
+		}
+		validSecond := strings.Replace(bad, `swFileRef="3" swConfigurationId="0"`, `swFileRef="2" swConfigurationId="0" swConfigurationName="Default"`, 1)
+		if r := load(validSecond); r.Loaded != 1 || r.Definitions != 1 || r.Instances[1].Status != "loaded" {
+			t.Fatal("matching occurrence lost", r)
+		}
+	})
 }
 
 func TestMissingAssemblyUsesMeshComponents(t *testing.T) {
@@ -418,6 +462,41 @@ func TestMissingAssemblyUsesMeshComponents(t *testing.T) {
 	}
 	if err = s.ExportPath("step-exact", file+".step"); err == nil {
 		t.Fatal("mesh exported as exact")
+	}
+}
+
+func TestSWPlaneMateOrientations(t *testing.T) {
+	requireSLDPRT(t)
+	for _, tc := range []struct {
+		class string
+		kind  cad.MateKind
+		side  bool
+	}{{"moMateParallel", cad.MateParallel, false}, {"moMatePerpendicular", cad.MatePerpendicular, true}} {
+		s := newSolid()
+		before := s.State()
+		if _, err := s.OpenSolidWorksHistory(swPlaneMateFixture(t, tc.class, 0, !tc.side)); err == nil || s.State().DocID != before.DocID {
+			t.Fatal("accepted wrong plane orientation", tc.kind)
+		}
+		path := swPlaneMateFixture(t, tc.class, 0, tc.side)
+		if _, err := s.OpenSolidWorksHistory(path); err != nil {
+			t.Fatal(tc.kind, err)
+		}
+		data, err := s.ws.activeTab().marshalDoc()
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := cad.UnmarshalAssembly(data)
+		if err != nil || len(doc.Mates) != 1 || doc.Mates[0].Kind != tc.kind || doc.Mates[0].RefA.TopoID == "" || doc.Mates[0].RefB.TopoID == "" {
+			t.Fatal(tc.kind, err)
+		}
+		if tc.kind == cad.MateParallel && doc.Mates[0].Alignment != "antiAligned" {
+			t.Fatal("plane orientation lost")
+		}
+		doc.Components[1].Fixed = false
+		doc.Components[1].Pose.Pos.Z = 25
+		if b := doc.Rebuild(nil); !b.Solve.Converged || b.Solve.MateStates[doc.Mates[0].ID].Status != "satisfied" || math.Abs(doc.Components[1].Pose.Pos.Z-25) > 1e-6 {
+			t.Fatal("direction mate changed the offset", b.Solve)
+		}
 	}
 }
 

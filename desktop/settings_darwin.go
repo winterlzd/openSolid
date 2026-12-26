@@ -6,7 +6,7 @@ package main
 #cgo LDFLAGS: -framework CoreText
 #include <stdlib.h>
 #include <stdint.h>
-char *openSolidSettings(uintptr_t owner, const char *json, const void *font, size_t size);
+char *openSolidSettings(uintptr_t owner, const char *json, const void *font, size_t size, const void *drawingFont, size_t drawingSize);
 */
 import "C"
 import (
@@ -27,7 +27,7 @@ func systemSettings(owner uintptr, pages []settingsPage) map[string]string {
 	}
 	text := C.CString(string(data))
 	defer C.free(unsafe.Pointer(text))
-	reply := C.openSolidSettings(C.uintptr_t(owner), text, unsafe.Pointer(&fangSong[0]), C.size_t(len(fangSong)))
+	reply := C.openSolidSettings(C.uintptr_t(owner), text, unsafe.Pointer(&fangSong[0]), C.size_t(len(fangSong)), unsafe.Pointer(&drawingFont[0]), C.size_t(len(drawingFont)))
 	if reply == nil {
 		return nil
 	}

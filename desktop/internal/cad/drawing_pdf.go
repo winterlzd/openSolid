@@ -6,24 +6,22 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/src/assets/fonts"
 )
 
 const (
-	pdfMMToPt        = 72.0 / 25.4
-	pdfCircleKappa   = 0.5522847498307936 // 4*(sqrt(2)-1)/3
-	pdfToUnicodeMaxN = 100
+	pdfMMToPt      = 72.0 / 25.4
+	pdfCircleKappa = 0.5522847498307936 // 4*(sqrt(2)-1)/3
 )
 
 // WriteDrawingPDF exports a full engineering drawing sheet as a standalone single-page
 // vector PDF 1.4 document in exact paper millimetres (converted to points at 72/25.4).
 // It renders the GB/ISO border, title block, projection symbol, HLR/HLV/shaded views,
 // cross-hatching, section/detail annotations, centermarks, BOM tables, balloons,
-// dimensions, and notes using only standard PDF vector operators and fonts
-// (Helvetica / Helvetica-Bold for Latin/digits, and standard Type0 CJK STSong-Light
-// with UniGB-UCS2-H + ToUnicode CMap for Chinese/Unicode text).
+// dimensions, and notes using PDF vector operators and embedded GB lettering.
 func WriteDrawingPDF(w io.Writer, doc *DrawingDoc, sheetID string, build *DrawingBuildResult) error {
 	if w == nil {
 		return fmt.Errorf("输出写入器为空")
@@ -46,7 +44,8 @@ func WriteDrawingPDF(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 		return err
 	}
 
-	return writePDFPages(w, []pdfPage{renderPDFSheet(sh, build)})
+	font := newPDFDrawingFont()
+	return writePDFPages(w, []pdfPage{renderPDFSheet(sh, build, font)}, font)
 }
 
 // WriteDrawingBookPDF evaluates a copy so that exporting other sheets cannot
@@ -70,6 +69,7 @@ func WriteDrawingBookPDFWithProgress(w io.Writer, doc *DrawingDoc, resolver Part
 		return err
 	}
 	pages := make([]pdfPage, 0, len(copyDoc.Sheets))
+	font := newPDFDrawingFont()
 	for i, sh := range copyDoc.Sheets {
 		if progress != nil {
 			progress(i+1, len(copyDoc.Sheets))
@@ -78,9 +78,9 @@ func WriteDrawingBookPDFWithProgress(w io.Writer, doc *DrawingDoc, resolver Part
 		if err := sh.CheckExport(build); err != nil {
 			return fmt.Errorf("%s：%w", sh.Name, err)
 		}
-		pages = append(pages, renderPDFSheet(sh, build))
+		pages = append(pages, renderPDFSheet(sh, build, font))
 	}
-	return writePDFPages(w, pages)
+	return writePDFPages(w, pages, font)
 }
 
 type pdfPage struct {
@@ -88,15 +88,17 @@ type pdfPage struct {
 	canvas        *pdfCanvas
 }
 
-func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
+func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult, font *pdfDrawingFont) pdfPage {
 	sw, shH := PaperDimensions(sh.PaperSize, sh.Orientation)
-	c := newPDFCanvas()
+	c := &pdfCanvas{font: font}
 
 	// 1. Sheet background
 	c.setFillHex("#ffffff")
 	c.rectFill(0, 0, sw, shH)
 
-	if bg := sh.Background; bg != nil {
+	if bg := sh.Background; bg != nil && bg.Mode == "vector" {
+		renderPDFDrawPrims(c, bg.PaperVectors(sw, shH))
+	} else if bg != nil {
 		x, y, w, h := bg.placement(sw, shH)
 		c.background = bg
 		fmt.Fprintf(&c.buf, "q %s 0 0 %s %s %s cm /SheetImage Do Q\n", pdfNum(w*pdfMMToPt), pdfNum(h*pdfMMToPt), pdfNum(x*pdfMMToPt), pdfNum((shH-y-h)*pdfMMToPt))
@@ -397,13 +399,7 @@ func renderPDFSheet(sh *DrawingSheet, build *DrawingBuildResult) pdfPage {
 type pdfCanvas struct {
 	background *DrawingBackground
 	buf        bytes.Buffer
-	cjkRunes   map[rune]struct{}
-}
-
-func newPDFCanvas() *pdfCanvas {
-	return &pdfCanvas{
-		cjkRunes: make(map[rune]struct{}),
-	}
+	font       *pdfDrawingFont
 }
 
 func (c *pdfCanvas) save()    { c.buf.WriteString("q\n") }
@@ -558,13 +554,6 @@ func (c *pdfCanvas) arrow(from, tip Vec2, lengthMM, halfWMM float64) {
 	c.polygonFill([]Vec2{tip, p1, p2})
 }
 
-type pdfTextRun struct {
-	cjk  bool
-	text string
-}
-
-// text draws single-line text at (xMM, yMM) with Helvetica (/F1, /F2) for Latin/digits
-// and standard Type0 CJK (/F3) for Chinese/non-WinAnsi characters.
 func (c *pdfCanvas) cell(width, x, y, size float64, bold bool, anchor, text string) {
 	if w := estimateTextWidthMM(text, size, bold); w > width {
 		size *= width / w
@@ -573,12 +562,17 @@ func (c *pdfCanvas) cell(width, x, y, size float64, bold bool, anchor, text stri
 }
 
 func (c *pdfCanvas) text(xMM, yMM, sizeMM float64, bold bool, anchor, s string) {
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r", ""), "\n", " ")
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return ' '
+		case r < ' ':
+			return -1
+		default:
+			return r
+		}
+	}, s)
 	if s == "" || sizeMM <= 0 {
-		return
-	}
-	runs := splitPDFTextRuns(s)
-	if len(runs) == 0 {
 		return
 	}
 	wMM := estimateTextWidthMM(s, sizeMM, bold)
@@ -589,88 +583,11 @@ func (c *pdfCanvas) text(xMM, yMM, sizeMM float64, bold bool, anchor, s string) 
 	case "end":
 		startX = xMM - wMM
 	}
-	latinFont := "/F1"
-	if bold {
-		latinFont = "/F2"
-	}
-	sizePt := pdfNum(sizeMM * pdfMMToPt)
-	fmt.Fprintf(&c.buf, "BT 1 0 0 1 %s %s Tm", pdfNum(startX*pdfMMToPt), pdfNum(yMM*pdfMMToPt))
-	for _, run := range runs {
-		if run.cjk {
-			fmt.Fprintf(&c.buf, " /F3 %s Tf <", sizePt)
-			for _, r := range run.text {
-				code := r
-				if code < 0 || code > 0xFFFF {
-					code = 0x3000
-				}
-				c.cjkRunes[code] = struct{}{}
-				fmt.Fprintf(&c.buf, "%04X", code)
-			}
-			c.buf.WriteString("> Tj")
-		} else {
-			fmt.Fprintf(&c.buf, " %s %s Tf (%s) Tj", latinFont, sizePt, encodePDFWinAnsi(run.text))
-		}
-	}
-	c.buf.WriteString(" ET\n")
-}
-
-func isWinAnsiRune(r rune) bool {
-	return (r >= 0x20 && r <= 0x7E) || (r >= 0xA0 && r <= 0xFF)
-}
-
-func splitPDFTextRuns(s string) []pdfTextRun {
-	var runs []pdfTextRun
-	var cur strings.Builder
-	curCJK := false
-	hasCur := false
-	flush := func() {
-		if hasCur && cur.Len() > 0 {
-			runs = append(runs, pdfTextRun{cjk: curCJK, text: cur.String()})
-			cur.Reset()
-		}
-		hasCur = false
-	}
+	fmt.Fprintf(&c.buf, "BT 1 0 0 1 %s %s Tm /F1 %s Tf <", pdfNum(startX*pdfMMToPt), pdfNum(yMM*pdfMMToPt), pdfNum(sizeMM*pdfMMToPt))
 	for _, r := range s {
-		if r == '\t' {
-			r = ' '
-		}
-		if r < 0x20 {
-			continue
-		}
-		cjk := !isWinAnsiRune(r)
-		if hasCur && cjk != curCJK {
-			flush()
-		}
-		curCJK = cjk
-		hasCur = true
-		cur.WriteRune(r)
+		fmt.Fprintf(&c.buf, "%04X", c.font.cid(r))
 	}
-	flush()
-	return runs
-}
-
-func encodePDFWinAnsi(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if !isWinAnsiRune(r) {
-			b.WriteByte('?')
-			continue
-		}
-		ch := byte(r)
-		switch ch {
-		case '\\', '(', ')':
-			b.WriteByte('\\')
-			b.WriteByte(ch)
-		default:
-			if ch >= 0x80 {
-				fmt.Fprintf(&b, "\\%03o", ch)
-			} else {
-				b.WriteByte(ch)
-			}
-		}
-	}
-	return b.String()
+	c.buf.WriteString("> Tj ET\n")
 }
 
 func parseHexRGB(hex string) (float64, float64, float64) {
@@ -703,46 +620,6 @@ func pdfNum(v float64) string {
 		return "0"
 	}
 	return s
-}
-
-func buildCJKToUnicodeCMap(runes map[rune]struct{}) []byte {
-	codes := make([]int, 0, len(runes))
-	for r := range runes {
-		if r >= 0 && r <= 0xFFFF {
-			codes = append(codes, int(r))
-		}
-	}
-	sort.Ints(codes)
-	if len(codes) == 0 {
-		codes = []int{0x0020}
-	}
-
-	var b bytes.Buffer
-	b.WriteString("/CIDInit /ProcSet findresource begin\n")
-	b.WriteString("12 dict begin\n")
-	b.WriteString("begincmap\n")
-	b.WriteString("/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n")
-	b.WriteString("/CMapName /Adobe-Identity-UCS def\n")
-	b.WriteString("/CMapType 2 def\n")
-	b.WriteString("1 begincodespacerange\n")
-	b.WriteString("<0000> <FFFF>\n")
-	b.WriteString("endcodespacerange\n")
-	for i := 0; i < len(codes); i += pdfToUnicodeMaxN {
-		end := i + pdfToUnicodeMaxN
-		if end > len(codes) {
-			end = len(codes)
-		}
-		fmt.Fprintf(&b, "%d beginbfchar\n", end-i)
-		for _, code := range codes[i:end] {
-			fmt.Fprintf(&b, "<%04X> <%04X>\n", code, code)
-		}
-		b.WriteString("endbfchar\n")
-	}
-	b.WriteString("endcmap\n")
-	b.WriteString("CMapName currentdict /CMap defineresource pop\n")
-	b.WriteString("end\n")
-	b.WriteString("end")
-	return b.Bytes()
 }
 
 type pdfOffsetWriter struct {
@@ -788,22 +665,21 @@ func (p *pdfOffsetWriter) flush() error {
 	return nil
 }
 
-func writePDFPages(w io.Writer, pages []pdfPage) error {
-	runes := map[rune]struct{}{}
+func writePDFPages(w io.Writer, pages []pdfPage, font *pdfDrawingFont) error {
+	if font.overflow {
+		return fmt.Errorf("PDF 中的增补区字符种类过多")
+	}
 	ids := make([]int, len(pages))
 	var kids []string
-	for i, page := range pages {
-		for r := range page.canvas.cjkRunes {
-			runes[r] = struct{}{}
-		}
-		// 1–2 catalog & page tree, 3–4 first page, 5–10 shared fonts.
+	for i := range pages {
+		// 1–2 catalog & page tree, 3–4 first page, 5–10 shared font.
 		ids[i] = 3
 		if i != 0 {
 			ids[i] = 11 + (i-1)*2
 		}
 		kids = append(kids, fmt.Sprintf("%d 0 R", ids[i]))
 	}
-	toUnicode := buildCJKToUnicodeCMap(runes)
+	widths, glyphMap, toUnicode := font.streams()
 	numObjs := 10 + (len(pages)-1)*2
 	imageIDs := make([]int, len(pages))
 	for i, page := range pages {
@@ -822,9 +698,9 @@ func writePDFPages(w io.Writer, pages []pdfPage) error {
 		offsets[id] = pw.offset
 		pw.writeString(fmt.Sprintf("%d 0 obj\n%s\nendobj\n", id, body))
 	}
-	writeStreamObj := func(id int, data []byte) {
+	writeStreamObj := func(id int, data []byte, entries string) {
 		offsets[id] = pw.offset
-		pw.writeString(fmt.Sprintf("%d 0 obj\n<< /Length %d >>\nstream\n", id, len(data)))
+		pw.writeString(fmt.Sprintf("%d 0 obj\n<< /Length %d%s >>\nstream\n", id, len(data), entries))
 		pw.writeBytes(data)
 		pw.writeString("\nendstream\nendobj\n")
 	}
@@ -839,24 +715,19 @@ func writePDFPages(w io.Writer, pages []pdfPage) error {
 			resource = fmt.Sprintf(" /XObject << /SheetImage %d 0 R >>", imageIDs[i])
 		}
 		writeObj(id, fmt.Sprintf(
-			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] /Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >>%s >> /Contents %d 0 R >>",
+			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %s %s] /Resources << /Font << /F1 5 0 R >>%s >> /Contents %d 0 R >>",
 			pdfNum(page.width), pdfNum(page.height), resource, id+1,
 		))
-		writeStreamObj(id+1, page.canvas.buf.Bytes())
+		writeStreamObj(id+1, page.canvas.buf.Bytes(), "")
 	}
 	writePage(0)
-	// 5: Standard Helvetica
-	writeObj(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
-	// 6: Standard Helvetica-Bold
-	writeObj(6, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
-	// 7: Standard CJK Type0 font (Simplified Chinese, UniGB-UCS2-H + ToUnicode)
-	writeObj(7, "<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [8 0 R] /ToUnicode 10 0 R >>")
-	// 8: CIDFontType0 descendant
-	writeObj(8, "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /FontDescriptor 9 0 R /DW 1000 >>")
-	// 9: FontDescriptor
-	writeObj(9, "<< /Type /FontDescriptor /FontName /STSong-Light /Flags 4 /FontBBox [-250 -143 1000 889] /ItalicAngle 0 /Ascent 889 /Descent -143 /CapHeight 750 /StemV 80 >>")
-	// 10: ToUnicode CMap stream
-	writeStreamObj(10, toUnicode)
+	writeObj(5, fmt.Sprintf("<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 10 0 R >>", fonts.DrawingName))
+	writeObj(6, fmt.Sprintf("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 7 0 R /CIDToGIDMap 9 0 R /W [%s] >>", fonts.DrawingName, widths))
+	box, _ := drawingTypeface().Bounds(nil, 1000<<6, 0)
+	writeObj(7, fmt.Sprintf("<< /Type /FontDescriptor /FontName /%s /Flags 4 /FontBBox [%d %d %d %d] /ItalicAngle 0 /Ascent 1300 /Descent -380 /CapHeight 1000 /StemV 100 /FontFile2 8 0 R >>", fonts.DrawingName, box.Min.X.Floor(), -box.Max.Y.Ceil(), box.Max.X.Ceil(), -box.Min.Y.Floor()))
+	writeStreamObj(8, compressedDrawingFont(), fmt.Sprintf(" /Filter /FlateDecode /Length1 %d", len(fonts.Drawing)))
+	writeStreamObj(9, glyphMap, " /Filter /FlateDecode")
+	writeStreamObj(10, toUnicode, "")
 	for i := 1; i < len(pages); i++ {
 		writePage(i)
 	}

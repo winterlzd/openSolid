@@ -43,9 +43,9 @@ static void separator(NSView *view, NSRect frame) {
     NSView *body;
     NSTableView *sidebar;
     NSInteger current;
-    NSFont *bundled;
+    NSFont *bundled, *bundledDrawing;
 }
-- (char *)run:(NSArray *)items text:(NSDictionary *)labels owner:(NSWindow *)owner font:(NSFont *)font;
+- (char *)run:(NSArray *)items text:(NSDictionary *)labels owner:(NSWindow *)owner font:(NSFont *)font drawingFont:(NSFont *)drawingFont;
 @end
 
 @implementation OSSettingsController
@@ -141,7 +141,7 @@ static void separator(NSView *view, NSRect frame) {
         NSTextField *sample = previews[group];
         NSString *preset = values[[group stringByAppendingString:@".preset"]];
         NSString *family = @{@"songti":@"Songti SC", @"heiti":@"PingFang SC", @"kaiti":@"Kaiti SC", @"mono":@"Menlo", @"custom":values[[group stringByAppendingString:@".customFamily"]]}[preset];
-        NSFont *font = [preset isEqual:@"fangsong"] ? bundled : [NSFont systemFontOfSize:16];
+        NSFont *font = [preset isEqual:@"fangsong"] ? ([group isEqual:@"drawingFont"] ? bundledDrawing : bundled) : [NSFont systemFontOfSize:16];
         if (family) font = [NSFont fontWithName:[family componentsSeparatedByString:@","].firstObject size:16];
         sample.font = font ?: [NSFont systemFontOfSize:13];
         sample.textColor = font ? NSColor.labelColor : NSColor.secondaryLabelColor;
@@ -168,10 +168,11 @@ static void separator(NSView *view, NSRect frame) {
 }
 - (void)finish:(NSButton *)sender { [NSApp stopModalWithCode:sender.tag == 3 ? NSModalResponseOK : NSModalResponseCancel]; }
 - (BOOL)windowShouldClose:(NSWindow *)sender { [NSApp stopModalWithCode:NSModalResponseCancel]; return NO; }
-- (char *)run:(NSArray *)items text:(NSDictionary *)labels owner:(NSWindow *)owner font:(NSFont *)font {
+- (char *)run:(NSArray *)items text:(NSDictionary *)labels owner:(NSWindow *)owner font:(NSFont *)font drawingFont:(NSFont *)drawingFont {
     pages = items;
     text = labels;
     bundled = font;
+    bundledDrawing = drawingFont;
     values = [NSMutableDictionary dictionary];
     controls = [NSMutableDictionary dictionary];
     previews = [NSMutableDictionary dictionary];
@@ -232,23 +233,28 @@ static void separator(NSView *view, NSRect frame) {
 }
 @end
 
-char *openSolidSettings(uintptr_t owner, const char *json, const void *font, size_t size) {
+static NSFont *openSolidPreviewFont(const void *font, size_t size) {
+    NSData *bytes = [NSData dataWithBytes:font length:size];
+    CTFontDescriptorRef descriptor = CTFontManagerCreateFontDescriptorFromData((CFDataRef)bytes);
+    if (!descriptor) return nil;
+    NSFont *preview = (NSFont *)CTFontCreateWithFontDescriptor(descriptor,16,NULL);
+    CFRelease(descriptor);
+    return preview;
+}
+
+char *openSolidSettings(uintptr_t owner, const char *json, const void *font, size_t size, const void *drawingFont, size_t drawingSize) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
         NSDictionary *settings = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         NSArray *pages = settings[@"pages"];
         if (!owner || !pages.count) return NULL;
-        static NSFont *preview;
+        static NSFont *preview, *drawingPreview;
         static dispatch_once_t once;
         dispatch_once(&once, ^{
-            NSData *bytes = [NSData dataWithBytes:font length:size];
-            CTFontDescriptorRef descriptor = CTFontManagerCreateFontDescriptorFromData((CFDataRef)bytes);
-            if (descriptor) {
-                preview = (NSFont *)CTFontCreateWithFontDescriptor(descriptor,16,NULL);
-                CFRelease(descriptor);
-            }
+            preview = openSolidPreviewFont(font, size);
+            drawingPreview = openSolidPreviewFont(drawingFont, drawingSize);
         });
         OSSettingsController *dialog = [[[OSSettingsController alloc] init] autorelease];
-        return [dialog run:pages text:settings[@"text"] owner:(NSWindow *)owner font:preview];
+        return [dialog run:pages text:settings[@"text"] owner:(NSWindow *)owner font:preview drawingFont:drawingPreview];
     }
 }

@@ -24,7 +24,7 @@ func (item *SolidWorksOccurrence) displayKey() swDisplayKey {
 // Substitute only unresolved leaves. The saved hierarchy, local frames,
 // hidden state and any exact parts already translated remain untouched.
 func (s *swImport) restoreMeshes(scene *swScene, nodes []cad.ImportedNode) error {
-	meshes := swCachedAssembly(scene.streams, s.report)
+	meshes := swCachedAssembly(scene, s.report)
 	bySource := map[*cad.SolidWorksInstance]*SolidWorksOccurrence{}
 	for _, item := range s.report.Instances {
 		if item.World == nil || item.Status == "suppressed" || meshes[item] == nil {
@@ -33,6 +33,12 @@ func (s *swImport) restoreMeshes(scene *swScene, nodes []cad.ImportedNode) error
 		s.report.CachedInstances++
 		if item.Issue != "" {
 			bySource[&item.Source] = item
+		}
+	}
+	if s.report.CachedInstances > 0 {
+		s.report.CacheSource = "displayLists"
+		if scene.hasSplitDisplay() {
+			s.report.CacheSource = "faceTessellations"
 		}
 	}
 	if s.options.ReportOnly {
@@ -88,15 +94,24 @@ func (s *swImport) restoreMeshes(scene *swScene, nodes []cad.ImportedNode) error
 	return err
 }
 
+type swDisplayRecord struct {
+	item *SolidWorksOccurrence
+	data swRecord
+}
+
+func (scene *swScene) hasSplitDisplay() bool {
+	return scene.tree.Version == "16000" && scene.streams["FaceTessellations/Directory"] != nil
+}
+
 // Saved part records are keyed by the full occurrence name, including the
 // containing assembly at each level. Repeated instances can omit their mesh.
 // Assembly cuts may give two occurrences of the same configuration different
 // geometry. A direct path always wins. Only an unambiguous definition can
 // supply the omitted data for a pattern or another repeated occurrence.
-func swCachedAssembly(streams swContainer, report *SolidWorksAssemblyReport) map[*SolidWorksOccurrence]*cad.Mesh {
-	b := streams.read("Contents/DisplayLists", 64<<20)
+func swDisplayRecords(scene *swScene, report *SolidWorksAssemblyReport) ([]swDisplayRecord, map[string]*SolidWorksOccurrence) {
+	b := scene.streams.read("Contents/DisplayLists", 64<<20)
 	if len(b) == 0 {
-		return nil
+		return nil, nil
 	}
 	byPath := map[string]*SolidWorksOccurrence{}
 	for _, item := range report.Instances {
@@ -106,11 +121,7 @@ func swCachedAssembly(streams swContainer, report *SolidWorksAssemblyReport) map
 		}
 		byPath[item.displayPath] = item
 	}
-	type record struct {
-		start, body int
-		item        *SolidWorksOccurrence
-	}
-	var records []record
+	var records []swDisplayRecord
 	marker := []byte{0xff, 0xfe, 0xff}
 	for off := 0; off < len(b); {
 		next := bytes.Index(b[off:], marker)
@@ -124,23 +135,34 @@ func swCachedAssembly(streams swContainer, report *SolidWorksAssemblyReport) map
 			continue
 		}
 		if len(records) >= 4096 {
-			return nil
+			return nil, nil
 		}
 		// An unrecognized component is still a boundary. Never append its
 		// triangles to the preceding definition.
-		records = append(records, record{off - n, off, byPath[name]})
+		if len(records) > 0 {
+			prev := &records[len(records)-1]
+			prev.data = prev.data[:len(prev.data)-len(b[off-n:])]
+		}
+		records = append(records, swDisplayRecord{byPath[name], b[off:]})
 	}
+	return records, byPath
+}
+
+func swCachedAssembly(scene *swScene, report *SolidWorksAssemblyReport) map[*SolidWorksOccurrence]*cad.Mesh {
+	records, byPath := swDisplayRecords(scene, report)
 	parts := map[*SolidWorksOccurrence]*cad.Mesh{}
+	if scene.hasSplitDisplay() {
+		for item, part := range swSplitDisplay(scene, report, records) {
+			parts[item] = part.mesh
+		}
+		return parts
+	}
 	shared := map[swDisplayKey]*cad.Mesh{}
-	for i, r := range records {
+	for _, r := range records {
 		if r.item == nil || r.item.Kind != "part" || r.item.displayModel == nil {
 			continue
 		}
-		end := len(b)
-		if i+1 < len(records) {
-			end = records[i+1].start
-		}
-		part, ok := swDisplayMesh(b[r.body:end])
+		part, ok := swDisplayMesh(r.data)
 		model := r.item.displayKey()
 		if !ok {
 			parts[r.item], shared[model] = nil, nil
@@ -182,71 +204,86 @@ func sameDisplayMesh(a, b *cad.Mesh) bool {
 
 // A face is a strip-length table followed by paired position and normal
 // arrays. Other [4,8,2] arrays carry edge annotations, not triangles.
+var swStripHeader = []byte{4, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0}
+var swVectorHeader = []byte{12, 0, 0, 0, 100, 0, 0, 0, 2, 0, 0, 0}
+
 func swDisplayMesh(b swRecord) (*cad.Mesh, bool) {
 	part := cad.NewMesh()
 	face := 0
-	strips := []byte{4, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0}
-	vectors := []byte{12, 0, 0, 0, 100, 0, 0, 0, 2, 0, 0, 0}
 	for len(b) >= 16 {
-		off := bytes.Index(b, strips)
+		off := bytes.Index(b, swStripHeader)
 		if off < 0 || len(b)-off < 16 {
 			break
 		}
 		b = b[off:]
 		n := int(b.long(12))
 		pos := 16 + 4*n
-		if n == 0 || pos+16 > len(b) || !bytes.HasPrefix(b[pos:], vectors) {
+		if n == 0 || pos+16 > len(b) || !bytes.HasPrefix(b[pos:], swVectorHeader) {
 			b = b[12:]
 			continue
 		}
-		count := int(b.long(pos + 12))
-		norm := pos + 16 + 12*count
-		end := norm + 16 + 12*count
-		if count < 3*n || end > len(b) || !bytes.HasPrefix(b[norm:], vectors) || int(b.long(norm+12)) != count {
+		end := swAppendDisplayFace(part, face, b, n)
+		if end == 0 {
 			return nil, false
 		}
-		base := len(part.Verts)
-		for j := 0; j < count; j++ {
-			var point [3]float64
-			length := 0.0
-			for k := 0; k < 3; k++ {
-				offset := 16 + 12*j + 4*k
-				v := math.Float32frombits(b.long(pos + offset))
-				point[k] = float64(v) * 1000
-				if !(v >= -1e6 && v <= 1e6) {
-					return nil, false
-				}
-				a := float64(math.Float32frombits(b.long(norm + offset)))
-				length += a * a
-			}
-			if !(math.Abs(length-1) < 0.003) {
-				return nil, false
-			}
-			part.Verts = append(part.Verts, cad.V3(point[0], point[1], point[2]))
-		}
-		id := cad.TopoID(fmt.Sprintf("mesh%d", face))
 		face++
-		used := 0
-		for i := 0; i < n; i++ {
-			size := int(b.long(16 + 4*i))
-			if size < 3 || size > count-used {
-				return nil, false
-			}
-			for j := 2; j < size; j++ {
-				c := base + used + j
-				a, d := c-2, c-1
-				if j%2 != 0 {
-					a, d = d, a
-				}
-				part.Tris = append(part.Tris, cad.Tri{a, d, c})
-				part.FaceIDs = append(part.FaceIDs, id)
-			}
-			used += size
-		}
-		if used != count {
-			return nil, false
-		}
 		b = b[end:]
 	}
 	return part, true
+}
+
+// Both display layouts use the same position and normal arrays. Return the
+// exact number of consumed bytes. Discard the whole mesh on a malformed face.
+func swAppendDisplayFace(part *cad.Mesh, face int, b swRecord, n int) int {
+	pos := 16 + 4*n
+	if n <= 0 || pos+16 > len(b) || !bytes.HasPrefix(b, swStripHeader) || int(b.long(12)) != n || !bytes.HasPrefix(b[pos:], swVectorHeader) {
+		return 0
+	}
+	count := int(b.long(pos + 12))
+	norm := pos + 16 + 12*count
+	end := norm + 16 + 12*count
+	if count < 3*n || end > len(b) || !bytes.HasPrefix(b[norm:], swVectorHeader) || int(b.long(norm+12)) != count {
+		return 0
+	}
+	base := len(part.Verts)
+	for j := 0; j < count; j++ {
+		var point [3]float64
+		length := 0.0
+		for k := 0; k < 3; k++ {
+			offset := 16 + 12*j + 4*k
+			v := math.Float32frombits(b.long(pos + offset))
+			point[k] = float64(v) * 1000
+			if !(v >= -1e6 && v <= 1e6) {
+				return 0
+			}
+			a := float64(math.Float32frombits(b.long(norm + offset)))
+			length += a * a
+		}
+		if !(math.Abs(length-1) < 0.003) {
+			return 0
+		}
+		part.Verts = append(part.Verts, cad.V3(point[0], point[1], point[2]))
+	}
+	id := cad.TopoID(fmt.Sprintf("mesh%d", face))
+	used := 0
+	for i := 0; i < n; i++ {
+		size := int(b.long(16 + 4*i))
+		if size < 3 || size > count-used {
+			return 0
+		}
+		for j := 2; j < size; j++ {
+			c := base + used + j
+			a, d := c-2, c-1
+			if j%2 != 0 {
+				a, d = d, a
+			}
+			part.Tris = append(part.Tris, cad.Tri{a, d, c})
+			part.FaceIDs = append(part.FaceIDs, id)
+		}
+		used += size
+	}
+	if used != count {
+		return 0
+	}
+	return end
 }

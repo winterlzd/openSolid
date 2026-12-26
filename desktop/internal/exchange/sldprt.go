@@ -59,9 +59,10 @@ func ImportSolidWorksWithCache(path, mode, config string, cache *ImportCache) (*
 }
 
 type swTranslation struct {
-	Solids    uint32           `json:"solids"`
-	Faces     uint32           `json:"faces"`
-	Directory *sketchDirectory `json:"sketchDirectory"`
+	SurfaceFaces uint32           `json:"surfaceFaces"`
+	Solids       uint32           `json:"solids"`
+	Faces        uint32           `json:"faces"`
+	Directory    *sketchDirectory `json:"sketchDirectory"`
 	cad.ParasolidInfo
 }
 
@@ -89,7 +90,7 @@ func readSolidWorksPart(ctx context.Context, name, mode, config string, cache *I
 		if cache != nil {
 			w = io.MultiWriter(w, h)
 		}
-		return stage(w)
+		return stage(contextWriter{ctx, w})
 	}); err != nil {
 		return nil, false, err
 	}
@@ -151,7 +152,7 @@ func translateSolidWorksPart(parent context.Context, dir, reader, config string,
 		return nil, fmt.Errorf("SLDPRT 实体读取失败：%s", msg)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "summary.json"))
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, expected) != nil || expected.Solids == 0 || expected.Faces == 0 || expected.Fitted < 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, expected) != nil || expected.Faces == 0 || expected.SurfaceFaces > expected.Faces || (expected.Solids == 0) != (expected.Faces == expected.SurfaceFaces) || expected.Fitted < 0 || expected.DeviationMM < 0 || expected.DeviationMM > 0.001 {
 		return nil, fmt.Errorf("SLDPRT 几何摘要无效")
 	}
 	if config != "" && expected.Configuration != config {
@@ -170,8 +171,8 @@ func translateSolidWorksPart(parent context.Context, dir, reader, config string,
 	if err != nil {
 		return nil, err
 	}
-	if metrics.Solids != expected.Solids || metrics.SurfaceFaces != 0 || metrics.Faces != expected.Faces {
-		return nil, fmt.Errorf("SLDPRT 实体不完整：预期 %d 个实体、%d 个面，实际 %d 个实体、%d 个面、%d 个独立曲面。请使用源软件导出 STEP", expected.Solids, expected.Faces, metrics.Solids, metrics.Faces, metrics.SurfaceFaces)
+	if metrics.Solids != expected.Solids || metrics.SurfaceFaces != expected.SurfaceFaces || metrics.Faces != expected.Faces {
+		return nil, fmt.Errorf("SLDPRT 几何不完整：预期 %d 个实体、%d 个面（含 %d 个独立曲面），实际 %d 个实体、%d 个面（含 %d 个独立曲面）。请使用源软件导出 STEP", expected.Solids, expected.Faces, expected.SurfaceFaces, metrics.Solids, metrics.Faces, metrics.SurfaceFaces)
 	}
 	return body, nil
 }

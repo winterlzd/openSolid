@@ -1,4 +1,12 @@
 @font-face {
+  font-family: "openSolid Drawing GB";
+  src: url("./assets/fonts/OpenSolidDrawingGB.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "openSolidFangSong";
   src: url("./assets/fonts/ZhuqueFangsong-Regular.ttf") format("truetype");
   font-weight: normal;
@@ -34,7 +42,7 @@
   --font: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
   --viewport-font: "openSolidFangSong", "Zhuque Fangsong", "STFangsong", "FangSong", "仿宋", "FangSong_GB2312", serif;
-  --drawing-font: "openSolidFangSong", "Zhuque Fangsong", "STFangsong", "FangSong", "仿宋", "FangSong_GB2312", serif;
+  --drawing-font: "openSolid Drawing GB", "openSolidFangSong", serif;
 }
 
 * { box-sizing: border-box; }
@@ -1646,44 +1654,103 @@ html, body {
 .sb-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .sb-btn:disabled { opacity: 0.48; cursor: default; }
 
-/* Spacebar View Orientation Popup */
+/* View orientation picker */
 .orient-popover {
-  width: 244px;
-  padding: 8px;
+  --orient-line: #385472;
+  width: 192px;
+  padding: 7px;
+  border: 1px solid var(--panel-line);
+  border-radius: 10px;
+  background: #f5f8fc;
 }
 .orient-hd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  padding: 0 3px 5px 5px;
+  font-size: 11px;
   font-weight: 600;
-  margin-bottom: 6px;
 }
+.orient-close,
+.orient-btn {
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.orient-close { width: 22px; height: 22px; padding: 0; font: 18px/1 var(--font); }
 .orient-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
-}
-.orient-btn {
-  border: 1px solid #cfd6e0;
-  background: #f7f9fb;
-  border-radius: 3px;
-  padding: 5px 4px;
-  font-size: 11px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-areas: ". top . iso" "left front right back" ". bottom . normal";
   gap: 2px;
-  color: var(--ink);
 }
-.orient-btn svg { width: 16px; height: 16px; }
-.orient-btn span.shortcut { font-size: 9px; color: var(--ink-muted); }
-.orient-btn:hover, .orient-btn.active {
+.orient-btn { min-width: 0; height: 36px; padding: 3px; }
+.orient-btn svg { width: 28px; height: 25px; }
+.orient-icon-wire, .orient-icon-hidden, .orient-icon-face {
+  stroke: var(--orient-line);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.orient-icon-wire, .orient-icon-hidden { fill: none; }
+.orient-icon-hidden { stroke-dasharray: 2 2; opacity: .5; }
+.orient-icon-face { fill: #6eb6ed; fill-opacity: .72; }
+.orient-actions {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-top: 1px solid var(--panel-line);
+  margin-top: 5px;
+  padding-top: 4px;
+}
+.orient-actions .orient-btn { height: 29px; }
+.orient-actions .orient-btn svg { width: 19px; height: 19px; }
+.orient-btn:disabled { opacity: .4; cursor: default; }
+.orient-close:hover,
+.orient-btn:enabled:hover,
+.orient-btn[aria-pressed="true"] {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: #134d8a;
 }
+.orient-popover:focus { outline: none; }
+.orient-popover button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.orient-cube {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 41;
+  pointer-events: none;
+  --orient-cube-line: #31465c;
+}
+.orient-cube polygon {
+  pointer-events: visiblePainted;
+  cursor: pointer;
+  fill: #b9d6ec;
+  fill-opacity: .32;
+  stroke: var(--orient-cube-line);
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.orient-cube .orient-cube-bevel { fill: #739abb; fill-opacity: .39; }
+.orient-cube polygon:is(:hover, :focus-visible) {
+  fill: #46a8f5;
+  fill-opacity: .8;
+  stroke: #1569b3;
+  outline: none;
+}
+:root[data-theme="dark"] .orient-popover {
+  --orient-line: #a6c3df;
+  color: #edf5ff;
+  background: #252c36;
+  border-color: #495361;
+}
+:root[data-theme="dark"] .orient-actions { border-color: #495361; }
+:root[data-theme="dark"] .orient-cube { --orient-cube-line: #b6d2eb; }
+:root[data-theme="dark"] .orient-btn[aria-pressed="true"],
+:root[data-theme="dark"] .orient-popover button:enabled:hover { background: #26486c; }
 
 /* Context Selection Toolbar */
 .context-toolbar {

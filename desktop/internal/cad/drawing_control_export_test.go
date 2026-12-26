@@ -27,7 +27,7 @@ var (
 	reDXFText = regexp.MustCompile(`(?m)^0\nTEXT\n5\n[0-9A-F]+\n330\n[0-9A-F]+\n100\nAcDbEntity\n8\nGDT\n100\nAcDbText\n10\n[0-9.-]+\n20\n[0-9.-]+\n30\n[0-9.-]+\n40\n[0-9.-]+\n1\n([^\n]+)\n72\n1\n11\n([0-9.-]+)\n21\n([0-9.-]+)\n31\n[0-9.-]+\n100\nAcDbText\n73\n2$`)
 	rePDFLine = regexp.MustCompile(`(?m)^([0-9.-]+) ([0-9.-]+) m ([0-9.-]+) ([0-9.-]+) l S$`)
 	rePDFTri  = regexp.MustCompile(`(?m)^([0-9.-]+) ([0-9.-]+) m ([0-9.-]+) ([0-9.-]+) l ([0-9.-]+) ([0-9.-]+) l h f$`)
-	rePDFText = regexp.MustCompile(`BT 1 0 0 1 ([0-9.-]+) ([0-9.-]+) Tm /F1 [0-9.-]+ Tf \(([^)]*)\) Tj ET`)
+	rePDFText = regexp.MustCompile(`BT 1 0 0 1 ([0-9.-]+) ([0-9.-]+) Tm /F1 [0-9.-]+ Tf <([0-9A-F]+)> Tj ET`)
 	exporters = []struct {
 		n  string
 		fn func(io.Writer, *DrawingDoc, string, *DrawingBuildResult) error
@@ -74,7 +74,13 @@ func scanScene(s string, reL, reT, reTxt *regexp.Regexp, scale, shH float64, kin
 		case "DXF":
 			out.texts = append(out.texts, FrameText{Pos: pt(m[2], m[3]), Text: m[1]})
 		case "PDF":
-			out.texts = append(out.texts, FrameText{Pos: pt(m[1], m[2]).Add(V2(estimateTextWidthMM(m[3], controlTextHeightMM, false)*0.5, controlTextHeightMM*0.35)), Text: m[3]})
+			var text strings.Builder
+			for i := 0; i+4 <= len(m[3]); i += 4 {
+				r, _ := strconv.ParseUint(m[3][i:i+4], 16, 16)
+				text.WriteRune(rune(r))
+			}
+			s := text.String()
+			out.texts = append(out.texts, FrameText{Pos: pt(m[1], m[2]).Add(V2(estimateTextWidthMM(s, controlTextHeightMM, false)*0.5, controlTextHeightMM*0.35)), Text: s})
 		default:
 			out.texts = append(out.texts, FrameText{Pos: pt(m[1], m[2]).Add(V2(0, controlTextHeightMM*0.35)), Text: m[3]})
 		}

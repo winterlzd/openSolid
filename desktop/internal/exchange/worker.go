@@ -36,7 +36,7 @@ type Report struct {
 	Instances      int               `json:"instances,omitempty"`
 	Subassemblies  int               `json:"subassemblies,omitempty"`
 	Kernel         string            `json:"kernel"`
-	Model          cad.ExactMetrics  `json:"model"`
+	Model          cad.ExactMetrics  `json:"model,omitzero"`
 	Readback       *cad.ExactMetrics `json:"readback,omitempty"`
 }
 
@@ -83,6 +83,9 @@ func run(mode string, prepare func(dir string) error, consume func(dir string, d
 }
 
 func runContext(ctx context.Context, mode string, prepare func(dir string) error, consume func(dir string, data []byte) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return withWorkerDir(func(exe, dir string) error {
 		if err := prepare(dir); err != nil {
 			return err
@@ -104,14 +107,20 @@ func withWorkerDir(job func(exe, dir string) error) error {
 	return job(exe, dir)
 }
 
-func runPreparedContext(parent context.Context, exe, dir, mode string, consume func(string, []byte) error) error {
+func workerContext(parent context.Context, mode string) (context.Context, context.CancelFunc) {
 	timeout := 2 * time.Minute
-	if mode == "import-assembly" {
-		// A product tree may require hundreds of separate B-Rep checks.
-		// The caller can cancel the worker throughout the longer transfer.
+	switch mode {
+	case "import-assembly", "export-step", "export-iges", "export-assembly", "write-step", "write-iges", "write-assembly":
+		// Product trees require per-component checks. Verified exports also
+		// integrate the source and the independently reloaded shape.
+		// A shorter request deadline or explicit cancellation still wins.
 		timeout = 6 * time.Minute
 	}
-	ctx, cancel := context.WithTimeout(parent, timeout)
+	return context.WithTimeout(parent, timeout)
+}
+
+func runPreparedContext(parent context.Context, exe, dir, mode string, consume func(string, []byte) error) error {
+	ctx, cancel := workerContext(parent, mode)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, mode)
 	configureWorker(cmd)
@@ -131,14 +140,24 @@ func runPreparedContext(parent context.Context, exe, dir, mode string, consume f
 		}
 		return fmt.Errorf("OCCT 处理失败：%s", msg)
 	}
+	if err := parent.Err(); err != nil {
+		return err
+	}
 	path := filepath.Join(dir, "result.bin")
 	st, err := os.Stat(path)
-	if err != nil || st.Size() < 48 || st.Size() > fileLimit {
+	writeOnly := mode == "write-step" || mode == "write-iges" || mode == "write-assembly"
+	if err != nil || !st.Mode().IsRegular() || st.Size() > fileLimit || (writeOnly && st.Size() != 4) || (!writeOnly && st.Size() < 48) {
 		return fmt.Errorf("精确建模结果为空或过大")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
+	}
+	if writeOnly {
+		if string(data) != "OSW1" {
+			return fmt.Errorf("精确写出组件协议不匹配")
+		}
+		return consume(dir, data)
 	}
 	if len(data) < 48 {
 		return fmt.Errorf("精确建模组件返回的数据过短")
@@ -262,22 +281,29 @@ func (c *ImportCache) storeWithin(key importKey, entry cachedImport, limit int) 
 }
 
 func ImportWithCache(path, format string, cache *ImportCache) (*cad.ImportedBody, bool, error) {
+	return importWithContext(context.Background(), path, format, cache)
+}
+
+func importWithContext(ctx context.Context, path, format string, cache *ImportCache) (*cad.ImportedBody, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	if format == "sldprt" {
-		doc, hit, err := ImportSolidWorksWithCache(path, "skip", "", cache)
+		doc, hit, err := readSolidWorksPart(ctx, filepath.Base(path), "skip", "", cache, func(w io.Writer) error { return copyPartFile(w, path) })
 		if err != nil {
 			return nil, false, err
 		}
 		return doc.Imported, hit, nil
 	}
 	if IsPartFormat(format) {
-		body, err := importForeignPart(path, format)
+		body, err := importForeignPart(ctx, path, format)
 		return body, false, err
 	}
 	if format != "step" && format != "iges" {
 		return nil, false, fmt.Errorf("不支持的交换格式 %q", format)
 	}
 	var body *cad.ImportedBody
-	hit, err := importFile(context.Background(), path, format, "import-"+format, cache, func(_ string, data []byte) error {
+	hit, err := importFile(ctx, path, format, "import-"+format, cache, func(_ string, data []byte) error {
 		var e error
 		body, e = cad.NewImportedBody(filepath.Base(path), format, data)
 		return e
@@ -381,10 +407,18 @@ func importFile(ctx context.Context, path, format, mode string, c *ImportCache, 
 // Evaluate reconstructs exact history. Export operations also read the written
 // file back into a new shape and validate it before exposing a single byte.
 func Evaluate(plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
-	if IsPartFormat(format) && w != nil {
-		return exportForeignPart(plan, format, w, plan.UniformMaterial(), nil)
+	return EvaluateContext(context.Background(), plan, format, w)
+}
+
+// EvaluateContext carries cancellation through conversion and independent readback.
+func EvaluateContext(ctx context.Context, plan *cad.ExactPlan, format string, w io.Writer) (Report, error) {
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
 	}
-	return evaluatePart(plan, format, w, 0)
+	if IsPartFormat(format) && w != nil {
+		return exportForeignPart(ctx, plan, format, w, plan.UniformMaterial(), nil)
+	}
+	return evaluatePartContext(ctx, plan, format, w, 0)
 }
 
 // InspectPart uses document and body materials unless density overrides them.
@@ -426,12 +460,20 @@ func evaluatePartContext(ctx context.Context, plan *cad.ExactPlan, format string
 // EvaluateAssembly reconstructs each part once. The OCCT job applies rigid
 // placements without fusing solids and verifies the exported STEP assembly.
 func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (Report, error) {
+	return EvaluateAssemblyContext(context.Background(), plan, format, w)
+}
+
+// EvaluateAssemblyContext applies one cancellation scope to all components.
+func EvaluateAssemblyContext(ctx context.Context, plan *cad.ExactAssemblyPlan, format string, w io.Writer) (Report, error) {
+	if err := ctx.Err(); err != nil {
+		return Report{}, err
+	}
 	if plan == nil {
 		return Report{}, fmt.Errorf("缺少精确装配计划")
 	}
 	mode := "inspect-assembly"
 	if format == "sldasm" && w != nil {
-		return exportSWAssembly(plan, w)
+		return exportSWAssembly(ctx, plan, w)
 	}
 	if format != "" {
 		if format != "step" || w == nil {
@@ -439,23 +481,62 @@ func EvaluateAssembly(plan *cad.ExactAssemblyPlan, format string, w io.Writer) (
 		}
 		mode = "export-assembly"
 	}
-	report, err := evaluateRequest(context.Background(), mode, format, w, plan, nil, nil, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
+	report, err := evaluateRequest(ctx, mode, format, w, plan, nil, nil, func(f io.Writer) error { return writeAssemblyRequest(f, plan) })
 	if err != nil {
 		return Report{}, err
 	}
-	report.Parts = len(plan.Parts)
-	report.Instances = len(plan.Instances)
-	report.Subassemblies = max(0, len(plan.Groups)-1)
+	report.setAssemblyCounts(plan)
+	return report, nil
+}
+
+func (r *Report) setAssemblyCounts(plan *cad.ExactAssemblyPlan) {
+	r.Parts = len(plan.Parts)
+	r.Instances = len(plan.Instances)
+	r.Subassemblies = max(0, len(plan.Groups)-1)
+}
+
+// WriteExactContext validates and transfers a single part or assembly without
+// requesting mass properties or importing the generated file. Only the job
+// scope and kernel are known here. Never synthesize measurements for it.
+func WriteExactContext(ctx context.Context, part *cad.ExactPlan, assembly *cad.ExactAssemblyPlan, format string, w io.Writer) (Report, error) {
+	if (part == nil) == (assembly == nil) || w == nil || (format != "step" && format != "iges") {
+		return Report{}, fmt.Errorf("无效的精确导出参数")
+	}
+	mode := "write-" + format
+	encode := func(f io.Writer) error { return writeRequest(f, part) }
+	report := Report{Kernel: "OCCT 7.9.3"}
+	if assembly != nil {
+		if format != "step" {
+			return Report{}, fmt.Errorf("装配精确交换请选择 STEP")
+		}
+		mode = "write-assembly"
+		encode = func(f io.Writer) error { return writeAssemblyRequest(f, assembly) }
+		report.setAssemblyCounts(assembly)
+	}
+	err := runContext(ctx, mode, prepareHistoryContext(ctx, encode), func(dir string, _ []byte) error {
+		return copyExactOutput(ctx, dir, format, w)
+	})
+	if err != nil {
+		if strings.HasSuffix(err.Error(), "Invalid command") {
+			return Report{}, fmt.Errorf("当前 OCCT 组件不支持快速导出，请更新组件或开启回读校验")
+		}
+		return Report{}, err
+	}
 	return report, nil
 }
 
 func prepareHistory(encode func(io.Writer) error) func(string) error {
+	return prepareHistoryContext(context.Background(), encode)
+}
+
+func prepareHistoryContext(ctx context.Context, encode func(io.Writer) error) func(string) error {
 	return func(dir string) error {
 		f, err := os.Create(filepath.Join(dir, "request.bin"))
 		if err != nil {
 			return err
 		}
-		bw := bufio.NewWriter(f)
+		// Check cancellation at each buffer flush, not for every encoded scalar.
+		bw := bufio.NewWriter(contextWriter{ctx, f})
 		err = encode(bw)
 		if err == nil {
 			err = bw.Flush()
@@ -478,7 +559,7 @@ func rebuildPartContext(ctx context.Context, plan *cad.ExactPlan) (*cad.Imported
 		return nil, fmt.Errorf("缺少精确特征历史")
 	}
 	var body *cad.ImportedBody
-	err := runContext(ctx, "rebuild-part", prepareHistory(func(w io.Writer) error { return writeRequest(w, plan) }), func(_ string, data []byte) error {
+	err := runContext(ctx, "rebuild-part", prepareHistoryContext(ctx, func(w io.Writer) error { return writeRequest(w, plan) }), func(_ string, data []byte) error {
 		var err error
 		body, err = cad.NewImportedBody("rebuild", "brep", data)
 		return err
@@ -514,9 +595,21 @@ func MeasureBOM(ctx context.Context, plan *cad.ExactAssemblyPlan) (cad.BOMVolume
 	return volumes, err
 }
 
+type contextWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (w contextWriter) Write(data []byte) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.w.Write(data)
+}
+
 func evaluateRequest(ctx context.Context, mode, format string, w io.Writer, assembly *cad.ExactAssemblyPlan, densities []float64, volumes *cad.BOMVolumes, encode func(io.Writer) error) (Report, error) {
 	var report Report
-	err := runContext(ctx, mode, prepareHistory(encode), func(dir string, data []byte) error {
+	err := runContext(ctx, mode, prepareHistoryContext(ctx, encode), func(dir string, data []byte) error {
 		r := bytes.NewReader(data[4:])
 		var err error
 		report.Kernel = "OCCT 7.9.3"
@@ -563,25 +656,42 @@ func evaluateRequest(ctx context.Context, mode, format string, w io.Writer, asse
 		if format == "" {
 			return nil
 		}
-		f, err := os.Open(filepath.Join(dir, "output."+format))
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		st, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		if st.Size() > 128<<20 {
-			return fmt.Errorf("精确导出超过可回读的 128 MiB 限制")
-		}
-		n, err := io.Copy(w, f)
-		if err == nil && n == 0 {
-			return fmt.Errorf("精确导出文件为空")
-		}
-		return err
+		return copyExactOutput(ctx, dir, format, w)
 	})
 	return report, err
+}
+
+func copyExactOutput(ctx context.Context, dir, format string, w io.Writer) error {
+	f, err := os.Open(filepath.Join(dir, "output."+format))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() > 128<<20 {
+		return fmt.Errorf("精确导出超过可回读的 128 MiB 限制")
+	}
+	if !st.Mode().IsRegular() || st.Size() < 128 {
+		return fmt.Errorf("精确导出文件为空或不完整")
+	}
+	// Check the writer's termination record without parsing the geometry.
+	var tail [128]byte
+	if _, err = f.ReadAt(tail[:], st.Size()-int64(len(tail))); err != nil {
+		return err
+	}
+	end := bytes.TrimRight(tail[:], "\r\n")
+	if format == "step" && !bytes.HasSuffix(end, []byte("END-ISO-10303-21;")) ||
+		format == "iges" && (len(end) < 80 || !bytes.HasSuffix(end, []byte("T0000001"))) {
+		return fmt.Errorf("精确导出文件缺少结束记录")
+	}
+	n, err := io.Copy(contextWriter{ctx, w}, f)
+	if err == nil && n != st.Size() {
+		return fmt.Errorf("精确导出文件长度发生变化")
+	}
+	return err
 }
 
 func writeRequest(w io.Writer, p *cad.ExactPlan) error {

@@ -3896,7 +3896,8 @@ func (a *mcpAdapter) workspaceSettings(language string) map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return map[string]any{"language": language, "gbViews": s.ws.gbViews, "recoveryAvailable": s.recoveryDir != "",
-		"recoveryMinutes": s.recoveryMinutes, "backup": !s.backupDisabled, "defaultSolidWorks": s.defaultSolidWorks}
+		"recoveryMinutes": s.recoveryMinutes, "backup": !s.backupDisabled, "defaultSolidWorks": s.defaultSolidWorks,
+		"verifyExactExport": s.verifyExactExport}
 }
 
 // Return only the measured values and sheet references. Keep projection data,
@@ -4130,6 +4131,9 @@ func inferredAssemblySummary(s Snapshot) map[string]any {
 func addConfigurationSummary(item map[string]any, rc *cad.ResolvedComponent) {
 	if rc.Comp.SolidWorks != nil {
 		item["solidWorks"] = rc.Comp.SolidWorks
+		if b := rc.PartBuild; b != nil && b.ImportedMetrics != nil && b.ImportedMetrics.SurfaceFaces > 0 {
+			item["importedSurfaceFaces"] = b.ImportedMetrics.SurfaceFaces
+		}
 	}
 	if rc.Comp.ExcludeFromBOM {
 		item["excludeFromBom"] = true
@@ -4176,6 +4180,25 @@ func compactAnnotations(sh *cad.DrawingSheet, start, limit int) map[string]any {
 	}
 	lo, hi := sh.InnerFrame()
 	return map[string]any{"items": items, "start": start, "total": total, "truncated": end < total, "frame": []cad.Vec2{lo, hi}, "units": "paper mm"}
+}
+
+// A saved parts list contains printed labels only. Keep these rows separate
+// from the drawing's live BOM and its component and mass calculations.
+func compactStaticItems(bg *cad.DrawingBackground, start, limit int) map[string]any {
+	names := bg.StaticItemNames()
+	if len(names) == 0 {
+		return nil
+	}
+	if limit == 0 {
+		limit = 12
+	}
+	start = min(start, len(names))
+	end := min(start+limit, len(names))
+	rows := make([]map[string]any, 0, end-start)
+	for i := start; i < end; i++ {
+		rows = append(rows, map[string]any{"item": i + 1, "name": names[i]})
+	}
+	return map[string]any{"rows": rows, "start": start, "total": len(names), "truncated": end < len(names), "associative": false}
 }
 
 // Keep assembly drawings readable without returning projections, reference
@@ -5645,12 +5668,16 @@ func compactExact(r exchange.Report) any {
 	if r.Instances == 0 {
 		return r
 	}
+	densityBasis := ""
+	if r.MassProperties != nil {
+		densityBasis = "per-component"
+	}
 	return struct {
 		exchange.Report
 		Basis        string `json:"basis"`
 		Scope        string `json:"scope"`
-		DensityBasis string `json:"densityBasis"`
-	}{r, "assembled", "unsuppressed", "per-component"}
+		DensityBasis string `json:"densityBasis,omitempty"`
+	}{r, "assembled", "unsuppressed", densityBasis}
 }
 
 // Comparisons can guard the inactive tab without switching documents.
@@ -5671,8 +5698,11 @@ func workspaceSummariesLocked(ws *WorkspaceManager) []mcpTabSummary {
 // Frozen conversion evidence is distinct from the current model. Expose
 // only counts in summaries. Per-feature provenance is available by page.
 func compactReconstruction(r *cad.SolidWorksReconstruction) map[string]any {
-	faces, openings := 0, 0
+	faces, openings, directional := 0, 0, 0
 	for _, step := range r.Steps {
+		if step.Rule == "twoDir" || step.Rule == "partialRevolve" {
+			directional++
+		}
 		if step.Rule == "inwardShell" {
 			openings++
 		}
@@ -5692,6 +5722,9 @@ func compactReconstruction(r *cad.SolidWorksReconstruction) map[string]any {
 	}
 	if openings > 0 {
 		out["inwardShells"] = openings
+	}
+	if directional > 0 {
+		out["directionVerifiedSteps"] = directional
 	}
 	return out
 }

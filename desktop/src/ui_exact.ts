@@ -24,6 +24,7 @@ function tensorRows(t: InertiaTensor) {
 // keeps its own frame chooser and does not inherit a trial density.
 export function renderExactPanel(host: HTMLElement, snapshot: Snapshot, report: Report, actions: Actions) {
   const m = report.model, assembly = !!report.instances;
+  if (!m) throw new Error("缺少精确几何测量结果");
   const mass = report.massProperties;
   const frame = report.frameId || "";
   const center = mass?.centerOfMass;

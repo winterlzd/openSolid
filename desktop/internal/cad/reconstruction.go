@@ -68,7 +68,7 @@ func (r *SolidWorksReconstruction) validate() error {
 			if s.SketchSourceID != 0 || s.FaceSupport {
 				return bad
 			}
-		case "blind", "midplane", "through", "upToSurface", "revolve":
+		case "blind", "midplane", "twoDir", "through", "upToSurface", "revolve", "partialRevolve", "thinRing":
 			if s.SketchSourceID == 0 {
 				return bad
 			}

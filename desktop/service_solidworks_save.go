@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -117,7 +118,7 @@ func (s *Solid) writeSolidWorks(w io.Writer, format string, target exportTarget,
 		if err != nil {
 			return err
 		}
-		_, err = job.evaluate(format, w)
+		_, err = job.evaluate(context.Background(), format, w)
 		return err
 	}
 	// Hold the workspace lock only for source resolution on each page. Bitmap

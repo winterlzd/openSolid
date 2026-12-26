@@ -19,14 +19,14 @@ int main(void) {
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         owner.releasedWhenClosed = NO;
         [owner orderFront:nil];
-        uintptr_t handle = openSolidProgress((uintptr_t)owner);
+        uintptr_t handle = openSolidProgress((uintptr_t)owner, "取消");
         assert(handle != 0);
         OSProgressPanel *sheet = (OSProgressPanel *)handle;
         openSolidProgressUpdate(handle, "撤销", "正在重建历史状态");
         assert(owner.attachedSheet == sheet && sheet->cancelButton.hidden);
-        assert(openSolidProgress((uintptr_t)owner) == 0);
+        assert(openSolidProgress((uintptr_t)owner, "取消") == 0);
         openSolidProgressCancelable(handle, 1);
-        openSolidProgressUpdate(handle, "导入 STEP 装配体", "正在解析装配结构…");
+        openSolidProgressUpdate(handle, "导出精确模型", "正在转换并回读校验几何…");
         assert(!sheet->cancelButton.hidden && sheet->cancelButton.enabled);
         assert([sheet->cancelButton.title isEqualToString:@"取消"]);
         assert(!NSIntersectsRect(sheet->heading.frame, sheet->cancelButton.frame));

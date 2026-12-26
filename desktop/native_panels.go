@@ -31,7 +31,8 @@ var scenes = commands("scene:studio", "工作室", "scene:plain", "纯色", "sce
 
 func (s *nativeWorkspace) canvas() {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
-		ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip)).Children(func() {
+		canvas := ui.Box().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Clip))
+		canvas.Children(func() {
 			// Keep one WebView mounted across document, layout and catalog changes.
 			ui.DynamicOn(s.canvasView.Get, func(web *mygo.WebView) {
 				if web != nil {
@@ -52,7 +53,7 @@ func (s *nativeWorkspace) canvas() {
 				}
 				if st.DocType != "drawing" {
 					s.catalog.Get()
-					s.headsUp()
+					s.headsUp(canvas)
 				}
 			})
 			ui.Dynamic(func() {
@@ -131,7 +132,7 @@ func (s *nativeWorkspace) canvas() {
 func floating() ui.Element {
 	return row().Style(style.Position(style.Absolute), style.Gap(1), style.Padding(2, 4), style.Radius(8), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{X: 0, Y: 4, Blur: 12, Spread: 0, Color: style.RGBA(0, 0, 0, .17)}))
 }
-func (s *nativeWorkspace) headsUp() {
+func (s *nativeWorkspace) headsUp(canvas ui.Element) {
 	c := ui.Current()
 	st := s.state.Get()
 	w := c.Size().Get().Width
@@ -158,11 +159,23 @@ func (s *nativeWorkspace) headsUp() {
 		for i, group := range []struct {
 			icon, label string
 			items       []commandSpec
-		}{{"viewOrient", "视图定向", orientations}, {st.Style, "显示样式", styles}, {"hideShow", "隐藏或显示", visibilityItems}, {"appearance", "外观", appearances}, {"scene", "应用布景", scenes}} {
+		}{{"viewOrient", "视图定向", nil}, {st.Style, "显示样式", styles}, {"hideShow", "隐藏或显示", visibilityItems}, {"appearance", "外观", appearances}, {"scene", "应用布景", scenes}} {
 			if i == 0 || i == 3 {
 				separator(16)
 			}
-			flat(tr(group.label)).Style(style.Width(32), style.Height(24)).PopoverMenuButton(s.menuItems(group.items)).Children(func() {
+			button := flat(tr(group.label)).Style(style.Width(32), style.Height(24))
+			if i == 0 {
+				button.OnClick(func() {
+					anchor, area := button.Bounds(), canvas.Bounds()
+					s.send("command", "view:orient", map[string]float32{
+						"fromRight": area.X + area.W - anchor.X,
+						"top":       anchor.Y + anchor.H - area.Y + 6,
+					})
+				})
+			} else {
+				button.PopoverMenuButton(s.menuItems(group.items))
+			}
+			button.Children(func() {
 				row().Style(style.Gap(2)).Children(func() {
 					s.icon(group.icon, 16)
 					ui.Text("▾").Style(style.FontSize(8), style.TextColor(style.Palette.TextMuted))
@@ -476,6 +489,7 @@ func (s *nativeWorkspace) manager() {
 }
 
 var fieldLabels = map[string]string{
+	"backgroundMode":     "参考底图",
 	"sheet":              "钣金参数",
 	"plastic":            "塑料件尺寸 (mm)",
 	"plasticSupport":     "支撑面",

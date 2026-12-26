@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -18,12 +19,14 @@ type SolidWorksMate struct {
 }
 
 type swMateRecord struct {
-	id       uint32
-	name     string
-	kind     cad.MateKind
-	data     swRecord
-	layout   uint32
-	classTag int // cached MFC class tag, zero for inline class definitions
+	id          uint32
+	name        string
+	kind        cad.MateKind
+	data        swRecord
+	layout      uint32
+	classTag    int // cached MFC class tag, zero for inline class definitions
+	declaration string
+	catalog     bool
 }
 
 // MatesList uses an MFC object table. Require the initial slot or a verified
@@ -34,8 +37,12 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 	}
 	var layout uint32
 	switch version {
+	case "14000":
+		layout = 14000
 	case "15000":
 		layout = 15000
+	case "16000":
+		layout = 16000
 	case "17000":
 		layout = 17000
 	case "19000":
@@ -43,7 +50,15 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 	default:
 		return nil
 	}
-	classes := map[string]cad.MateKind{"moMateConcentric": cad.MateConcentric, "moMateCoincident": cad.MateCoincident, "moMateDistanceDim_c": cad.MateDistance}
+	classes := map[string]cad.MateKind{
+		"moMateConcentric": cad.MateConcentric, "moMateCoincident": cad.MateCoincident,
+		"moMateDistanceDim_c": cad.MateDistance, "moMateParallel": cad.MateParallel,
+		"moMatePerpendicular": cad.MatePerpendicular,
+	}
+	if layout == 16000 {
+		// Require independent identity and mode checks before using a width.
+		classes["moMateWidth"] = ""
+	}
 	if layout == 17000 {
 		// An InPlace group counts once. Its nested planar constraints are
 		// not independent top-level mates.
@@ -51,6 +66,7 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 	}
 	var records []swMateRecord
 	seen := map[uint32]bool{}
+	var headerClass int
 	for at := 6; at+4 <= len(b); {
 		i := bytes.Index(b[at:], []byte{0xff, 0xfe, 0xff})
 		if i < 0 {
@@ -65,7 +81,18 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 		if end+53 > len(b) || b.long(end) != 256 {
 			continue
 		}
-		if layout == 17000 {
+		if layout == 14000 || layout == 16000 {
+			// The common header class slot belongs to the file's object
+			// table. Both copies of the layout number must be present.
+			if end+61 > len(b) || b.long(end+4) != 0x40000000 || b.long(end+49) != layout || b.long(end+57) != layout {
+				continue
+			}
+			tag := b.word(i - 2)
+			if tag == 0x8000 || tag == 0xffff || headerClass != 0 && headerClass != tag {
+				return nil
+			}
+			headerClass = tag
+		} else if layout == 17000 {
 			if end+61 > len(b) || b.word(i-2) != 0x8008 || b.long(end+57) != layout ||
 				!(b.long(end+4) == 0x40000000 && b.long(end+49) == layout || b.long(end+4) == 0xc0000000 && b.long(end+49) == 0) {
 				continue
@@ -80,6 +107,7 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 		}
 		seen[id] = true
 		var kind cad.MateKind
+		var declaration string
 		start := i - 4
 		tag := b.word(start)
 		if layout != 17000 && tag == 0x8000|int(b.long(0)) && len(records) > 0 {
@@ -88,7 +116,7 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 			for class, k := range classes {
 				j := i - 2 - len(class) - 6
 				if j >= 6 && b[j:i-2].definesClass(class) {
-					kind, start, tag = k, j, 0
+					kind, start, tag, declaration = k, j, 0, class
 					break
 				}
 			}
@@ -104,13 +132,13 @@ func swMateRecords(b swRecord, version string) []swMateRecord {
 			}
 			prev.data = prev.data[:length]
 		}
-		records = append(records, swMateRecord{id, name, kind, b[end:], layout, tag})
+		records = append(records, swMateRecord{id: id, name: name, kind: kind, data: b[end:], layout: layout, classTag: tag, declaration: declaration})
 		at = end + 53
 	}
 	if len(records) != b.word(4) || len(records[len(records)-1].data) < 128 {
 		return nil
 	}
-	if layout == 17000 {
+	if layout == 16000 || layout == 17000 {
 		verifySWCylinderClasses(records, 0x8000|int(b.long(0)))
 	}
 	return records
@@ -120,6 +148,8 @@ type swMateSupport struct {
 	point, normal cad.Vec3 // saved world coordinates, mm
 	radius        float64
 	trimmedAxis   bool
+	display       *swSplitPart
+	label         string
 }
 
 func swSupportStart(b swRecord) int {
@@ -137,7 +167,7 @@ func swSupportStart(b swRecord) int {
 // The selected support is stored twice, separated by display attributes.
 // Read both copies relative to the reference, never by searching for a
 // plausible radius, plane or distance somewhere else in the assembly.
-func (r swMateRecord) support(b swRecord) (swMateSupport, bool) {
+func (r swMateRecord) support(b swRecord, current cad.Pose) (swMateSupport, bool) {
 	var s swMateSupport
 	i := swSupportStart(b)
 	if i == 0 {
@@ -158,7 +188,7 @@ func (r swMateRecord) support(b swRecord) (swMateSupport, bool) {
 			return s, false
 		}
 	}
-	if r.layout == 19000 || r.layout == 17000 {
+	if r.layout == 19000 || r.layout == 17000 || r.layout == 16000 {
 		stride += 4
 	}
 	if i+stride+size > len(b) {
@@ -166,9 +196,55 @@ func (r swMateRecord) support(b swRecord) (swMateSupport, bool) {
 	}
 	s.point = cad.V3(b.real(i), b.real(i+8), b.real(i+16)).Scale(1000)
 	s.normal = cad.V3(b.real(i+24), b.real(i+32), b.real(i+40))
-	if r.layout == 17000 && r.kind == cad.MateConcentric {
-		// The previous pose can use a different station on the SAME line.
-		// Radius and directed axis must still match bit for bit.
+	if (r.layout == 14000 || r.layout == 16000) && r.kind != cad.MateConcentric && (b[i+48] != 0 || r.catalog) {
+		if !s.matchesTransformedPlane(b[i:], stride) {
+			return s, false
+		}
+		if r.catalog && !swMatchesCompactPose(b[8:], current) {
+			// When the component itself has since moved, both stored changes
+			// must agree on the saved position of the entire directed plane.
+			prior, ok := swCompactPose(b[8:])
+			if !ok || r.layout != 16000 {
+				return s, false
+			}
+			change := current.Mul(prior.Inverse())
+			j := i + stride + int(b[i+48])*72
+			point := cad.V3(b.real(j), b.real(j+8), b.real(j+16)).Scale(1000)
+			normal := cad.V3(b.real(j+24), b.real(j+32), b.real(j+40))
+			if !(change.TransformPoint(s.point).Dist(point) <= 1e-7 && change.TransformDir(s.normal).Dist(normal) <= 1e-9) {
+				return s, false
+			}
+			s.point, s.normal = point, normal
+		}
+	} else if r.layout == 14000 && r.catalog && r.kind == cad.MateConcentric {
+		// A few arithmetic ulps can differ in the two copies. Do not
+		// accept a displaced axis or infer its old placement from a gap.
+		if !swMatchesCompactPose(b[8:], current) {
+			return s, false
+		}
+		for k := 0; k < size; k += 8 {
+			if !(math.Abs(b.real(i+k)-b.real(i+stride+k)) <= 1e-12) {
+				return s, false
+			}
+		}
+	} else if r.layout == 16000 && r.kind == cad.MateConcentric {
+		// The first copy uses the component placement in the reference.
+		// Transform through part coordinates into the saved instance pose.
+		// The second copy must match the entire point, directed axis and radius.
+		prior, ok := swCompactPose(b[8:])
+		j := i + stride
+		if !ok || !bytes.Equal(b[i+48:i+size], b[j+48:j+size]) {
+			return s, false
+		}
+		change := current.Mul(prior.Inverse())
+		point := cad.V3(b.real(j), b.real(j+8), b.real(j+16)).Scale(1000)
+		normal := cad.V3(b.real(j+24), b.real(j+32), b.real(j+40))
+		if !(change.TransformPoint(s.point).Dist(point) <= 1e-7 && change.TransformDir(s.normal).Dist(normal) <= 1e-9) {
+			return s, false
+		}
+		s.point, s.normal = point, normal
+	} else if r.layout == 17000 && r.kind == cad.MateConcentric {
+		// This layout can use a different station on the same directed line.
 		j := i + stride
 		other := cad.V3(b.real(j), b.real(j+8), b.real(j+16)).Scale(1000)
 		if !bytes.Equal(b[i+24:i+size], b[j+24:j+size]) || !(other.Len() <= 1e7 && other.Sub(s.point).Cross(s.normal).Len() <= 1e-8) {
@@ -185,6 +261,19 @@ func (r swMateRecord) support(b swRecord) (swMateSupport, bool) {
 		}
 	}
 	return s, s.point.Len() <= 1e7 && math.Abs(s.normal.Len()-1) < 1e-9
+}
+
+// The compact transform maps the second plane into the first one's frame.
+// Pure translations omit the entire rotation matrix.
+func (s swMateSupport) matchesTransformedPlane(b swRecord, stride int) bool {
+	change, ok := swCompactPose(b[48:])
+	old := stride + 72*int(b[48])
+	if !ok || change.Pos.Len() > 1e7 || len(b) < old+48 {
+		return false
+	}
+	vec := func(i int) cad.Vec3 { return cad.V3(b.real(i), b.real(i+8), b.real(i+16)) }
+	point := change.TransformPoint(vec(old).Scale(1000))
+	return point.Dist(s.point) <= 1e-7 && change.TransformDir(vec(old+24)).Dist(s.normal) <= 1e-9
 }
 
 // Both halves of a periodic wall may have independent face IDs. Only
@@ -220,6 +309,11 @@ func (s swMateSupport) bind(rc *cad.ResolvedComponent) (cad.MateRef, bool) {
 	if rc == nil || rc.Comp == nil || len(rc.LocalTess) != 1 || rc.LocalTess[0] == nil || rc.Comp.Suppressed || rc.ConfigurationError != "" {
 		return ref, false
 	}
+	if rc.PartBuild != nil && rc.PartBuild.ImportedMetrics != nil {
+		if m := rc.PartBuild.ImportedMetrics; m.Solids != 1 || m.SurfaceFaces != 0 {
+			return ref, false
+		}
+	}
 	t := rc.LocalTess[0]
 	var hits []cad.FaceGroup
 	for _, f := range t.FaceGroups {
@@ -246,12 +340,12 @@ func (s swMateSupport) bind(rc *cad.ResolvedComponent) (cad.MateRef, bool) {
 		return ref, false
 	}
 	if len(hits) > 1 {
-		if s.radius == 0 {
-			return ref, false
-		}
-		seam := len(hits) == 2 && swSharedCylinder(t, hits[0], hits[1])
+		seam := s.radius > 0 && len(hits) == 2 && swSharedCylinder(t, hits[0], hits[1])
 		if !seam && !(s.trimmedAxis && swCommonCylinderCaps(t, hits)) {
-			return ref, false
+			hits = s.display.matchFace(s.label, t, hits)
+			if len(hits) == 0 {
+				return ref, false
+			}
 		}
 	}
 	ref = cad.MateRef{ComponentID: rc.Comp.ID, RefKind: "face", TopoID: hits[0].ID}
@@ -277,15 +371,19 @@ func (r swMateRecord) distanceMM() (float64, bool) {
 	return d, d > 0 && math.Abs(d-1000*b.real(i+77)) < 1e-6
 }
 
-func (r swMateRecord) match(names map[string]*cad.ResolvedComponent, build *cad.AssemblyBuildResult) *cad.Mate {
+func (r swMateRecord) match(names map[string]*cad.ResolvedComponent, build *cad.AssemblyBuildResult, display map[*cad.ResolvedComponent]*swSplitPart) *cad.Mate {
 	if r.kind == "" {
 		return nil
+	}
+	if r.kind == cad.MateWidth {
+		return r.centeredWidth(names, build, display)
 	}
 	m := &cad.Mate{Name: r.name, Kind: r.kind, Alignment: "aligned"}
 	refs := []*cad.MateRef{&m.RefA, &m.RefB}
 	var points, normals [2]cad.Vec3
 	var count int
 	b := r.data
+	var previous string
 	for at := 0; at+4 <= len(b); {
 		i := bytes.Index(b[at:], []byte{0xff, 0xfe, 0xff})
 		if i < 0 {
@@ -293,6 +391,13 @@ func (r swMateRecord) match(names map[string]*cad.ResolvedComponent, build *cad.
 		}
 		i += at
 		text, n := swUnicode(b[i:])
+		// The surface identifier must immediately precede this one-component
+		// reference. Never search elsewhere in the mate for a usable label.
+		label := ""
+		if i == at+4 {
+			label = previous
+		}
+		previous = text
 		at = i + max(n, 4)
 		if !strings.Contains(text, "@") {
 			continue
@@ -301,9 +406,12 @@ func (r swMateRecord) match(names map[string]*cad.ResolvedComponent, build *cad.
 		if count == 2 || rc == nil || i < 4 || b.long(i-4) != 1 {
 			return nil
 		}
-		s, ok := r.support(b[at:])
+		s, ok := r.support(b[at:], rc.Comp.Pose)
 		if !ok {
 			return nil
+		}
+		if display[rc] != nil && (s.radius > 0 || r.catalog || swMatchesCompactPose(b[at+8:], rc.Comp.Pose)) {
+			s.display, s.label = display[rc], label
 		}
 		ref, ok := s.bind(rc)
 		if !ok {
@@ -319,11 +427,22 @@ func (r swMateRecord) match(names map[string]*cad.ResolvedComponent, build *cad.
 		pose := build.ByID[ref.ComponentID].Comp.Pose
 		points[i], normals[i] = pose.TransformPoint(ref.LocalPoint), pose.TransformDir(ref.LocalNormal)
 	}
-	if normals[0].Cross(normals[1]).Len() > 1e-8 {
+	// Orientation mates constrain the plane normals only. A nonzero offset
+	// is admissible, but both saved planes must still have unique face IDs.
+	if r.kind == cad.MatePerpendicular {
+		if !(math.Abs(normals[0].Dot(normals[1])) <= 1e-8) {
+			return nil
+		}
+		return m
+	}
+	if !(normals[0].Cross(normals[1]).Len() <= 1e-8) {
 		return nil
 	}
 	if normals[0].Dot(normals[1]) < 0 {
 		m.Alignment = "antiAligned"
+	}
+	if r.kind == cad.MateParallel {
+		return m
 	}
 	delta := points[1].Sub(points[0])
 	if r.kind == cad.MateConcentric {
@@ -346,23 +465,78 @@ func (r swMateRecord) match(names map[string]*cad.ResolvedComponent, build *cad.
 	return m
 }
 
-func recoverSWMates(doc *cad.AssemblyDoc, model *swAssemblyModel, report *SolidWorksAssemblyReport, records []swMateRecord) error {
+// A renamed assembly may still use its creation name in component references.
+// Match the XML root path, current model name and both creation stamps in the
+// configuration manager. Never strip the @assembly qualifier from a reference.
+func swMateRootAlias(b swRecord, root *swSourceFile, name string) string {
+	const class = "moExtObject_c"
+	if root == nil || root.Path == "" || root.Created == "" || root.Created == "0" {
+		return ""
+	}
+	path := swString(root.Path)
+	i := bytes.Index(b, path)
+	if i < 0 || bytes.Count(b, path) != 1 || i+len(path)+2 > len(b) {
+		return ""
+	}
+	b = b[i+len(path):]
+	tag := b.word(0)
+	current, n := swUnicode(b[2:])
+	if tag <= 0x8000 || tag == 0xffff || n == 0 || current != name || 2+n+7 > len(b) {
+		return ""
+	}
+	b = b[2+n:]
+	if b.word(0) != 3 || b[2] != 0 || strconv.FormatUint(uint64(b.long(3)), 10) != root.Created {
+		return ""
+	}
+	i = bytes.Index(b, []byte(class))
+	if i < 13 || i > 512 || bytes.Count(b, []byte(class)) != 1 || !b[i-6:].definesClass(class) {
+		return ""
+	}
+	old := b[i+len(class):]
+	if len(old) < 8 || old.word(0) != tag || old.long(2) != 0xfffeff || old.word(6) != tag {
+		return ""
+	}
+	alias, n := swUnicode(old[8:])
+	if !validSWLabel(alias) || alias == name || strings.ContainsAny(alias, "@/\\\uFFFD") || 8+n+7 > len(old) || !bytes.Equal(old[8+n:8+n+7], b[:7]) {
+		return ""
+	}
+	return alias
+}
+
+func recoverSWMates(doc *cad.AssemblyDoc, model *swAssemblyModel, report *SolidWorksAssemblyReport, records []swMateRecord, alias string, split map[*SolidWorksOccurrence]*swSplitPart) error {
 	if len(records) == 0 || report.Stale || report.Flexible || report.HasAssemblyFeatures || report.Missing+report.Unsupported > 0 || len(model.Refs) != len(doc.Components) {
 		return fmt.Errorf("缺少可核对的配合记录，或装配配置不完整、过期、包含柔性或加工。可普通打开保留固定姿态")
 	}
 	build := doc.Rebuild(nil)
 	names := map[string]*cad.ResolvedComponent{}
+	display := map[*cad.ResolvedComponent]*swSplitPart{}
 	for i, r := range model.Refs {
 		c := doc.Components[i]
-		key := r.Name + "-" + r.Number + "@" + model.Name
-		if _, found := names[key]; found || !swConfigID(r.Number) || c.Suppressed || c.EmbeddedPart == nil || strings.Count(key, "@") != 1 || strings.ContainsAny(key, "/\\") {
-			names[key] = nil
-		} else {
-			names[key] = build.ByID[c.ID]
+		if len(split) == len(model.Refs) && len(report.Instances) == len(model.Refs) {
+			display[build.ByID[c.ID]] = split[report.Instances[i]]
+		}
+		for _, root := range []string{model.Name, alias} {
+			if root == "" {
+				continue
+			}
+			key := r.Name + "-" + r.Number + "@" + root
+			if _, found := names[key]; found || !swConfigID(r.Number) || c.Suppressed || c.EmbeddedPart == nil || strings.Count(key, "@") != 1 || strings.ContainsAny(key, "/\\") {
+				names[key] = nil
+			} else {
+				names[key] = build.ByID[c.ID]
+			}
 		}
 	}
+	// A saved list can contain the same constraint twice, including with the
+	// selection order reversed. Keep one editable mate for the verified pair.
+	seen := make(map[swMateKey]bool)
 	for _, r := range records {
-		if m := r.match(names, build); m != nil {
+		if m := r.match(names, build, display); m != nil {
+			key := swMateIdentity(m)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			m.ID = doc.NewID("m")
 			doc.Mates = append(doc.Mates, m)
 			report.RecoveredMates = append(report.RecoveredMates, SolidWorksMate{r.id, m.ID, m.Kind})

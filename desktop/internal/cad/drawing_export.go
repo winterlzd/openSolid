@@ -2,12 +2,18 @@ package cad
 
 import (
 	"bufio"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"math"
 	"strconv"
 	"strings"
+	"sync"
+
+	"github.com/winterlzd/openSolid/desktop/src/assets/fonts"
 )
+
+var drawingWebFont = sync.OnceValue(func() string { return base64.StdEncoding.EncodeToString(fonts.DrawingWeb) })
 
 // WriteDrawingSVG exports a full engineering drawing sheet as standalone valid SVG 1.1
 // in millimetres with GB/ISO border, title block, projection symbol, HLR/HLV views,
@@ -38,14 +44,19 @@ func WriteDrawingSVG(w io.Writer, doc *DrawingDoc, sheetID string, build *Drawin
 	fmt.Fprintf(bw, `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="%.2fmm" height="%.2fmm" viewBox="0 0 %.2f %.2f">
   <style>
-    text { font-family: "Zhuque Fangsong", "FangSong", "STFangsong", "仿宋", "FangSong_GB2312", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", Arial, serif; }
+    @font-face { font-family: "openSolid Drawing GB"; src: url(data:font/woff2;base64,%s) format("woff2"); font-weight: 400 700; }
+    text { font-family: "openSolid Drawing GB", "FangSong", "Noto Sans CJK SC", sans-serif; font-kerning: none; }
   </style>
-`, sw, shH, sw, shH)
+`, sw, shH, sw, shH, drawingWebFont())
 
 	// 1. Sheet background
 	fmt.Fprintf(bw, "  <g id=\"sheet-bg\">\n    <rect x=\"0\" y=\"0\" width=\"%.2f\" height=\"%.2f\" fill=\"#ffffff\"/>\n  </g>\n", sw, shH)
 
-	if bg := sh.Background; bg != nil {
+	if bg := sh.Background; bg != nil && bg.Mode == "vector" {
+		fmt.Fprintln(bw, `  <g id="cached-vectors">`)
+		writeDrawPrimsSVG(bw, bg.PaperVectors(sw, shH), fy)
+		fmt.Fprintln(bw, `  </g>`)
+	} else if bg != nil {
 		if _, err := bg.decode(); err != nil {
 			return err
 		}
@@ -399,32 +410,4 @@ func bomCellText(row BOMRow, col string) string {
 
 func formatDimensionText(dim *DrawingDimension) string {
 	return dim.DimensionLabel()
-}
-
-func estimateTextWidthMM(s string, sizeMM float64, bold bool) float64 {
-	total := 0.0
-	for _, r := range s {
-		if !isWinAnsiRune(r) {
-			total += 1.0
-			continue
-		}
-		switch r {
-		case ' ', 'i', 'l', 'I', '.', ',', ':', ';', '!', '\'', '|':
-			total += 0.28
-		case 'f', 'j', 'r', 't', '(', ')', '[', ']', '-', '/', '"':
-			total += 0.35
-		case 'M', 'W', 'm', 'w', 'Ø', 'ø', '%', '@':
-			total += 0.80
-		default:
-			if r >= 'A' && r <= 'Z' {
-				total += 0.66
-			} else {
-				total += 0.56
-			}
-		}
-	}
-	if bold {
-		total *= 1.04
-	}
-	return total * sizeMM
 }

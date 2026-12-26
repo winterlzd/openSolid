@@ -1634,6 +1634,17 @@ func TestMCPDrawingPDFUsesActiveSheetAndGuardsDelivery(t *testing.T) {
 	if err != nil || !bytes.HasPrefix(b, []byte("%PDF-1.4")) || num(result, "bytes") != float64(len(b)) {
 		t.Fatalf("bad export: %v %v", result, err)
 	}
+	if !bytes.Contains(b, []byte("/BaseFont /OpenSolidDrawingGB")) || !bytes.Contains(b, []byte("/FontFile2")) {
+		t.Fatal("drawing PDF did not embed the GB lettering face")
+	}
+	for format, want := range map[string]string{"svg": "data:font/woff2;base64,", "dxf": "\nOpenSolidDrawingGB.ttf\n"} {
+		path := filepath.Join(filepath.Dir(dest), "安装板."+format)
+		c.mustTool("export", map[string]any{"format": format, "path": path})
+		data, readErr := os.ReadFile(path)
+		if readErr != nil || !bytes.Contains(data, []byte(want)) {
+			t.Fatalf("drawing %s export is missing the default lettering: %v", format, readErr)
+		}
+	}
 	if _, err = s.OpenPath("testdata/r1/missing-hole.osdrw"); err != nil {
 		t.Fatal(err)
 	}
@@ -4348,7 +4359,8 @@ func TestMCPDrawingPurchaseNotes(t *testing.T) {
 		return d, b, b["rows"].([]any)
 	}
 	d, b, rows := read()
-	if len(rows) != 2 || rows[0].(obj)["qty"] != 2. || rows[1].(obj)["description"] != "黑色阳极氧化" || b["width"] != 146. || b["height"] != 21. || b["outsideFrame"] != nil {
+	// The embedded drawing font wraps both material names to two lines.
+	if len(rows) != 2 || rows[0].(obj)["qty"] != 2. || rows[1].(obj)["description"] != "黑色阳极氧化" || b["width"] != 146. || b["height"] != 29. || b["outsideFrame"] != nil {
 		t.Fatal(b)
 	}
 	id := str(b, "id")
@@ -4363,7 +4375,7 @@ func TestMCPDrawingPurchaseNotes(t *testing.T) {
 	if _, err := s.UpdateBOMCell(id, str(rows[0].(obj), "partName"), "拒绝同名"); err == nil {
 		t.Fatal("ambiguous name")
 	}
-	desc := "本色阳极氧化，外观面不得有夹痕，四周去毛刺，按样板验收"
+	desc := "本色阳极氧化，外观面不得有夹痕，四周去毛刺，按样板验收，单件独立包装"
 	if out := c.mustTool("drawing", req(d, 1, desc)); out["changed"] != true {
 		t.Fatal(out)
 	}
@@ -4371,7 +4383,7 @@ func TestMCPDrawingPurchaseNotes(t *testing.T) {
 		t.Fatal("accepted stale item")
 	}
 	d, b, rows = read()
-	if rows[0].(obj)["description"] != desc || b["height"] != 29. || b["outsideFrame"] != nil {
+	if rows[0].(obj)["description"] != desc || b["height"] != 33. || b["outsideFrame"] != nil {
 		t.Fatal(b)
 	}
 	if out := c.mustTool("drawing", req(d, 1, desc)); out["changed"] != false {
@@ -4385,7 +4397,7 @@ func TestMCPDrawingPurchaseNotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reopened.Drawing; got.BOMTables[0].Rows[0].Description != desc || got.BOMLayouts[id].Height != 29 {
+	if got := reopened.Drawing; got.BOMTables[0].Rows[0].Description != desc || got.BOMLayouts[id].Height != 33 {
 		t.Fatal(got.BOMTables)
 	}
 	d, _, _ = read()
@@ -7615,6 +7627,268 @@ func TestMCPSolidWorksMultiBodySave(t *testing.T) {
 	}
 }
 
+func TestMCPQuickExportScope(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	if c.mustTool("workspace", obj{"action": "settings"})["verifyExactExport"] != false {
+		t.Fatal("interactive export should default to fast mode")
+	}
+	s.SetVerifyExactExport(true)
+	if c.mustTool("workspace", obj{"action": "settings"})["verifyExactExport"] != true {
+		t.Fatal("desktop preference was not synchronized")
+	}
+	path := filepath.Join(t.TempDir(), "keep.step")
+	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"flat-step", "flat-iges", "sldprt", "sldasm", "slddrw", "fcstd", "f3d", "step", "render"} {
+		res := c.rpc("tools/call", obj{"name": "export", "arguments": obj{"format": format, "path": path, "params": obj{"skipReadback": true}}})
+		if res.Error == nil || !strings.Contains(res.Error.Message, "skipReadback") {
+			t.Fatal("unexpected skipReadback acceptance", format, res.Error)
+		}
+	}
+	if got, _ := os.ReadFile(path); string(got) != "keep" {
+		t.Fatal("invalid options changed the destination")
+	}
+}
+
+func TestMCPQuickExactExport(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	for _, tc := range []struct {
+		file, format, frame string
+		solids              int
+		volume              float64
+	}{
+		{"r3/fixture-frame.osd", "step-exact", "cs19", 1, 53542.08881569215},
+		{"r3/fixture-frame.osd", "iges", "cs19", 1, 53542.08881569215},
+		{"r5/rigid-guide.osa", "step-exact", "", 6, 115200 + 16320*math.Pi},
+		{"r2/reducer-surface.osd", "step-exact", "", 0, 0},
+	} {
+		before, err := s.OpenPath(filepath.Join("testdata", tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "quick."+resolveExportFormatSpec(tc.format).ext)
+		params := obj{"skipReadback": true, "docId": before.DocID, "ifRevision": before.Revision}
+		args := obj{"format": tc.format, "path": path, "frameId": tc.frame, "params": params}
+		s.SetVerifyExactExport(true) // MCP has an independent, per-request option.
+		out := c.mustTool("export", args)
+		x := out["exact"].(obj)
+		if out["readbackVerified"] != false || num(out, "bytes") < 500 || x["kernel"] == nil || str(x, "frameId") != tc.frame || x["model"] != nil || x["readback"] != nil || x["massProperties"] != nil || x["densityBasis"] != nil {
+			t.Fatal(tc.file, out)
+		}
+		if tc.solids == 6 && (num(x, "instances") != 6 || num(x, "parts") != 3 || num(x, "subassemblies") != 2) {
+			t.Fatal(x)
+		}
+		if after := s.State(); after.Revision != before.Revision || after.BodyRev != before.BodyRev || !strings.Contains(after.Message, tr("已跳过回读校验")) {
+			t.Fatal(after.Message)
+		}
+		body, err := exchange.Import(path, exchangeFormat(path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, _, err := body.ExchangeData()
+		if err != nil || int(m.Solids) != tc.solids || math.Abs(m.Volume-tc.volume) > 1e-4 || tc.solids == 0 && (m.SurfaceFaces == 0 || math.Abs(m.SurfaceArea-reducerSurfaceArea()) > 1e-5) {
+			t.Fatal(tc.file, m, err)
+		}
+		s.SetVerifyExactExport(false)
+		delete(params, "skipReadback")
+		verified := c.mustTool("export", args)
+		if verified["readbackVerified"] != true || verified["exact"].(obj)["readback"] == nil {
+			t.Fatal(verified)
+		}
+	}
+}
+
+func TestMCPExactExportCancelled(t *testing.T) {
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	a := &mcpAdapter{svc: s}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, format := range []string{"step-exact", "iges", "sldprt"} {
+		path := filepath.Join(t.TempDir(), "plate."+format)
+		raw, _ := json.Marshal(mcpExportArgs{Format: format, Path: path})
+		res, err := a.handleExport(ctx, raw)
+		if err != nil || !res.IsError || !strings.Contains(res.Content[0].Text, "导出已取消") {
+			t.Fatal(format, res, err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("canceled export left a file", err)
+		}
+	}
+}
+
+func TestMCPSolidWorksDrawingBackground(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	before, err := s.OpenPath("testdata/r6/inspection-plate.osdrw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "plate.slddrw")
+	if err := s.ExportDrawingPath("slddrw", file); err != nil {
+		t.Fatal(err)
+	}
+	report := c.mustTool("workspace", obj{"action": "open", "path": file, "params": obj{"reportOnly": true}})
+	page := report["sheets"].([]any)[0].(obj)
+	if s.State().DocID != before.DocID || page["vectorScope"] != "linework" || num(page, "vectorCount") < 10 || num(page, "textCount") < 5 || num(report, "vectorSheets") != 1 || num(report, "formatSheets") != 0 {
+		t.Fatal(report)
+	}
+	opened := c.mustTool("workspace", obj{"action": "open", "path": file})
+	if num(opened, "vectorSheets") != 1 || num(opened, "cachedSheets") != 1 || opened["associative"] != false {
+		t.Fatal(opened)
+	}
+	check := func(mode string) {
+		t.Helper()
+		info := c.mustTool("drawing", obj{"action": "inspect"})
+		bg := info["background"].(obj)
+		if bg["mode"] != mode || bg["vectorScope"] != "linework" || bg["preview"] != true || bg["associative"] != false || num(bg, "vectorCount") != num(page, "vectorCount") {
+			t.Fatal(bg)
+		}
+		for _, summary := range []obj{report, opened, info} {
+			raw, _ := json.Marshal(summary)
+			if bytes.Contains(raw, []byte(`"primitives"`)) || bytes.Contains(raw, []byte(`"png"`)) || len(raw) > 8192 {
+				t.Fatalf("unexpected graphics payload, %d bytes", len(raw))
+			}
+		}
+		snap := s.State().Drawing.Background
+		if snap.Mode != mode || (snap.PNG != "") != (mode == "preview") || (len(snap.Primitives) > 0) != (mode == "vector") {
+			t.Fatal("snapshot mixed the two display modes")
+		}
+	}
+	check("preview")
+	args := obj{"action": "update_sheet", "docId": opened["docId"], "ifRevision": opened["revision"], "params": obj{"backgroundMode": "vector"}}
+	for _, bad := range []obj{{"action": "update_sheet", "params": obj{"backgroundMode": "invalid"}}, {"action": "update_sheet", "docId": before.DocID, "params": args["params"]}} {
+		if _, failed, _ := c.callTool("drawing", bad); !failed {
+			t.Fatal("invalid update", bad)
+		}
+	}
+	c.mustTool("drawing", args)
+	check("vector")
+	args["params"] = obj{"backgroundMode": "preview"}
+	if _, failed, _ := c.callTool("drawing", args); !failed {
+		t.Fatal("accepted stale revision")
+	}
+	s.Undo()
+	check("preview")
+	s.Redo()
+	check("vector")
+	copyPath := filepath.Join(t.TempDir(), "copy.osdrw")
+	if err := s.SavePath(copyPath); err != nil {
+		t.Fatal(err)
+	}
+	other := newSolid()
+	state, err := other.OpenPath(copyPath)
+	if err != nil || state.Drawing.Background.Mode != "vector" || len(state.Drawing.Background.Primitives) == 0 {
+		t.Fatal("missing saved vectors", err)
+	}
+	if st, err := other.UpdateDrawingSheet(DrawingSheetInput{BackgroundMode: "preview"}); err != nil || st.Drawing.Background.PNG == "" {
+		t.Fatal("missing saved preview", err)
+	}
+}
+
+func TestMCPSolidWorksStaticItems(t *testing.T) {
+	// Mirror the saved two-column graphics, without a model or native BOM.
+	text := func(x, y float64, value string) cad.DrawPrim {
+		return cad.DrawPrim{Kind: "text", Style: "thin", Pts: []cad.Vec2{cad.V2(x, y)}, Text: value, Size: 3}
+	}
+	p := []cad.DrawPrim{text(12, 25.1, "Item #"), text(36, 25.1, "Name"), text(18, 20.1, "1"), text(37, 20.1, "Pin"), text(18, 15.1, "2"), text(33, 15.1, "A <B&C>")}
+	line := func(x, y, u, v float64) {
+		p = append(p, cad.DrawPrim{Kind: "line", Style: "thin", Pts: []cad.Vec2{cad.V2(x, y), cad.V2(u, v)}})
+	}
+	for _, y := range []float64{30, 25, 20} {
+		line(10, y, 10, y-5)
+		line(25, y, 25, y-5)
+	}
+	for _, y := range []float64{30, 25, 20} {
+		line(55, y, 55, y-5)
+	}
+	for _, col := range [][2]float64{{10, 25}, {25, 55}} {
+		for _, y := range []float64{30, 25} {
+			line(col[0], y, col[1], y)
+		}
+	}
+	for _, y := range []float64{20, 15} {
+		line(10, y, 25, y)
+		line(25, y, 55, y)
+	}
+	bg := &cad.DrawingBackground{Source: "list.SLDDRW", SourceWidthMM: 100, SourceHeightMM: 100, Mode: "vector", VectorScope: "format", Primitives: p}
+	if names := bg.StaticItemNames(); !slices.Equal(names, []string{"Pin", "A <B&C>"}) {
+		t.Fatal(names)
+	}
+	if placed := bg.PaperVectors(100, 108); math.Abs(placed[3].Pts[0].Y-(8+22.5-1.05)) > 1e-6 || p[3].Pts[0].Y != 20.1 {
+		t.Fatal("cell text was not centered independently of saved coordinates", placed[3])
+	}
+	for _, mutate := range []func(*cad.DrawingBackground){
+		func(b *cad.DrawingBackground) { b.VectorScope = "linework" },
+		func(b *cad.DrawingBackground) { b.Primitives[4].Text = "1" },
+		func(b *cad.DrawingBackground) { b.Primitives[3].Rot = 90 },
+		func(b *cad.DrawingBackground) { b.Primitives[3] = text(12, 20.1, "Pin") },
+		func(b *cad.DrawingBackground) { b.Primitives = b.Primitives[:len(p)-1] },
+		func(b *cad.DrawingBackground) { b.Primitives[7] = p[6] },
+		func(b *cad.DrawingBackground) { b.Primitives = append(b.Primitives, p...) },
+	} {
+		bad := *bg
+		bad.Primitives = slices.Clone(p)
+		mutate(&bad)
+		if bad.StaticItemNames() != nil || math.Abs(bad.PaperVectors(100, 108)[2].Pts[0].Y-28.1) > 1e-6 {
+			t.Fatal("interpreted or moved unverified graphics")
+		}
+	}
+	d := cad.NewDrawingDoc("list", "A4", "landscape")
+	d.ActiveSheet().Background = bg
+	file := filepath.Join(t.TempDir(), "list.osdrw")
+	raw, err := d.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(file, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("workspace", objMap{"action": "open", "path": file})
+	info := c.mustTool("drawing", objMap{"action": "inspect"})
+	if info["bom"] != nil || info["staticItems"] != nil || num(info["background"].(objMap), "staticItemCount") != 2 || !slices.Equal(s.State().Drawing.StaticItemNames, bg.StaticItemNames()) {
+		t.Fatal(info)
+	}
+	for i, name := range []string{"Pin", "A <B&C>"} {
+		result := c.mustTool("drawing", objMap{"action": "inspect", "params": objMap{"includeAnnotations": true, "start": i, "limit": 1}})
+		page := result["staticItems"].(objMap)
+		rows := page["rows"].([]any)
+		if len(rows) != 1 || num(page, "total") != 2 || page["associative"] != false || page["truncated"] != (i == 0) || rows[0].(objMap)["name"] != name || num(rows[0].(objMap), "item") != float64(i+1) {
+			t.Fatal(page)
+		}
+	}
+	if result := c.mustTool("drawing", objMap{"action": "validate_drawing", "params": objMap{"requireBom": true}}); result["ok"] != false || num(result, "errorCount") != 1 || result["issues"].([]any)[0].(objMap)["code"] != "bom_missing" {
+		t.Fatal("saved labels counted as a live BOM", result)
+	}
+	// Read the exported plot through a fresh workspace. Only the paper-space
+	// graphics carry the row numbers and names across this format change.
+	plot := filepath.Join(t.TempDir(), "list.SLDDRW")
+	c.mustTool("export", objMap{"format": "slddrw", "path": plot})
+	other := referenceClient(t, newSolid())
+	opened := other.mustTool("workspace", objMap{"action": "open", "path": plot})
+	if num(opened, "formatSheets") != 1 || opened["associative"] != false {
+		t.Fatal(opened)
+	}
+	copyInfo := other.mustTool("drawing", objMap{"action": "inspect", "params": objMap{"includeAnnotations": true}})
+	back := copyInfo["background"].(objMap)
+	if back["mode"] != "preview" || back["vectorScope"] != "format" || num(back, "staticItemCount") != 2 || copyInfo["bom"] != nil {
+		t.Fatal(copyInfo)
+	}
+	rows := copyInfo["staticItems"].(objMap)["rows"].([]any)
+	if len(rows) != 2 || num(rows[0].(objMap), "item") != 1 || rows[0].(objMap)["name"] != "Pin" || num(rows[1].(objMap), "item") != 2 || rows[1].(objMap)["name"] != "A <B&C>" {
+		t.Fatal(rows)
+	}
+}
+
 func TestMCPSolidWorksExportRoundTrip(t *testing.T) {
 	type obj = map[string]any
 	for _, tc := range []struct{ format, source string }{
@@ -7800,7 +8074,7 @@ func TestMCPSolidWorksCachedAssembly(t *testing.T) {
 	before := s.State()
 	path := swCachedFixture(t, false)
 	report := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"reportOnly": true, "onlyIssues": true, "limit": 1}})
-	if num(report, "cachedInstances") != 4 || num(report, "missing") != 4 || num(report, "missingFileNames") != 1 || num(report, "loadedInstances") != 0 || report["more"] != true {
+	if num(report, "cachedInstances") != 4 || report["cacheSource"] != "displayLists" || num(report, "missing") != 4 || num(report, "missingFileNames") != 1 || num(report, "loadedInstances") != 0 || report["more"] != true {
 		t.Fatal(report)
 	}
 	for _, field := range []string{"positions", "indices", "normals", "transforms"} {
@@ -7819,6 +8093,291 @@ func TestMCPSolidWorksCachedAssembly(t *testing.T) {
 	opened := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"useCachedMeshes": true}})
 	if num(opened["import"].(obj), "meshInstances") != 4 || opened["docType"] != "assembly" {
 		t.Fatal(opened)
+	}
+}
+
+func TestMCPSolidWorksSplitCache(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newDesktopSolid()
+	c := referenceClient(t, s)
+	path := swAssemblyFixture(t, t.TempDir(), swSplitFixture())
+	open := func(params obj) obj {
+		return c.mustTool("workspace", obj{"action": "open", "path": path, "params": params})
+	}
+	r := open(obj{"reportOnly": true, "limit": 1})
+	if r["cacheSource"] != "faceTessellations" || num(r, "cachedInstances") != 2 || num(r, "missing") != 2 || r["more"] != true {
+		t.Fatal(r)
+	}
+	mesh := open(obj{"useCachedMeshes": true, "skipInference": true})["import"].(obj)
+	if mesh["cacheSource"] != "faceTessellations" || num(mesh, "meshInstances") != 2 || s.State().ExactReadiness.Ready {
+		t.Fatal(mesh)
+	}
+	rebuilt := open(obj{"useCachedMeshes": true})["import"].(obj)
+	state := s.State()
+	if num(rebuilt, "inferredInstances") != 2 || !state.ExactReadiness.Ready || math.Abs(state.Volume-1600) > .01 || len(state.Assembly.Components) != 2 || state.Assembly.Components[1].Pose.Pos.Z != 30 {
+		t.Fatal(rebuilt, state.Volume)
+	}
+	c.mustTool("export", obj{"format": "step-exact", "path": filepath.Join(t.TempDir(), "boxes.step")})
+}
+
+func TestMCPSolidWorksEngineCache(t *testing.T) {
+	file := os.Getenv("OPEN_SOLID_SW_ENGINE_ASM")
+	if file == "" {
+		t.Skip("set OPEN_SOLID_SW_ENGINE_ASM to EngineFinalAssembly.SLDASM")
+	}
+	checkSolidWorksAssemblyCache(t, file, "faceTessellations", 5, 10)
+}
+
+func TestMCPSolidWorksPumpCache(t *testing.T) {
+	dir := os.Getenv("OPEN_SOLID_SW_PUMP_DIR")
+	if dir == "" {
+		t.Skip("set OPEN_SOLID_SW_PUMP_DIR to the folder containing Assembly pump.SLDASM")
+	}
+	checkSolidWorksAssemblyCache(t, filepath.Join(dir, "Assembly pump.SLDASM"), "displayLists", 7, 7)
+}
+
+func checkSolidWorksAssemblyCache(t *testing.T, file, cache string, inferred, meshes int) {
+	t.Helper()
+	requireOCCT(t)
+	total := inferred + meshes
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, filepath.Base(file))
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	type obj = map[string]any
+	s := newDesktopSolid()
+	c := referenceClient(t, s)
+	r := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"useCachedMeshes": true}})["import"].(obj)
+	if r["cacheSource"] != cache || num(r, "missing") != float64(total) || num(r, "cachedInstances") != float64(total) || num(r, "loadedDefinitions") != 0 || num(r, "inferredInstances") != float64(inferred) || num(r, "meshInstances") != float64(meshes) {
+		t.Fatal(r)
+	}
+	before := s.State()
+	saved := filepath.Join(dir, "recovered.osa")
+	c.mustTool("workspace", obj{"action": "save", "path": saved})
+	s = newDesktopSolid()
+	c = referenceClient(t, s)
+	c.mustTool("workspace", obj{"action": "open", "path": saved})
+	state := s.State()
+	if len(state.Assembly.Components) != total || len(before.Assembly.Components) != total || state.ExactReadiness.Ready || math.Abs(before.Volume-state.Volume) > 1e-6 {
+		t.Fatal(state.Message, state.Volume)
+	}
+	for i, leaf := range state.Assembly.Components {
+		original := before.Assembly.Components[i]
+		if leaf.SolidWorks == nil || original.SolidWorks == nil || *leaf.SolidWorks != *original.SolidWorks {
+			t.Fatal("source lost", i)
+		}
+		// Quaternions may be normalized again on load. Check the represented transform.
+		want := original.Pose.ToMat4().M
+		for k, value := range leaf.Pose.ToMat4().M {
+			if !(math.Abs(value-want[k]) < 1e-10) {
+				t.Fatal("placement changed", i, k, want[k], value)
+			}
+		}
+	}
+	out := filepath.Join(dir, "full.step")
+	if _, failed, _ := c.callTool("export", obj{"format": "step-exact", "path": out}); !failed {
+		t.Fatal("exported active mesh as a solid")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("unexpected whole-assembly output", err)
+	}
+	filtered := c.mustTool("assembly", obj{"action": "infer_features", "docId": state.DocID, "revision": state.Revision, "params": obj{"inferredOnly": true}})
+	if num(filtered, "inferredInstances") != float64(inferred) || len(s.State().Assembly.Components) != inferred || num(filtered, "meshOnlyCount") != 0 || filtered["exactReady"] != true {
+		t.Fatal(filtered)
+	}
+	exact := c.mustTool("export", obj{"format": "step-exact", "path": filepath.Join(dir, "inferred.step")})["exact"].(obj)
+	model, readback := exact["model"].(obj), exact["readback"].(obj)
+	if num(model, "solids") != float64(inferred) || num(readback, "solids") != float64(inferred) || math.Abs(num(model, "volume")-num(readback, "volume")) > 1e-5 {
+		t.Fatal(exact)
+	}
+}
+
+func TestMCPSolidWorksPumpMates(t *testing.T) {
+	dir := os.Getenv("OPEN_SOLID_SW_PUMP_DIR")
+	if dir == "" {
+		t.Skip("set OPEN_SOLID_SW_PUMP_DIR to the folder containing Assembly pump.SLDASM with its parts")
+	}
+	requireSLDPRT(t)
+	type obj = map[string]any
+	s := newDesktopSolid()
+	c := referenceClient(t, s)
+	result := c.mustTool("workspace", obj{"action": "open", "path": filepath.Join(dir, "Assembly pump.SLDASM"), "params": obj{"recoverMates": true}})
+	meta := result["import"].(obj)
+	kinds := meta["indexedMateKinds"].(obj)
+	ids := []int{36, 77, 83, 88, 110}
+	if num(meta, "mateRecords") != 29 || num(kinds, "concentric") != 14 || num(kinds, "coincident") != 14 || num(kinds, "parallel") != 1 || num(meta, "mixedInstances") != 1 || num(meta, "loadedDefinitions") != 12 || num(meta, "loadedInstances") != 14 || num(result, "recoveredMateCount") != float64(len(ids)) {
+		t.Fatal(result)
+	}
+	saved := filepath.Join(t.TempDir(), "pump.osa")
+	c.mustTool("workspace", obj{"action": "save", "path": saved})
+	c = referenceClient(t, newDesktopSolid())
+	c.mustTool("workspace", obj{"action": "open", "path": saved})
+	view := c.mustTool("assembly", obj{"action": "inspect", "limit": 32})
+	rows := view["mates"].([]any)
+	sources := meta["recoveredMates"].([]any)
+	if len(rows) != len(ids) || len(sources) != len(ids) {
+		t.Fatal(rows, sources)
+	}
+	for i, id := range ids {
+		row, source := rows[i].(obj), sources[i].(obj)
+		kind := "coincident"
+		if id == 110 {
+			kind = "parallel"
+		}
+		if num(source, "sourceId") != float64(id) || row["id"] != source["id"] || row["kind"] != kind || row["status"] != "satisfied" {
+			t.Fatal(id, row, source)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "pump.step")
+	if _, failed, _ := c.callTool("export", obj{"format": "step-exact", "path": out}); !failed {
+		t.Fatal("export discarded independent surface")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("unexpected assembly file", err)
+	}
+	// The open sheet on the cover must not block exporting the motor on its
+	// own. Its trimmed splines make the independent readback particularly slow.
+	var motor string
+	for _, v := range view["components"].([]any) {
+		if comp := v.(obj); comp["name"] == "motor<1>" {
+			motor = comp["id"].(string)
+		}
+	}
+	if motor == "" {
+		t.Fatal("missing motor after reopening pump")
+	}
+	c.mustTool("assembly", obj{"action": "open_part", "componentId": motor, "docId": view["docId"], "revision": view["revision"]})
+	exact := c.mustTool("export", obj{"format": "step-exact", "path": filepath.Join(t.TempDir(), "motor.step")})["exact"].(obj)
+	for _, key := range []string{"model", "readback"} {
+		m := exact[key].(obj)
+		if num(m, "solids") != 6 || num(m, "faces") != 260 || math.Abs(num(m, "volume")-41303.94076) > 0.01 {
+			t.Fatal(key, m)
+		}
+	}
+}
+
+func TestMCPSolidWorksEngineMates(t *testing.T) {
+	path := os.Getenv("OPEN_SOLID_SW_ENGINE_ASM")
+	if path == "" {
+		t.Skip("set OPEN_SOLID_SW_ENGINE_ASM to EngineFinalAssembly.SLDASM with its six parts")
+	}
+	requireSLDPRT(t)
+	type obj = map[string]any
+	s := newDesktopSolid()
+	c := referenceClient(t, s)
+	open := func(params obj) obj {
+		return c.mustTool("workspace", obj{"action": "open", "path": path, "params": params})
+	}
+	index := open(obj{"reportOnly": true, "limit": 1})
+	kinds := index["indexedMateKinds"].(obj)
+	if num(index, "mateRecords") != 30 || num(kinds, "concentric") != 15 || num(kinds, "coincident") != 6 || num(kinds, "width") != 9 || index["cacheSource"] != "faceTessellations" {
+		t.Fatal(index)
+	}
+	result := open(obj{"recoverMates": true})
+	meta := result["import"].(obj)
+	// 40 duplicates 39. 52 and 71 have cylinder references but are not
+	// concentric mates. 42 has repeated labels for coplanar faces.
+	ids := []int{39, 41, 44, 45, 49, 50, 53, 54, 55, 68, 69, 72, 73, 74, 90, 91, 92, 93, 94, 95, 109, 110, 111, 112, 113, 114}
+	if num(meta, "loadedDefinitions") != 6 || num(meta, "loadedInstances") != 15 || num(result, "recoveredMateCount") != float64(len(ids)) || result["fixed"] != true || meta["meshInstances"] != nil {
+		t.Fatal(result)
+	}
+	rows := meta["recoveredMates"].([]any)
+	before := s.State()
+	if len(rows) != 12 || len(before.Assembly.Mates) != len(ids) || len(before.Assembly.Components) != 15 {
+		t.Fatal(rows)
+	}
+	saved := filepath.Join(t.TempDir(), "engine.osa")
+	c.mustTool("workspace", obj{"action": "save", "path": saved})
+	s = newDesktopSolid()
+	c = referenceClient(t, s)
+	c.mustTool("workspace", obj{"action": "open", "path": saved})
+	state := s.State()
+	if len(state.Assembly.Mates) != len(ids) || len(state.Assembly.Components) != 15 || !state.ExactReadiness.Ready {
+		t.Fatal(state.Message, state.ExactReadiness)
+	}
+	for i, component := range state.Assembly.Components {
+		want := before.Assembly.Components[i].Pose.ToMat4().M
+		for j, v := range component.Pose.ToMat4().M {
+			if !component.Fixed || !(math.Abs(v-want[j]) < 1e-10) {
+				t.Fatal("component moved", i, j)
+			}
+		}
+	}
+	inspected := c.mustTool("assembly", obj{"action": "inspect", "limit": 32})["mates"].([]any)
+	if len(inspected) != len(ids) {
+		t.Fatal(len(inspected))
+	}
+	for i, id := range ids {
+		row, old, m := inspected[i].(obj), before.Assembly.Mates[i], state.Assembly.Mates[i]
+		if i < len(rows) && (num(rows[i].(obj), "sourceId") != float64(id) || rows[i].(obj)["id"] != m.ID) {
+			t.Fatal("unexpected source mate", id, rows[i])
+		}
+		kind := "concentric"
+		switch id {
+		case 39, 41, 45:
+			kind = "coincident"
+		case 50, 53, 69, 72, 91, 93, 110, 112:
+			kind = "width"
+			if m.RefC == nil || m.RefD == nil || old.RefC == nil || old.RefD == nil || m.RefC.TopoID == "" || m.RefD.TopoID == "" || m.RefC.TopoID != old.RefC.TopoID || m.RefD.TopoID != old.RefD.TopoID || m.RefA.ComponentID != m.RefC.ComponentID || m.RefB.ComponentID != m.RefD.ComponentID || m.RefA.TopoID == m.RefC.TopoID || m.RefB.TopoID == m.RefD.TopoID {
+				t.Fatal("width support changed", id, m)
+			}
+			want := [2][2]cad.TopoID{{m.RefA.TopoID, m.RefC.TopoID}, {m.RefB.TopoID, m.RefD.TopoID}}
+			if fmt.Sprint(row["widthFaces"]) != fmt.Sprint(want) {
+				t.Fatal("wrong width faces", id, row, want)
+			}
+		}
+		if row["id"] != m.ID || row["kind"] != kind || row["status"] != "satisfied" || m.Kind != kind || m.Status != "satisfied" || len(m.BrokenRefs) != 0 || m.Error != "" ||
+			m.RefA.TopoID == "" || m.RefB.TopoID == "" || m.RefA.TopoID != old.RefA.TopoID || m.RefB.TopoID != old.RefB.TopoID || m.RefA.ComponentID != old.RefA.ComponentID || m.RefB.ComponentID != old.RefB.ComponentID {
+			t.Fatal(id, row, m)
+		}
+	}
+	c.mustTool("export", obj{"format": "step-exact", "path": filepath.Join(t.TempDir(), "complete.step")})
+
+	// A fixed assembly alone cannot prove that the recovered width constrains
+	// motion. Float one pin and try the same axial move with and without it.
+	pinIndex := slices.IndexFunc(state.Assembly.Components, func(p ComponentView) bool { return p.Name == "2.Piston Pin<1>" })
+	widthIndex := slices.Index(ids, 50)
+	if pinIndex < 0 || widthIndex < 0 {
+		t.Fatal("missing piston pin or width")
+	}
+	pin := state.Assembly.Components[pinIndex]
+	width := state.Assembly.Mates[widthIndex]
+	if width.RefA.ComponentID != pin.ID && width.RefB.ComponentID != pin.ID {
+		t.Fatal("source width 50 does not reference pin", width)
+	}
+	checkPin := func(z float64, dof int) {
+		t.Helper()
+		a := s.State().Assembly
+		p := a.Components[pinIndex]
+		if p.Fixed || p.ID != pin.ID || p.RemainingDOF != dof || !(p.Pose.Pos.Dist(pin.Pose.Pos.Add(cad.V3(0, 0, z))) < 1e-5) {
+			t.Fatal("unexpected pin motion", p.Pose, p.RemainingDOF, z, dof)
+		}
+		for _, m := range a.Mates {
+			if (m.RefA.ComponentID == pin.ID || m.RefB.ComponentID == pin.ID) && m.Status != "satisfied" {
+				t.Fatal("pin mate not satisfied", m)
+			}
+		}
+	}
+	move := obj{"action": "move", "componentId": pin.ID, "delta": []float64{0, 0, 2}}
+	c.mustTool("assembly", obj{"action": "fix", "componentId": pin.ID})
+	c.mustTool("assembly", move)
+	checkPin(0, 1)
+	c.mustTool("assembly", obj{"action": "delete_mate", "mateId": width.ID})
+	c.mustTool("assembly", move)
+	checkPin(2, 2)
+	for range 2 {
+		c.mustTool("workspace", obj{"action": "undo"})
+	}
+	checkPin(0, 1)
+	restored := c.mustTool("assembly", obj{"action": "inspect", "limit": 32})["mates"].([]any)
+	if len(restored) != len(inspected) || !reflect.DeepEqual(restored[widthIndex], inspected[widthIndex]) {
+		t.Fatal("undo changed the four pin references")
 	}
 }
 
@@ -7866,6 +8425,50 @@ func TestMCPSolidWorksAutoInference(t *testing.T) {
 	}
 }
 
+// Run with a locally supplied mixed SLDPRT in configuration 0 (e.g. the
+// pump's upper part). No external CAD files are downloaded by the test.
+func TestMCPSolidWorksMixedSource(t *testing.T) {
+	file := os.Getenv("OPEN_SOLID_SW_MIXED_PART")
+	if file == "" {
+		t.Skip("set OPEN_SOLID_SW_MIXED_PART to a part containing both solids and sheets")
+	}
+	requireSLDPRT(t)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := swDistanceFixture(t, 4)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "cube.SLDPRT"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	r := c.mustTool("workspace", obj{"action": "open", "path": path})
+	meta := r["import"].(obj)
+	if num(meta, "mixedInstances") != 2 || num(meta, "loadedInstances") != 2 || num(meta, "loadedDefinitions") != 1 || meta["meshInstances"] != nil {
+		t.Fatal(r)
+	}
+	view := c.mustTool("assembly", obj{"action": "inspect"})
+	components := view["components"].([]any)
+	faces := num(components[0].(obj), "importedSurfaceFaces")
+	if faces < 1 || num(components[1].(obj), "importedSurfaceFaces") != faces {
+		t.Fatal(components)
+	}
+	out := filepath.Join(t.TempDir(), "assembly.step")
+	if _, failed, _ := c.callTool("export", obj{"format": "step-exact", "path": out}); !failed {
+		t.Fatal("assembly export discarded the sheets")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("unexpected assembly output", err)
+	}
+	part := c.mustTool("assembly", obj{"action": "open_part", "componentId": components[0].(obj)["id"], "docId": view["docId"], "revision": view["revision"]})
+	if num(part, "importedSurfaceFaces") != faces || len(s.State().Surfaces) == 0 {
+		t.Fatal(part)
+	}
+	c.mustTool("export", obj{"format": "step-exact", "path": filepath.Join(t.TempDir(), "part.step")})
+}
+
 func TestMCPSolidWorksAssemblyMateRecovery(t *testing.T) {
 	requireSLDPRT(t)
 	type obj = map[string]any
@@ -7874,11 +8477,11 @@ func TestMCPSolidWorksAssemblyMateRecovery(t *testing.T) {
 	before := s.State()
 	path := swDistanceFixture(t, 4)
 	schema := c.mustTool("inspect", obj{"what": "schema", "kind": "sldasm"})
-	if !strings.Contains(fmt.Sprint(schema), "recoverMates") {
+	if !strings.Contains(fmt.Sprint(schema), "recoverMates") || !strings.Contains(fmt.Sprint(schema), "mixedInstances") || !strings.Contains(fmt.Sprint(schema), "centered width") {
 		t.Fatal(schema)
 	}
 	report := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"reportOnly": true, "limit": 1}})
-	if num(report, "mateRecords") != 1 || report["more"] != true || num(report, "loadedInstances") != 0 {
+	if num(report, "mateRecords") != 1 || num(report["indexedMateKinds"].(obj), "distance") != 1 || report["more"] != true || num(report, "loadedInstances") != 0 {
 		t.Fatal(report)
 	}
 	for _, req := range []obj{
@@ -7895,12 +8498,20 @@ func TestMCPSolidWorksAssemblyMateRecovery(t *testing.T) {
 		t.Fatal("invalid reconstruction modified the workspace")
 	}
 	r := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"recoverMates": true}})
-	if num(r, "recoveredMateCount") != 1 || r["fixed"] != true || num(r["import"].(obj)["recoveredMates"].([]any)[0].(obj), "sourceId") != 42 {
+	if num(r, "recoveredMateCount") != 1 || r["fixed"] != true || num(r["import"].(obj)["recoveredMates"].([]any)[0].(obj), "sourceId") != 42 || r["import"].(obj)["mixedInstances"] != nil || num(r["import"].(obj), "loadedDefinitions") != 1 {
 		t.Fatal(r)
 	}
 	m := c.mustTool("assembly", obj{"action": "inspect"})["mates"].([]any)[0].(obj)
 	if m["status"] != "satisfied" || m["kind"] != "distance" || num(m, "value") != 4 {
 		t.Fatal(m)
+	}
+	for kind, class := range map[string]string{"parallel": "moMateParallel", "perpendicular": "moMatePerpendicular"} {
+		file := swPlaneMateFixture(t, class, 0, kind == "perpendicular")
+		result := c.mustTool("workspace", obj{"action": "open", "path": file, "params": obj{"recoverMates": true}})
+		summary := result["import"].(obj)
+		if num(summary["indexedMateKinds"].(obj), kind) != 1 || summary["recoveredMates"].([]any)[0].(obj)["kind"] != kind {
+			t.Fatal(result)
+		}
 	}
 }
 
@@ -8708,6 +9319,75 @@ func TestMCPGeometricSelection(t *testing.T) {
 	c.mustTool("create_feature", obj{"kind": "chamfer", "edgeTopoIds": []any{rim["topoId"]}, "distance": .5, "docId": page["docId"], "ifRevision": page["revision"]})
 	if _, bad, why := c.callTool("inspect", next); !bad || !strings.Contains(why, "revision_conflict") {
 		t.Fatal("stale page accepted", why)
+	}
+}
+
+func TestMCPThinRingParameters(t *testing.T) {
+	type obj = map[string]any
+	c := referenceClient(t, newSolid())
+	r := c.mustTool("create_feature", obj{"kind": "extrude", "depth": 8, "profile": obj{"kind": "circle", "radius": 10},
+		"params": obj{"thin": true, "thinType": "reverse", "thinThickness": 2, "both": true, "depth2": 3, "reverse": true}})
+	get := func() obj {
+		return c.mustTool("inspect", obj{"what": "features", "featureId": r["createdId"]})["features"].([]any)[0].(obj)
+	}
+	f := get()
+	if f["thin"] != true || f["thinType"] != "reverse" || num(f, "thinThickness") != 2 || f["both"] != true || f["reverse"] != true || num(f, "depth2") != 3 {
+		t.Fatal(f)
+	}
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": f["id"], "params": obj{"thinThickness": 1, "thinType": "one"}})
+	if f := get(); f["thinType"] != "one" || num(f, "thinThickness") != 1 || num(f, "depth") != 8 || num(f, "depth2") != 3 {
+		t.Fatal(f)
+	}
+}
+
+// Optional replay of both native 14000 thin-wall directions in the pump set.
+func TestMCPSolidWorksThinRings(t *testing.T) {
+	dir := os.Getenv("OPEN_SOLID_SW_PUMP_DIR")
+	if dir == "" {
+		t.Skip("set OPEN_SOLID_SW_PUMP_DIR to the directory containing Wassel and Warsel")
+	}
+	requireSLDPRT(t)
+	type obj = map[string]any
+	for _, tc := range []struct {
+		name, side            string
+		diameter, wall, depth float64
+	}{{"Wassel", "reverse", 9, 1.9, .7}, {"Warsel", "one", 20, 1.5, 3.5}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := referenceClient(t, newSolid())
+			got := c.mustTool("workspace", obj{"action": "open", "path": filepath.Join(dir, tc.name+".SLDPRT"), "params": obj{"sketchMode": "rebuild"}})
+			info := got["reconstruction"].(obj)
+			if num(info["parasolid"].(obj), "drivingDimensions") != 1 || info["directionVerifiedSteps"] != nil || got["requireExact"] != true {
+				t.Fatal(got)
+			}
+			path := filepath.Join(t.TempDir(), tc.name+".osd")
+			c.mustTool("workspace", obj{"action": "save", "path": path})
+			// Reload with a fresh workspace so no in-memory source is available.
+			c = referenceClient(t, newSolid())
+			c.mustTool("workspace", obj{"action": "open", "path": path})
+			f := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj)
+			if f["reconstructedFrom"].(obj)["rule"] != "thinRing" || f["thinType"] != tc.side || num(f, "thinThickness") != tc.wall || num(f, "depth") != tc.depth {
+				t.Fatal(f)
+			}
+			check := func(diameter, wall, depth float64) {
+				t.Helper()
+				outer := diameter / 2
+				if tc.side == "one" {
+					outer += wall
+				}
+				want := math.Pi * wall * (2*outer - wall) * depth
+				m := c.mustTool("inspect", obj{"what": "exact"})["model"].(obj)
+				if num(m, "solids") != 1 || math.Abs(num(m, "volume")-want) > 1e-5 {
+					t.Fatal("ring volume", m, want)
+				}
+			}
+			check(tc.diameter, tc.wall, tc.depth)
+			c.mustTool("sketch", obj{"action": "update_dimension", "sketchId": f["sketchId"], "params": obj{"sourceDimension": "D1", "value": tc.diameter + 2}})
+			check(tc.diameter+2, tc.wall, tc.depth)
+			c.mustTool("manage_feature", obj{"action": "update", "featureId": f["id"], "params": obj{"depth": tc.depth + 1, "thinThickness": 1.25}})
+			check(tc.diameter+2, 1.25, tc.depth+1)
+			c.mustTool("workspace", obj{"action": "undo"})
+			check(tc.diameter+2, tc.wall, tc.depth)
+		})
 	}
 }
 
@@ -10023,6 +10703,16 @@ func TestMCPBodyHistoryExactSelection(t *testing.T) {
 		check(result, 0, 12000, 25)
 		if math.Abs(num(result["readback"].(obj), "volume")-12000) > 1e-4 {
 			t.Fatal(result)
+		}
+		scope["skipReadback"] = true
+		quick := c.mustTool("export", obj{"format": format, "path": dst, "params": scope})
+		delete(scope, "skipReadback")
+		if quick["readbackVerified"] != false || !reflect.DeepEqual(quick["exact"].(obj)["bodyIndices"], []any{float64(0)}) {
+			t.Fatal(quick)
+		}
+		snap, err := newSolid().OpenPath(dst)
+		if err != nil || snap.Imported == nil || snap.Imported.Metrics.Solids != 1 || math.Abs(snap.Imported.Metrics.Volume-12000) > 1e-4 {
+			t.Fatal("incorrect quick selection", err, snap.Imported)
 		}
 	}
 	scope["ifRevision"] = v.Revision - 1

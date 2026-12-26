@@ -316,7 +316,8 @@ export class DrawingCanvas {
 
     const styleEl = svgEl("style", undefined, `
       .drw-root text {
-        font-family: var(--drawing-font, "openSolidFangSong", "Zhuque Fangsong", "STFangsong", "FangSong", "仿宋", "FangSong_GB2312", serif);
+        font-family: var(--drawing-font);
+        font-kerning: none;
         user-select: none;
       }
       .drw-view-frame { transition: stroke 0.08s ease; }
@@ -569,7 +570,11 @@ export class DrawingCanvas {
       "data-kind": "sheet",
       "data-id": sh.activeSheetId,
     }));
-    if (sh.background?.png) {
+    if (sh.background?.primitives?.length) {
+      const vectors = svgEl("g", { class: "drw-cached-vectors", "pointer-events": "none" });
+      this.appendDrawPrims(vectors, sh.background.primitives);
+      bgG.appendChild(vectors);
+    } else if (sh.background?.png) {
       bgG.appendChild(svgEl("image", {
         x: 0, y: 0, width: sw, height: shH - 8,
         href: `data:image/png;base64,${sh.background.png}`,
@@ -720,6 +725,7 @@ export class DrawingCanvas {
           fill: col, stroke: "none", "font-size": p.size || 3.2,
           "font-weight": p.style === "visible" || p.style === "section" ? "bold" : "normal",
           "text-anchor": p.anchor || "start",
+          transform: p.rot ? `rotate(${-p.rot} ${round2(p0.x)} ${round2(this.fy(p0.y))})` : undefined,
         }, p.text));
       }
     }

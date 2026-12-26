@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "3.2.5"
+	mcpServerVersion = "3.3.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -49,7 +49,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	)
 
 	const textGuide = `openSolid CAD, mm, Y up. Start with inspect {"what":"summary"} and reuse nextInspect. ` +
-		`Native UI and WebGL: inspect {"what":"runtime","kind":"workspace"}, kind="progress" for operation and stage, or kind="navigation" for frame statistics. For arguments call inspect {"what":"schema","kind":"box"} (or sketch, move, views, pick, section_view, build_part, fastener). ` +
+		`UI: inspect {"what":"runtime","kind":"workspace"}, kind="progress" for operation and stage, kind="navigation" for frame stats. Arguments: inspect {"what":"schema","kind":"box"} (or sketch, move, views, pick, section_view, build_part, fastener). ` +
 		`Top (u,v,depth)=(X,-Z,Y), front=(X,Y,Z). "side" follows settings. ` +
 		`Try build_part {"dryRun":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":20,"depth":8}}],"inspect":{"what":"views","mapWidth":0}}. ` +
 		`To commit, repeat ops with commitGuard.docId and ifRevision at top level. Omit dryRun and inspect. ` +
@@ -172,7 +172,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs. SLDASM: reportOnly or useCachedMeshes + optional skipInference.",
+		Description: "Files/tabs. SOLIDWORKS reportOnly, SLDASM useCachedMeshes.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -183,7 +183,7 @@ func (a *mcpAdapter) registerTools() {
 				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing", "driveTrain"}},
 				"docId":      strT,
 				"ifRevision": intT,
-				"path":       map[string]any{"type": "string", "description": "Required for first save. On busy or changed document, check status before retrying."},
+				"path":       map[string]any{"type": "string", "description": "Required on first save. Check status before retry."},
 				"units":      map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
 				"recoveryId": strT,
 				"replace":    boolT,
@@ -353,7 +353,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":       map[string]any{"type": "string", "description": "See inspect schema sketch or move."},
+				"action":       strT,
 				"sketchId":     strT,
 				"plane":        strT,
 				"faceTopoId":   strT,
@@ -371,7 +371,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Export active tab. Experimental sldprt, sldasm and slddrw check openSolid readback only.",
+		Description: "PDF/SVG embed GB text. DXF uses OpenSolidDrawingGB.ttf. Exact jobs cancellable. params.skipReadback for step-exact/iges. SOLIDWORKS experimental.",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -411,7 +411,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Views, dimensions, BOM, QA",
+		Description: "Views, BOM, QA. Static sheets: backgroundMode, includeAnnotations.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

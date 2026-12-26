@@ -12,6 +12,20 @@ export async function bundleReader() {
   const build = await Bun.build({
     entrypoints: [join(src, "reader.js")], target: "browser", format: "iife", outdir,
     plugins: [{ name: "offline-inflate", setup(b) {
+      // Reuse the pinned writer's edge and face caches for open shells too.
+      // A mixed STEP transfer uses a generic shape representation.
+      b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]step[\\/]write\.js$/ }, args => {
+        const source = readFileSync(args.path, "utf8");
+        const body = "for(const b of M.bodies){";
+        const rep = "emit('ADVANCED_BREP_SHAPE_REPRESENTATION('";
+        if (![body, rep].every(s => source.split(s).length === 2)) throw new Error("STEP 曲面写入接口已变化");
+        return { loader: "js", contents: source.replace(body, `${body}
+          if (b.type === 'sheet' && opts.surfaceFaces) {
+            const shells = b.regions[0].shells.map(sh => emit("OPEN_SHELL('',"+list(shellFaces(sh,false))+')'));
+            items.push(emit("SHELL_BASED_SURFACE_MODEL('',"+list(shells)+')'));
+            continue;
+          }`).replace(rep, "emit((opts.surfaceFaces?'SHAPE_REPRESENTATION(':'ADVANCED_BREP_SHAPE_REPRESENTATION(')") };
+      });
       // Reuse one parsed STEP table across all solids. Select each shell
       // explicitly instead of the upstream single-solid convenience lookup.
       b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]step[\\/]read\.js$/ }, args => {
@@ -25,12 +39,19 @@ export async function bundleReader() {
           .replace(fallback, "return extraSurface(e, {get,curve,surface,pt,dir,L});") };
       });
       b.onResolve({ filter: /^opensolid-bicubic$/ }, () => ({ path: join(src,"bicubic.js") }));
+      b.onResolve({ filter: /^opensolid-surface-grid$/ }, () => ({ path: join(src,"surface-grid.js") }));
       b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]geom[\\/]eval\.js$/ }, args => {
         const source = readFileSync(args.path,"utf8");
         const core = "function bsplineSurface(s,u,v){";
-        if (source.split(core).length !== 2) throw new Error("SLDPRT 样条曲面接口已变化");
+        const grid = "const G=Math.max(24,nu*4),H=Math.max(24,nv*4),top=[];";
+        const sample = "d=dist(p,bsplineSurface(s,u,v).p);";
+        if (![core,grid,sample].every(s => source.split(s).length === 2)) throw new Error("SLDPRT 样条曲面接口已变化");
+        // Retain the same eight seeds and all subsequent Newton iterations.
         return { loader: "js", contents: source.replace(core, `const {bicubic} = require('opensolid-bicubic');
-          ${core} const patch = bicubic(s,u,v); if (patch) return patch;`) };
+          const {projectionGrid,gridDistance} = require('opensolid-surface-grid');
+          ${core} const patch = bicubic(s,u,v); if (patch) return patch;`)
+          .replace(grid, `${grid} const xyz=projectionGrid(s,G,H,bsplineSurface);`)
+          .replace(sample, `d=xyz?gridDistance(xyz,i*(H+1)+j,p):dist(p,bsplineSurface(s,u,v).p);`) };
       });
       // Adapt the pinned fitter in memory. Fail on upstream drift.
       b.onLoad({ filter: /[\\/]sldprt[\\/]src[\\/]brep[\\/]fit\.js$/ }, args => {

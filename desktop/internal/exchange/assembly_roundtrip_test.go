@@ -183,6 +183,22 @@ func TestAssemblyRoundTrip(t *testing.T) {
 			_, impPlan := buildExactPlan(t, impDoc)
 			assertAssemblyPlanMatch(t, "import", impPlan, srcPlan)
 
+			var quick bytes.Buffer
+			written, err := WriteExactContext(t.Context(), nil, srcPlan, "step", &quick)
+			if err != nil || written.Readback != nil || written.MassProperties != nil || written.Instances != want.instances {
+				t.Fatalf("write-only assembly: %+v %v", written, err)
+			}
+			if err := os.WriteFile(stepPath, quick.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			fastDoc, err := ImportAssembly(stepPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkImportedTree(t, fastDoc, srcPlan)
+			_, fastPlan := buildExactPlan(t, fastDoc)
+			assertAssemblyPlanMatch(t, "quick import", fastPlan, srcPlan)
+
 			raw, err := cad.MarshalAssembly(impDoc)
 			if err != nil {
 				t.Fatalf("MarshalAssembly: %v", err)

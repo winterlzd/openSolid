@@ -107,8 +107,18 @@ func (sh *DrawingSheet) LayoutFrame() SheetFrameLayout {
 	lo, hi := sh.InnerFrame()
 	l, r, b, t := lo.X, hi.X, lo.Y, hi.Y
 	var layout SheetFrameLayout
-	if sh.Background != nil {
-		layout.Title.cell(sw-10, sw/2, 2.4, 3.2, true, "middle", "SOLIDWORKS 缓存预览 · 无模型关联 · 不可据此量测")
+	if bg := sh.Background; bg != nil {
+		label := "缓存预览"
+		if bg.Mode == "vector" {
+			label = "静态矢量图纸"
+			if bg.VectorScope == "linework" {
+				label = "静态线稿 · 不含着色或位图"
+			}
+			if bg.VectorScope == "format" {
+				label = "仅图框与表格图元 · 不含模型视图"
+			}
+		}
+		layout.Title.cell(sw-10, sw/2, 2.4, 3.2, true, "middle", "SOLIDWORKS "+label+" · 无模型关联 · 不可据此量测")
 		return layout
 	}
 	g := &layout.Border

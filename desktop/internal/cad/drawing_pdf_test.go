@@ -13,7 +13,7 @@ import (
 
 // verifyPDFStructure strictly parses and validates the generated single-page PDF:
 // header, startxref offset, 20-byte xref entries, object offsets, exact stream /Length,
-// trailer, EOF, MediaBox, and standard font objects.
+// trailer, EOF, MediaBox, and the embedded drawing font.
 func verifyPDFStructure(t *testing.T, data []byte) (mediaBox [4]float64, contentStream string, toUnicodeStream string) {
 	t.Helper()
 
@@ -144,24 +144,26 @@ func verifyPDFStructure(t *testing.T, data []byte) (mediaBox [4]float64, content
 		mediaBox[i] = v
 	}
 
-	// Verify pure vector (no raster images) and standard fonts
+	// Verify pure vector output and the embedded drawing font.
 	pdfStr := string(data)
 	if strings.Contains(pdfStr, "/Subtype /Image") {
 		t.Fatalf("PDF must be pure vector, found raster /Image")
 	}
 	for _, want := range []string{
-		"/BaseFont /Helvetica",
-		"/BaseFont /Helvetica-Bold",
+		"/BaseFont /OpenSolidDrawingGB",
 		"/Subtype /Type0",
-		"/BaseFont /STSong-Light",
-		"/Encoding /UniGB-UCS2-H",
-		"/Ordering (GB1)",
+		"/Encoding /Identity-H",
+		"/Subtype /CIDFontType2",
+		"/FontFile2 8 0 R",
+		"/CIDToGIDMap 9 0 R",
 		"/ToUnicode 10 0 R",
 	} {
 		if !strings.Contains(pdfStr, want) {
 			t.Fatalf("PDF missing required font declaration %q", want)
 		}
 	}
+	_ = extractStream(8)
+	_ = extractStream(9)
 	return mediaBox, contentStream, toUnicodeStream
 }
 
@@ -300,19 +302,12 @@ func TestWriteDrawingPDFFullAssemblySectionBalloonsBOMDimensionsAndCJK(t *testin
 		}
 	}
 
-	// Check English/digits use Helvetica (/F1 or /F2), including escaped parentheses & backslash,
-	// and WinAnsi symbols (Ø = \330, ° = \260, ± = \261).
+	// Verify that Latin, numbers, and engineering symbols use the same face.
 	for _, tok := range []string{
-		"/F1 ", "/F2 ", "/F3 ",
-		"(: OS-2026-001)",
-		"( \\(Rev-1\\))",
-		"(\\33020)",
-		"(45\\260)",
-		"(80 \\2610.1)",
-		"(\\\\)",
+		": OS-2026-001", " (Rev-1)", "Ø20", "45°", "80 ±0.1", "\\",
 	} {
-		if !strings.Contains(content, tok) {
-			t.Fatalf("content stream missing expected Latin/escaped token %q", tok)
+		if !strings.Contains(content, pdfBMPText(tok)) {
+			t.Fatalf("content stream missing expected lettering %q", tok)
 		}
 	}
 
@@ -328,6 +323,14 @@ func TestWriteDrawingPDFFullAssemblySectionBalloonsBOMDimensionsAndCJK(t *testin
 			t.Fatalf("ToUnicode CMap missing mapping %s for rune %q", mapping, ch)
 		}
 	}
+}
+
+func pdfBMPText(s string) string {
+	var encoded strings.Builder
+	for _, r := range s {
+		fmt.Fprintf(&encoded, "%04X", r)
+	}
+	return encoded.String()
 }
 
 func TestWriteDrawingPDFRejectsDanglingDimensions(t *testing.T) {
