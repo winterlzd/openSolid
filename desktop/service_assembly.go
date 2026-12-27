@@ -1821,6 +1821,9 @@ func (s *Solid) SetActiveExplodedView(viewID string, factor float64) (Snapshot, 
 	}
 	t.asmDoc.ActiveExplodeID = viewID
 	t.explodeFactor = clampUnit(factor)
+	if t.asmDoc.ActiveExplodeID == "" {
+		t.explodeFactor = 0
+	}
 	t.rev++
 	if t.explodeFactor > 0 {
 		t.last = fmt.Sprintf("爆炸视图已展开 %.0f%%", t.explodeFactor*100)
@@ -1843,6 +1846,9 @@ func (s *Solid) SetExplodeFactor(factor float64) (Snapshot, error) {
 		t.asmDoc.ActiveExplodeID = t.asmDoc.ExplodedViews[0].ID
 	}
 	t.explodeFactor = clampUnit(factor)
+	if t.asmDoc.ActiveExplodeID == "" {
+		t.explodeFactor = 0
+	}
 	t.rev++
 	snap := s.snapshot(true)
 	s.mu.Unlock()
@@ -2414,7 +2420,7 @@ func removeString(list []string, target string) []string {
 }
 
 func clampUnit(v float64) float64 {
-	if v < 0 {
+	if math.IsNaN(v) || v < 0 {
 		return 0
 	}
 	if v > 1 {

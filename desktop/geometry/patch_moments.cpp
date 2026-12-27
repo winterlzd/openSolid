@@ -118,6 +118,7 @@ struct Sum {
     Values total{}, residue{};
     double absoluteVolume=0.;
     int budget=2048;
+    int sections=262144;
     gp_Vec shift{0.,0.,0.};
 
     bool cell(const BRepAdaptor_Surface &s,const Rect &r,double sign,int depth) {
@@ -161,16 +162,17 @@ std::vector<double> intervals(const BRepAdaptor_Surface &s,bool u) {
     return ts;
 }
 
-// A thread can cross hundreds of knots along a single edge. For a ruled
-// patch S(r,t) = A(t) + r B(t), integrate along the *linear* parameter r
-// first. Green's theorem then gives the integral over the trimmed face
-// from an oriented integral along its actual pcurves, including holes.
-// No sampling of the display mesh is involved.
-struct RuledBoundary {
+// A dense trim can cross hundreds of knots. Apply Green's theorem
+// along the oriented pcurves, subtracting holes. The inner integral
+// runs across a single span. No display mesh enters the calculation.
+enum class SectionKind { Affine, Chord, Curved };
+
+struct TrimBoundary {
     const BRepAdaptor_Surface &surface;
     bool alongU, area;
     double start;
     Sum &sum;
+    SectionKind kind;
 
     // Su x Sv is affine in r. For area integrate its norm, checking a
     // second rule as the surface may be close to a singularity.
@@ -182,6 +184,78 @@ struct RuledBoundary {
         return result;
     }
 
+    // A rational degree-one section is a straight segment with a
+    // nonuniform speed. Reparameterize it by its two endpoints. Any
+    // tangent motion of the moving endpoint parallel to the chord
+    // vanishes in the cross product, even for nonseparable weights.
+    bool chord(const gp_Pnt2d &uv, double weight, Flux &out) const {
+        gp_Pnt a,b;
+        gp_Vec au,av,bu,bv;
+        surface.D1(alongU ? start : uv.X(),alongU ? uv.Y() : start,a,au,av);
+        surface.D1(uv.X(),uv.Y(),b,bu,bv);
+        const gp_Vec delta(a,b);
+        const auto n0=alongU ? delta.Crossed(av) : au.Crossed(delta);
+        const auto n1=alongU ? delta.Crossed(bv) : bu.Crossed(delta);
+        const auto mid=(n1+n0)*.5, slope=(n1-n0)*.5;
+        if (area) {
+            const double fine=length(mid,slope,g16);
+            if (std::abs(fine-length(mid,slope,g8))>1.e-10*fine) return false;
+            out.sums[0]+=weight*fine;
+            out.magnitudes[0]+=std::abs(weight*fine);
+        } else {
+            constexpr double node=.577350269189625765;
+            a.Translate(sum.shift);
+            for (double x:{-node,node}) {
+                const auto p=a.Translated(delta*(.5+.5*x));
+                out.add(p,weight*(mid+slope*x).Dot(gp_Vec(p.XYZ())));
+            }
+        }
+        return true;
+    }
+
+    // A small rolling-ball fillet has a curved (usually rational
+    // quadratic) cross-section. Integrate all ten terms together over
+    // one span. Subdivide that span independently of the pcurve.
+    template<size_t N>
+    Flux section(const gp_Pnt2d &uv, double lo, double hi, const Nodes (&rule)[N]) const {
+        Flux f;
+        for (auto pair:rule) for (double x:{-pair[0],pair[0]}) {
+            const double r=lo+(hi-lo)*(.5+.5*x);
+            gp_Pnt p;
+            gp_Vec du,dv;
+            surface.D1(alongU ? r : uv.X(),alongU ? uv.Y() : r,p,du,dv);
+            const auto n=du.Crossed(dv);
+            const double w=pair[1]*(hi-lo);
+            if (area) {
+                const double value=w*n.Magnitude();
+                f.sums[0]+=value;
+                f.magnitudes[0]+=std::abs(value);
+            } else {
+                p.Translate(sum.shift);
+                f.add(p,w*n.Dot(gp_Vec(p.XYZ())));
+            }
+        }
+        return f;
+    }
+
+    bool curved(const gp_Pnt2d &uv, double lo, double hi, double weight, Flux &out, int depth=0) const {
+        if (--sum.sections<0) return false;
+        const auto fine=section(uv,lo,hi,g16), coarse=section(uv,lo,hi,g8);
+        for (size_t i=0;i<fine.sums.size();++i) {
+            if (!std::isfinite(fine.sums[i]) || !std::isfinite(coarse.sums[i])) return false;
+            if (std::abs(fine.sums[i]-coarse.sums[i])>1.e-10*fine.magnitudes[i]+1.e-14) {
+                const double mid=lo+(hi-lo)*.5;
+                if (depth>=6 || mid==lo || mid==hi) return false;
+                return curved(uv,lo,mid,weight,out,depth+1) && curved(uv,mid,hi,weight,out,depth+1);
+            }
+        }
+        for (size_t i=0;i<fine.sums.size();++i) {
+            out.sums[i]+=weight*fine.sums[i];
+            out.magnitudes[i]+=std::abs(weight)*fine.magnitudes[i];
+        }
+        return true;
+    }
+
     template<size_t N>
     bool evaluate(const Adaptor2d_Curve2d &curve, double lo, double hi,
                   const Nodes (&rule)[N], Flux &out) const {
@@ -191,8 +265,17 @@ struct RuledBoundary {
             gp_Vec2d d;
             curve.D1(lo+(hi-lo)*(.5+.5*x),uv,d);
             const double span=(alongU ? uv.X() : uv.Y())-start;
-            const double weight=pair[1]*(hi-lo)*span*.25*(alongU ? d.Y() : -d.X());
+            const double common=pair[1]*(hi-lo)*.25*(alongU ? d.Y() : -d.X());
+            const double weight=common*span;
             if (weight==0.) continue;
+            if (kind==SectionKind::Chord) {
+                if (!chord(uv,common,out)) return false;
+                continue;
+            }
+            if (kind==SectionKind::Curved) {
+                if (!curved(uv,start,alongU ? uv.X() : uv.Y(),common,out)) return false;
+                continue;
+            }
             if (radius>0.) {
                 // The area Jacobian is constant on the whole cylinder.
                 const double value=weight*2.*radius;
@@ -329,20 +412,28 @@ struct RuledBoundary {
     }
 };
 
-bool ruled(const TopoDS_Face &input, const BRepAdaptor_Surface &s, bool area, Sum &sum) {
+bool hasDenseTrims(const TopoDS_Face &face) {
+    for (TopExp_Explorer it(face,TopAbs_EDGE);it.More();it.Next()) {
+        BRepAdaptor_Curve2d c(TopoDS::Edge(it.Current()),face);
+        if (c.GetType()==GeomAbs_BSplineCurve && c.NbIntervals(GeomAbs_CN)>=8) return true;
+    }
+    return false;
+}
+
+bool trimmed(const TopoDS_Face &input, const BRepAdaptor_Surface &s, bool area, Sum &sum) {
     const auto face=TopoDS::Face(input.Oriented(TopAbs_FORWARD));
     bool alongU=false;
+    auto kind=SectionKind::Affine;
     if (s.GetType()==GeomAbs_BSplineSurface) {
-        // Degree one alone isn't sufficient: unequal weights at opposite
-        // ends of a ruling give a rational, non-affine parameter.
         const int nu=s.NbUPoles(), nv=s.NbVPoles();
-        if (std::max(nu,nv)>4097 || std::max(nu,nv)<8) return false;
+        if (std::max(nu,nv)>4097 || nu*nv>65536 ||
+            (std::max(nu,nv)<8 && !hasDenseTrims(face))) return false;
+        const auto spline=s.BSpline();
+        if (spline.IsNull()) return false;
         // A trimmed patch may have extension poles outside the face.
         // Extra knots outside the active span do not break affinity.
-        const auto spline=s.BSpline();
-        if (spline.IsNull() || nu*nv>65536) return false;
-        auto affine=[&](bool u) {
-            if (u ? s.UDegree()!=1 || s.IsUPeriodic() : s.VDegree()!=1 || s.IsVPeriodic()) return false;
+        auto singleSpan=[&](bool u) {
+            if (u ? s.IsUPeriodic() : s.IsVPeriodic()) return false;
             const double lo=u ? s.FirstUParameter() : s.FirstVParameter();
             const double hi=u ? s.LastUParameter() : s.LastVParameter();
             const int nk=u ? spline->NbUKnots() : spline->NbVKnots();
@@ -350,32 +441,32 @@ bool ruled(const TopoDS_Face &input, const BRepAdaptor_Surface &s, bool area, Su
                 const double knot=u ? spline->UKnot(k) : spline->VKnot(k);
                 if (knot>lo && knot<hi) return false;
             }
-            for (int i=1;i<=(u ? nv : nu);++i) {
-                const double w=u ? spline->Weight(1,i) : spline->Weight(i,1);
-                for (int j=2;j<=(u ? nu : nv);++j)
-                    if ((u ? spline->Weight(j,i) : spline->Weight(i,j))!=w) return false;
-            }
-            return true;
+            return hi>lo;
         };
-        alongU=affine(true);
-        if (!alongU && !affine(false)) return false;
-    } else if (s.GetType()==GeomAbs_Cylinder) {
-        // Ordinary cylinders are already cheap. Threaded cylinders can
-        // have many hundreds of pcurve spans along each boundary.
-        bool complex=false;
-        for (TopExp_Explorer it(face,TopAbs_EDGE);it.More();it.Next()) {
-            BRepAdaptor_Curve2d c(TopoDS::Edge(it.Current()),face);
-            if (c.GetType()==GeomAbs_BSplineCurve && c.NbIntervals(GeomAbs_CN)>=8) {
-                complex=true;
-                break;
+        const bool u=singleSpan(true), v=singleSpan(false);
+        if (!u && !v) return false;
+        alongU=u && (!v || s.UDegree()<=s.VDegree());
+        const int degree=alongU ? s.UDegree() : s.VDegree();
+        if (degree>4) return false;
+        if (degree>1) {
+            kind=SectionKind::Curved;
+        } else {
+            // Degree one alone does not imply an affine parameter.
+            for (int i=1;i<=(alongU ? nv : nu);++i) {
+                const double w=alongU ? spline->Weight(1,i) : spline->Weight(i,1);
+                for (int j=2;j<=(alongU ? nu : nv);++j) {
+                    if ((alongU ? spline->Weight(j,i) : spline->Weight(i,j))!=w)
+                        kind=SectionKind::Chord;
+                }
             }
         }
-        if (!complex) return false;
+    } else if (s.GetType()==GeomAbs_Cylinder || s.GetType()==GeomAbs_Cone) {
+        if (!hasDenseTrims(face)) return false;
     } else return false;
     const auto knots=intervals(s,!alongU);
     if (knots.empty()) return false;
     const double start=alongU ? s.FirstUParameter() : s.FirstVParameter();
-    RuledBoundary boundary{s,alongU,area,start,sum};
+    TrimBoundary boundary{s,alongU,area,start,sum,kind};
     sum.budget=65536;
     for (TopExp_Explorer it(face,TopAbs_WIRE);it.More();it.Next()) {
         if (!boundary.wire(TopoDS::Wire(it.Current()),face,knots)) return false;
@@ -400,10 +491,10 @@ public:
 };
 } // namespace
 
-bool ruledPatchArea(const TopoDS_Face &face, double &result) {
+bool trimmedPatchArea(const TopoDS_Face &face, double &result) {
     try {
         Sum sum;
-        if (!ruled(face,BRepAdaptor_Surface(face),true,sum)) return false;
+        if (!trimmed(face,BRepAdaptor_Surface(face),true,sum)) return false;
         result=std::abs(sum.total[0]);
         return true;
     } catch (const Standard_Failure &) {
@@ -411,18 +502,18 @@ bool ruledPatchArea(const TopoDS_Face &face, double &result) {
     }
 }
 
-// Integrate all ten terms together for trimmed ruled faces and intact
+// Integrate all ten terms together for dense trimmed faces and intact
 // high-degree rectangular patches. A failed convergence or eligibility
 // check leaves the caller's mass properties completely unchanged.
 bool addPatchMoments(const TopoDS_Face &face, const gp_Pnt &pivot, GProp_GProps &volume) {
     try {
         const BRepAdaptor_Surface s(face);
-        Sum linear;
-        linear.shift=gp_Vec(pivot,gp_Pnt(0,0,0));
-        if (ruled(face,s,false,linear)) {
+        Sum boundary;
+        boundary.shift=gp_Vec(pivot,gp_Pnt(0,0,0));
+        if (trimmed(face,s,false,boundary)) {
             if (face.Orientation()==TopAbs_REVERSED)
-                for (auto &x:linear.total) x=-x;
-            volume.Add(PatchMoments(pivot,linear.total));
+                for (auto &x:boundary.total) x=-x;
+            volume.Add(PatchMoments(pivot,boundary.total));
             return true;
         }
         if (s.GetType()!=GeomAbs_BSplineSurface ||

@@ -112,5 +112,7 @@ func (t *docTab) marshalRelativeSources(path string, ws *WorkspaceManager) ([]by
 	if t.kind == DocKindDrawing {
 		return p.drawing(t.drwDoc, ws).Marshal()
 	}
-	return p.assembly(t.asmDoc).Marshal()
+	asm := p.assembly(t.asmDoc)
+	asm.SavedExplodeFactor = t.explodeFactor
+	return asm.Marshal()
 }

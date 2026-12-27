@@ -55,18 +55,7 @@ func swFlexiblePositions(report *SolidWorksAssemblyReport, nodes []cad.ImportedN
 	for _, item := range report.Instances {
 		items[&item.Source] = item
 	}
-	saved := map[*SolidWorksOccurrence]*cad.Pose{}
-	for _, r := range records {
-		if r.item == nil {
-			continue
-		}
-		p, valid := swDisplayPose(r.data)
-		if _, duplicate := saved[r.item]; duplicate || !valid {
-			saved[r.item] = nil
-		} else {
-			saved[r.item] = &p
-		}
-	}
+	saved := swDisplayFrames(records)
 	type change struct {
 		node  *cad.ImportedNode
 		item  *SolidWorksOccurrence
@@ -128,4 +117,20 @@ func swFlexiblePositions(report *SolidWorksAssemblyReport, nodes []cad.ImportedN
 		return count
 	}
 	return visit(nodes)
+}
+
+func swDisplayFrames(records []swDisplayRecord) map[*SolidWorksOccurrence]*cad.Pose {
+	saved := map[*SolidWorksOccurrence]*cad.Pose{}
+	for _, r := range records {
+		if r.item == nil {
+			continue
+		}
+		p, valid := swDisplayPose(r.data)
+		if _, duplicate := saved[r.item]; duplicate || !valid {
+			saved[r.item] = nil
+		} else {
+			saved[r.item] = &p
+		}
+	}
+	return saved
 }

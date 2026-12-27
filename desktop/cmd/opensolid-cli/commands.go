@@ -1136,11 +1136,13 @@ func exportAssemblySingle(asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, 
 		if summary.MeshOnlyCount > 0 || format == "step-exact" && summary.HasOpenSurface {
 			return "", 0, fmt.Errorf("%s", summary.WarningEN)
 		}
-		makePlan := asm.ExactAssembly
+		var plan *cad.ExactAssemblyPlan
+		var err error
 		if format == "sldasm" {
-			makePlan = asm.ExactAssemblyWithSheets
+			plan, err = asm.SolidWorksAssembly(build, asm.SavedExplodeFactor)
+		} else {
+			plan, err = asm.ExactAssembly(build)
 		}
-		plan, err := makePlan(build)
 		if err != nil {
 			return "", 0, err
 		}

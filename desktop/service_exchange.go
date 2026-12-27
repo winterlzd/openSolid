@@ -176,6 +176,7 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (o
 
 type exportTarget struct {
 	allowAssemblySheets bool
+	displayAssembly     bool
 	skipReadback        bool
 	flat                bool
 	stock               *cad.WeldmentStockOptions
@@ -277,7 +278,9 @@ func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 		if summary.MeshOnlyCount > 0 {
 			return exactJob{}, fmt.Errorf("%s", summary.Warning)
 		}
-		if target.allowAssemblySheets {
+		if target.displayAssembly {
+			j.assembly, err = t.asmDoc.SolidWorksAssembly(t.asmBuild, t.explodeFactor)
+		} else if target.allowAssemblySheets {
 			j.assembly, err = t.asmDoc.ExactAssemblyWithSheets(t.asmBuild)
 		} else {
 			j.assembly, err = t.asmDoc.ExactAssembly(t.asmBuild)
@@ -429,7 +432,7 @@ func (s *Solid) stageExact(parent context.Context, progress *progressJob, format
 		target.flat = true
 		format = strings.TrimPrefix(format, "flat-")
 	}
-	target.allowAssemblySheets = format == "sldasm"
+	target.displayAssembly = format == "sldasm"
 	j, err := s.exactPlan(target)
 	if err != nil {
 		return report, err
@@ -650,8 +653,15 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · %s · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), count, mates)
 	if report != nil {
 		t.last += " · 配置 " + report.Configuration
+		if report.ExplodedComponents > 0 && report.ExplodedActive {
+			t.last += fmt.Sprintf(" · 爆炸视图 %s 已展开，%d 个组件可收拢", report.ExplodedView, report.ExplodedComponents)
+		} else if report.ExplodedComponents > 0 {
+			t.last += fmt.Sprintf(" · 爆炸视图 %s 可展开 %d 个组件", report.ExplodedView, report.ExplodedComponents)
+		} else if report.ExplodedView != "" {
+			t.last += " · 爆炸位置无法完整核对，按装配位置打开"
+		}
 		if report.MixedInstances > 0 {
-			t.last += fmt.Sprintf(" · %d 个实例还含独立曲面，装配只显示实体。可打开零件查看曲面，整机精确导出受限", report.MixedInstances)
+			t.last += fmt.Sprintf(" · %d 个实例还含独立曲面，装配只显示实体。可打开零件查看曲面。整机可导出 SLDASM，精确 STEP 受限", report.MixedInstances)
 		}
 		if report.PartitionInstances > 0 {
 			t.last += fmt.Sprintf(" · %d 个实例使用装配内嵌实体", report.PartitionInstances)

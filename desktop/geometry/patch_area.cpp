@@ -101,8 +101,8 @@ void addCuts(std::vector<double> &cuts, const std::vector<double> &knots,
 double patchArea(const TopoDS_Face &input) {
     const auto face=TopoDS::Face(input.Oriented(TopAbs_FORWARD));
     const BRepAdaptor_Surface s(face);
-    double ruled=0.;
-    if (s.GetType()==GeomAbs_BSplineSurface && ruledPatchArea(face,ruled)) return ruled;
+    double boundary=0.;
+    if (s.GetType()==GeomAbs_BSplineSurface && trimmedPatchArea(face,boundary)) return boundary;
     const auto u=breaks(s,true), v=breaks(s,false);
     double area=0., residual=0.;
     for (TopExp_Explorer it(face,TopAbs_EDGE); it.More(); it.Next()) {

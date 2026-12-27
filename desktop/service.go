@@ -547,6 +547,7 @@ type undoFrame struct {
 	edit3DID        string // port-sketch3d
 	hiddenIDs       map[string]bool
 	activeSheetID   string
+	explodeFactor   float64
 }
 
 type sketchSession struct {

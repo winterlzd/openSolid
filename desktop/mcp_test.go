@@ -11333,3 +11333,91 @@ func TestMCPConicSlotExample(t *testing.T) {
 		t.Fatalf("want one solid with volume %.9f: %+v", want, report.Model)
 	}
 }
+
+func TestMCPSolidWorksDisplayedAssembly(t *testing.T) {
+	requireSLDPRT(t)
+	type obj = map[string]any
+	for _, file := range []string{"testdata/r5/flanged-slide.osa", "testdata/advanced/flexible-pair.osa"} {
+		t.Run(filepath.Base(file), func(t *testing.T) {
+			s := newSolid()
+			before, err := s.OpenPath(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := referenceClient(t, s)
+			if c.mustTool("workspace", obj{"action": "status"})["solidWorksExplodedView"] != true {
+				t.Fatal("missing exploded assembly capability")
+			}
+			tab := s.ws.activeTab()
+			original, err := tab.asmDoc.ExactAssemblyWithSheets(tab.asmBuild)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := before.Assembly.Components[0].ID
+			view, err := s.AddExplodedView("展示")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.AddExplodeStep(view.Created, cad.ExplodeStep{ComponentIDs: []string{id}, Direction: cad.V3(0, 1, 0), Distance: 85}); err != nil {
+				t.Fatal(err)
+			}
+			inspect := func() obj { return c.mustTool("assembly", obj{"action": "inspect"}) }
+			c.mustTool("assembly", obj{"action": "explode", "params": obj{"explodeFactor": .4}})
+			report := inspect()
+			if report["explodeName"] != "展示" || report["explodeViewId"] != view.Created || num(report, "explodeFactor") != .4 || num(report, "explodeStepCount") != 1 {
+				t.Fatal(report)
+			}
+			row := report["components"].([]any)[0].(obj)
+			if math.Abs(row["displayPos"].([]any)[1].(float64)-row["pos"].([]any)[1].(float64)-34) > 1e-6 {
+				t.Fatal(row)
+			}
+			dir := t.TempDir()
+			src := filepath.Join(dir, "editable.osa")
+			c.mustTool("workspace", obj{"action": "save", "path": src})
+			other := newSolid()
+			reopened, err := other.OpenPath(src)
+			if err != nil || reopened.Assembly.ExplodeFactor != .4 {
+				t.Fatal("saved view", err)
+			}
+			for _, factor := range []float64{.4, 1, 0} {
+				c.mustTool("assembly", obj{"action": "explode", "params": obj{"explodeFactor": factor}})
+				dst := filepath.Join(dir, fmt.Sprintf("view-%.1f.SLDASM", factor))
+				out := c.mustTool("export", obj{"format": "sldasm", "path": dst})
+				if num(out, "explodeFactor") != factor || out["scope"] != "fixed instances" {
+					t.Fatal(out)
+				}
+				doc, _, err := exchange.ImportSolidWorksAssembly(context.Background(), dst, exchange.SolidWorksAssemblyOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				loaded, err := doc.ExactAssemblyWithSheets(doc.Rebuild(nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(loaded.Instances) != len(original.Instances) || len(loaded.Groups) != len(original.Groups) {
+					t.Fatal("changed hierarchy")
+				}
+				for j, inst := range original.Instances {
+					expected := inst.Pose.Pos
+					if inst.ID == id || strings.HasPrefix(inst.ID, id+"/") {
+						expected.Y += factor * 85
+					}
+					if actual := loaded.Instances[j].Pose.Pos; actual.Dist(expected) > 1e-6 {
+						t.Fatal(factor, inst.ID, actual, expected)
+					}
+				}
+				if len(original.Groups) > 1 {
+					want := original.Groups[1].Pose.Pos
+					want.Y += factor * 85
+					if loaded.Groups[1].Pose.Pos.Dist(want) > 1e-6 {
+						t.Fatal("wrong subassembly position")
+					}
+				}
+			}
+			after, err := tab.asmDoc.ExactAssemblyWithSheets(tab.asmBuild)
+			if err != nil || after.Instances[0].Pose != original.Instances[0].Pose {
+				t.Fatal("physical placement changed", err)
+			}
+		})
+	}
+}

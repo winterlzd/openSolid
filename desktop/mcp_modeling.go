@@ -3976,7 +3976,7 @@ func buildBoundsForIdx(bodies []*cad.Mesh, bodyIdx int) (cad.Vec3, cad.Vec3) {
 // Saving a paired editable file and explicit export use the same offline
 // writer. Readback is performed by openSolid before publication. A desktop
 // application is never launched by these tools.
-func describeSolidWorksExport(out map[string]any, path string, hasSolids, hasSheets bool) {
+func describeSolidWorksExport(out map[string]any, path string, hasSolids, hasSheets bool, explodeFactor float64) {
 	out["writer"] = "openSolid-offline"
 	out["experimental"], out["readbackVerified"] = true, true
 	switch strings.ToLower(filepath.Ext(path)) {
@@ -3991,6 +3991,7 @@ func describeSolidWorksExport(out map[string]any, path string, hasSolids, hasShe
 		}
 	case ".sldasm":
 		out["scope"] = "fixed instances"
+		out["explodeFactor"] = explodeFactor
 		if hasSheets {
 			out["scope"] = "fixed instances with separate sheet bodies"
 		}

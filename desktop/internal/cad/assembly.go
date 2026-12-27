@@ -388,11 +388,12 @@ type AssemblyDoc struct {
 	Mates      []*Mate              `json:"mates"`
 	Patterns   []*ComponentPattern  `json:"patterns,omitempty"`
 	// port-assembly-ext
-	Features        []*AssemblyFeature `json:"features,omitempty"`
-	ExplodedViews   []*ExplodedView    `json:"explodedViews,omitempty"`
-	ActiveExplodeID string             `json:"activeExplodeId,omitempty"`
-	NextID          int                `json:"nextId"`
-	Created         time.Time          `json:"created"`
+	Features           []*AssemblyFeature `json:"features,omitempty"`
+	ExplodedViews      []*ExplodedView    `json:"explodedViews,omitempty"`
+	ActiveExplodeID    string             `json:"activeExplodeId,omitempty"`
+	SavedExplodeFactor float64            `json:"savedExplodeFactor,omitempty"`
+	NextID             int                `json:"nextId"`
+	Created            time.Time          `json:"created"`
 }
 
 // PartResolver resolves external part or assembly documents (open tabs, disk paths, etc.).

@@ -97,7 +97,17 @@ export async function bundleReader() {
         // Both adaptive refinement passes and their error thresholds stay
         // intact. Keep the original sampling on arbitrary intersection edges.
         patch("poly=[A],n=16;", `poly=[A],n=(S1.type==='offset'||S2.type==='offset') && chart.length>=4 ? 4 : 16;`);
-        patch("fitPoints(fn,ss,tol/10,{fixed:poly})", "fitPoints(G.cachedStation(fn),ss,tol/10,{fixed:poly})");
+        patch("function footOn(s,p,cache){", `function footOn(s,p,cache){
+          if (s.type==="offset" || s.type==="spun") {
+            const foot=G.spunFoot(s,p,cache);
+            if (foot) return foot;
+          }`);
+        patch("const A=c.start.p,B=c.end.p,cd=sub(c.chart[1],c.chart[0]);",
+          `out=G.fitSpunSpine(c,tol/10,limit=>{
+            const A=c.start.p,B=c.end.p,cd=sub(c.chart[1],c.chart[0]);`);
+        patch("fitPoints(fn,ss,tol/10,{fixed:poly});out={curve:r.curve,error:r.error};",
+          "fitPoints(G.cachedStation(fn),ss,limit,{fixed:poly});return {curve:r.curve,error:r.error};});");
+        patch("fitPoints(fn,ss,tol,{fixed:poly})", "fitPoints(G.cachedStation(fn),ss,tol,{fixed:poly})");
         patch("const t=spineParam(sp,X,us[i]),C=", `
           const fixed = sp.type === 'bspline';
           const t = fixed ? us[i]+(us[i+1]-us[i])*f : spineParam(sp,X,us[i]);

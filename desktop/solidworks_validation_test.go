@@ -240,7 +240,7 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 						(report.Instances != 2 || report.Model.Solids != 2 || report.Model.SurfaceFaces != 2 || math.Abs(report.Model.SurfaceArea-800) > 1e-6) {
 						t.Fatalf("expected two solids plus two 400 mm² sheets: %+v", report.Model)
 					}
-					plan, err := tab.asmDoc.ExactAssemblyWithSheets(tab.asmBuild)
+					plan, err := tab.asmDoc.SolidWorksAssembly(tab.asmBuild, tab.explodeFactor)
 					if err != nil {
 						t.Fatal(err)
 					}

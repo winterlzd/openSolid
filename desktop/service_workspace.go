@@ -270,6 +270,7 @@ func (wm *WorkspaceManager) assemblyTab(doc *cad.AssemblyDoc, path string, saved
 		hiddenIDs:     map[string]bool{},
 		asmDoc:        doc,
 		asmBuild:      build,
+		explodeFactor: doc.SavedExplodeFactor,
 	}
 }
 
@@ -455,7 +456,9 @@ func (t *docTab) marshalDoc() ([]byte, error) {
 		if t.asmDoc == nil {
 			return nil, fmt.Errorf("装配体为空")
 		}
-		return t.asmDoc.Marshal()
+		asm := *t.asmDoc
+		asm.SavedExplodeFactor = t.explodeFactor
+		return asm.Marshal()
 	case DocKindDrawing:
 		if t.drwDoc == nil {
 			return nil, fmt.Errorf("工程图为空")
@@ -577,6 +580,7 @@ func (t *docTab) frameWithDocument(docJSON, label string) undoFrame {
 		edit3DID:        t.edit3DID, // port-sketch3d
 		hiddenIDs:       hiddenCopy,
 		activeSheetID:   t.activeSheetID,
+		explodeFactor:   t.explodeFactor,
 	}
 }
 
@@ -1007,6 +1011,7 @@ func (s *Solid) applyFrameLocked(ctx context.Context, t *docTab, f undoFrame, pr
 	switch t.kind {
 	case DocKindAssembly:
 		t.asmDrag = nil
+		t.explodeFactor = f.explodeFactor
 		t.lastInterference = nil
 	case DocKindDrawing:
 		if f.activeSheetID != "" && t.drwDoc != nil && t.drwDoc.Sheet(f.activeSheetID) != nil {

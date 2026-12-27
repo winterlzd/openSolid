@@ -2,7 +2,8 @@ import { expect, test } from "bun:test";
 import { trimClosedSpline } from "../integrations/sldprt/trim-closed-spline.js";
 import { cylinderArc, spunConic, analyticIntersections, ruledCircle, extrusionSection } from "../integrations/sldprt/conics.js";
 import { curveSeed } from "../integrations/sldprt/curve-seed.js";
-import { fitIntersection } from "../integrations/sldprt/rotated-fits.js";
+import { prepareSpunSpine, spunFoot } from "../integrations/sldprt/spun-offset.js";
+import { fitIntersection, fitSpunSpine } from "../integrations/sldprt/rotated-fits.js";
 import { joinSphereSeams } from "../integrations/sldprt/sphere-seams.js";
 import { splitWithCaps } from "../integrations/sldprt/spindle-caps.js";
 import { savedHiddenSolids, transferCounts } from "../integrations/sldprt/reader.js";
@@ -502,4 +503,74 @@ test("grid culling retains all eight nearest projection seeds in order, includin
     gridSeeds(s,g,h,tied,[0,0,0],top);
     expect(top).toEqual(Array.from({length:8},(_,j)=>({u:-4,v:.01+(2-.01)*j/h,d:5})));
   }
+});
+
+test("bevel tooth fits require the entire rational surface to rotate with the trim", () => {
+  const cone = {type:"cone", p:[3,2,1], a:[0,0,1], angle:Math.PI/4, r:1};
+  const ctrl = Array.from({length:4}, (_,i) => [[4,i*.3+2,1],[5,i*.2+2,2]]);
+  const weights = [[1,1],[.8,.9],[.8,.9],[1,1]];
+  const ku = [0,0,0,0,1,1,1,1], kv = [0,0,1,1];
+  const rotate = ([x,y,z]:number[]) => [5-y,x-1,z];
+  let calls = 0;
+  function solve() {
+    calls++;
+    return {curve:{type:"bspline",ctrl:[[4,2,1],[4.5,2.5,1.5],[5,2.6,2]]},t0:0,t1:1,error:2e-11};
+  }
+  function fit(turn:boolean, patch:object={}, tolerant=false, limit=1e-8) {
+    const cv = (p:number[]) => turn ? rotate(p) : p.slice();
+    const s = {type:"bspline", du:3,dv:1,ku,kv,weights,ctrl:ctrl.map(row=>row.map(cv)),...patch};
+    const a=cv([4,2,1]), b=cv([5,2.6,2]);
+    return fitIntersection({sameSense:true,tolerant}, {surfaces:[cone,s],chart:[a,cv([4.5,2.5,1.5]),b]},a,b,limit,solve);
+  }
+  const before = fit(false);
+  const after = fit(true);
+  expect(calls).toBe(1);
+  expect(after.curve.ctrl).toEqual(before.curve.ctrl.map(rotate));
+  expect(after.error).toBeGreaterThan(before.error);
+  fit(true,{weights:weights.map((row,i)=>i===1?[.8,.9000000001]:row)});
+  fit(true,{kv:[0,0,2,2]});
+  fit(true,{uPeriodic:true});
+  fit(true,{ctrl:ctrl.map((row,i)=>row.map((v,j)=>i===2 && j===0 ? [2,3,4] : rotate(v)))});
+  fit(true,{},true);
+  fit(true,{},false,2.1e-11);
+  expect(calls).toBe(7);
+});
+
+test("a signed revolved offset follows an open meridian beyond both end knots", () => {
+  const basis = {type:"spun",a:[0,0,1],c:[0,0,0],sense:1,
+    curve:{type:"bspline",dim:3,degree:1,knots:[0,0,1,1],ctrl:[[2,0,1],[2,0,-1]]}};
+  const offset = {type:"offset",basis,d:.5};
+  function spine(turn:boolean, radius=1, dy=0, support=offset, x=2.5) {
+    const spin=([a,b,c]:number[])=>turn ? [-b,a,c] : [a,b,c];
+    const chart=[spin([x,0,1.5]),spin([x,dy,0]),spin([x,0,-1.5])];
+    const cylinder={type:"cylinder",a:[0,0,1],p:spin([x,radius,0]),r:radius};
+    return {type:"intersection",chart,start:{p:chart[0]},end:{p:chart[2]},surfaces:[support,cylinder]};
+  }
+  let calls=0;
+  function solve(limit:number) {
+    calls++;
+    return {curve:{type:"bspline",ctrl:[[2.5,0,1.5],[2.5,0,0],[2.5,0,-1.5]]},error:limit*.25};
+  }
+  const original=fitSpunSpine(spine(false),1e-9,solve);
+  const copy=fitSpunSpine(spine(true),1e-9,solve);
+  expect(calls).toBe(1);
+  expect(copy.curve.ctrl[2]).toEqual([0,2.5,-1.5]);
+  expect(original.curve.ctrl[2]).toEqual([2.5,0,-1.5]);
+  expect(original.error).toBeLessThan(1e-11);
+  const cache = new Map();
+  const q=spunFoot(offset,[0,2.7,1.5],cache);
+  expect(q.q).toEqual([0,2.5,1.5]);
+  expect(q.d).toBeCloseTo(.2,12);
+  expect(spunFoot(offset,[-3,0,-1.5],cache).q).toEqual([-2.5,0,-1.5]);
+  expect(spunFoot(basis,[0,3,.7],cache).q).toEqual([0,2,.7]);
+  fitSpunSpine(spine(true,.9),1e-9,solve);
+  fitSpunSpine(spine(true,1,1e-5),1e-9,solve);
+  expect(calls).toBe(3);
+  const flipped={...offset,basis:{...basis,sense:-1}};
+  expect(prepareSpunSpine(spine(false,1,0,flipped))).toBeUndefined();
+  expect(prepareSpunSpine(spine(false,1,0,flipped,1.5))).toBe(flipped);
+  expect(spunFoot(flipped,[0,2,0],cache).q).toEqual([0,1.5,0]);
+  const skew={...basis,curve:{...basis.curve,ctrl:[[2,0,1],[2,.1,-1]]}};
+  expect(prepareSpunSpine(spine(false,1,0,{...offset,basis:skew}))).toBeUndefined();
+  expect(spunFoot(skew,[0,2,0],cache)).toBeUndefined();
 });

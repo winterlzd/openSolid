@@ -7,10 +7,12 @@
 | 文件 | 接收方可以查看的内容 | 交付前需另行核对 |
 | --- | --- | --- |
 | SLDPRT | 当前配置的闭合实体、开放片体或两者的组合，包含可转换的样条曲面、空腔及多个实体 | 不重建原特征树。材料按文档级处理，多材料件请另核质量。仅有网格或不支持的精确曲面可能拒绝转换。 |
-| SLDASM | 内嵌虚拟组件、子装配（含已确认的空框架）、重复实例和固定位置。每个零件要有实体，可带独立片体 | 不恢复运动、配合或外部文件关系。缺失的零件不能凭预览补齐。核对隐藏件、明细表和装配加工。 |
+| SLDASM | 内嵌虚拟组件、子装配（含已确认的空框架）、重复实例和当前显示位置。每个零件要有实体，可带独立片体 | 固定位置，不恢复爆炸步骤、运动、配合或外部文件关系。缺失的零件不能凭预览补齐。核对隐藏件、明细表和装配加工。 |
 | SLDDRW | 多页图纸、纸张尺寸、比例、纸面线段、文字注释及图片 | 图纸与三维模型不关联。表格和尺寸为纸面表达。1∶1 图纸的线条在草图中，其他比例在图纸格式中编辑。若输入仅有预览，输出图片的清晰度受原缓存限制。 |
 
 写出时从当前模型构造容器、对象表、几何、引用及图纸记录。解析几何保留仅对当前会话中未修改且通过校验的导入件生效。重新打开保存的 openSolid 工程或修改几何后，导出使用当前 B-Rep，不再使用上次导入的解析记录。转换器按支持的记录类型重新编号并写入几何及拓扑，不复制源文档的属性链、外部引用和宏。[固定记录的来源和重建方式](internal/exchange/swlayouts/README.md)列出所用的三个 MIT 授权项目。导出前后由 openSolid 独立回读。三维件还需要安装包内的 OCCT 与 SLDPRT 组件。检查报错时请先核对缺件、精确重建结果和支持范围，保留源文件。
+
+导出装配前请确认当前展开比例。需要交付收拢状态时请先收拢。读入的爆炸视图仅支持核对通过的顶层组件平移，保存至 `.osa` 后可调整。验证时分别核对装配坐标和显示坐标，避免把收拢时的物理位置当作展开时的显示位置。
 
 ## 复现步骤
 
@@ -73,5 +75,6 @@ powershell.exe -NoProfile -File .\scripts\verify-solidworks.ps1 -Directory $dir 
 | [直列四缸发动机](https://github.com/safwanikbal/Inline-4-Internal-Combustion-Engine-Solidworks/tree/e021519b284f96e151a921a4a030b7800068208b)、上述齿轮传动 | 装配工程图和齿轮工程图共 4 页。逐页缩略图为 640 × 480。核对活动页并去掉白边后，分别获得 989 × 764 和 992 × 702 像素的静态图，适合检查版面，不能用于精确量测。 |
 | [工业机械臂](https://github.com/FryFr/Industria_Robotics_Arm_Project/tree/6785544580d56fa0ec4a38450087d967950f345f)、[机器人项目](https://github.com/nyanekere/SolidWorks-Robotic-Arm-Project/tree/093a8f88a158a9ad95c4a93ad728fd9b1a61f9e4) | 另检查了 28 件零件、4 件装配及 27 份单页工程图的离线输出。32 份三维文件在打开、重建和实体检查时通过，82 个零件和 2 个子装配的位置通过对照，未计入原件对照批次。连同上一行的两份，29 份输出共 31 页，全部可打开，错误和警告均为零。齿轮及直四发动机两份原件通过图纸设置对照。其余 27 份原件在本机 Makers 版的空白会话均返回 65536。抽取两份校验内容一致的更名副本，`OpenDoc6` 和 `OpenDoc7` 结果相同。[错误码表](https://help.solidworks.com/2025/english/api/swconst/SOLIDWORKS.Interop.swconst~SOLIDWORKS.Interop.swconst.swFileLoadError_e.html)将该值列为同名文档已打开，本次 `swxJRNL.swj` 对 27 份原件逐一记录了学生版文件需要教育版才能打开的提示。该组只统计输出件检查，不代表与原件的图面或模型关联一致。 |
 | [行星齿轮减速器](https://github.com/MrJoenin/Robot-Actuator-Planetary-Gear-box-/tree/9cf8be659bff3fd26dd1e7bf56f69f62b4bfb680) | `carrier.SLDPRT` 的 4 个实体中有 1 个隐藏，体积约 2562.36 mm³。总装 `Assem7.SLDASM` 缺少引用，不计为通过。 |
-| [潜水泵](https://github.com/FLagbusted/submersible-water-pump-3d-model/tree/ba78a8ce9d260a11aedb74807c137cc9b926e89d) | `upper part.SLDPRT` 含 2 个实体和 1 个开放片体。原件与输出件在 SOLIDWORKS 中测得体积 12857.929094 mm³，独立曲面面积 2335.022984 mm²。叶轮有 39 个面和 94 条边。离线导出后再打开、再导出，两次输出逐字节一致，均通过 SOLIDWORKS 实体检查。电机保留 6 个实体和 139 个面，体积与原件相同。螺母、螺纹中段和下段按完整样条、权重及边界重建。下段的 SOLIDWORKS 原件及输出件体积相差约 0.00000002 mm³，早期 OCCT 读数与输出件相差约 1.05 mm³。 |
+| [双轴承装配](https://github.com/Dhrumil2118/Double_Bearing_Assembly/tree/0e9c8649851796266e797298090e99199efb416a) | 原件保存为收拢状态。10 个组件可在 openSolid 中展开并另存为 `.osa`。展开与收拢的两个离线输出均通过实机检查。对原件的只读副本调用 [ShowExploded2](https://help.solidworks.com/2026/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IAssemblyDoc~ShowExploded2.html) 切换视图，展开后全部 10 个实例的变换与输出件一致。 |
+| [潜水泵](https://github.com/FLagbusted/submersible-water-pump-3d-model/tree/ba78a8ce9d260a11aedb74807c137cc9b926e89d) | `upper part.SLDPRT` 含 2 个实体和 1 个开放片体。原件与输出件在 SOLIDWORKS 中测得体积 12857.929094 mm³，独立曲面面积 2335.022984 mm²。叶轮有 39 个面和 94 条边。离线导出后再打开、再导出，两次输出逐字节一致，均通过 SOLIDWORKS 实体检查。电机保留 6 个实体和 139 个面，体积与原件相同。螺母、螺纹中段和下段按完整样条、权重及边界重建。下段的 SOLIDWORKS 原件及输出件体积相差约 0.00000002 mm³，早期 OCCT 读数与输出件相差约 1.05 mm³。总装含 14 个实例、20 个实体和 1 个独立片体。恢复 13 个平移步骤后，输出的 14 个位置与原件正常打开及仅查看时一致，体积均约为 171784.4971 mm³。 |
 | [机械臂](https://github.com/Z-billi/roboArm/tree/b0071f6844370981ce9442562431a37a596f8f93) | 22 个独立零件全部通过原件对照，包含轴承内外圈、628 面大齿轮、431 面传动齿轮、座体、中臂膀和步进电机。`装配体1.SLDASM` 导出的 28 个零件位置与「仅查看」读到的保存位置一致。正常打开原件时有 15 个位置发生变化，因此 `matchesOriginal` 为假。`装配体2.SLDASM` 中两个空夹爪框架与 20 个零件的位置和体积通过对照。仅底座和其中一台步进电机有装配切除，切除量分别约为 3.37 和 42.22 mm³。SOLIDWORKS 高精度重算的原件和输出件总体积分别为 1842163.772041 和 1842163.772065 mm³。扩展接口另记为 1842163.320694 和 1842163.324138 mm³。 |

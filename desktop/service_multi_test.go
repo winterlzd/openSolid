@@ -540,6 +540,16 @@ func TestAssemblyOperationsExplodePatternInterferenceExportAndOpenPart(t *testin
 	if math.Abs(c2Exp.Pose.Pos.Z) > 1e-6 || math.Abs(c2Exp.DisplayPose.Pos.Z-50) > 1e-4 {
 		t.Fatalf("expected nominal Z=0 and exploded DisplayPose Z=50, got pose=%+v disp=%+v", c2Exp.Pose.Pos, c2Exp.DisplayPose.Pos)
 	}
+	// The view slider is transient between edits. Undoing removal of the
+	// current view must restore the displayed position as well as its steps.
+	deleted, err := s.DeleteExplodedView(evID)
+	if err != nil || deleted.Assembly.ExplodeFactor != 0 {
+		t.Fatal(err)
+	}
+	restoredView := s.Undo()
+	if restoredView.Assembly.ExplodeFactor != .5 || math.Abs(findComp(t, restoredView, c2ID).DisplayPose.Pos.Z-50) > 1e-4 {
+		t.Fatal("undo lost displayed explode distance")
+	}
 	if _, err := s.SetActiveExplodedView(evID, 0); err != nil {
 		t.Fatal(err)
 	}

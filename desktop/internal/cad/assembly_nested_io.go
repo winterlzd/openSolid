@@ -315,6 +315,9 @@ func checkAssemblyNode(doc *AssemblyDoc, depth int, nested bool, ancestors map[*
 		}
 		seen[p.ID] = true
 	}
+	if !isFinite(doc.SavedExplodeFactor) || doc.SavedExplodeFactor < 0 || doc.SavedExplodeFactor > 1 {
+		return 0, fmt.Errorf("爆炸比例必须在 0 至 1 之间")
+	}
 	for _, ev := range doc.ExplodedViews {
 		if ev == nil {
 			return 0, fmt.Errorf("装配体包含空爆炸视图")

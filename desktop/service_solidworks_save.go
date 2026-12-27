@@ -114,7 +114,7 @@ func editableExtension(kind DocKind) string {
 
 func (s *Solid) writeSolidWorks(w io.Writer, format string, target exportTarget, native []byte) error {
 	if format != "slddrw" {
-		target.allowAssemblySheets = format == "sldasm"
+		target.displayAssembly = format == "sldasm"
 		job, err := s.exactPlan(target)
 		if err != nil {
 			return err

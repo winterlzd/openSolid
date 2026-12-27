@@ -261,9 +261,9 @@ public:
 double faceArea(const TopoDS_Face &input, const BRepAdaptor_Surface &surface) {
     if (surface.GetType() == GeomAbs_OffsetSurface || surface.GetType() == GeomAbs_BSplineSurface)
         return opensolid_desktop::patchArea(input);
-    if (surface.GetType() == GeomAbs_Cylinder) {
+    if (surface.GetType() == GeomAbs_Cylinder || surface.GetType() == GeomAbs_Cone) {
         double area;
-        if (opensolid_desktop::ruledPatchArea(input,area)) return area;
+        if (opensolid_desktop::trimmedPatchArea(input,area)) return area;
     }
     if (surface.GetType() != GeomAbs_SurfaceOfExtrusion) {
         GProp_GProps props;

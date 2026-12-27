@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -134,7 +133,7 @@ func translateSolidWorksPart(parent context.Context, dir, reader, config string,
 	if config != "" {
 		args = []string{config}
 	}
-	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+	ctx, cancel := workerContext(parent, "import-sldprt")
 	defer cancel()
 	cmd := exec.CommandContext(ctx, reader, args...)
 	configureWorker(cmd)
@@ -146,7 +145,7 @@ func translateSolidWorksPart(parent context.Context, dir, reader, config string,
 			return nil, parent.Err()
 		}
 		if ctx.Err() != nil || strings.Contains(err.Error(), "cputime limit") {
-			return nil, fmt.Errorf("SLDPRT 读取超时，请尝试从源软件导出 STEP")
+			return nil, fmt.Errorf("SLDPRT 读取超时，请关闭其他高负载任务后重试")
 		}
 		msg := strings.TrimSpace(log.String())
 		if msg == "" {

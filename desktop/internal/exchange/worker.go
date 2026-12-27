@@ -111,7 +111,10 @@ func withWorkerDir(job func(exe, dir string) error) error {
 func workerContext(parent context.Context, mode string) (context.Context, context.CancelFunc) {
 	timeout := 2 * time.Minute
 	switch mode {
-	case "compare", "inspect-assembly", "import-assembly", "export-step", "export-iges", "export-assembly", "write-step", "write-iges", "write-assembly":
+	case "compare", "inspect-assembly", "import-assembly", "import-step", "import-iges", "import-sldprt",
+		"export-step", "export-iges", "export-assembly", "write-step", "write-iges", "write-assembly":
+		// Reading a part with hundreds of spline trims may also take
+		// several minutes, especially when importing an assembly.
 		// Bidirectional Boolean cuts can exceed a single inspection on
 		// large gear trains. Product trees require per-component checks.
 		// Verified exports integrate the source and the reloaded shape.

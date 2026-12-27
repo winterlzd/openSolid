@@ -32,6 +32,7 @@ type EmptyGroup struct {
 
 // ExactGroup describes a rigid component in the local frame of its parent.
 type ExactGroup struct {
+	ID                     string
 	Name                   string
 	Parent                 int
 	Pose                   Pose
@@ -111,6 +112,58 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 // STEP assembly exchange and collision checks use ExactAssembly.
 func (a *AssemblyDoc) ExactAssemblyWithSheets(build *AssemblyBuildResult) (*ExactAssemblyPlan, error) {
 	return a.assemblyPlan(build, true)
+}
+
+// SolidWorksAssembly freezes the displayed explosion in a separate plan.
+// The physical build, component definitions, cuts, mates and mass-property
+// requests stay in the assembled frame. Group poses are parent-relative,
+// while parts carry world poses, so only the top-level groups move.
+func (a *AssemblyDoc) SolidWorksAssembly(build *AssemblyBuildResult, factor float64) (*ExactAssemblyPlan, error) {
+	if !isFinite(factor) || factor < 0 || factor > 1 {
+		return nil, fmt.Errorf("爆炸比例必须在 0 至 1 之间")
+	}
+	plan, err := a.ExactAssemblyWithSheets(build)
+	if err != nil || factor == 0 || a.ActiveExplodeID == "" {
+		return plan, err
+	}
+	if a.ExplodedViewByID(a.ActiveExplodeID) == nil {
+		return nil, fmt.Errorf("找不到活动爆炸视图")
+	}
+	display := func(id string, pose *Pose) error {
+		rc := build.ByID[id]
+		if rc == nil || rc.Comp == nil {
+			return fmt.Errorf("找不到爆炸视图组件 %s", id)
+		}
+		p, ok := normalizeFinitePose(a.ExplodedPoseWithView(rc, a.ActiveExplodeID, factor))
+		if !ok {
+			return fmt.Errorf("组件 %s 的爆炸位置无效", id)
+		}
+		*pose = p
+		return nil
+	}
+	for i := range plan.Instances {
+		leaf := &plan.Instances[i]
+		if err := display(leaf.ID, &leaf.Pose); err != nil {
+			return nil, err
+		}
+	}
+	for i := 1; i < len(plan.Groups); i++ {
+		g := &plan.Groups[i]
+		if g.Parent == 0 {
+			if err := display(g.ID, &g.Pose); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for i := range plan.EmptyGroups {
+		g := &plan.EmptyGroups[i]
+		if g.Parent == 0 {
+			if err := display(g.ID, &g.Pose); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return plan, nil
 }
 
 func (a *AssemblyDoc) assemblyPlan(build *AssemblyBuildResult, allowSheets bool) (*ExactAssemblyPlan, error) {
@@ -337,7 +390,7 @@ func (p *ExactAssemblyPlan) groupOccurrences(title string, build *AssemblyBuildR
 				if !ok {
 					return fmt.Errorf("子装配 %s 的位姿无效", id)
 				}
-				g := ExactGroup{Name: name, Parent: group, Pose: pose,
+				g := ExactGroup{ID: id, Name: name, Parent: group, Pose: pose,
 					Hidden: c.Hidden, ExcludeFromBOM: c.ExcludeFromBOM}
 				if c.emptySWFrame() {
 					p.EmptyGroups = append(p.EmptyGroups, EmptyGroup{g, next})

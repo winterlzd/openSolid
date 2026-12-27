@@ -1182,12 +1182,16 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | 文档 | `format` | 回读范围 |
 | --- | --- | --- |
 | 零件 | `sldprt` | 当前配置的实体和独立曲面，回读检查实体数、独立曲面面数、体积及面积。单个闭合实体可做双向差集，多实体或混合件可比较重心和惯量。离线写入整件统一的材料及密度，不保留逐实体材料 |
-| 装配体 | `sldasm` | 未压缩组件的固定姿态，检查定义数、实例数、子装配数、位置和几何。每个组件至少要有一个实体，可带独立片体。另查总质量、各层隐藏及 openSolid 的排除明细表状态 |
+| 装配体 | `sldasm` | 未压缩组件当前显示位置的固定副本，检查定义数、实例数、子装配数、位置和几何。每个组件至少要有一个实体，可带独立片体。另查总质量、各层隐藏及 openSolid 的排除明细表状态 |
 | 工程图 | `slddrw` | 全部图纸，先用 `validate_drawing` 检查图纸。写出纸面线条、文字和图片，回读为非关联预览或静态矢量图元 |
 
 三平台由 openSolid 离线写入，不启动 SOLIDWORKS，不需要 COM、VBScript 或用户模板。工作区摘要中的 `offlineSolidWorksExport` 列出当前可用的格式。工程图支持本地写入，零件和装配还需随包的 OCCT 与 SLDPRT 组件。
 
 成功导出和成对保存会返回 `writer: "openSolid-offline"`、`experimental: true`、`scope` 和 `readbackVerified: true`。三维导出另有 `exact.model` 和 `exact.readback`。工作区状态 `solidWorksSheetBodies:true` 表示可写独立曲面。`solidWorksMixedAssembly:true` 表示装配零件可以同时包含实体和独立片体。这类装配的 `scope` 为 `fixed instances with separate sheet bodies`，面数和面积按未压缩的零件实例累计。零件的 `scope` 分为 `saved solids`、`sheet bodies`、`saved solids and sheet bodies`。用 `exact.model.surfaceFaces` 和 `surfaceArea` 核对独立曲面面数及面积（mm²）。回读由 openSolid 在替换目标文件前完成，结果不代表收件方已验证文件。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
+
+当 `workspace.status` 的 `solidWorksExplodedView` 为真时，打开原件的报告可带 `explodedView`、`explodedActive` 和 `explodedComponents`。数量为零或省略表示没有可核实的平移步骤。用 `assembly` 的 `inspect` 查阅 `explodeViewId`、`explodeName`、`explodeStepCount` 和 `explodeFactor`。顶层组件的 `pos` 始终是装配位置，展开时另有 `displayPos`，单位均为 mm。
+
+要交付收拢的装配体，先对 `assembly` 传入 `{"action":"explode","params":{"explodeFactor":0}}`。设为 1 可完全展开。导出 `sldasm` 时结果中的 `explodeFactor` 表示写出的显示状态，交换副本不含可收拢的步骤。保存为 `.osa` 可保留步骤和当前比例。质量评估、干涉检查和精确 STEP 继续使用未爆炸的坐标。
 
 需要可编辑副本时，改用 `workspace` 显式保存。这个操作递增修订号，返回 `path`、`editablePath` 和 `experimental:true`。在该标签内再次调用 `save` 时可省略 `path`，沿用已选的两个目标。文档引用、自动恢复和备份使用 `editablePath`。`workspace` 的 `settings` 返回 `defaultSolidWorks`，默认 `false`。该偏好只影响桌面保存面板，MCP 首次保存须明确给出路径。
 

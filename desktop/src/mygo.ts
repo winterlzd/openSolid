@@ -100,6 +100,7 @@ export interface AssemblyDoc {
   features?: (AssemblyFeature | null)[];
   explodedViews?: (ExplodedView | null)[];
   activeExplodeId?: string;
+  savedExplodeFactor?: number;
   nextId: number;
   created: string;
 }

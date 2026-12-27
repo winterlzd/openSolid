@@ -214,7 +214,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 					readiness, _ := t.asmDoc.ExactReadiness(t.asmBuild)
 					sheets = readiness.HasOpenSurface
 				}
-				describeSolidWorksExport(out, t.solidWorksPath, solids, sheets)
+				describeSolidWorksExport(out, t.solidWorksPath, solids, sheets, t.explodeFactor)
 			}
 		}
 		return mcp.JSONResult(out), nil
@@ -3419,6 +3419,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		return mcp.ErrorResult(err.Error()), nil
 	}
 	kind := active.kind
+	explodeFactor := active.explodeFactor
 	if target.frameID != "" && (kind != DocKindPart || format == "dxf") {
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult("frameId requires a 3D part export"), nil
@@ -3482,7 +3483,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		response["readbackVerified"] = verified
 	}
 	if exchange.IsSolidWorksFormat(format) {
-		describeSolidWorksExport(response, path, solids, sheets)
+		describeSolidWorksExport(response, path, solids, sheets, explodeFactor)
 	}
 	if args.FrameID != "" {
 		response["frameId"] = args.FrameID
@@ -4288,6 +4289,10 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 			"suppressed": c.Suppressed,
 		}
 		addAssemblyStyle(item, c, false)
+		if t.explodeFactor > 0 && t.asmDoc.ActiveExplodeID != "" && !c.Suppressed {
+			display := t.asmDoc.ExplodedPose(c.ID, t.explodeFactor)
+			item["displayPos"] = vec3Arr(display.Pos)
+		}
 		if c.EmbeddedAssembly != nil {
 			item["rigid"], item["leafCount"] = !c.Flexible, counts[c.ID]
 			if c.Flexible {
@@ -4388,6 +4393,12 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 	}
 	if t.asmDoc.Study != nil {
 		out["study"] = t.asmDoc.Study.Clone()
+	}
+	if ev := t.asmDoc.ExplodedViewByID(t.asmDoc.ActiveExplodeID); ev != nil {
+		out["explodeViewId"] = ev.ID
+		out["explodeName"] = ev.Name
+		out["explodeFactor"] = t.explodeFactor
+		out["explodeStepCount"] = len(ev.Steps)
 	}
 	out["componentCount"] = len(t.asmDoc.Components)
 	out["mateCount"] = len(t.asmDoc.Mates)

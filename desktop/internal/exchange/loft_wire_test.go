@@ -125,3 +125,72 @@ func TestRuledTolerantCylinderSeam(t *testing.T) {
 	assertRelNear(t, "Iyy", m.InertiaCOM.Iyy, m.InertiaCOM.Ixx, 1e-7)
 	assertRelNear(t, "Izz", m.InertiaCOM.Izz, m.Mass*radius*radius/2, 1e-7)
 }
+
+// A spherical band from -45 to 45 degrees, closed by two disks.
+// Both directions are rational quadratics. Reverse the knot order
+// between U and V to check both signs of the boundary integral.
+func TestTrimmedBandMoments(t *testing.T) {
+	requireOCCT(t)
+	const radius, n = 10., 5
+	a := radius / math.Sqrt2
+	want := 2 * math.Pi * a * (radius*radius - a*a/3)
+	for _, transpose := range []bool{false, true} {
+		p := []float64{6, 4, 2, 0}
+		long := []float64{0, 0, 0}
+		for i := 1; i < n; i++ {
+			k := float64(i*i) / (n * n)
+			long = append(long, k, k)
+		}
+		long = append(long, 1, 1, 1)
+		short := []float64{0, 0, 0, 1, 1, 1}
+		for q := 0; q < 4; q++ {
+			u, v := long, short
+			if transpose {
+				u, v = v, u
+			}
+			p = append(p, 2, 2, float64(len(u)-3), float64(len(v)-3))
+			p = append(p, u...)
+			p = append(p, v...)
+			for j := 0; j < len(v)-3; j++ {
+				for i := 0; i < len(u)-3; i++ {
+					row, col := j, i
+					if transpose {
+						row, col = i, j
+					}
+					z := a * float64(row-1)
+					r, w := a, 1.
+					if row == 1 {
+						r, w = 2*a, math.Sqrt(.5)
+					}
+					angle := float64(q)*math.Pi/2 + float64(col)*math.Pi/(4*n)
+					if col%2 != 0 {
+						k := math.Cos(math.Pi / (4 * n))
+						w *= k
+						r /= k
+					}
+					p = append(p, 143+r*math.Cos(angle), -53+r*math.Sin(angle), 17+z, w)
+				}
+			}
+		}
+		plan := &cad.ExactPlan{Steps: []cad.ExactStep{{Kind: 14, Values: p}}}
+		result, err := InspectPart(plan, 7850)
+		if err != nil || result.Model.Solids != 1 || result.Model.Faces != 6 || result.MassProperties == nil {
+			t.Fatalf("transpose %v: %v", transpose, err)
+		}
+		assertRelNear(t, "band volume", result.Model.Volume, want, 1e-7)
+		assertRelNear(t, "band area", result.Model.Area, 4*math.Pi*radius*a+2*math.Pi*a*a, 1e-7)
+		m := result.MassProperties
+		if m.CenterOfMass.Dist(cad.V3(143, -53, 17)) > 1e-6 {
+			t.Fatal(m.CenterOfMass)
+		}
+		r2, a2 := radius*radius, a*a
+		izz := m.Mass * math.Pi * a * (r2*r2 - 2*r2*a2/3 + a2*a2/5) / want
+		ixx := izz/2 + m.Mass*2*math.Pi*a*a2*(r2/3-a2/5)/want
+		assertRelNear(t, "band Ixx", m.InertiaCOM.Ixx, ixx, 1e-7)
+		assertRelNear(t, "band Iyy", m.InertiaCOM.Iyy, ixx, 1e-7)
+		assertRelNear(t, "band Izz", m.InertiaCOM.Izz, izz, 1e-7)
+		if math.Abs(m.InertiaCOM.Ixy)+math.Abs(m.InertiaCOM.Ixz)+math.Abs(m.InertiaCOM.Iyz) > 1e-7 {
+			t.Fatal(m.InertiaCOM)
+		}
+	}
+}

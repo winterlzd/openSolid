@@ -46,6 +46,9 @@ type SolidWorksOccurrence struct {
 }
 
 type SolidWorksAssemblyReport struct {
+	ExplodedActive      bool                       `json:"explodedActive,omitempty"`
+	ExplodedView        string                     `json:"explodedView,omitempty"`
+	ExplodedComponents  int                        `json:"explodedComponents,omitempty"`
 	FlexiblePlacements  int                        `json:"flexiblePlacements,omitempty"`
 	CachedDefinitions   int                        `json:"cachedDefinitions,omitempty"`
 	CachedInstances     int                        `json:"cachedInstances,omitempty"`
@@ -135,23 +138,24 @@ func (v swVerifiedPart) readback(name, config string, sum [sha256.Size]byte) (*c
 }
 
 type swImport struct {
-	cache        *ImportCache
-	needPaths    bool
-	verified     map[string]swVerifiedPart
-	ctx          context.Context
-	options      SolidWorksAssemblyOptions
-	report       *SolidWorksAssemblyReport
-	search       *swSearch
-	inputBytes   int64
-	archiveBytes int
-	parts        []*cad.ImportedBody
-	pending      *swPartRead
-	partCache    map[swPartKey]swPartResult
-	virtualParts map[swVirtualPart]swPartResult
-	loadedParts  map[int]bool
-	scenes       map[swFileKey]*swScene
-	ancestors    map[*swAssemblyModel]bool
-	closers      []*os.File
+	originalDisplayName string
+	cache               *ImportCache
+	needPaths           bool
+	verified            map[string]swVerifiedPart
+	ctx                 context.Context
+	options             SolidWorksAssemblyOptions
+	report              *SolidWorksAssemblyReport
+	search              *swSearch
+	inputBytes          int64
+	archiveBytes        int
+	parts               []*cad.ImportedBody
+	pending             *swPartRead
+	partCache           map[swPartKey]swPartResult
+	virtualParts        map[swVirtualPart]swPartResult
+	loadedParts         map[int]bool
+	scenes              map[swFileKey]*swScene
+	ancestors           map[*swAssemblyModel]bool
+	closers             []*os.File
 }
 
 // ImportSolidWorksAssembly uses the native instance graph for all placement
@@ -205,7 +209,15 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 	scene := &swScene{tree: t, streams: streams, root: t.files[m.FileID]}
 	// The saved display frames only describe the last active configuration.
 	saved := len(t.Configs) == 1 || bool(cfg.Recent)
+	var exploded *swExplosion
 	if saved && !report.Stale {
+		exploded = swSavedExplosion(streams, cfg.ID, scene.root)
+		if exploded != nil {
+			s.needPaths = true
+			s.originalDisplayName = exploded.original
+			report.ExplodedView = exploded.name
+			report.ExplodedActive = exploded.active
+		}
 		for _, model := range t.Models {
 			for _, ref := range model.Refs {
 				if ref.Flexible {
@@ -226,9 +238,12 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 		return nil, report, err
 	}
 	report.Count = len(report.Instances)
-	if s.needPaths && report.Flexible {
+	var offsets map[*cad.SolidWorksInstance]cad.Vec3
+	if s.needPaths && (report.Flexible || exploded != nil) {
 		display, _ := swDisplayRecords(scene, report)
 		report.FlexiblePlacements = swFlexiblePositions(report, nodes, display)
+		offsets = exploded.match(report, display)
+		report.ExplodedComponents = len(offsets)
 	}
 	var records []swMateRecord
 	if opts.ReportOnly || opts.RecoverMates {
@@ -273,6 +288,9 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 	}
 	title := strings.TrimSuffix(report.File, filepath.Ext(file))
 	doc, err := cad.NewImportedAssembly(title, s.parts, nodes)
+	if err == nil && !exploded.attach(doc, offsets) {
+		report.ExplodedComponents = 0
+	}
 	if err == nil && report.MeshInstances > 0 && !opts.SkipInference && Available() {
 		report.InferredInstances, err = inferEmbeddedFeatures(ctx, doc, false)
 		if err != nil {
@@ -313,6 +331,10 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 	}
 	// Stable addresses let a worker finish while the next source is
 	// being resolved. Drain it on every exit, including cancellation.
+	displayName := parent.Name
+	if parentID == "" && s.originalDisplayName != "" {
+		displayName = s.originalDisplayName
+	}
 	nodes := make([]cad.ImportedNode, len(parent.Refs))
 	defer s.finishPart()
 	seen := map[string]bool{}
@@ -352,7 +374,7 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 		*node = cad.ImportedNode{Name: name, PartName: r.Name, Part: cad.ImportedPlaceholder, Suppressed: true, Pose: cad.IdentityPose(), Hidden: item.Hidden, ExcludeFromBOM: item.Excluded, SolidWorks: src}
 		m := scene.tree.models[r.Ref]
 		if s.needPaths || s.options.ReportOnly || s.options.UseCachedMeshes || s.options.RecoverMates && scene.hasSplitDisplay() {
-			item.displayPath = displayPrefix + r.Name + "-" + r.Number + "@" + parent.Name
+			item.displayPath = displayPrefix + r.Name + "-" + r.Number + "@" + displayName
 			item.displayModel = m
 		}
 		var target *swSourceFile
