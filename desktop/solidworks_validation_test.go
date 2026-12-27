@@ -15,6 +15,10 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
 
+type swExpectedState struct {
+	Hidden, Excluded bool
+}
+
 type swExpectedInstance struct {
 	Solids, SurfaceFaces      uint32
 	VolumeMM3, SurfaceAreaMM2 float64
@@ -59,6 +63,36 @@ func mixedAssemblyFixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "混合片体装配.osa")
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Use all four combinations on a shared definition. A hidden
+// occurrence can still belong in the BOM and vice versa.
+func componentFlagsFixture(t *testing.T) string {
+	t.Helper()
+	part := cad.NewPresetPart("block")
+	grp := cad.NewAssemblyDoc("紧固件组")
+	for i := range 4 {
+		pose := cad.IdentityPose()
+		pose.Pos.X = 100 * float64(i)
+		grp.Components = append(grp.Components, &cad.AssemblyComponent{ID: grp.NewID("c"), Name: fmt.Sprintf("定位块<%d>", i+1), PartName: "定位块", InstanceNum: i + 1,
+			EmbeddedPart: part, Pose: pose, Fixed: true, Hidden: i&1 != 0, ExcludeFromBOM: i&2 != 0})
+	}
+	a := cad.NewAssemblyDoc("明细表与显示")
+	for i := range 2 {
+		p := cad.IdentityPose()
+		p.Pos.Y = 200 * float64(i)
+		a.Components = append(a.Components, &cad.AssemblyComponent{ID: a.NewID("c"), Name: fmt.Sprintf("紧固件组<%d>", i+1), PartName: grp.Title, InstanceNum: i + 1,
+			EmbeddedAssembly: grp, Pose: p, Fixed: true, Hidden: i == 1, ExcludeFromBOM: i == 0})
+	}
+	data, err := cad.MarshalAssembly(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), a.Title+".osa")
 	if err = os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +151,7 @@ func swValidationCases(t *testing.T) []swValidationCase {
 	}
 	list := os.Getenv("OPEN_SOLID_SW_VERIFY_LIST")
 	if list == "" {
-		files = append(files, machinedAssemblyFixture(t), emptyFrameFixture(t), mixedAssemblyFixture(t))
+		files = append(files, machinedAssemblyFixture(t), emptyFrameFixture(t), mixedAssemblyFixture(t), componentFlagsFixture(t))
 	} else {
 		data, err := os.ReadFile(list)
 		if err != nil {
@@ -217,17 +251,18 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 			// Capture the source before writing. A stable rebuild of a
 			// partially populated file is not sufficient for interoperability.
 			var expected struct {
-				Solids           uint32
-				SurfaceFaces     uint32
-				SurfaceAreaMM2   float64
-				HiddenSolids     []uint32
-				Components       int
-				VolumeMM3        float64
-				Sheets           []swExpectedSheet
-				Active           string
-				Placements       [][]float64
-				InstanceGeometry []swExpectedInstance
-				GroupPlacements  [][]float64
+				Solids                  uint32
+				SurfaceFaces            uint32
+				SurfaceAreaMM2          float64
+				HiddenSolids            []uint32
+				Components              int
+				VolumeMM3               float64
+				Sheets                  []swExpectedSheet
+				Active                  string
+				Placements              [][]float64
+				InstanceGeometry        []swExpectedInstance
+				PartStates, GroupStates []swExpectedState
+				GroupPlacements         [][]float64
 			}
 			tab := s.ws.activeTab()
 			if d := tab.drwDoc; d != nil {
@@ -263,9 +298,11 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 						}
 						world[i] = world[group.Parent].Mul(group.Pose)
 						expected.GroupPlacements = append(expected.GroupPlacements, swWorldPose(world[i]))
+						expected.GroupStates = append(expected.GroupStates, swExpectedState{group.Hidden, group.ExcludeFromBOM})
 					}
 					for _, frame := range plan.EmptyGroups {
 						expected.GroupPlacements = append(expected.GroupPlacements, swWorldPose(world[frame.Parent].Mul(frame.Pose)))
+						expected.GroupStates = append(expected.GroupStates, swExpectedState{frame.Hidden, frame.ExcludeFromBOM})
 					}
 					// Compare each pose with the exact geometry that belongs
 					// there. Equal totals can hide swapped machined parts.
@@ -281,6 +318,7 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 					for _, part := range plan.Instances {
 						expected.Placements = append(expected.Placements, swWorldPose(part.Pose))
 						expected.InstanceGeometry = append(expected.InstanceGeometry, defs[part.Part])
+						expected.PartStates = append(expected.PartStates, swExpectedState{part.Hidden, part.ExcludeFromBOM})
 					}
 				} else {
 					expected.Solids = report.Model.Solids

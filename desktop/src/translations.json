@@ -1394,6 +1394,8 @@
   "草图平面": ["Sketch plane", "スケッチ平面"],
   "隐藏草图": ["Hide sketch", "スケッチを非表示"],
   "显示草图": ["Show sketch", "スケッチを表示"],
+  "零部件属性…": ["Component Properties…", "構成部品プロパティ…"],
+  "从材料明细表中排除": ["Exclude from bill of materials", "部品表から除外"],
   "隐藏零部件": ["Hide component", "構成部品を非表示"],
   "显示零部件": ["Show component", "構成部品を表示"],
   "隐藏曲面": ["Hide surface", "サーフェスを非表示"],

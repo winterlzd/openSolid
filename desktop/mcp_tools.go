@@ -3809,13 +3809,17 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 		decoder := json.NewDecoder(bytes.NewReader(args.Params))
 		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&patch); err != nil || patch.IsEmpty() {
-			return nil, mcp.InvalidParamsError("params requires material, density, description, color or transparent")
+			return nil, mcp.InvalidParamsError("params requires material, density, description, color, transparent or excludeFromBom")
 		}
 		snap, err := a.svc.SetComponentProperties(args.ComponentID, patch, args.DocID, args.Revision)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(map[string]any{"docId": snap.DocID, "componentId": args.ComponentID, "revision": snap.Revision, "changed": snap.Revision != args.Revision}), nil
+		result := map[string]any{"docId": snap.DocID, "componentId": args.ComponentID, "revision": snap.Revision, "changed": snap.Revision != args.Revision}
+		if patch.ExcludeFromBOM != nil {
+			result["excludeFromBom"] = *patch.ExcludeFromBOM
+		}
+		return mcp.JSONResult(result), nil
 
 	case "set_configuration":
 		if args.ConfigurationID == nil {

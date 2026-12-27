@@ -4332,9 +4332,6 @@ func addConfigurationSummary(item map[string]any, rc *cad.ResolvedComponent) {
 			item["importedSurfaceFaces"] = b.ImportedMetrics.SurfaceFaces
 		}
 	}
-	if rc.Comp.ExcludeFromBOM {
-		item["excludeFromBom"] = true
-	}
 	if rc.Comp.ConfigurationID != "" {
 		item["configurationId"] = rc.Comp.ConfigurationID
 	}
@@ -5641,6 +5638,12 @@ func addPropertyText(out map[string]any, key, value string, detail bool) {
 }
 
 func addAssemblyStyle(out map[string]any, c *cad.AssemblyComponent, detail bool) {
+	if c.Hidden {
+		out["hidden"] = true
+	}
+	if c.ExcludeFromBOM {
+		out["excludeFromBom"] = true
+	}
 	if c.Transparent {
 		out["transparent"] = true
 	}

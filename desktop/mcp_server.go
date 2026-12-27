@@ -396,7 +396,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Mate/BOM. Paged inspect.",
+		Description: "Mate/BOM. properties params.excludeFromBom. Paged inspect.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

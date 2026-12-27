@@ -951,6 +951,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 - `assembly` 的 `insert` 可选 `configurationId`，省略则跟随源零件。对已有直接实例调用 `{"action":"set_configuration","componentId":"c2","configurationId":"cfg18"}`。空字符串恢复跟随，未传入标识则拒绝。实例配置不会改变已打开源零件的活动行。阵列继承源实例。
 - `assembly` 的 `inspect` 以 `configurationId` 表示固定引用，`resolvedId` 与 `configurationName` 表示实际使用行，`configurations` 列出可选行。源行失效时返回 `configurationError`，不会静默替换，需重新指定或撤销源修改。失败时禁用质量、干涉和几何交付。
+- `assembly.properties` 的 `params.excludeFromBom` 为布尔值，传 `true` 排除，`false` 恢复。直接零件和子装配都可使用。子装配只允许单独修改该项。`assembly.inspect` 以 `hidden` 和 `excludeFromBom` 分别标识隐藏与排除，默认值为假。明细表跳过被排除的整组实例，装配物理质量及几何保持不变。
 - `assembly.properties` 用最新 `assembly.inspect` 的 `docId`、`revision` 和直接零件 `componentId`。`params` 只传要改的字段，合为一次可撤销修改。`density` 为可计算的正数，单位 kg/m³。材料和零件说明为不含控制字符的单行 UTF-8 文本，各最多 4096 字节。空字符串清除材料名、说明或颜色，清除名称后保留原密度。`color` 使用 `#rrggbb`。阵列继承种子，刚性子装配内部请先改源再刷新。概要中超长说明设 `descriptionTruncated`，指定直接零件可查全文。
 - `drawing.auto_balloon` 建立关联明细表。`drawing.inspect` 返回 `docId`、`revision`、`bom[]` 中的表标识 `id`、毫米宽高、超框时的 `outsideFrame` 和 `rows`。各行包含 `item`、零件名、配置、材料、说明和数量。`massBasis` 为 `mesh` 或 `occt` 时有单件质量 `kgEach`，为 `unavailable` 时用 `refresh_bom` 重算。在[铝板表面处理](testdata/r5/finish-plates.osa)中，同配置零件按不同表面要求分为数量 2 和 1 两行，单纯改色不会拆行。
 - `drawing.edit_bom` 的 `bom` 对象填本次查询的图纸标识、修订号、表标识、项目号与新说明。只覆盖图纸行，传 `""` 恢复零件说明。旧修订拒绝写入，重新查询后确认目标。以下标识和修订号只作示例。
@@ -1558,6 +1559,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 用 `scopeCompIds` 限制加工范围，默认包含所有相交实例。`planeNormal`、`planeXDir` 可定向加工平面，`depth` 为盲孔全径深度，`drillPointAngle` 只用于单向盲孔，0 表示平底。`requireExact` 每次请求单独指定，要求完整装配可精确构建且当前特征确实移除材料，否则不提交。`inspect` 的 `displayTargets` 和 `changedInstances` 根据显示几何统计。大列表只回传前 32 项和总数。可携带 `docId`、`revision` 防止覆盖其他编辑。
+- `workspace` 使用 `action=open`、`reportOnly=true` 查看 SLDPRT 配置。多分区文件在两个索引都能验证唯一且未过期的保存配置时，`configurations[].recent` 为 `true`。未返回该字段时不能假定最小编号有效。没有独立模型头的旧零件在自动导入时优先使用该标记。显式 `configurationId` 始终优先。
 - 用 `workspace` 打开零件，例如 `{"action":"open","path":"/work/bracket.FCStd"}`。可省略 `docKind` 或指定 `part`。成功返回新文档 ID、修订号与 `imported`（文件名、格式、精确几何量）。用 `export` 写出，例如 `{"format":"fcstd","path":"/work/copy.FCStd"}`，可指定 `frameId`。检查 `exact.model` 和 `exact.readback`。格式与扩展名必须匹配。用 `workspace` 的 `action=save` 保存可继续建模的 `.osd`。
 - `workspace` 打开 SOLIDWORKS 零件时，可调用 `{"action":"open","path":"/path/to/part.SLDPRT","params":{"sketchMode":"auto"}}`。默认 `auto` 尽量恢复同一配置的独立二维草图，`skip` 仅打开实体，`require` 仅在有草图索引且每张草图均识别出几何时打开。失败时保留原工作区。该选项仅用于打开 `.sldprt`。
 - `imported.parasolid.sketchStatus` 为 `skipped`、`unavailable`、`defeatured`、`partial` 或 `geometry`。导入时的 `sketchesFound`、`sketchesRecovered`、`sketchDimensions` 和 `drivingDimensions` 分别表示索引数、恢复数、读取到的源标注数和转为驱动尺寸的数量，零值可能省略。即使状态为 `geometry`，仍可能缺少约束、支撑依赖或特征历史。

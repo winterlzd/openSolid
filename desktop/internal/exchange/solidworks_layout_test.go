@@ -172,6 +172,45 @@ func TestSWNativeAssemblyRefs(t *testing.T) {
 	}
 }
 
+func TestSWManagerOccurrenceFlags(t *testing.T) {
+	l, err := assemblyLayout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Repeat the same part with independent display/BOM choices. The first
+	// link carries the root reference, all following records are shorter.
+	g := swGroup{swVirtual: swVirtual{name: "Parent_A0", group: true}, docs: []*swVirtual{{name: "Ring_P0"}}}
+	for i := range 4 {
+		g.refs = append(g.refs, swPlacement{number: i + 1, hidden: i&1 != 0, excluded: i&2 != 0})
+	}
+	data := g.manager(l)
+	at := len(l["@/manager"]) + 4 + len(l["@/objects"])
+	for i := len(g.refs) - 1; i >= 0; i-- {
+		r := g.refs[i]
+		id := swString(g.instance(r))
+		pos := bytes.Index(data, id)
+		if pos < at+20 {
+			t.Fatalf("missing record for %s", g.instance(r))
+		}
+		word := func(offset int) uint32 { return binary.LittleEndian.Uint32(data[at+offset:]) }
+		visible, bom := uint32(1), uint32(0)
+		if r.hidden {
+			visible = 0
+		}
+		if r.excluded {
+			bom = 1
+		}
+		if word(4) != 1+visible || word(12) != visible || word(16) != bom {
+			t.Fatalf("%s got display %d/%d and exclusion %d", g.instance(r), word(4), word(12), word(16))
+		}
+		link := "@/nextLink"
+		if i == len(g.refs)-1 {
+			link = "@/link"
+		}
+		at = pos + len(id) + len(l[link])
+	}
+}
+
 func TestSWNativeNoteSpacing(t *testing.T) {
 	sh := cad.NewDrawingDoc("A3", "A3", "landscape").ActiveSheet()
 	at := cad.V2(80, 120)

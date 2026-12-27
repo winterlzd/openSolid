@@ -16,7 +16,7 @@ import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from ".
 import { initWindowsUI, setWindowsWorkspaceTheme } from "./windows_ui";
 import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
 import { renderExactPanel } from "./ui_exact";
-import { showComponentProperties } from "./ui_component";
+import { componentPropertyItems, showComponentProperties } from "./ui_component";
 import { showFileReferences } from "./ui_file_references";
 import { showReferenceRepair } from "./ui_reference_repair";
 import { showSketchRepair } from "./ui_sketch_repair";
@@ -46,6 +46,7 @@ import {
   type FaceRef,
   type FeatureInput,
   type HoleStandardSpec,
+  type ComponentView,
   type MateInput,
   type MateRef,
   type MateView,
@@ -1961,6 +1962,22 @@ function openSelectOther(clientX: number, clientY: number) {
   });
 }
 
+function componentPropertyCommand(cmd: string, source: SnapshotEx, comp: ComponentView): boolean {
+  if (cmd !== "properties" && cmd !== "excludeFromBom") return false;
+  const { docId, revision, assembly } = source;
+  if (comp.patternId || !assembly || snap?.docId !== docId || snap.revision !== revision) return true;
+  if (cmd === "excludeFromBom") {
+    void Solid.setComponentProperties(comp.id, { excludeFromBom: !comp.excludeFromBom }, docId, revision)
+      .then(apply).catch(err => showToast(err, true));
+  } else if (!comp.rigid && !comp.flexible) {
+    const copies = assembly.components.filter(c => c.patternSourceId === comp.id).length;
+    showComponentProperties(comp, copies, async patch => {
+      apply(await Solid.setComponentProperties(comp.id, patch, docId, revision));
+    });
+  }
+  return true;
+}
+
 function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clientY: number, additive = false) {
   const items: ContextMenuItem[] = [];
   const source = snap;
@@ -2060,6 +2077,7 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
     );
   }
   let isolateId = "";
+  let propertyOwner: ComponentView | undefined;
   if (source?.isolation && viewportVisibilityReady()) {
     items.push({ separator: true }, { id: "vis:exitIsolation", label: "退出孤立", icon: "done", shortcut: "Esc" });
   } else if (source && hit && viewportVisibilityReady()) {
@@ -2068,7 +2086,9 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
       const owner = source.assembly.components.find(c => c.id === (leaf?.ownerId ?? hit.componentId));
       if (owner && !owner.hidden && !owner.suppressed) isolateId = owner.id;
       if (owner && !owner.hidden && !owner.suppressed && !owner.patternId) {
-        items.push({ separator:true }, { id:"vis:toggle:component:" + owner.id, label:"隐藏零部件", icon:"eye", shortcut:"Tab" });
+        propertyOwner = owner;
+        items.push({ separator:true }, { id:"vis:toggle:component:" + owner.id, label:"隐藏零部件", icon:"eye", shortcut:"Tab" },
+          ...componentPropertyItems(owner));
       }
     } else if (hit.bodyId && source.docType === "part" && source.bodies?.some(b => b.id === hit.bodyId && !b.hidden)) {
       isolateId = hit.bodyId;
@@ -2079,6 +2099,7 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
     items.push({ id: "vis:isolate", label: "孤立", icon: "hideShow" });
   }
   showContextMenu(items, clientX, clientY, (cmd, e) => {
+    if (source && propertyOwner && componentPropertyCommand(cmd, source, propertyOwner)) return;
     if (cmd === "vis:isolate") { isolateItem(source, isolateId); return; }
     if (cmd === "vis:exitIsolation") { void changeIsolation("exit", [], source); return; }
     if (cmd.startsWith("vis:toggle:") && (snap?.docId !== source?.docId || snap?.revision !== source?.revision)) return;
@@ -3068,14 +3089,8 @@ function renderTreePanel() {
           if (source.isolation) void changeIsolation("exit", [], source);
           else isolateItem(source, compId);
         },
-        properties(comp) {
-          if (!snap?.assembly || (comp.rigid || comp.flexible) || comp.patternId) return;
-          const { docId, revision } = snap;
-          const copies = snap.assembly.components.filter(c => c.patternSourceId === comp.id).length;
-          showComponentProperties(comp, copies, async patch => {
-            apply(await Solid.setComponentProperties(comp.id, patch, docId, revision));
-          });
-        },
+        properties(comp) { componentPropertyCommand("properties", source, comp); },
+        toggleBom(comp) { componentPropertyCommand("excludeFromBom", source, comp); },
         configure(comp) {
           if (!snap) return;
           const { docId, revision } = snap;
@@ -10678,11 +10693,14 @@ async function nativeAction({kind,id,value}:NativeAction){
       if(type==="component"&&comp){
         const parts = comp.solidWorks && !comp.suppressed && !comp.flexible && !comp.patternId && !comp.sourcePath && !comp.sourceDocId
           ? comp.rigid ? (snap.assembly?.leaves ?? []).filter(c=>c.ownerId===id && c.solidWorks && !c.patternId) : [comp] : [];
-        const currentDoc = snap.docId, revision = snap.revision;
+        const source = snap, currentDoc = source.docId, revision = source.revision;
         showContextMenu([...(parts.length ? [{id:"openPart",label:t("打开零件")}] : []),
           {id:"fixed",label:comp.fixed?"浮动":"固定"},{id:"visible",label:comp.hidden?"显示":"隐藏"},
-          {id:"suppress",label:comp.suppressed?"解除压缩":"压缩"},{id:"rename",label:"重命名"}],4,y,cmd=>{
-            if(cmd==="rename"){startInlineRenameForNode(id,type);return}
+          {id:"suppress",label:comp.suppressed?"解除压缩":"压缩"},
+          ...componentPropertyItems(comp), {id:"rename",label:"重命名"}],4,y,cmd=>{
+          if (snap?.docId !== currentDoc || snap.revision !== revision) return;
+          if (componentPropertyCommand(cmd, source, comp)) return;
+          if(cmd==="rename"){startInlineRenameForNode(id,type);return}
           if(cmd==="openPart") {
             const open = async () => {
               const selected = parts.length === 1 ? parts[0]!.id : (await nativeDialog(t("打开零件"),comp.name,parts.map(p=>({

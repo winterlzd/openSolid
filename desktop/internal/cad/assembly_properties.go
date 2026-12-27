@@ -8,11 +8,12 @@ import (
 // ComponentPropertyPatch updates only the supplied fields. Empty strings
 // clear text and color. Density is always a finite positive value in kg/m³.
 type ComponentPropertyPatch struct {
-	Description *string  `json:"description,omitempty"`
-	Material    *string  `json:"material,omitempty"`
-	Density     *float64 `json:"density,omitempty"`
-	Color       *string  `json:"color,omitempty"`
-	Transparent *bool    `json:"transparent,omitempty"`
+	Description    *string  `json:"description,omitempty"`
+	Material       *string  `json:"material,omitempty"`
+	Density        *float64 `json:"density,omitempty"`
+	Color          *string  `json:"color,omitempty"`
+	Transparent    *bool    `json:"transparent,omitempty"`
+	ExcludeFromBOM *bool    `json:"excludeFromBom,omitempty"`
 }
 
 // IsEmpty reports whether p specifies no property fields to update.
@@ -21,7 +22,7 @@ func (p ComponentPropertyPatch) IsEmpty() bool {
 		p.Material == nil &&
 		p.Density == nil &&
 		p.Color == nil &&
-		p.Transparent == nil
+		p.Transparent == nil && p.ExcludeFromBOM == nil
 }
 
 // SetComponentProperties changes a single real occurrence atomically. The
@@ -34,7 +35,11 @@ func (a *AssemblyDoc) SetComponentProperties(compID string, patch ComponentPrope
 	if c == nil || c.PatternID != "" {
 		return false, fmt.Errorf("未找到直接零件 %q", compID)
 	}
-	if c.EmbeddedAssembly != nil {
+	// A subassembly owns its style. The parent owns the BOM setting
+	// of this particular occurrence, independently of its children.
+	local := patch
+	local.ExcludeFromBOM = nil
+	if c.EmbeddedAssembly != nil && !local.IsEmpty() {
 		return false, fmt.Errorf("请在源装配中编辑零件属性后更新刚性快照")
 	}
 	if patch.IsEmpty() {
@@ -42,6 +47,9 @@ func (a *AssemblyDoc) SetComponentProperties(compID string, patch ComponentPrope
 	}
 
 	next := *c
+	if patch.ExcludeFromBOM != nil {
+		next.ExcludeFromBOM = *patch.ExcludeFromBOM
+	}
 	var style ProductStyle
 	if patch.Description != nil {
 		desc, err := normalizeProductText("明细表说明", *patch.Description)

@@ -277,9 +277,14 @@ func (g *swGroup) manager(l swLayout) []byte {
 		} else {
 			m.Write(l["@/next"])
 		}
+		// These are per-occurrence display and BOM settings. SOLIDWORKS
+		// reads the manager record even when the XML index is present.
 		if r.hidden {
 			swPut32(m.Bytes(), at+4, 1)
 			swPut32(m.Bytes(), at+12, 0)
+		}
+		if r.excluded {
+			swPut32(m.Bytes(), at+16, 1)
 		}
 		m.u32(24 + i)
 		m.u16(0x8017)

@@ -4288,6 +4288,8 @@ func TestMCPAssemblyPropertyPatch(t *testing.T) {
 	before := inspect("")
 	for _, bad := range []obj{
 		req(before, "c3", obj{"color": "#123456"}),
+		req(before, "c3", obj{"excludeFromBom": true, "material": "钢"}),
+		req(before, "pat6:c2:1:0", obj{"excludeFromBom": true}),
 		req(before, "c3/c2", obj{"density": 2700}),
 		req(before, "pat6:c2:1:0", obj{"material": "铝"}),
 		req(before, "c2", obj{"transparent": true, "color": "#fff"}),
@@ -4300,7 +4302,7 @@ func TestMCPAssemblyPropertyPatch(t *testing.T) {
 			t.Fatal("unexpected edit", bad["componentId"])
 		}
 	}
-	for _, bad := range []obj{{}, {"density": 2700, "matrial": "Al"}, {"material": 42}} {
+	for _, bad := range []obj{{}, {"density": 2700, "matrial": "Al"}, {"material": 42}, {"excludeFromBom": "true"}} {
 		if res := c.rpc("tools/call", obj{"name": "assembly", "arguments": req(before, "c2", bad)}); res.Error == nil {
 			t.Fatalf("invalid patch accepted: %v", bad)
 		}
@@ -4309,9 +4311,9 @@ func TestMCPAssemblyPropertyPatch(t *testing.T) {
 		t.Fatal("rejected patch wrote data")
 	}
 	desc := strings.Repeat("喷砂", 28)
-	edit := req(before, "c2", obj{"color": "#4B8FD6", "material": " 6061-T6 铝合金  ", "description": desc, "density": 2700, "transparent": true})
+	edit := req(before, "c2", obj{"color": "#4B8FD6", "material": " 6061-T6 铝合金  ", "description": desc, "density": 2700, "transparent": true, "excludeFromBom": true})
 	after := c.mustTool("assembly", edit)
-	if after["changed"] != true || after["docId"] != start.DocID || num(after, "revision") <= num(before, "revision") {
+	if after["excludeFromBom"] != true || after["changed"] != true || after["docId"] != start.DocID || num(after, "revision") <= num(before, "revision") {
 		t.Fatal(after)
 	}
 	if _, bad, _ := c.callTool("assembly", edit); !bad {
@@ -4325,7 +4327,7 @@ func TestMCPAssemblyPropertyPatch(t *testing.T) {
 	}
 	for _, id := range []string{"c2", "pat6:c2:1:0"} {
 		detail := inspect(id)
-		if detail["color"] != "#4b8fd6" || detail["transparent"] != true || detail["material"] != "6061-T6 铝合金" || detail["density"] != 2700. || detail["description"] != desc {
+		if detail["excludeFromBom"] != true || detail["color"] != "#4b8fd6" || detail["transparent"] != true || detail["material"] != "6061-T6 铝合金" || detail["density"] != 2700. || detail["description"] != desc {
 			t.Fatal(detail)
 		}
 		if id != "c2" && detail["patternSourceId"] != "c2" {
@@ -4333,13 +4335,33 @@ func TestMCPAssemblyPropertyPatch(t *testing.T) {
 		}
 	}
 	c.mustTool("workspace", obj{"action": "undo"})
-	if v := inspect("c2"); v["material"] != "合金钢" || v["density"] != 7850. || v["color"] != "#829ab0" || v["transparent"] == true || v["description"] != start.Assembly.Components[0].Description {
+	if v := inspect("c2"); v["excludeFromBom"] == true || v["material"] != "合金钢" || v["density"] != 7850. || v["color"] != "#829ab0" || v["transparent"] == true || v["description"] != start.Assembly.Components[0].Description {
 		t.Fatal(v)
 	}
 	c.mustTool("workspace", obj{"action": "redo"})
-	c.mustTool("assembly", req(inspect("c2"), "c2", obj{"description": "", "color": "", "transparent": false}))
-	if v := inspect("c2"); v["color"] != nil || v["transparent"] == true || v["description"] != nil || v["density"] != 2700. {
+	if inspect("c2")["excludeFromBom"] != true {
+		t.Fatal("redo lost BOM setting")
+	}
+	c.mustTool("assembly", req(inspect("c2"), "c2", obj{"description": "", "color": "", "transparent": false, "excludeFromBom": false}))
+	if v := inspect("c2"); v["excludeFromBom"] == true || v["color"] != nil || v["transparent"] == true || v["description"] != nil || v["density"] != 2700. {
 		t.Fatal(v)
+	}
+	bom := func() float64 { return num(c.mustTool("assembly", obj{"action": "generate_bom"}), "totalQuantity") }
+	all := bom()
+	group := inspect("c3")
+	added := c.mustTool("assembly", req(group, "c3", obj{"excludeFromBom": true}))
+	if added["excludeFromBom"] != true || added["changed"] != true {
+		t.Fatal(added)
+	}
+	now := inspect("c3")
+	qty := bom()
+	if qty >= all || qty <= 0 || now["volume"] != group["volume"] || now["hidden"] != group["hidden"] ||
+		now["excludeFromBom"] != true || now["leaves"].([]any)[0].(obj)["excludeFromBom"] != true {
+		t.Fatal("group flag", all, qty, now)
+	}
+	c.mustTool("assembly", req(now, "c3", obj{"excludeFromBom": false}))
+	if bom() != all || inspect("c3")["excludeFromBom"] != nil {
+		t.Fatal("failed to restore group BOM")
 	}
 }
 

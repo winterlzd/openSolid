@@ -41,7 +41,7 @@ import {
 import { driveRatio, isMechanical } from "./ui_drive";
 import { transmissionPatch, powerKind } from "./ui_transmission";
 import { bindLimitFields, canFlipLimit, isLimit, limitDefaults, limitFields, mountMoveLimits, travelLabel } from "./ui_limit";
-import { COMP_COLOR_SWATCHES } from "./ui_component";
+import { COMP_COLOR_SWATCHES, componentPropertyItems } from "./ui_component";
 
 // ---- Helpers & Labels -----------------------------------------------------
 
@@ -149,6 +149,7 @@ export interface AssemblyTreeHandlers {
   setFlexible?(compId: string, enabled: boolean): void;
   configure(comp: ComponentView): void;
   properties(comp: ComponentView): void;
+  toggleBom(comp: ComponentView): void;
   removeComponent(compId: string): void;
   renameItem(kind: string, id: string): void;
   editMate(mate: MateView): void;
@@ -465,8 +466,7 @@ export function renderAssemblyTree(
           { id: "configure", label: "引用配置…", icon: "properties",
             disabled: comp.suppressed || !(comp.configurationId || comp.configurations?.length),
             reason: comp.suppressed ? "请先解除压缩" : comp.configurationId || comp.configurations?.length ? "" : "在源零件的配置管理器中添加配置" },
-          { id: "properties", label: "零部件属性…", icon: "material", disabled: (comp.rigid || comp.flexible),
-            reason: "请在源装配中编辑零件属性后更新快照" },
+          ...componentPropertyItems(comp),
           { id: "rename", label: "重命名", icon: "properties", shortcut: "F2" },
           { separator: true },
           { id: "delete", label: "删除零部件", icon: "trash", danger: true },
@@ -486,6 +486,7 @@ export function renderAssemblyTree(
           else if (act === "flexible") handlers.setFlexible?.(comp.id, !comp.flexible);
           else if (act === "configure") handlers.configure(comp);
           else if (act === "properties") handlers.properties(comp);
+          else if (act === "excludeFromBom") handlers.toggleBom(comp);
           else if (act === "rename") handlers.renameItem("component", comp.id);
           else if (act === "delete") handlers.removeComponent(comp.id);
         });

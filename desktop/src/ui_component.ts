@@ -1,5 +1,5 @@
 import type { ComponentPropertyPatch, ComponentView } from "./mygo";
-import { escapeHTML } from "./ui";
+import { escapeHTML, type ContextMenuItem } from "./ui";
 
 export const COMP_COLOR_SWATCHES = ["#b7c3cf", "#dfc068", "#4b8fd6", "#e57845", "#56a36c", "#9b7bd4", "#d9e2ec"];
 
@@ -8,6 +8,15 @@ const presets = [
   ["合金钢", 7850], ["不锈钢", 8000], ["铝合金", 2700], ["黄铜", 8500],
   ["紫铜", 8960], ["钛合金", 4430], ["ABS", 1050],
 ] as const;
+
+export function componentPropertyItems(comp: ComponentView): ContextMenuItem[] {
+  if (comp.patternId) return [];
+  return [
+    { id: "properties", label: "零部件属性…", icon: "material", disabled: comp.rigid || comp.flexible,
+      reason: "请在源装配中编辑零件属性后更新快照" },
+    { id: "excludeFromBom", label: "从材料明细表中排除", checked: !!comp.excludeFromBom },
+  ];
+}
 
 export function showComponentProperties(comp: ComponentView, copies: number,
     submit: (patch: ComponentPropertyPatch) => Promise<void>) {
@@ -41,7 +50,10 @@ export function showComponentProperties(comp: ComponentView, copies: number,
         </span></label>
         <div class="cp-swatches">${COMP_COLOR_SWATCHES.map(col =>
           `<button type="button" data-color="${col}" style="background:${col}" aria-label="颜色 ${col}" title="${col}"></button>`).join("")}</div>
-        <label class="cp-transparent"><input type="checkbox" name="transparent">半透明显示</label>
+        <div class="cp-options">
+          <label class="cp-transparent"><input type="checkbox" name="transparent">半透明显示</label>
+          <label class="cp-transparent"><input type="checkbox" name="excludeFromBom">从材料明细表中排除</label>
+        </div>
       </fieldset>
       <p>仅修改当前实例及其阵列副本。参考密度可调整，估算质量按显示网格计算。精确值请用「评估 → 精确几何」。</p>
     </section>
@@ -61,6 +73,8 @@ export function showComponentProperties(comp: ComponentView, copies: number,
   description.value = comp.description || "";
   color.value = originalColor;
   transparent.checked = comp.transparent;
+  const exclude = input("excludeFromBom");
+  exclude.checked = !!comp.excludeFromBom;
 
   function update() {
     alert.textContent = "";
@@ -107,6 +121,7 @@ export function showComponentProperties(comp: ComponentView, copies: number,
     if (density.valueAsNumber !== (comp.density || 7850)) patch.density = density.valueAsNumber;
     if (color.value.trim().toLowerCase() !== originalColor) patch.color = color.value.trim();
     if (transparent.checked !== comp.transparent) patch.transparent = transparent.checked;
+    if (exclude.checked !== !!comp.excludeFromBom) patch.excludeFromBom = exclude.checked;
     if (!Object.keys(patch).length) return dialog.close();
     ok.disabled = true;
     try {

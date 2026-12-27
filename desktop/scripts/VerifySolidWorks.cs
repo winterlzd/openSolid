@@ -69,11 +69,34 @@ public static class VerifySolidWorks {
         public int Solids, Components, SurfaceFaces;
         public double VolumeMM3, SurfaceAreaMM2;
         public int[] HiddenSolids;
-        public double[] HiddenVolumes;
+        public double[] HiddenVolumes, ExtentsMM;
         public Paper[] Sheets;
         public double[][] Placements, GroupPlacements;
         public Instance[] InstanceGeometry;
+        public ComponentState[] PartStates, GroupStates;
         public string Active;
+    }
+
+    public class ComponentState {
+        public bool Hidden, Excluded;
+    }
+
+    // Query an occurrence in its own configuration. Parent visibility and
+    // exclusion must not overwrite its children's independently saved values.
+    static ComponentState ReadState(Component2 c) {
+        var values = c.GetExcludeFromBOM2((int)swInConfigurationOpts_e.swThisConfiguration, null) as Array;
+        if (values == null || values.Length != 1)
+            throw new IOException("Missing BOM setting for " + c.Name2);
+        return new ComponentState {
+            Hidden = c.IsHidden(false),
+            Excluded = Convert.ToBoolean(values.GetValue(values.GetLowerBound(0)))
+        };
+    }
+
+    static bool SameState(ComponentState[] actual, int i, ComponentState[] expected, int j) {
+        if (expected == null) return true; // Previous validation manifests.
+        return i < actual.Length && j < expected.Length &&
+            actual[i].Hidden == expected[j].Hidden && actual[i].Excluded == expected[j].Excluded;
     }
 
     public class Paper {
@@ -159,6 +182,7 @@ public static class VerifySolidWorks {
         var parts = new List<Component2>();
         var positions = new List<double[]>();
         var groups = new List<double[]>();
+        var groupItems = new List<Component2>();
         foreach (var item in items.Cast<Component2>()) {
             // In View Only a component can return the graphics document.
             int type = DocumentType(item.GetPathName());
@@ -172,12 +196,17 @@ public static class VerifySolidWorks {
             if (type == 1) {
                 parts.Add(item);
                 positions.Add(m);
-            } else groups.Add(m);
+            } else {
+                groups.Add(m);
+                groupItems.Add(item);
+            }
         }
         result.Placements = positions.ToArray();
         result.GroupPlacements = groups.ToArray();
         if (!viewOnly) {
             var verified = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            result.PartStates = parts.Select(ReadState).ToArray();
+            result.GroupStates = groupItems.Select(ReadState).ToArray();
             result.InstanceGeometry = parts.Select(c => MeasureInstance(c, verified)).ToArray();
             result.SurfaceFaces = result.InstanceGeometry.Sum(i => i.SurfaceFaces);
             result.SurfaceAreaMM2 = result.InstanceGeometry.Sum(i => i.SurfaceAreaMM2);
@@ -193,7 +222,10 @@ public static class VerifySolidWorks {
     // including repeated positions and identical virtual definitions.
     static void CheckPlacements(Expected measured, Expected expected, bool viewOnly = false) {
         var parts = Enumerable.Range(0, expected.Placements.Length).ToList();
-        var groups = expected.GroupPlacements == null ? null : expected.GroupPlacements.ToList();
+        var groups = expected.GroupPlacements == null ? null : Enumerable.Range(0, expected.GroupPlacements.Length).ToList();
+        if (!viewOnly && (expected.PartStates != null && expected.PartStates.Length != parts.Count ||
+            expected.GroupStates != null && (groups == null || expected.GroupStates.Length != groups.Count)))
+            throw new IOException("Component state count differs");
         var geometry = expected.InstanceGeometry;
         if (geometry != null && geometry.Length != parts.Count)
             throw new IOException("Instance geometry count differs");
@@ -204,11 +236,15 @@ public static class VerifySolidWorks {
             if (!viewOnly && geometry != null) {
                 Instance size = measured.InstanceGeometry[i];
                 Instance reference = geometry[parts[index]];
-                index = parts.FindIndex(j => SamePosition(p, expected.Placements[j]) &&
+                Func<int, bool> sameGeometry = j => SamePosition(p, expected.Placements[j]) &&
                     size.SurfaceFaces == geometry[j].SurfaceFaces &&
                     Math.Abs(size.SurfaceAreaMM2 - geometry[j].SurfaceAreaMM2) <= Math.Max(1e-6, geometry[j].SurfaceAreaMM2 * 1e-5) &&
                     size.Solids == geometry[j].Solids && Math.Abs(size.VolumeMM3 - geometry[j].VolumeMM3) <=
-                    Math.Max(1e-6, geometry[j].VolumeMM3 * 1e-5));
+                    Math.Max(1e-6, geometry[j].VolumeMM3 * 1e-5);
+                index = parts.FindIndex(j => sameGeometry(j) &&
+                    SameState(measured.PartStates, i, expected.PartStates, j));
+                if (index < 0 && parts.Any(sameGeometry))
+                    throw new GeometryMismatch("Display or BOM setting differs for " + size.Name);
                 if (index < 0) throw new GeometryMismatch(String.Format(System.Globalization.CultureInfo.InvariantCulture,
                     "Geometry at {0} is {1} solids, {2:R} mm3, {5} sheet faces, {6:R} mm2, expected {3} solids, {4:R} mm3, {7} sheet faces, {8:R} mm2",
                     size.Name, size.Solids, size.VolumeMM3, reference.Solids, reference.VolumeMM3,
@@ -218,30 +254,61 @@ public static class VerifySolidWorks {
         }
         if (parts.Count != 0) throw new IOException("Missing part placements");
         if (groups == null) return; // Older sidecars only contain parts.
-        foreach (var m in measured.GroupPlacements) {
-            int index = groups.FindIndex(p => SamePosition(p, m));
+        for (int i = 0; i < measured.GroupPlacements.Length; i++) {
+            var m = measured.GroupPlacements[i];
+            int index = groups.FindIndex(j => SamePosition(expected.GroupPlacements[j], m) &&
+                (viewOnly || SameState(measured.GroupStates, i, expected.GroupStates, j)));
+            if (index < 0 && groups.Any(j => SamePosition(expected.GroupPlacements[j], m)))
+                throw new GeometryMismatch("Subassembly display or BOM setting differs");
             if (index < 0) throw new IOException("Unexpected subassembly position");
             groups.RemoveAt(index);
         }
         if (groups.Count != 0) throw new IOException("Missing subassembly placements");
     }
 
-    // Reference search and status-bar updates can still be queued when
-    // OpenDoc6 returns. Give the UI time to process them before closing a
-    // resolved assembly. Only close the document we actually opened.
+    // OpenDoc6 can return with reference and status-bar messages still
+    // queued, even for a single part. Ask SOLIDWORKS to report its own
+    // idle point before closing a document and before opening the next.
+    // Deliver COM events on this STA. Do not call back into a busy server.
+    static void WaitForIdle(ISldWorks sw, int minimumMs) {
+        var events = (DSldWorksEvents_Event)sw;
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        bool drained = false;
+        DSldWorksEvents_OnIdleNotifyEventHandler idle = delegate {
+            if (timer.ElapsedMilliseconds >= minimumMs) drained = true;
+            return 0;
+        };
+        events.OnIdleNotify += idle;
+        try {
+            long next = minimumMs;
+            while (!drained && timer.ElapsedMilliseconds < 15000) {
+                // A quiet document may run no new idle cycle on its own.
+                // A read-only COM request gives the main loop a message.
+                if (timer.ElapsedMilliseconds >= next) {
+                    sw.GetDocumentCount();
+                    next = timer.ElapsedMilliseconds + 250;
+                }
+                System.Windows.Forms.Application.DoEvents();
+                System.Threading.Thread.Sleep(20);
+            }
+            if (!drained) throw new IOException("Timed out waiting for SOLIDWORKS idle");
+        } finally {
+            events.OnIdleNotify -= idle;
+        }
+    }
+
+    // Only close the document we actually opened.
     static void CloseChecked(ISldWorks sw, string file, ModelDoc2 doc) {
         if (doc == null || !String.Equals(file, doc.GetPathName(), StringComparison.OrdinalIgnoreCase)) return;
         bool assembly = doc.GetType() == 2;
-        if (assembly) {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            System.Threading.Thread.Sleep(1000);
-        }
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        WaitForIdle(sw, assembly ? 1000 : 450);
         string title = doc.GetTitle();
         if (String.IsNullOrEmpty(title) || !String.Equals(file, doc.GetPathName(), StringComparison.OrdinalIgnoreCase))
             throw new IOException("Document changed during inspection");
         sw.CloseDoc(title);
-        if (assembly) System.Threading.Thread.Sleep(750);
+        WaitForIdle(sw, assembly ? 750 : 300);
         if (sw.GetDocumentCount() != 0)
             throw new IOException("Session not empty after closing " + title);
     }
@@ -293,6 +360,31 @@ public static class VerifySolidWorks {
             throw new IOException("Sheet face count or area differs from " + source);
     }
 
+    // Compare the actual support planes in model coordinates. A folded
+    // sheet and a flattened configuration can have nearly equal volume.
+    // GetBodyBox is approximate and changes with tessellation.
+    static double[] ExtentsMM(PartDoc part) {
+        var result = Enumerable.Repeat(Double.NegativeInfinity, 6).ToArray();
+        foreach (Body2 b in Bodies(part, 0).Concat(Bodies(part, 1))) {
+            for (int i = 0; i < 6; ++i) {
+                int axis = i % 3;
+                double sign = i < 3 ? -1 : 1, x, y, z;
+                if (!b.GetExtremePoint(axis == 0 ? sign : 0, axis == 1 ? sign : 0, axis == 2 ? sign : 0,
+                    out x, out y, out z)) throw new IOException("No body extreme point");
+                double value = 1000 * sign * (axis == 0 ? x : axis == 1 ? y : z);
+                if (Double.IsNaN(value) || Double.IsInfinity(value)) throw new IOException("Invalid extreme point");
+                result[i] = Math.Max(result[i], value);
+            }
+        }
+        if (Double.IsInfinity(result[0])) throw new IOException("No measurable part bounds");
+        for (int i = 0; i < 3; ++i) result[i] = -result[i];
+        return result;
+    }
+
+    static double ExtentDifference(double[] first, double[] second) {
+        return first.Zip(second, (a, b) => Math.Abs(a - b)).Max();
+    }
+
     static double[] HiddenVolumes(object[] bodies) {
         return bodies.Cast<Body2>().Where(b => !b.Visible)
             .Select(b => ((double[])b.GetMassProperties(1000))[3] * 1e9).OrderBy(v => v).ToArray();
@@ -340,6 +432,12 @@ public static class VerifySolidWorks {
             if (type == 1) {
                 var bodies = Bodies((PartDoc)doc, 0);
                 var original = new Expected();
+                row["originalConfiguration"] = doc.ConfigurationManager.ActiveConfiguration.Name;
+                var originalExtents = ExtentsMM((PartDoc)doc);
+                row["originalExtentsMM"] = originalExtents;
+                double delta = ExtentDifference(originalExtents, actual.ExtentsMM);
+                row["extentErrorMM"] = delta;
+                if (delta > 0.002) throw new IOException("Body bounds differ from original by more than 0.002 mm");
                 MeasureSurfaces((PartDoc)doc, original);
                 row["originalSurfaceFaces"] = original.SurfaceFaces;
                 row["originalSurfaceAreaMM2"] = original.SurfaceAreaMM2;
@@ -491,6 +589,7 @@ public static class VerifySolidWorks {
                 row["hiddenMM3"] = actual.HiddenVolumes = HiddenVolumes(bodies);
                 if (expected != null) CheckVisibility(bodies, expected);
                 row["faces"] = bodies.Sum(b => ((Body2)b).GetFaceCount());
+                row["extentsMM"] = actual.ExtentsMM = ExtentsMM((PartDoc)doc);
             } else {
                 var items = ((AssemblyDoc)doc).GetComponents(false) as object[];
                 if (items == null || items.Length == 0 ||
@@ -503,6 +602,10 @@ public static class VerifySolidWorks {
                 row["checkedInstances"] = actual.InstanceGeometry.Length;
                 row["definitionVolumes"] = actual.InstanceGeometry.Count(s => s.DefinitionVolume);
                 row["groupPlacements"] = actual.GroupPlacements.Length;
+                var states = actual.PartStates.Concat(actual.GroupStates).ToArray();
+                row["hiddenOccurrences"] = states.Count(s => s.Hidden);
+                row["excludedFromBom"] = states.Count(s => s.Excluded);
+                row["compareOccurrenceFlags"] = expected != null && expected.PartStates != null;
                 if (expected != null && items.Length != expected.Components)
                     throw new IOException("Component count differs from openSolid");
                 if (expected != null) {
@@ -531,6 +634,9 @@ public static class VerifySolidWorks {
                 row["rebuiltSurfaceAreaMM2"] = rebuilt.SurfaceAreaMM2;
                 CheckSurfaces(rebuilt, actual, "before rebuild", 1e-7);
                 CheckVisibility(Bodies((PartDoc)doc, 0), expected ?? actual);
+                double delta = ExtentDifference(actual.ExtentsMM, ExtentsMM((PartDoc)doc));
+                row["rebuiltExtentErrorMM"] = delta;
+                if (delta > 1e-5) throw new IOException("Body bounds changed on rebuild");
             }
             Expected rebuiltAssembly = null;
             if (type == 2) {

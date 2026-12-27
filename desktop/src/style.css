@@ -3336,11 +3336,13 @@ dialog.component-properties { width: min(420px, 95vw); }
 .component-properties .cp-swatches button[aria-pressed=true] {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
-.component-properties .cp-transparent { margin-left: 90px; }
+.component-properties .cp-options {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; margin-left: 90px;
+}
 .component-properties section p { margin: 8px 0 0; }
 @media (max-width: 370px) {
   .component-properties label:not(.cp-transparent) { grid-template-columns: 1fr; }
-  .component-properties .cp-swatches, .component-properties .cp-transparent { margin-left: 0; }
+  .component-properties .cp-swatches, .component-properties .cp-options { margin-left: 0; }
 }
 
 .mate-limits { margin-top: 7px; display: grid; gap: 6px; min-width: 0; }
@@ -3985,6 +3987,8 @@ dialog.document-browser {
 }
 .document-browser::backdrop { background: rgb(33 46 60 / 17%); }
 .document-browser header {
+  /* The thumbnail grid sets the width, even for a long absolute path. */
+  contain: inline-size;
   display: flex;
   align-items: center;
   gap: 15px;

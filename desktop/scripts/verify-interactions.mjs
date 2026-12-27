@@ -235,6 +235,17 @@ async function documentBrowser() {
     await keyboard.press("Tab");
     await tray.waitFor();
     const tabs = current.tabs;
+    const layout = await tray.evaluate(el => {
+      const path = el.querySelector(".document-path");
+      const caption = path.textContent;
+      path.textContent = "W".repeat(400);
+      const grid = el.querySelector(".document-grid");
+      const extra = el.clientWidth - grid.offsetWidth;
+      path.textContent = caption;
+      return { extra, bg: getComputedStyle(el).backgroundColor };
+    });
+    assert.ok(Math.abs(layout.extra) <= 1, JSON.stringify(layout));
+    assert.match(layout.bg,/^rgb\(/);
     const next = (id, step=1) => tabs[(tabs.findIndex(t => t.id === id) + tabs.length + step) % tabs.length].id;
     const first = next(current.docId);
     assert.equal(await selected.getAttribute("data-doc-id"), first);
@@ -274,6 +285,50 @@ async function documentBrowser() {
     await tray.waitFor({state:"detached"});
     assert.equal(switches.length, 2);
     console.log("PASS Ctrl+Tab, document thumbnails without activation, arrows, Escape, release, Window menu and outside click");
+  } finally { await page.close(); }
+}
+
+async function componentProperties() {
+  await reset();
+  await rpc("NewDoc", "assembly");
+  const before = await rpc("InsertComponent", {presetKind:"block", fixed:true});
+  const page = await open("win32", 1.25, "/canvas.html?graphics=software");
+  try {
+    const id = before.assembly.components[0].id;
+    const tree = () => page.evaluate(id => window.trigger("workspace:input", JSON.stringify({
+      kind: "context", id, value: {type:"component", y:80},
+    })), id);
+    const excluded = d => !!d.assembly.components[0].excludeFromBom;
+    await tree();
+    await page.locator(".ctx-menu").getByText("零部件属性…",{exact:true}).click();
+    const dialog = page.locator("dialog.component-properties");
+    const check = dialog.locator("[name=excludeFromBom]");
+    await dialog.waitFor();
+    const dark = await dialog.evaluate(el => {
+      document.documentElement.dataset.theme = "dark";
+      const colors = getComputedStyle(el.querySelector("input[name=material]"));
+      return [getComputedStyle(el).backgroundColor, colors.backgroundColor, colors.color];
+    });
+    const channel = css => Number(css.match(/\d+/)[0]);
+    assert.match(dark[0],/^rgb\(/);
+    assert.ok(channel(dark[0]) < 100 && channel(dark[1]) < 100 && channel(dark[2]) > 180, JSON.stringify(dark));
+    assert.equal(await check.isChecked(),false);
+    await check.check();
+    await dialog.locator("[type=submit]").click();
+    await dialog.waitFor({state:"detached"});
+    const edited = await waitForDocument(page,excluded);
+    assert.equal(edited.bodyRev,before.bodyRev);
+    const menu = await rightClickCanvas(page,.5,.5,"component-properties");
+    const toggle = menu.getByText("从材料明细表中排除",{exact:true});
+    assert.equal(await toggle.locator("..").locator(".ctx-check").textContent(),"✓");
+    await toggle.click();
+    await waitForDocument(page,d => !excluded(d));
+    await page.keyboard.press("Control+z");
+    await waitForDocument(page,excluded);
+    await tree();
+    await page.locator(".ctx-menu").getByText("从材料明细表中排除",{exact:true}).click();
+    await waitForDocument(page,d => !excluded(d));
+    console.log("PASS Windows component properties, dark fields, BOM toggles on tree and viewport, undo");
   } finally { await page.close(); }
 }
 
@@ -5604,6 +5659,7 @@ try {
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-desktop") {
     await documentBrowser();
     await canvasContextMenu();
+    await componentProperties();
     await canvasVisibility();
     await canvasIsolation();
     await drawingContextMenu();

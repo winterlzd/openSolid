@@ -130,6 +130,9 @@ func readSolidWorksPart(ctx context.Context, name, mode, config string, cache *I
 
 func translateSolidWorksPart(parent context.Context, dir, reader, config string, expected *swTranslation) (*cad.ImportedBody, error) {
 	var args []string
+	if config == "" {
+		config = swLegacyPartConfiguration(filepath.Join(dir, "input.sldprt"))
+	}
 	if config != "" {
 		args = []string{config}
 	}

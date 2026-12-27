@@ -54,6 +54,7 @@
   --win-viewport-bg: rgba(248, 250, 253, 0.08);
 
   /* Fluent 2 Elevated Surfaces & Controls */
+  --win-dialog-bg: #fcfcfc;
   --win-surface: rgba(252, 252, 252, 0.97);
   --win-surface-2: rgba(243, 243, 243, 0.97);
   --win-surface-card: rgba(255, 255, 255, 0.72);
@@ -127,6 +128,7 @@
   --win-statusbar-bg: rgba(28, 28, 28, 0.50);
   --win-viewport-bg: rgba(18, 20, 24, 0.16);
 
+  --win-dialog-bg: #2c2c2c;
   --win-surface: rgba(44, 44, 44, 0.98);
   --win-surface-2: rgba(34, 34, 34, 0.98);
   --win-surface-card: rgba(255, 255, 255, 0.0512);
@@ -916,6 +918,37 @@ html[data-platform="win32"] body {
 
 /* ---- Modals & Native-Feeling Dialogs (Fluent 2 ContentDialog) ---- */
 :root[data-platform="win32"] .modal-backdrop,
+/* These dialogs cover geometry labels inside the WebView, so the
+   translucent panel tint used over the window backdrop is insufficient. */
+:root[data-platform="win32"] :is(dialog.document-browser, dialog.design-dialog) {
+  background: var(--win-dialog-bg);
+  border-color: var(--win-hairline-strong);
+  box-shadow: var(--win-shadow-dialog);
+}
+:root[data-platform="win32"][data-theme="dark"] dialog.design-dialog {
+  color-scheme: dark;
+}
+:root[data-platform="win32"][data-theme="dark"] .design-dialog :is(input:not([type=checkbox]), textarea, select) {
+  background-color: #373737;
+  color: var(--ink);
+  border-color: var(--win-input-border);
+  border-bottom-color: var(--win-input-bottom);
+}
+:root[data-platform="win32"][data-theme="dark"] .design-dialog :is(footer, section) button:not(.design-primary, [data-color]) {
+  background: var(--win-btn-bg);
+  border-color: var(--win-btn-border);
+}
+:root[data-platform="win32"][data-theme="dark"] .design-dialog .design-primary {
+  color: #101010;
+  border-color: transparent;
+}
+:root[data-platform="win32"][data-theme="dark"] .component-properties :is(legend, output) {
+  color: var(--ink);
+}
+:root[data-platform="win32"][data-theme="dark"] .design-dialog [role="alert"] {
+  color: var(--warn);
+}
+
 :root[data-platform="win32"] .dialog-backdrop {
   background: rgba(0, 0, 0, 0.34);
 }

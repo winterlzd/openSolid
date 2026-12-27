@@ -20,7 +20,7 @@ $source = Join-Path $PSScriptRoot 'VerifySolidWorks.cs'
 $integral = Join-Path $PSScriptRoot 'SurfaceIntegral.cs'
 $checker = Join-Path ([IO.Path]::GetTempPath()) ("OpenSolidVerify-" + [guid]::NewGuid().ToString('N') + ".exe")
 try {
-    & $csc /nologo /target:exe /platform:x64 /r:System.Web.Extensions.dll "/link:$library" "/link:$constants" "/out:$checker" $source $integral
+    & $csc /nologo /target:exe /platform:x64 /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll "/link:$library" "/link:$constants" "/out:$checker" $source $integral
     if ($LASTEXITCODE) { throw 'Could not build the read-only verifier' }
     if ($ReferenceList) {
         & $checker --references (Resolve-Path -LiteralPath $ReferenceList).Path $files.FullName

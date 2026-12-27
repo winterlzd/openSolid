@@ -566,6 +566,7 @@ export interface ComponentPropertyPatch {
   density?: number;
   color?: string;
   transparent?: boolean;
+  excludeFromBom?: boolean;
 }
 
 /** ComponentView represents one real or pattern-expanded component instance in the viewport & tree. */

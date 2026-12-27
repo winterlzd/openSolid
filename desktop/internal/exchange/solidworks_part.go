@@ -22,6 +22,7 @@ type SolidWorksPartConfiguration struct {
 	Name            string  `json:"name,omitempty"`
 	Material        string  `json:"material,omitempty"`
 	MaterialDensity float64 `json:"materialDensity,omitempty"`
+	Recent          bool    `json:"recent,omitempty"`
 	Partition       bool    `json:"partition"`
 	Features        bool    `json:"resolvedFeatures"`
 }
@@ -65,7 +66,7 @@ type swPartKeywordIndex struct {
 func swPartKeywords(c swContainer) (swPartKeywordIndex, bool) {
 	var index swPartKeywordIndex
 	data := c.read("swXmlContents/KeyWords", 2<<20)
-	ok := swReadMaterialXML(bytes.TrimPrefix(data, []byte{0x86}), &index)
+	ok := swReadIndexXML(bytes.TrimPrefix(data, []byte{0x86}), &index)
 	return index, ok
 }
 
@@ -101,6 +102,7 @@ func swPartConfigurations(c swContainer) ([]SolidWorksPartConfiguration, error) 
 	if len(rows) > 512 {
 		return nil, fmt.Errorf("SLDPRT 配置数超过 512")
 	}
+	recent := swSavedPartConfiguration(c)
 	densities := swConfigurationDensities(c.read("swXmlContents/MATERIALTREE", 2<<20))
 	names := make(map[string]int, len(rows))
 	for _, row := range rows {
@@ -111,6 +113,7 @@ func swPartConfigurations(c swContainer) ([]SolidWorksPartConfiguration, error) 
 		if m, ok := densities[r.Name]; ok && names[r.Name] == 1 && r.Material == m.name {
 			r.MaterialDensity = m.density
 		}
+		r.Recent = r.ID == recent
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -119,6 +122,82 @@ func swPartConfigurations(c swContainer) ([]SolidWorksPartConfiguration, error) 
 		return a < b
 	})
 	return out, nil
+}
+
+const swModelNamespace = "http://www.solidworks.com/sw2003/schema"
+
+// Some older parts have multiple partitions but no per-configuration
+// ModelHeader. A sheet metal blank and the folded part may even have the
+// same volume. Check the explicit saved flag against both XML indexes and
+// the exact model/file links before using it in place of display matching.
+func swSavedPartConfiguration(c swContainer) string {
+	var n int
+	for key, read := range c {
+		if read != nil && strings.HasPrefix(key, "Contents/Config-") && strings.HasSuffix(key, "-Partition") {
+			n++
+		}
+	}
+	if n < 2 || n > 512 {
+		return ""
+	}
+	data := c.read("swXmlContents/Features", 2<<20)
+	var t swAssemblyTree
+	if !swReadIndexXML(bytes.TrimPrefix(data, []byte{0x86}), &t) || t.XMLName.Space != swModelNamespace ||
+		len(t.Files) != 1 || t.Files[0].Kind != "PART" || t.Files[0].ID == "" || len(t.Configs) < n || len(t.Configs) > 512 || len(t.Models) > 512 {
+		return ""
+	}
+	keywords, ok := swPartKeywords(c)
+	if !ok || keywords.Created == "" || keywords.Created != t.Files[0].Created || len(keywords.Items) != len(t.Configs) {
+		return ""
+	}
+	names := make(map[string]string, len(keywords.Items))
+	used := make(map[string]bool, len(keywords.Items))
+	for _, k := range keywords.Items {
+		if !swConfigID(k.ID) || !validSWLabel(k.Name) || names[k.ID] != "" || used[k.Name] {
+			return ""
+		}
+		names[k.ID], used[k.Name] = k.Name, true
+	}
+	models := make(map[string]*swAssemblyModel, len(t.Models))
+	for i := range t.Models {
+		m := &t.Models[i]
+		if m.ID == "" || models[m.ID] != nil || m.FileID != t.Files[0].ID || names[m.ConfigID] == "" || names[m.ConfigID] != m.Config {
+			return ""
+		}
+		models[m.ID] = m
+	}
+	saved := ""
+	for _, cfg := range t.Configs {
+		if names[cfg.ID] == "" || names[cfg.ID] != cfg.Name {
+			return ""
+		}
+		delete(names, cfg.ID)
+		if !cfg.Recent {
+			continue
+		}
+		m := models[cfg.Model]
+		if saved != "" || cfg.Stale || m == nil || m.ConfigID != cfg.ID || c["Contents/Config-"+cfg.ID+"-Partition"] == nil {
+			return ""
+		}
+		saved = cfg.ID
+	}
+	return saved
+}
+
+// Newer files already have a stronger byte-level model-header match. Leave
+// those, single-configuration files and explicit requests on their usual paths.
+func swLegacyPartConfiguration(path string) string {
+	f, c, err := openSWFile(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	for k := range c {
+		if strings.HasPrefix(k, "Contents/Config-") && strings.HasSuffix(k, "-ModelHeader") {
+			return ""
+		}
+	}
+	return swSavedPartConfiguration(c)
 }
 
 type swDensity struct {
@@ -130,14 +209,18 @@ const swMaterialNamespace = "http://www.solidworks.com/sldmaterials"
 
 // The standard XML decoder accepts duplicate attributes and stops after the
 // first root. An ambiguous assignment must never supply an engineering density.
-type swMaterialTokens struct{ source *xml.Decoder }
+type swIndexTokens struct{ source *xml.Decoder }
 
-func (r swMaterialTokens) Token() (xml.Token, error) {
+func (r swIndexTokens) Token() (xml.Token, error) {
 	tok, err := r.source.Token()
 	if elem, ok := tok.(xml.StartElement); ok {
 		// encoding/xml matches fields by local name. A foreign namespace
 		// must not supply a known physical property or override its value.
 		switch elem.Name.Local {
+		case "swSolidWorks", "swHeader", "swFile", "swModelList", "swModel", "swConfigurationList", "swConfiguration":
+			if elem.Name.Space != swModelNamespace {
+				return nil, fmt.Errorf("模型索引的命名空间无效")
+			}
 		case "Keywords", "Configuration":
 			if elem.Name.Space != "" {
 				return nil, fmt.Errorf("配置索引的命名空间无效")
@@ -151,12 +234,14 @@ func (r swMaterialTokens) Token() (xml.Token, error) {
 		for _, attr := range elem.Attr {
 			if attr.Name.Space != "" {
 				switch attr.Name.Local {
-				case "name", "matid", "value", "material", "id", "Name", "Material":
-					return nil, fmt.Errorf("材料属性的命名空间无效")
+				case "name", "matid", "value", "material", "id", "Name", "Material",
+					"swID", "swName", "swDocType", "swCreationTime", "swConfigurationId", "swConfigurationName",
+					"swMostRecentConfiguration", "swConfigurationNeedsUpdate", "swModelRef", "swFileRef":
+					return nil, fmt.Errorf("索引属性的命名空间无效")
 				}
 			}
 			if seen[attr.Name] {
-				return nil, fmt.Errorf("材料记录包含重复属性")
+				return nil, fmt.Errorf("索引记录包含重复属性")
 			}
 			seen[attr.Name] = true
 		}
@@ -164,7 +249,7 @@ func (r swMaterialTokens) Token() (xml.Token, error) {
 	return tok, err
 }
 
-func swReadMaterialXML(raw []byte, dst any) bool {
+func swReadIndexXML(raw []byte, dst any) bool {
 	wide := bytes.HasPrefix(raw, []byte{0xff, 0xfe})
 	if wide {
 		if len(raw)%2 != 0 {
@@ -179,7 +264,7 @@ func swReadMaterialXML(raw []byte, dst any) bool {
 	if len(raw) == 0 || bytes.Contains(raw, []byte("\uFFFD")) {
 		return false
 	}
-	reader := swMaterialTokens{xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})))}
+	reader := swIndexTokens{xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})))}
 	if wide {
 		// The BOM identified a UTF-16LE stream. Its optional declaration
 		// still describes the source bytes, which we already converted.
@@ -237,7 +322,7 @@ func swConfigurationDensities(raw []byte) map[string]swDensity {
 			Key  string `xml:"material,attr"`
 		} `xml:"configurationslist>configuration"`
 	}
-	if !swReadMaterialXML(raw, &tree) || tree.XMLName.Space != swMaterialNamespace || len(tree.Configs) > 512 || len(tree.Materials) > 512 {
+	if !swReadIndexXML(raw, &tree) || tree.XMLName.Space != swMaterialNamespace || len(tree.Configs) > 512 || len(tree.Materials) > 512 {
 		return nil
 	}
 	byKey := make(map[string]swDensity, len(tree.Materials))
