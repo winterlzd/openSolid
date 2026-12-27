@@ -742,6 +742,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"solidWorksMixedAssembly":    localSW,
 		"solidWorksCylinderOverlay":  localSW,
 		"solidWorksBearingFit":       localSW,
+		"solidWorksTurnPair":         localSW,
 		"solidWorksExplodedView":     localSW,
 		"solidWorksGeometryReadback": localSW,
 		"solidWorksRenamedParts":     localSW,

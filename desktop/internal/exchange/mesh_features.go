@@ -36,6 +36,7 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 		model           *cad.Document
 		cylinderOverlay bool
 		bearingBalls    int
+		turnedBodies    int
 	}
 	candidates := map[key]definition{}
 	count := 0
@@ -85,7 +86,7 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 						return fmt.Errorf("推断特征最多支持 256 个独立零件定义")
 					}
 					fit := d.Imported.InferDisplayFeatures()
-					entry = definition{model: validateDisplayFit(ctx, fit), cylinderOverlay: fit.CylinderOverlay}
+					entry = definition{model: validateDisplayFit(ctx, fit), cylinderOverlay: fit.CylinderOverlay, turnedBodies: len(fit.Turns)}
 					if fit.Bearing != nil {
 						entry.bearingBalls = fit.Bearing.Balls
 					}
@@ -115,6 +116,7 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 					c.SolidWorks.Inferred = true
 					c.SolidWorks.CylinderOverlay = entry.cylinderOverlay
 					c.SolidWorks.BearingBalls = entry.bearingBalls
+					c.SolidWorks.TurnedBodies = entry.turnedBodies
 					count++
 					kept = append(kept, c)
 					continue
@@ -157,30 +159,22 @@ func validateDisplayFit(ctx context.Context, fit cad.DisplayFit) *cad.Document {
 	if d == nil || m == nil || fit.Bearing == nil && len(d.Features) == 0 {
 		return nil
 	}
-	build, err := d.RebuildContext(ctx, nil, nil)
-	if err != nil || d.CheckModel(build) != nil || len(build.Bodies) != 1 {
+	count := 1
+	if len(fit.Turns) > 0 {
+		if len(fit.Turns) != 2 || fit.Bearing != nil || fit.CylinderOverlay {
+			return nil
+		}
+		count = 2
+	}
+	build, _, tol := displayMassCheck(ctx, d, m, count)
+	if build == nil {
 		return nil
 	}
-	plan, err := d.ExactHistory(build)
-	if err != nil {
-		return nil
-	}
-	report, err := evaluatePartContext(ctx, plan, "", nil, 0)
-	model := report.Model
-	// These thresholds bound disagreement with a faceted source. They are not
-	// dimensional tolerances on the unknown original design.
-	if err != nil || report.MassProperties == nil || model.Solids != 1 || model.Shells != 1 || int(model.Faces) != len(m.Faces) || model.Volume <= 0 || model.Area <= 0 {
-		return nil
-	}
-	// Mass and area alone cannot distinguish a reversed partial revolution.
-	lo, hi := m.Bounds()
-	tol := .005 * hi.Sub(lo).Len()
-	if report.MassProperties.CenterOfMass.Sub(m.CenterOfMass()).Len() > tol || math.Abs(m.Area()/model.Area-1) > 0.01 {
-		return nil
-	}
-	ratio := m.SignedVolume() / model.Volume
-	if math.Abs(ratio-1) > .01 && (d.Imported != nil || !regularSectorVolume(d, m, ratio)) {
-		return nil
+	if count == 2 {
+		if !checkTurnPair(ctx, fit.Turns, build.Bodies) {
+			return nil
+		}
+		return d
 	}
 	if fit.Bearing != nil {
 		// Even a small, misplaced ball must not disappear inside the
@@ -204,6 +198,60 @@ func validateDisplayFit(ctx context.Context, fit cad.DisplayFit) *cad.Document {
 		return nil
 	}
 	return d
+}
+
+// Check the complete part, then also each constituent when more than
+// one body was inferred. Preserve the exact plans for intersection tests.
+func displayMassCheck(ctx context.Context, d *cad.Document, m *cad.Mesh, count int) (*cad.BuildResult, *cad.ExactPlan, float64) {
+	build, err := d.RebuildContext(ctx, nil, nil)
+	if err != nil || d.CheckModel(build) != nil || len(build.Bodies) != count {
+		return nil, nil, 0
+	}
+	plan, err := d.ExactHistory(build)
+	if err != nil {
+		return nil, nil, 0
+	}
+	report, err := evaluatePartContext(ctx, plan, "", nil, 0)
+	model := report.Model
+	// These thresholds bound disagreement with a faceted source. They are not
+	// dimensional tolerances on the unknown original design.
+	if err != nil || report.MassProperties == nil || model.Solids != uint32(count) || model.Shells != uint32(count) || int(model.Faces) != len(m.Faces) || model.Volume <= 0 || model.Area <= 0 {
+		return nil, nil, 0
+	}
+	// Mass and area alone cannot distinguish a reversed partial revolution.
+	lo, hi := m.Bounds()
+	tol := .005 * hi.Sub(lo).Len()
+	if report.MassProperties.CenterOfMass.Sub(m.CenterOfMass()).Len() > tol || math.Abs(m.Area()/model.Area-1) > 0.01 {
+		return nil, nil, 0
+	}
+	ratio := m.SignedVolume() / model.Volume
+	if math.Abs(ratio-1) > .01 && (d.Imported != nil || !regularSectorVolume(d, m, ratio)) {
+		return nil, nil, 0
+	}
+	return build, plan, tol
+}
+
+// An incorrectly fitted insert in a much larger body could pass the
+// aggregate mass check. Reject overlaps, including a small body entirely
+// within another. Evaluate both differences on the exact solids.
+func checkTurnPair(ctx context.Context, turns []cad.DisplayFit, bodies []*cad.Mesh) bool {
+	var plans [2]*cad.ExactPlan
+	for i, t := range turns {
+		if t.Document == nil || t.Reference == nil || len(t.Turns) != 0 || !bodies[i].SingleDisplayShell() {
+			return false
+		}
+		_, plan, tol := displayMassCheck(ctx, t.Document, t.Reference, 1)
+		if plan == nil || !t.Reference.MatchesDisplaySurface(bodies[i], tol) {
+			return false
+		}
+		plans[i] = plan
+	}
+	diff, err := comparePartsContext(ctx, plans[0], plans[1])
+	if err != nil || !diff.VolumeConsistent {
+		return false
+	}
+	tol := 1e-5 * math.Min(diff.Candidate.Volume, diff.Reference.Volume)
+	return math.Abs(diff.Extra.Volume-diff.Candidate.Volume) <= tol && math.Abs(diff.Missing.Volume-diff.Reference.Volume) <= tol
 }
 
 // A polyhedral turn with n equally spaced radial planes has exactly

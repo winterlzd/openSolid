@@ -57,6 +57,7 @@ type SolidWorksAssemblyReport struct {
 	CacheSource            string                     `json:"cacheSource,omitempty"`
 	MeshInstances          int                        `json:"meshInstances,omitempty"`
 	FittedBearingInstances int                        `json:"fittedBearingInstances,omitempty"`
+	PairedTurnInstances    int                        `json:"pairedTurnInstances,omitempty"`
 	CylinderOverlays       int                        `json:"cylinderOverlays,omitempty"`
 	InferredInstances      int                        `json:"inferredInstances,omitempty"`
 	MachinedInstances      int                        `json:"machinedInstances,omitempty"`
@@ -315,6 +316,9 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 				item.Status = "inferred"
 				if item.Source.BearingBalls > 0 {
 					report.FittedBearingInstances++
+				}
+				if item.Source.TurnedBodies == 2 {
+					report.PairedTurnInstances++
 				}
 				if item.Source.CylinderOverlay {
 					report.CylinderOverlays++

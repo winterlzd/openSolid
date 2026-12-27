@@ -1,5 +1,6 @@
 // Translate only the OCCT worker's own millimetre STEP. Each imported
 // feature owns one standalone XT body, with its own one-based node table.
+import { boundedRevolution } from "./spun-profile.js";
 import { trimClosedSpline } from "./trim-closed-spline.js";
 import { bases } from "sldprt/src/parasolid/xt.js";
 import { parse, readBrep } from "sldprt/src/step/read.js";
@@ -252,7 +253,7 @@ function solid(models, add) {
       // Swapping the parameter axes reverses the natural surface normal.
       const forward = f.surface.type === "spun" ? !f.sameSense : f.sameSense;
       const face = add(14, { shell, front_shell: front, sense: forward ? "+" : "-", tolerance: null });
-      face.surface = geometry(f.surface, face, "+");
+      face.surface = geometry(boundedRevolution(model, f), face, "+");
       const loops = markers ? f.loops.filter(l => !markers.has(l.vertex)) : f.loops;
       face.loop = chain(loops.map(l => {
         const loop = add(15, { face });

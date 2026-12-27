@@ -8557,6 +8557,59 @@ func TestMCPSolidWorksOverlaidCylinder(t *testing.T) {
 	}
 }
 
+func swNestedMeshFixture(t *testing.T, m *cad.Mesh) string {
+	t.Helper()
+	faces := map[cad.TopoID][]swTestFacet{}
+	var order []cad.TopoID
+	for i, tri := range m.Tris {
+		id := m.FaceIDs[i]
+		if len(faces[id]) == 0 {
+			order = append(order, id)
+		}
+		faces[id] = append(faces[id], swTestFacet{m.Verts[tri[0]], m.Verts[tri[1]], m.Verts[tri[2]]})
+	}
+	return swNestedDisplayFixture(t, append(swDisplayName("kit-1@sample/pin-1@kit"), swFaceStrips(faces, order)...))
+}
+
+func TestMCPSolidWorksTurnedBodies(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	z := cad.V3(0, 0, 1)
+	m := cad.CylinderMesh(cad.Vec3{}, z, 4, 5, 48)
+	other := cad.CylinderMesh(cad.V3(0, 0, 7), z, 2, 8, 48)
+	for i := range other.FaceIDs {
+		other.FaceIDs[i] = "b-" + other.FaceIDs[i]
+	}
+	m.Append(other)
+	file := swNestedMeshFixture(t, m)
+	s := newDesktopSolid()
+	c := referenceClient(t, s)
+	if c.mustTool("workspace", obj{"action": "status"})["solidWorksTurnPair"] != exchange.CanReadSolidWorksLocally() {
+		t.Fatal("missing turn-pair capability")
+	}
+	args := obj{"action": "open", "path": file, "params": obj{"useCachedMeshes": true}}
+	report := c.mustTool("workspace", args)["import"].(obj)
+	if num(report, "inferredInstances") != 4 || num(report, "pairedTurnInstances") != 4 || report["meshInstances"] != nil {
+		t.Fatal(report)
+	}
+	state := s.State()
+	view := c.mustTool("assembly", obj{"action": "inspect", "componentId": state.Assembly.Components[0].ID})
+	info := view["leaves"].([]any)[0].(obj)["solidWorks"].(obj)
+	if num(info, "turnedBodies") != 2 || info["inferred"] != true {
+		t.Fatal(info)
+	}
+	args["params"] = obj{"useCachedMeshes": true, "skipInference": true}
+	report = c.mustTool("workspace", args)["import"].(obj)
+	if num(report, "meshInstances") != 4 || report["pairedTurnInstances"] != nil {
+		t.Fatal(report)
+	}
+	state = s.State()
+	fit := c.mustTool("assembly", obj{"action": "infer_features", "docId": state.DocID, "revision": state.Revision, "params": obj{"inferredOnly": true}})
+	if num(fit, "pairedTurnInstances") != 4 || fit["exactReady"] != true || strings.Contains(fmt.Sprint(fit), "positions") {
+		t.Fatal(fit)
+	}
+}
+
 func TestMCPSolidWorksFittedBearing(t *testing.T) {
 	requireOCCT(t)
 	type obj = map[string]any
@@ -8571,16 +8624,7 @@ func TestMCPSolidWorksFittedBearing(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := original.Rebuild().Bodies[0]
-	faces := map[cad.TopoID][]swTestFacet{}
-	var order []cad.TopoID
-	for i, tri := range m.Tris {
-		id := m.FaceIDs[i]
-		if len(faces[id]) == 0 {
-			order = append(order, id)
-		}
-		faces[id] = append(faces[id], swTestFacet{m.Verts[tri[0]], m.Verts[tri[1]], m.Verts[tri[2]]})
-	}
-	file := swNestedDisplayFixture(t, append(swDisplayName("kit-1@sample/pin-1@kit"), swFaceStrips(faces, order)...))
+	file := swNestedMeshFixture(t, m)
 	s := newDesktopSolid()
 	c := referenceClient(t, s)
 	r := c.mustTool("workspace", obj{"action": "open", "path": file, "params": obj{"useCachedMeshes": true}})

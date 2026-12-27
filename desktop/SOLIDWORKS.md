@@ -45,6 +45,8 @@ $dir = Read-Host '输入上一步 Output 对应的目录'
 powershell.exe -NoProfile -File .\scripts\verify-solidworks.ps1 -Directory $dir
 ```
 
+要测试缺件恢复，可让第一步使用缺少外部引用的目录，验证时另备一个含完整引用的目录。按同一顺序在第二份清单列出同名、内容相同的源装配副本，将该清单交给 `-ReferenceList`。这样可以让 SOLIDWORKS 解析所有原始零件，避免它在只读打开时等待手动定位。没有完整原件时，单独记录输出自检结果。
+
 如果输入清单只含原始 SOLIDWORKS 文件，可以用以下命令替代第二步。它会按编号配对，在关闭输出件后另行只读打开原件。不要传入从外部取得、未经检查的路径清单。
 
 ```powershell
@@ -94,6 +96,7 @@ powershell.exe -NoProfile -File .\scripts\verify-solidworks.ps1 -Directory $dir 
 | [皮带滚轮](https://github.com/drjquang/belt_roller/tree/67c4d83be6b4523d8989a9baa5229f2a041a0170) | 5 个独立零件和两个 11 实例装配。每套缺少 4 个相同的内六角紧固件引用。按缓存去除重复圆柱显示面后重建，保留固定底座与 10 个零件的平移爆炸显示。 |
 | [槽轮机构](https://github.com/Ngav1357/Gear-assembly-/tree/69c48d386b1be993a81842faa0c898e5da273f59) | 6 个独立零件通过对照。装配的缓存修改标记与引用记录不一致，不用过期数据补齐缺件。 |
 | [openAMR 移动机器人](https://github.com/openAMRobot/openamr-platform-hw/tree/00381494630dd5dd376c02b277d33ac600e379d1/mechanical/cad/production_files) | 16 件零件和 11 份工程图（12 页）通过原件对照。旧版盖板、盖板法兰和支架均含多个已保存分区，按文件索引选到折弯配置，原件、输出件与重建件的六个极值一致。图纸以静态图像交付，核对页名、纸张尺寸、比例和活动页。 |
+| [openAMR 配套紧固件](https://github.com/openAMRobot/openamr/tree/c6527193397d490e0c771ba13f8af92a17137d9b/docs/hardware/CAD_files/SW17_full_project) | 从上行生产文件夹取底座、中心支架、支撑和激光雷达支架装配，在缺少紧固件的条件下离线重建 83 个实例。其中 16 个抽芯铆钉各保留套筒和芯杆两个实体。M4、M5、M6、M8 铆螺母的过轴圆形截面使用精确的有理二次圆弧，排除实际边界以外的自交面。只在 SOLIDWORKS 对照原件时补齐紧固件。4 份输出的 87 个活动实例均匹配原件，打开、实体检查和强制重建均通过。输出无警告，原件的打开警告码均为 32。 |
 | [多级齿轮箱](https://github.com/adhan0523/gearbox-design-solidworks/tree/af6f7a061b6ec04e420b2d0367b3e8901fd84f71) | 7 个独立零件，另核对 Day 4 的 11 个实例和 Day 5 的 15 个实例。Day 5 中 4 个缺少原件的实例用两种单排球轴承重建，每件分别含 12 或 20 个滚珠。9 个零件定义的实体检查均通过，重建后逐实例位置一致。SOLIDWORKS 按实例合计的原件体积为 161287.905317 mm³，输出为 161287.905305 mm³。原件警告码为 34，输出为零。 |
 | [双轴承装配](https://github.com/Dhrumil2118/Double_Bearing_Assembly/tree/0e9c8649851796266e797298090e99199efb416a) | 原件保存为收拢状态。10 个组件可在 openSolid 中展开并另存为 `.osa`。展开与收拢的两个离线输出均通过实机检查。对原件的只读副本调用 [ShowExploded2](https://help.solidworks.com/2026/english/api/sldworksapi/SolidWorks.Interop.sldworks~SolidWorks.Interop.sldworks.IAssemblyDoc~ShowExploded2.html) 切换视图，展开后全部 10 个实例的变换与输出件一致。 |
 | [潜水泵](https://github.com/FLagbusted/submersible-water-pump-3d-model/tree/ba78a8ce9d260a11aedb74807c137cc9b926e89d) | `upper part.SLDPRT` 含 2 个实体和 1 个开放片体。原件与输出件在 SOLIDWORKS 中测得体积 12857.929094 mm³，独立曲面面积 2335.022984 mm²。叶轮有 39 个面和 94 条边。离线导出后再打开、再导出，两次输出逐字节一致，均通过 SOLIDWORKS 实体检查。电机保留 6 个实体和 139 个面，体积与原件相同。螺母、螺纹中段和下段按完整样条、权重及边界重建。下段的 SOLIDWORKS 原件及输出件体积相差约 0.00000002 mm³，早期 OCCT 读数与输出件相差约 1.05 mm³。总装含 14 个实例、20 个实体和 1 个独立片体。恢复 13 个平移步骤后，输出的 14 个位置与原件正常打开及仅查看时一致，体积均约为 171784.4971 mm³。 |

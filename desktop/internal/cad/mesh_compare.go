@@ -9,39 +9,57 @@ func (m *Mesh) SingleDisplayShell() bool {
 // Return the incident triangle of each directed edge for subsequent
 // reconstruction. Reject open, inconsistently oriented or separate shells.
 func (m *Mesh) displayShellEdges() map[[2]int]int {
+	edges, _ := m.displayShells(1)
+	return edges
+}
+
+// Mark connected sets of triangles. Each directed edge must be used
+// exactly once, and the reverse direction must also be present.
+func (m *Mesh) displayShells(limit byte) (map[[2]int]int, []byte) {
 	if len(m.Tris) == 0 {
-		return nil
+		return nil, nil
 	}
 	edges := make(map[[2]int]int, 3*len(m.Tris))
 	for i, t := range m.Tris {
 		for j, a := range t {
 			e := [2]int{a, t[(j+1)%3]}
 			if _, duplicate := edges[e]; duplicate {
-				return nil
+				return nil, nil
 			}
 			edges[e] = i
 		}
 	}
-	visited := make([]bool, len(m.Tris))
-	visited[0] = true
-	queue := []int{0}
-	for i := 0; i < len(queue); i++ {
-		t := m.Tris[queue[i]]
-		for j, a := range t {
-			other, ok := edges[[2]int{t[(j+1)%3], a}]
-			if !ok {
-				return nil
-			}
-			if !visited[other] {
-				visited[other] = true
-				queue = append(queue, other)
+	groups := make([]byte, len(m.Tris))
+	var queue []int
+	var n byte
+	for seed := range m.Tris {
+		if groups[seed] != 0 {
+			continue
+		}
+		if n == limit {
+			return nil, nil
+		}
+		n++
+		groups[seed] = n
+		queue = append(queue[:0], seed)
+		for i := 0; i < len(queue); i++ {
+			t := m.Tris[queue[i]]
+			for j, a := range t {
+				other, ok := edges[[2]int{t[(j+1)%3], a}]
+				if !ok {
+					return nil, nil
+				}
+				if groups[other] == 0 {
+					groups[other] = n
+					queue = append(queue, other)
+				}
 			}
 		}
 	}
-	if len(queue) != len(m.Tris) {
-		return nil
+	if n == 1 {
+		return edges, nil
 	}
-	return edges
+	return edges, groups
 }
 
 // MatchesDisplaySurface compares samples in both directions. In particular,

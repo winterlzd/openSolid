@@ -1290,6 +1290,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `unverifiedCuts` | 检测到绑定分区但未能确认切除的记录，保留原零件 | 需另行核对 |
 | `partitionInstances` | 缺少源零件时与整个实例匹配的内嵌实体 | `solidWorks.bodyPartition` |
 | `inferredInstances` | 通过 OCCT 核对的推断件 | `solidWorks.inferred` |
+| `pairedTurnInstances` | 分别重建两个同轴旋转实体的实例数 | 逐实例的 `solidWorks.turnedBodies` 为 2 |
 | `fittedBearingInstances` | 通过拟合重建为单实体的轴承实例数 | `solidWorks.bearingBalls` 记录滚珠数量 |
 | `cylinderOverlays` | 推断件中分离出重复圆柱显示面的实例数 | `solidWorks.cylinderOverlay` |
 | `meshInstances` | 仅有缓存网格 | `solidWorks.meshOnly` |
@@ -1299,6 +1300,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 `import.mixedInstances` 统计 `loadedInstances` 中同时含独立曲面和实体的实例，零值省略。`loadedDefinitions` 按已使用的源零件配置去重。`cachedDefinitions` 是复用工作区几何的源定义数，与显示缓存的 `cachedInstances` 分开统计。装配切除计数不再计入缺件恢复总数。空子装配保留 `solidWorks.emptyAssembly` 标记和位姿，不计作零件。装配显示和质量只计实体。活动独立曲面随 `sldasm` 导出，仍会阻止整机精确 STEP 导出。用 `assembly(action="inspect")` 的 `components[].importedSurfaceFaces` 或子装配的 `leaves[].importedSurfaceFaces` 定位零件。`open_part` 返回相同的源曲面数，可在零件标签中单独导出精确 STEP。
 
 使用 `assembly(action="inspect",componentId="c3")` 获取子装配的 `leaves[].id`，再调用 `assembly(action="open_part",docId="a1",revision=5,componentId="c3/c2")`。用当前装配的文档标识、修订号和实际零件路径替换示例值。返回活动零件的 `docId`、`revision`、`features`、`sketches` 和 `exactReady`。编辑会同步到这一实例。切回装配并重新读取修订号，再另存 `.osa`。适用于自包含的 SOLIDWORKS 装配中的活动内嵌零件。
+
+工作区状态的 `solidWorksTurnPair` 表示可以尝试重建同一零件中的两个同轴旋转体。启用 `useCachedMeshes` 时，若有两个独立闭壳且原件缺失，程序检查各自的几何和双向差集。导入报告或 `assembly(action="infer_features")` 返回的 `pairedTurnInstances` 已计入 `inferredInstances`。每个这样的实例只占明细表中一个零件的用量。核对尺寸时，可用 `assembly(action="open_part")` 检查两个独立的旋转特征。
 
 工作区能力 `solidWorksBearingFit` 表示具备单排球轴承简化件拟合能力。`fittedBearingInstances` 属于 `inferredInstances`。含此类零件时 `assembly(action="infer_features")` 还会返回 `bearingGeometry:"singleSolid"`。内圈、外圈和球构成一个静态实体，不能据此获得滚动配合或独立运动。请对照图纸核查尺寸。
 

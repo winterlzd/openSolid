@@ -62,6 +62,46 @@ func meshRing(samples []ringSample) (float64, bool) {
 	return math.Round(r*1e5) / 1e5, true
 }
 
+// A thin annulus can have many more segments on the outer rim than
+// on the inner one. Its triangulated area agrees with the two polygons,
+// even when it differs appreciably from π(R²-r²). Only use this check
+// after meshRing verified full coverage of both circles.
+func facetedAnnulus(m *Mesh, ids map[int]bool, axis int, e meridianEdge, area float64) bool {
+	if e.arc || e.a.Y != e.b.Y || e.a.X <= 0 || e.b.X <= e.a.X || !(area > 0) {
+		return false
+	}
+	var rings [2][]Vec2
+	for id := range ids {
+		v := m.Verts[id]
+		p := [3]float64{v.X, v.Y, v.Z}
+		q := V2(p[(axis+1)%3], p[(axis+2)%3])
+		r := q.Len()
+		switch {
+		case math.Abs(r-e.a.X) < .00005:
+			rings[0] = append(rings[0], q)
+		case math.Abs(r-e.b.X) < .00005:
+			rings[1] = append(rings[1], q)
+		default:
+			return false
+		}
+	}
+	var twice [2]float64
+	for i, pts := range rings {
+		if len(pts) < 18 {
+			return false
+		}
+		sort.Slice(pts, func(i, j int) bool { return math.Atan2(pts[i].Y, pts[i].X) < math.Atan2(pts[j].Y, pts[j].X) })
+		for j, p := range pts {
+			a := p.Cross(pts[(j+1)%len(pts)])
+			if !(a > 0) {
+				return false
+			}
+			twice[i] += a
+		}
+	}
+	return math.Abs((twice[1]-twice[0])/2-area) <= area*1e-7
+}
+
 func meridianFace(m *Mesh, ids map[int]bool, axis int) (meridianEdge, bool) {
 	var edge meridianEdge
 	rows := map[float64][]ringSample{}
@@ -207,6 +247,8 @@ type DisplayFit struct {
 	// A fused bearing is checked as a complete kernel rebuild. Its saved
 	// mesh cannot be edited as a set of independent rolling elements.
 	Bearing *BearingFit
+	// Each closed shell requires a separate kernel and display check.
+	Turns []DisplayFit
 }
 
 // InferDisplayFeatures also records whether a second tessellation of the
@@ -219,7 +261,10 @@ func (b *ImportedBody) InferDisplayFeatures() DisplayFit {
 	if err != nil {
 		return DisplayFit{}
 	}
-	m := display.parts[0].mesh
+	return inferDisplayShape(display.parts[0].mesh, b.Name, true)
+}
+
+func inferDisplayShape(m *Mesh, title string, pair bool) DisplayFit {
 	if len(m.Faces) < 2 || len(m.Faces) > 256 || len(m.Tris) > 100000 {
 		return DisplayFit{}
 	}
@@ -227,7 +272,13 @@ func (b *ImportedBody) InferDisplayFeatures() DisplayFit {
 	var areas []float64
 	// A small missing triangle can pass area and volume checks. Require
 	// exactly one opposing half-edge for every edge, even on the hole rims.
-	adjacent := m.displayShellEdges()
+	adjacent, groups := m.displayShells(2)
+	if groups != nil {
+		if !pair {
+			return DisplayFit{}
+		}
+		return inferTurnPair(m, groups, title)
+	}
 	overlay := adjacent == nil
 	if overlay {
 		m = m.withoutCylinderOverlay()
@@ -254,7 +305,7 @@ func (b *ImportedBody) InferDisplayFeatures() DisplayFit {
 	}
 	for _, axis := range []int{1, 0, 2} {
 		if d := inferTurn(m, faces, areas, axis); d != nil {
-			d.Title = b.Name
+			d.Title = title
 			return DisplayFit{Document: d, Reference: m, CylinderOverlay: overlay}
 		}
 	}
@@ -266,11 +317,11 @@ func (b *ImportedBody) InferDisplayFeatures() DisplayFit {
 		return DisplayFit{Reference: m, Bearing: b}
 	}
 	if d := inferBearing(m, faces, adjacent); d != nil {
-		d.Title = b.Name
+		d.Title = title
 		return DisplayFit{Document: d, Reference: m, CylinderOverlay: overlay}
 	}
 	if d := inferAxialFeatures(m, faces, areas, adjacent); d != nil {
-		d.Title = b.Name
+		d.Title = title
 		return DisplayFit{Document: d, Reference: m, CylinderOverlay: overlay}
 	}
 	return DisplayFit{}
@@ -302,7 +353,7 @@ func inferTurn(m *Mesh, faces []map[int]bool, areas []float64, axis int) *Docume
 		}
 		if !e.arc {
 			expected := math.Pi * (e.a.X + e.b.X) * e.a.Dist(e.b)
-			if math.Abs(areas[i]-expected) > expected*0.025 {
+			if math.Abs(areas[i]-expected) > expected*0.025 && !facetedAnnulus(m, ids, axis, e, areas[i]) {
 				break
 			}
 		}

@@ -4006,6 +4006,8 @@ export interface SolidWorksInstance {
   bodyPartition?: boolean;
   /** Rolling elements in a verified one-piece bearing. */
   bearingBalls?: number;
+  /** Separate solids reconstructed from paired display shells. */
+  turnedBodies?: number;
   /** A verified duplicate shank display band was separated. */
   cylinderOverlay?: boolean;
   /** New geometry fitted to a saved mesh, not original SOLIDWORKS history. */

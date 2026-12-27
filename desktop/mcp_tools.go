@@ -3685,6 +3685,9 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		out := inferredAssemblySummary(state)
+		if out["pairedTurnInstances"] == 0 {
+			delete(out, "pairedTurnInstances")
+		}
 		if out["fittedBearingInstances"] != 0 {
 			out["bearingGeometry"] = "singleSolid"
 		}

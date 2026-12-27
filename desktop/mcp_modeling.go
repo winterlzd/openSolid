@@ -4308,11 +4308,14 @@ func missingSWFileNames(items []*exchange.SolidWorksOccurrence) int {
 }
 
 func inferredAssemblySummary(s Snapshot) map[string]any {
-	count, overlays, bearings := 0, 0, 0
+	count, overlays, bearings, pairs := 0, 0, 0, 0
 	for _, list := range [][]ComponentView{s.Assembly.Components, s.Assembly.Leaves} {
 		for _, c := range list {
 			if c.SolidWorks != nil && c.SolidWorks.Inferred && !c.Suppressed {
 				count++
+				if c.SolidWorks.TurnedBodies == 2 {
+					pairs++
+				}
 				if c.SolidWorks.BearingBalls > 0 {
 					bearings++
 				}
@@ -4322,7 +4325,7 @@ func inferredAssemblySummary(s Snapshot) map[string]any {
 			}
 		}
 	}
-	return map[string]any{"docId": s.DocID, "revision": s.Revision, "title": s.Title, "inferredInstances": count, "cylinderOverlays": overlays, "fittedBearingInstances": bearings, "exactCount": s.ExactReadiness.ExactCount, "meshOnlyCount": s.ExactReadiness.MeshOnlyCount, "exactReady": s.ExactReadiness.Ready, "message": s.Message}
+	return map[string]any{"docId": s.DocID, "revision": s.Revision, "title": s.Title, "inferredInstances": count, "cylinderOverlays": overlays, "fittedBearingInstances": bearings, "pairedTurnInstances": pairs, "exactCount": s.ExactReadiness.ExactCount, "meshOnlyCount": s.ExactReadiness.MeshOnlyCount, "exactReady": s.ExactReadiness.Ready, "message": s.Message}
 }
 
 func addConfigurationSummary(item map[string]any, rc *cad.ResolvedComponent) {
