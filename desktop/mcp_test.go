@@ -7770,6 +7770,10 @@ func TestMCPSolidWorksDrawingBackground(t *testing.T) {
 		if bg["mode"] != mode || bg["vectorScope"] != "linework" || bg["preview"] != true || bg["associative"] != false || num(bg, "vectorCount") != num(page, "vectorCount") {
 			t.Fatal(bg)
 		}
+		if num(bg, "pixelWidth") == 0 || num(bg, "pixelHeight") == 0 ||
+			num(bg, "pixelWidth") != num(page, "pixelWidth") || num(bg, "pixelHeight") != num(page, "pixelHeight") {
+			t.Fatal("preview resolution differs from open report", page, bg)
+		}
 		for _, summary := range []obj{report, opened, info} {
 			raw, _ := json.Marshal(summary)
 			if bytes.Contains(raw, []byte(`"primitives"`)) || bytes.Contains(raw, []byte(`"png"`)) || len(raw) > 8192 {
@@ -7939,6 +7943,9 @@ func TestMCPSolidWorksExportRoundTrip(t *testing.T) {
 			}
 			if res["readbackVerified"] != true || res["experimental"] != true || num(res, "bytes") < 512 || s.State().Revision != before.Revision || s.State().Dirty != before.Dirty {
 				t.Fatal(res)
+			}
+			if tc.format == "slddrw" && res["associative"] != false {
+				t.Fatal("static drawing must not imply live model links", res)
 			}
 			if tc.format != "slddrw" && res["exact"].(obj)["readback"] == nil {
 				t.Fatal(res)

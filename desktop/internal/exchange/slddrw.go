@@ -38,6 +38,8 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 	doc.NextID = 0
 	scope, vectors := swSheetVectors(c, r)
 	var totalPixels, totalBytes int
+	var active *SolidWorksDrawingSheet
+	var thumbnail *cad.DrawingBackground
 	for i := range r.Sheets {
 		sh := &r.Sheets[i]
 		imageName := "Images/Sheet_" + strconv.Itoa(i)
@@ -103,6 +105,9 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 			return nil, nil, fmt.Errorf("SLDDRW 图纸预览累计超限")
 		}
 		r.Available++
+		if sh.Name == r.ActiveSheet && sh.Preview == imageName && c["Preview"] != nil {
+			active, thumbnail = sh, bg
+		}
 		if reportOnly {
 			continue
 		}
@@ -118,6 +123,11 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 		if sh.Name == r.ActiveSheet || doc.ActiveSheetID == "" {
 			doc.ActiveSheetID = out.ID
 		}
+	}
+	if active != nil {
+		// Wait for the whole book so a larger preview cannot crowd out
+		// the remaining sheets under either import budget.
+		improveSWActivePreview(c, active, thumbnail, totalPixels, totalBytes)
 	}
 	if reportOnly {
 		return nil, r, nil

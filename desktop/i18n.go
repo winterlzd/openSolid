@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/ja"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 )
 
 //go:embed src/translations.json
@@ -73,6 +75,11 @@ func (s *nativeWorkspace) setLanguage(language string) {
 			item.SetLabel(source.localized())
 		}
 		appReg.mu.Unlock()
+	}
+	// Standard roles such as Window, Minimize and Close are localized by
+	// MyGo itself. Match them to the language the user chose in openSolid.
+	if s.window != nil && mygo.App.Locale() != currentLanguage() {
+		mygo.App.SetLocale(currentLanguage())
 	}
 	// Refresh this window's localized controls independently of the global
 	// menu. The canvas stays mounted and retains the active editing session.

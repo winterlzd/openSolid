@@ -40,6 +40,7 @@ func (s *nativeWorkspace) canvas() {
 					ui.WebView(web).Style(style.Width(style.Fill), style.Height(style.Fill))
 				}
 			})
+			s.managerToggle()
 			ui.Dynamic(func() {
 				st := s.state.Get()
 				if len(st.Filters) > 0 {
@@ -52,7 +53,7 @@ func (s *nativeWorkspace) canvas() {
 						})
 					})
 				}
-				if st.DocType != "drawing" {
+				if st.DocType != "drawing" && !s.toolsHidden.Get() {
 					s.catalog.Get()
 					s.headsUp(canvas)
 				}
@@ -274,6 +275,7 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 						ui.Text(func() string { return tr(s.state.Get().Status) })
 					case "帮助":
 						ui.Text(tr("中键拖动旋转，Shift 加中键平移，滚轮缩放。按 F 适合窗口，按空格切换视图。"))
+						ui.Text(tr("F9 显示或隐藏设计树，F10 显示或隐藏工具栏。双击标签切换命令管理器高度。"))
 					}
 					for _, a := range actions {
 						b := ui.ButtonBase().Label(tr(a.Label)).Style(style.Height(30), style.Padding(0, 8), style.Justify(style.Start), style.Radius(5), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Background))
@@ -340,6 +342,7 @@ func (it treeItem) key(doc string) treeKey {
 }
 
 func (s *nativeWorkspace) featureTree() {
+	rows := historyRows{}
 	items := ui.NewMemoFunc(func() map[treeKey]treeItem {
 		st := s.state.Get()
 		byID := make(map[treeKey]treeItem, len(st.Tree))
@@ -395,8 +398,15 @@ func (s *nativeWorkspace) featureTree() {
 			}
 			keys = append(keys, item.key(st.DocID))
 		}
+		if filter == "" && st.DocType == "part" {
+			return withRollbackBar(keys, st.RollbackAfter)
+		}
 		return keys
 	}, func(k treeKey) treeKey { return k }, func(k treeKey) {
+		if k.kind == "rollback" {
+			s.rollbackBar(rows)
+			return
+		}
 		if k.kind == "folder" {
 			open := opened[k.id]
 			title := folders[k.id]
@@ -435,6 +445,10 @@ func (s *nativeWorkspace) featureTree() {
 			b := ui.ButtonBase().Label(label).Tooltip(label).Selected(func() bool { return items.Get()[k].Selected }).
 				Style(style.Justify(style.Start), style.Radius(0), style.Height(21), style.Padding(0, 4, 0, indent),
 					style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Accent.Alpha(.22))))
+			if k.kind == "feature" || k.parent != "" {
+				rows[k] = b
+				ui.OnCleanup(func() { delete(rows, k) })
+			}
 			if k.expandable {
 				b.Style(style.Grow(1), style.MinWidth(0))
 			}

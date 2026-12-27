@@ -4955,6 +4955,9 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 				mode = "preview"
 			}
 			info := map[string]any{"mode": mode, "preview": bg.PNG != "", "vectorScope": bg.VectorScope, "vectorCount": len(bg.Primitives), "associative": false}
+			if bg.PNG != "" {
+				info["pixelWidth"], info["pixelHeight"] = bg.Width, bg.Height
+			}
 			if n := len(bg.StaticItemNames()); n > 0 {
 				info["staticItemCount"] = n
 			}

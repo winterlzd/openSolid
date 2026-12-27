@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf16"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/image/math/f64"
 	"golang.org/x/image/math/fixed"
 	"golang.org/x/image/vector"
+	"golang.org/x/text/width"
 )
 
 // Both the SI display records and the per-sheet PNG come from the same
@@ -244,7 +246,8 @@ func (p *swPlot) TextAligned(layer string, at cad.Vec2, size float64, s string, 
 		return
 	}
 	p.setPen(layer)
-	face, err := opentype.NewFace(p.font, &opentype.FaceOptions{Size: math.Max(4, size*p.scale), DPI: 72})
+	faceSize := math.Max(4, size*p.scale)
+	face, err := opentype.NewFace(p.font, &opentype.FaceOptions{Size: faceSize, DPI: 72})
 	if err != nil {
 		p.err = err
 		return
@@ -279,17 +282,16 @@ func (p *swPlot) TextAligned(layer string, at cad.Vec2, size float64, s string, 
 			return
 		}
 		p.record(uint32(32+len(data)), 18, data)
-		note := swSheetNote{at: pos, text: line, size: size, angle: angle}
-		for _, r := range line {
-			advance, ok := face.GlyphAdvance(r)
-			if !ok {
-				advance, _ = face.GlyphAdvance('\uFFFD')
-			}
-			note.advances = append(note.advances, float64(advance)/(64*p.scale))
-			if utf16.RuneLen(r) == 2 {
-				note.advances = append(note.advances, 0)
-			}
+		note := swSheetNote{text: line, size: size, angle: angle}
+		span := note.measure(face, faceSize)
+		// Keep the native anchor independent of the rounded bitmap width.
+		switch hAlign {
+		case 1:
+			offset.X = -span / 2
+		case 2:
+			offset.X = -span
 		}
+		note.at = at.Add(offset.Rotate(angle))
 		p.geometry.notes = append(p.geometry.notes, note)
 		h := face.Metrics().Height.Ceil() + 4
 		if width < 0 || (width+8)*2*h > 8<<20 {
@@ -302,4 +304,31 @@ func (p *swPlot) TextAligned(layer string, at cad.Vec2, size float64, s string, 
 		v := p.pixel(pos)
 		draw.BiLinear.Transform(p.image, f64.Aff3{cs, sn, v.X - 4*cs - float64(h)*sn, -sn, cs, v.Y + 4*sn - float64(h)*cs}, label, label.Bounds(), draw.Over, nil)
 	}
+}
+
+// measure builds the native character positions, one entry per UTF-16 unit.
+// The plot font uses narrow engineering lettering (CJK width ≈ 0.707 h).
+// SOLIDWORKS draws Arial's East Asian fallback glyphs at roughly full cap
+// height. Give them a square plus a small gap, keeping dimensions at scale.
+func (n *swSheetNote) measure(face font.Face, faceSize float64) float64 {
+	span := 0.0
+	for _, r := range n.text {
+		advance, ok := face.GlyphAdvance(r)
+		if !ok {
+			advance, _ = face.GlyphAdvance('\uFFFD')
+		}
+		mm := float64(advance) * n.size / (64 * faceSize)
+		switch width.LookupRune(r).Kind() {
+		case width.EastAsianWide, width.EastAsianFullwidth:
+			if !unicode.IsMark(r) {
+				mm = 1.1 * n.size
+			}
+		}
+		n.advances = append(n.advances, mm)
+		if utf16.RuneLen(r) == 2 {
+			n.advances = append(n.advances, 0)
+		}
+		span += mm
+	}
+	return span
 }

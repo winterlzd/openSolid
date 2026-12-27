@@ -171,22 +171,66 @@ func TestSWNativeAssemblyRefs(t *testing.T) {
 	}
 }
 
+func TestSWNativeNoteSpacing(t *testing.T) {
+	sh := cad.NewDrawingDoc("A3", "A3", "landscape").ActiveSheet()
+	at := cad.V2(80, 120)
+	// The preview clamps tiny glyphs to 4 px. This must not scale up
+	// native note advances on large paper or low resolution sheets.
+	for _, budget := range []int{1 << 15, 2 << 20} {
+		p, err := newSWPlot(&bytes.Buffer{}, sh, nil, budget)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for align, deg := range []float64{0, 90, -30} {
+			const h = 3.
+			p.TextAligned("TEXT", at, h, "检Ａ𠀀8\n焊缝", deg, align, 2)
+			if p.err != nil || len(p.geometry.notes) != (align+1)*2 {
+				t.Fatalf("layout: %v, %d notes", p.err, len(p.geometry.notes))
+			}
+			for i, n := range p.geometry.notes[align*2:] {
+				a := n.advances
+				if i == 0 && (len(a) != 5 || a[3] != 0 || a[4] < .5*h || a[4] > h) ||
+					i == 1 && len(a) != 2 {
+					t.Fatalf("bad UTF-16 advances: %v", a)
+				}
+				span := 0.
+				for j, mm := range a {
+					if j < 3 && math.Abs(mm-1.1*h) > 1e-6 {
+						t.Fatalf("incorrect full-width spacing: %v", a)
+					}
+					span += mm
+				}
+				want := at.Add(cad.V2(-float64(align)*span/2, -h*(.35+1.25*float64(i))).Rotate(deg * math.Pi / 180))
+				if want.Dist(n.at) > 1e-6 {
+					t.Fatalf("note at %v, want %v", n.at, want)
+				}
+			}
+		}
+	}
+}
+
 func TestSWDrawingNativeSheetRecords(t *testing.T) {
 	var a swArchive
 	d, err := newSWDrawing(&a, "详图", 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := image.NewNRGBA(image.Rect(2, 3, 4, 5))
+	src := image.NewNRGBA(image.Rect(0, 0, 7, 5)).SubImage(image.Rect(2, 3, 4, 5)).(*image.NRGBA)
 	src.Set(2, 3, color.NRGBA{R: 255, A: 255})
+	src.Set(2, 4, color.NRGBA{G: 216, A: 128})
 	src.Set(3, 4, color.NRGBA{B: 255, A: 255})
+	opaque := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	opaque.SetRGBA(0, 0, color.RGBA{R: 100, G: 101, B: 102, A: 255})
 	plot := &swPlot{}
 	plot.segment(cad.V2(1, 2), cad.V2(3, 4))
 	plot.segment(cad.V2(3, 4), cad.V2(5, 6))
 	if len(plot.geometry.points) != 3 {
 		t.Fatal("unshared endpoints")
 	}
-	plot.geometry.pictures = []swSheetPicture{{image: src, x: 10, y: 20, w: 60, h: 60}}
+	plot.geometry.pictures = []swSheetPicture{
+		{image: src, x: 10, y: 20, w: 60, h: 60},
+		{image: opaque, x: 80, y: 20, w: 10, h: 10},
+	}
 	plot.geometry.notes = []swSheetNote{
 		{at: cad.V2(20, 10), text: "垂直", size: 3, angle: math.Pi / 2, advances: []float64{2, 2}},
 		{at: cad.V2(30, 20), text: "横向", size: 5, advances: []float64{4, 4}},
@@ -237,9 +281,19 @@ func TestSWDrawingNativeSheetRecords(t *testing.T) {
 			t.Fatal("missing display id", id)
 		}
 	}
-	pic := streams.read("Contents/SketchBitmap1", partLimit)
-	if !bytes.Equal(pic, []byte{255, 255, 12, 0, 0, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 255}) {
-		t.Fatalf("wrong bitmap rows, transparency or RGB order %x", pic)
+	for i, want := range [][]byte{
+		{255, 255, 16, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0, 0, 216, 0, 128, 0, 0, 255, 255},
+		{255, 255, 3, 0, 0, 0, 100, 101, 102},
+	} {
+		label := plot.geometry.pictures[i].name()
+		marker := swString(label)
+		off := bytes.Index(b, marker)
+		if off < 0 || binary.LittleEndian.Uint32(b[off+len(marker)+8:]) != uint32(1-i) {
+			t.Fatalf("wrong transparency mode for %s", label)
+		}
+		if got := streams.read("Contents/"+label, partLimit); !bytes.Equal(got, want) {
+			t.Fatalf("wrong bitmap rows or pixel format %s: %x", label, got)
+		}
 	}
 }
 

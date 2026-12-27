@@ -31,34 +31,35 @@ type gestureState struct {
 // Model snapshots are immutable after publication. The atomic flag is only for
 // MCP callers off the UI thread. All signal writes run on the window thread.
 type nativeWorkspace struct {
-	studios                             map[string]*renderPanel
-	renderBusy                          *ui.Signal[bool]
-	renderCancel                        context.CancelFunc
-	home                                homeDialog
-	web                                 *mygo.WebView
-	canvasView                          *ui.Signal[*mygo.WebView]
-	ready                               atomic.Bool
-	homeVisible                         atomic.Bool
-	emit                                func(string)
-	state                               *ui.Signal[*workspaceState]
-	catalog                             *ui.Signal[*commandCatalog]
-	icons                               map[string]*ui.SVG
-	menuIcons                           map[string]*mygo.MenuIcon
-	gesture                             *ui.Signal[*gestureState]
-	toolbar                             *ui.Signal[[]commandSpec]
-	canvasBox                           ui.Element
-	width                               *ui.Signal[float32]
-	searchOpen, newOpen, blurDisabled   *ui.Signal[bool]
-	progress                            windowProgress
-	query, filter, task, coords, notice *ui.Signal[string]
-	noticeSeq                           int
-	settings                            []settingsPage
-	fallback                            settingsFallback
-	showSettings                        func([]settingsPage) map[string]string
-	window                              *mygo.Window
-	settingsOpen                        bool
-	language                            int32
-	dialog                              *ui.Signal[*prompt]
+	studios                               map[string]*renderPanel
+	renderBusy                            *ui.Signal[bool]
+	renderCancel                          context.CancelFunc
+	home                                  homeDialog
+	web                                   *mygo.WebView
+	canvasView                            *ui.Signal[*mygo.WebView]
+	ready                                 atomic.Bool
+	homeVisible                           atomic.Bool
+	emit                                  func(string)
+	state                                 *ui.Signal[*workspaceState]
+	catalog                               *ui.Signal[*commandCatalog]
+	icons                                 map[string]*ui.SVG
+	menuIcons                             map[string]*mygo.MenuIcon
+	gesture                               *ui.Signal[*gestureState]
+	toolbar                               *ui.Signal[[]commandSpec]
+	canvasBox                             ui.Element
+	width                                 *ui.Signal[float32]
+	managerHidden, toolsHidden, minimized *ui.Signal[bool]
+	searchOpen, newOpen, blurDisabled     *ui.Signal[bool]
+	progress                              windowProgress
+	query, filter, task, coords, notice   *ui.Signal[string]
+	noticeSeq                             int
+	settings                              []settingsPage
+	fallback                              settingsFallback
+	showSettings                          func([]settingsPage) map[string]string
+	window                                *mygo.Window
+	settingsOpen                          bool
+	language                              int32
+	dialog                                *ui.Signal[*prompt]
 }
 
 func newWorkspace() *nativeWorkspace {
@@ -67,8 +68,9 @@ func newWorkspace() *nativeWorkspace {
 		home:  newHomeDialog(),
 		state: ui.NewSignal(&workspaceState{}), catalog: ui.NewSignal(&commandCatalog{}),
 		icons: map[string]*ui.SVG{}, canvasView: ui.NewSignal[*mygo.WebView](nil),
-		menuIcons: map[string]*mygo.MenuIcon{},
-		width:     ui.NewSignal(float32(245)), gesture: ui.NewSignal(&gestureState{}),
+		menuIcons:     map[string]*mygo.MenuIcon{},
+		managerHidden: ui.NewSignal(false), toolsHidden: ui.NewSignal(false), minimized: ui.NewSignal(false),
+		width: ui.NewSignal(float32(245)), gesture: ui.NewSignal(&gestureState{}),
 		toolbar: ui.NewSignalFunc[[]commandSpec](nil, nil), dialog: ui.NewSignal[*prompt](nil),
 		searchOpen: ui.NewSignal(false), newOpen: ui.NewSignal(false), blurDisabled: ui.NewSignal(false),
 		progress: windowProgress{fallback: ui.NewSignal[*progressInfo](nil)},
@@ -87,6 +89,11 @@ func (s *nativeWorkspace) publish(next workspaceState) {
 	}
 	if next.Tab == "render" && next.DocID != "" {
 		s.renderSettings(next.DocID)
+	}
+	// Bring a newly requested PropertyManager into view. Repeated snapshots
+	// from the same tool should respect a subsequent F9.
+	if next.Manager == "props" && (previous.Manager != next.Manager || previous.Panel != next.Panel || previous.DocID != next.DocID) {
+		s.managerHidden.Set(false)
 	}
 	s.state.Set(&next)
 	if next.DocType == "home" && previous.DocType != "home" {
@@ -190,6 +197,7 @@ type treeItem struct {
 type workspaceState struct {
 	Choices                                                                                                          map[string][]treeItem
 	Revision                                                                                                         int
+	RollbackAfter                                                                                                    string
 	EditorID                                                                                                         string
 	DocID, DocType, Title, Tab, Manager, Units, View, Panel, Status, Tool, Selection, Preview, Style, Side, Platform string
 	Configs, Dimensions, Filters, Materials                                                                          []treeItem
@@ -225,6 +233,8 @@ func (svc *Solid) WorkspaceSync(ctx context.Context, channel, data string) error
 	var target any
 	var update func()
 	switch channel {
+	case "workspaceVisibility":
+		update = func() { s.toggleWorkspace(data) }
 	case "renderCommand":
 		update = func() { s.renderCommand(data) }
 	case "renderCamera":
@@ -543,6 +553,12 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 		if !narrow {
 			ui.Text("openSolid").Style(style.FontSize(12.5), style.FontWeight(600), style.NoWrap(true), style.Padding(0, 7, 0, 0))
 		}
+		// The frameless window has no visible menu bar on Windows. Use the
+		// actual application menu so enabled states, translations and the
+		// active document's export actions remain identical.
+		if platform != "darwin" && !empty {
+			s.applicationMenu()
+		}
 		separator(16)
 		button("home", "主页", "home")
 		button("newDialog", "新建", "new")
@@ -617,6 +633,11 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 		}
 		button("app:settings", "设置", "settings")
 		button("help:shortcuts", "快捷键与帮助", "help")
+		ui.Show(s.toolsHidden.Get, func() {
+			flat(tr("显示工具栏 (F10)")).Style(style.Width(24), style.Height(24)).Children(func() {
+				ui.Text("⌄").Style(style.FontSize(15))
+			}).OnClick(func() { s.toggleWorkspace("F10") })
+		})
 	})
 	line()
 }
@@ -669,7 +690,7 @@ func (s *nativeWorkspace) ribbon(docType string, catalog *commandCatalog) {
 	selected := ui.NewSignal(max(0, slices.Index(tabs, s.state.Peek().Tab)))
 	ui.Watch(func() string { return s.state.Get().Tab }, func(key, _ string) { selected.Set(max(0, slices.Index(tabs, key))) })
 	ui.DynamicOn(selected.Get, func(index int) {
-		ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Height(75), style.NoShrink(true)).Children(func() {
+		ui.ScrollView().Hidden(s.minimized).Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Height(75), style.NoShrink(true)).Children(func() {
 			row().Style(style.Gap(4), style.Padding(2, 5)).Children(func() {
 				for i, g := range catalog.Groups[tabs[index]] {
 					if i > 0 {
@@ -701,26 +722,43 @@ func (s *nativeWorkspace) ribbon(docType string, catalog *commandCatalog) {
 	line()
 	// Keep navigation immediately above the workspace, even when the
 	// command strip scrolls horizontally in a small window.
-	ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Height(25), style.NoShrink(true), style.Background(style.Palette.Surface)).Children(func() {
-		parts := ui.TabsBase(selected)
-		parts.List.Style(style.NoShrink(true), style.Height(25), style.Gap(0)).OnChange(func() { s.send("tab", tabs[selected.Peek()], nil) }).Children(func() {
-			for i, key := range tabs {
-				label := tr(catalog.Labels[key])
-				parts.Tab().Label(label).Style(style.NoShrink(true), style.Height(25), style.Padding(0, 10), style.Align(style.Center), style.Justify(style.Center),
-					style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Background), style.FontWeight(600))).Children(func() {
-					ui.Text(label).Style(style.NoWrap(true), style.FontSize(12))
-					ui.Show(func() bool { return i == selected.Get() }, func() {
-						ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(2), style.Background(style.Palette.Accent))
+	row().Style(style.Gap(0), style.Height(25), style.NoShrink(true), style.Background(style.Palette.Surface)).Children(func() {
+		ui.ScrollView().Style(style.Direction(style.Horizontal), style.Overflow(style.ScrollX), style.Grow(1), style.MinWidth(0), style.Height(25)).Children(func() {
+			parts := ui.TabsBase(selected)
+			parts.List.Style(style.NoShrink(true), style.Height(25), style.Gap(0)).OnChange(func() { s.send("tab", tabs[selected.Peek()], nil) }).Children(func() {
+				for i, key := range tabs {
+					label := tr(catalog.Labels[key])
+					parts.Tab().Label(label).OnPointer(func(e ui.PointerEvent) {
+						if e.Kind == ui.PointerPress && e.Button == 0 && e.Clicks == 2 {
+							s.minimized.Set(!s.minimized.Peek())
+						}
+					}).Style(style.NoShrink(true), style.Height(25), style.Padding(0, 10), style.Align(style.Center), style.Justify(style.Center),
+						style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Background), style.FontWeight(600))).Children(func() {
+						ui.Text(label).Style(style.NoWrap(true), style.FontSize(12))
+						ui.Show(func() bool { return i == selected.Get() }, func() {
+							ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(2), style.Background(style.Palette.Accent))
+						})
 					})
-				})
-				separator(25)
-			}
+					separator(25)
+				}
+			})
 		})
+		s.ribbonToggle()
 	})
 	line()
 }
+
 func (s *nativeWorkspace) view() {
 	c := ui.Current()
+	// The canvas has its own WebView focus and forwards these keys via
+	// workspaceVisibility. Other controls use this window's shortcuts.
+	for key, name := range map[ui.Key]string{ui.KeyF9: "F9", ui.KeyF10: "F10"} {
+		ui.Shortcut(0, key, func() {
+			if !c.ShortcutRepeated() {
+				s.toggleWorkspace(name)
+			}
+		})
+	}
 	c.SetThemes(workspaceTheme(ui.LightTheme()), workspaceTheme(ui.DarkTheme()))
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.When(func() bool { return !c.Vibrancy().Get() || s.blurDisabled.Get() }, style.Background(style.Palette.Background))).Children(func() {
 		platform := ui.NewMemo(func() string { return s.state.Get().Platform })
@@ -736,12 +774,14 @@ func (s *nativeWorkspace) view() {
 			ui.Show(func() bool { return len(s.state.Get().Tabs) > 1 }, func() {
 				ui.Dynamic(func() { s.catalog.Get(); s.documents() })
 			})
-			ui.DynamicOn(func() string { return s.state.Get().DocType }, func(kind string) {
-				ui.DynamicOn(s.catalog.Get, func(cat *commandCatalog) { s.ribbon(kind, cat) })
+			ui.Show(func() bool { return !s.toolsHidden.Get() }, func() {
+				ui.DynamicOn(func() string { return s.state.Get().DocType }, func(kind string) {
+					ui.DynamicOn(s.catalog.Get, func(cat *commandCatalog) { s.ribbon(kind, cat) })
+				})
 			})
 		})
 		ui.Row().Style(style.Align(style.Stretch), style.Grow(1), style.MinHeight(0), style.When(empty.Get, style.Height(0), style.Grow(0), style.Overflow(style.Clip))).Children(func() {
-			ui.Split(s.width, func() { ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.manager() }) }, s.canvas).Limits(ui.SplitLimits{FirstMin: 245, FirstMax: 520, SecondMin: 280}).Style(style.Grow(1), style.MinWidth(0))
+			ui.Split(s.width, func() { ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.manager() }) }, s.canvas).Collapsed(s.managerHidden).Reset(245).Limits(ui.SplitLimits{FirstMin: 245, FirstMax: 520, SecondMin: 280}).Style(style.Grow(1), style.MinWidth(0))
 			type taskContext struct{ docType, side, studioID string }
 			context := ui.NewMemo(func() taskContext {
 				st := s.state.Get()

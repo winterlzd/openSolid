@@ -68,35 +68,51 @@ func (p *swPlot) segment(a, b cad.Vec2) {
 	}
 }
 
-// Native sketch pictures hold top-down RGB, with a bottom-left origin
+// Native sketch pictures hold top-down RGB or RGBA, a bottom-left origin
 // and a separate pixel scale for each paper axis. Embedded images remain
 // independent of the sheet thumbnail and require no external image file.
 type swSheetPicture struct {
 	image      image.Image
 	x, y, w, h float64
 	id         int
+	alpha      bool
 }
 
 func (pic swSheetPicture) name() string { return "SketchBitmap" + strconv.Itoa(pic.id) }
 
-func (pic swSheetPicture) write(a *swArchive) error {
+func (pic *swSheetPicture) write(a *swArchive) error {
 	r := pic.image.Bounds()
 	w, h := r.Dx(), r.Dy()
 	if w < 1 || h < 1 || w > 16384 || h > 16384 || w*h > (partLimit-6)/3 || !(pic.w > 0 && pic.h > 0) {
 		return fmt.Errorf("SLDDRW 草图图片尺寸无效")
 	}
-	data := make([]byte, 6+3*w*h)
+	opaque, ok := pic.image.(interface{ Opaque() bool })
+	pic.alpha = !ok || !opaque.Opaque()
+	channels := 3
+	if pic.alpha {
+		channels = 4
+		if w*h > (partLimit-6)/channels {
+			return fmt.Errorf("SLDDRW 透明草图图片过大")
+		}
+	}
+	data := make([]byte, 6+channels*w*h)
 	binary.LittleEndian.PutUint16(data, 0xffff)
 	swPut32(data, 2, len(data)-6)
-	at := 6
-	// Scan one line at a time so a large PNG needs no full RGBA copy.
-	row := image.NewRGBA(image.Rect(0, 0, w, 1))
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		draw.Draw(row, row.Bounds(), image.White, image.Point{}, draw.Src)
-		draw.Draw(row, row.Bounds(), pic.image, image.Pt(r.Min.X, y), draw.Over)
-		for x := 0; x < 4*w; x += 4 {
-			copy(data[at:at+3], row.Pix[x:x+3])
-			at += 3
+	if pic.alpha {
+		// Keep the paper visible around shaded views. Draw straight RGBA
+		// directly into the stream, respecting a cropped input's stride.
+		dst := &image.NRGBA{Pix: data[6:], Stride: 4 * w, Rect: image.Rect(0, 0, w, h)}
+		draw.Draw(dst, dst.Bounds(), pic.image, r.Min, draw.Src)
+	} else {
+		// Opaque pictures need only three bytes per pixel and one scanline.
+		at := 6
+		row := image.NewRGBA(image.Rect(0, 0, w, 1))
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			draw.Draw(row, row.Bounds(), pic.image, image.Pt(r.Min.X, y), draw.Src)
+			for x := 0; x < 4*w; x += 4 {
+				copy(data[at:at+3], row.Pix[x:x+3])
+				at += 3
+			}
 		}
 	}
 	return a.add("Contents/"+pic.name(), data)
@@ -122,7 +138,14 @@ func (d *swDrawing) picture(pic swSheetPicture) {
 	d.u32(0)
 	d.text(pic.name())
 	d.u32(1)
-	d.Write(make([]byte, 16))
+	d.u32(0)
+	// The transparency mode selects the bitmap stride as well as blending.
+	if pic.alpha {
+		d.u32(1) // swSketchPictureTransparencyFromFile
+	} else {
+		d.u32(0)
+	}
+	d.number(0)
 	d.u32(0xffffff)
 	d.Write(make([]byte, 13))
 }

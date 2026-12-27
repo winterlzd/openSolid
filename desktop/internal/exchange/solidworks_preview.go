@@ -14,6 +14,18 @@ func swPreviewPNG(data swRecord) []byte {
 	if bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")) {
 		return data
 	}
+	m := swPreviewDIB(data)
+	if m == nil {
+		return nil
+	}
+	var out bytes.Buffer
+	if png.Encode(&out, m) != nil {
+		return nil
+	}
+	return out.Bytes()
+}
+
+func swPreviewDIB(data swRecord) *image.Paletted {
 	if len(data) < 44 || int(data.long(0)) != len(data)-4 {
 		return nil
 	}
@@ -51,11 +63,7 @@ func swPreviewPNG(data swRecord) []byte {
 			return nil
 		}
 	}
-	var out bytes.Buffer
-	if png.Encode(&out, m) != nil {
-		return nil
-	}
-	return out.Bytes()
+	return m
 }
 
 func swRLE8(m *image.Paletted, src []byte, w, h int) bool {

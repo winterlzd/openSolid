@@ -94,7 +94,7 @@ public static class VerifySolidWorks {
 
     // Assembly features can modify just one instance of a shared part.
     // Read the occurrence bodies, even when its definition was checked.
-    static Instance MeasureInstance(Component2 c) {
+    static Instance MeasureInstance(Component2 c, Dictionary<string, double> verified) {
         object info;
         var bodies = c.GetBodies3(0, out info) as object[];
         if (bodies == null || bodies.Length == 0)
@@ -112,15 +112,28 @@ public static class VerifySolidWorks {
                 String.Equals(c.ReferencedConfiguration, model.ConfigurationManager.ActiveConfiguration.Name,
                     StringComparison.OrdinalIgnoreCase) &&
                 Bodies((PartDoc)model, 0).Length == bodies.Length) {
-                int status;
-                var data = model.Extension.GetMassProperties2(2, out status, false) as double[];
-                if (data != null && data.Length >= 4 && status == 0 && data[3] > 0 && !Double.IsInfinity(data[3])) {
-                    result.VolumeMM3 = data[3] * 1e9;
+                string path = model.GetPathName();
+                string key = path + "\n" + c.ReferencedConfiguration;
+                if (String.IsNullOrEmpty(path) || !verified.TryGetValue(key, out result.VolumeMM3)) {
+                    // A component can still carry its first, coarse value
+                    // after one recalculation. Require two stable reads of
+                    // the whole part document. Never select a component.
+                    double previous = DocumentVolume(model);
+                    for (int attempt = 0; attempt < 3; attempt++) {
+                        double current = DocumentVolume(model);
+                        if (Math.Abs(current - previous) <= Math.Max(1e-6, current * 1e-7)) {
+                            result.VolumeMM3 = current;
+                            break;
+                        }
+                        previous = current;
+                    }
+                    if (!(result.VolumeMM3 > 0)) throw new IOException("Unstable part volume for " + c.Name2);
                     if (bodies.Length == 1)
                         result.VolumeMM3 = SurfaceIntegral.Measure((Body2)bodies[0], true, result.VolumeMM3);
-                    result.DefinitionVolume = true;
-                    return result;
+                    if (!String.IsNullOrEmpty(path)) verified[key] = result.VolumeMM3;
                 }
+                result.DefinitionVolume = true;
+                return result;
             }
         }
         foreach (Body2 b in bodies) {
@@ -155,7 +168,10 @@ public static class VerifySolidWorks {
         }
         result.Placements = positions.ToArray();
         result.GroupPlacements = groups.ToArray();
-        if (!viewOnly) result.InstanceGeometry = parts.Select(MeasureInstance).ToArray();
+        if (!viewOnly) {
+            var verified = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            result.InstanceGeometry = parts.Select(c => MeasureInstance(c, verified)).ToArray();
+        }
     }
 
     static bool SamePosition(double[] a, double[] b) {
@@ -533,7 +549,7 @@ public static class VerifySolidWorks {
         return count;
     }
 
-    static double Volume(ModelDoc2 doc, Dictionary<string, object> row, string phase) {
+    static double DocumentVolume(ModelDoc2 doc) {
         int status;
         // A freshly opened part can still return the saved low-accuracy
         // integration even when requesting level 2. Initialize mass properties
@@ -548,7 +564,11 @@ public static class VerifySolidWorks {
         var data = (double[])doc.Extension.GetMassProperties2(2, out status, false);
         if (data == null || data.Length < 6 || status != 0 || !(data[3] > 0) || Double.IsInfinity(data[3]))
             throw new IOException("Missing volume");
-        double measured = data[3] * 1e9;
+        return data[3] * 1e9;
+    }
+
+    static double Volume(ModelDoc2 doc, Dictionary<string, object> row, string phase) {
+        double measured = DocumentVolume(doc);
         if (doc.GetType() != 1) return measured;
         var bodies = Bodies((PartDoc)doc, 0);
         if (bodies.Length != 1) return measured;

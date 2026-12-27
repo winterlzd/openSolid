@@ -52,6 +52,7 @@ func main() {
 	}
 	app := mygo.App
 	app.SetName("openSolid")
+	app.SetLanguages("zh-CN", "en", "ja")
 	formats := []string{"osd", "osa", "osdrw", "step", "stp", "iges", "igs", "fcstd", "sldprt", "sldasm", "slddrw"}
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		formats = append(formats, "f3d")

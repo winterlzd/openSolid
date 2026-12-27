@@ -1,4 +1,12 @@
 {
+  "隐藏设计树区域 (F9)": ["Hide manager pane (F9)", "マネージャーを非表示 (F9)"],
+  "显示设计树区域 (F9)": ["Show manager pane (F9)", "マネージャーを表示 (F9)"],
+  "显示工具栏 (F10)": ["Show toolbars (F10)", "ツールバーを表示 (F10)"],
+  "收起命令管理器": ["Collapse CommandManager", "コマンドマネージャーを折りたたむ"],
+  "展开命令管理器": ["Expand CommandManager", "コマンドマネージャーを展開"],
+  "退回控制棒": ["Rollback bar", "ロールバック バー"],
+  "拖动到特征之间，双击退回到结尾": ["Drag between features or double-click to roll to the end", "フィーチャー間にドラッグ、またはダブルクリックで最後まで進めます"],
+  "F9 显示或隐藏设计树，F10 显示或隐藏工具栏。双击标签切换命令管理器高度。": ["F9 toggles the manager pane. F10 toggles toolbars. Double-click a tab to collapse or expand the CommandManager.", "F9 でマネージャー、F10 でツールバーを表示または非表示にします。タブをダブルクリックしてコマンドマネージャーを展開または折りたたみます。"],
   "曲面实体": ["Surface Bodies", "サーフェス ボディ"],
   "展开": ["Expand", "展開"],
   "折叠": ["Collapse", "折りたたむ"],

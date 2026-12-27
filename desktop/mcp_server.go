@@ -172,7 +172,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs. SOLIDWORKS reportOnly, SLDASM useCachedMeshes.",
+		Description: "Files/tabs. SOLIDWORKS reportOnly, SLDDRW preview sizes, SLDASM useCachedMeshes.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

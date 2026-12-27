@@ -507,8 +507,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"slddrw": {
 		Tool: "workspace", Kind: "slddrw", Summary: "View cached SOLIDWORKS drawing sheets without loading models.",
 		Required: []string{"action=open", "path"},
-		Optional: map[string]any{"params.reportOnly": "true lists sheets, saved view references, preview sizes, vectorScope, vectorCount, textCount and staticItemCount", "params.offset": "report sheet from zero", "params.limit": "report sheets up to 64"},
-		Notes:    "Static review only. No measurement, machining DXF or model links. vectorSheets covers sheet and linework (omits raster). formatSheets covers frames and tables. For staticItemCount use drawing inspect params.includeAnnotations=true to read staticItems (printed numbers and names only). Use update_sheet with params.backgroundMode=preview or vector. Save .osdrw or export pdf, pdf-all or svg using the selected layer.",
+		Optional: map[string]any{"params.reportOnly": "true lists sheets, saved view references, preview source, pixelWidth, pixelHeight, vectorScope, vectorCount, textCount and staticItemCount", "params.offset": "report sheet from zero", "params.limit": "report sheets up to 64"},
+		Notes:    "Static review only. No measurement, machining DXF or model links. The active page can use a higher-resolution matching bitmap. drawing inspect reports background.pixelWidth and pixelHeight when a preview is available. vectorSheets covers sheet and linework (omits raster). formatSheets covers frames and tables. For staticItemCount use drawing inspect params.includeAnnotations=true to read staticItems (printed numbers and names only). Use update_sheet with params.backgroundMode=preview or vector. Save .osdrw or export pdf, pdf-all or svg using the selected layer.",
 		Example:  `{"action":"open","path":"/path/to/layout.SLDDRW","params":{"reportOnly":true}}`,
 	},
 	"sldasm": {

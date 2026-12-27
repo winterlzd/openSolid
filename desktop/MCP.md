@@ -1205,7 +1205,9 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 省略 `reportOnly` 即创建独立的工程图标签。`sheetCount` 是源页数，`cachedSheets` 是有预览或可用矢量图元的页数。`vectorSheets` 统计整页矢量及线稿，`formatSheets` 单独统计仅有矢量图框或表格的页。报告中的 `sheets[].vectorCount` 和 `textCount` 分别为图元总数及其中的文字数量。
 
-调用 `drawing` 的 `inspect` 查看活动页的 `background`。`preview` 表示有可用图片，`mode` 是当前显示方式。`vectorScope` 为 `sheet` 时有静态整页，为 `linework` 时仅有线稿，不含着色或位图，为 `format` 时仅有图框和表格图元，不含模型视图。后两种默认优先显示预览。接口不传输图片或原始图元。
+报告的 `sheets[].preview` 记录选用的缓存来源，`pixelWidth` 和 `pixelHeight` 为实际像素尺寸。若文档级位图的纸面和图案与活动页缩略图匹配，导入器可改用分辨率更高的版本。此时来源为 `Preview`。其他页仍使用各自的缓存。
+
+调用 `drawing` 的 `inspect` 查看活动页的 `background`。提供图片时，同样返回 `pixelWidth` 和 `pixelHeight`。`preview` 表示有可用图片，`mode` 是当前显示方式。`vectorScope` 为 `sheet` 时有静态整页，为 `linework` 时仅有线稿，不含着色或位图，为 `format` 时仅有图框和表格图元，不含模型视图。后两种默认优先显示预览。接口不传输图片或原始图元。
 
 `reportOnly` 的 `sheets[].staticItemCount` 和 `drawing inspect` 的 `background.staticItemCount` 表示能核对的原图明细行数。只识别单个 `Item #`、`Name` 两列表格，逐项检查连续编号和完整单元格。用 `drawing` 读取 `staticItems.rows` 中的 `item` 和 `name`，`start` 从 0 开始，默认 12 行，最多 64 行。结果含 `total`、`truncated` 和 `associative:false`。没有可识别清单时省略这些字段。
 

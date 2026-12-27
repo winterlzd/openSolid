@@ -6792,6 +6792,13 @@ function onKey(e: KeyboardEvent) {
   const mod = e.ctrlKey || e.metaKey;
   const key = e.key.toLowerCase();
 
+  if (nativeCanvas && !mod && !e.altKey && !e.shiftKey && !e.isComposing &&
+      (e.key === "F9" || e.key === "F10")) {
+    e.preventDefault();
+    if (!e.repeat) void syncNative("workspaceVisibility", e.key);
+    return;
+  }
+
   if (snap.assembly && !mod && !e.altKey && !e.isComposing && !e.repeat &&
       e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) {
     const confirm = document.querySelector<HTMLButtonElement>("#qm-ok");
@@ -10181,7 +10188,7 @@ async function sendNativeState(){
   const dimensions=snap.sketches?.flatMap(sketch=>constraintsOf(sketch).filter(isSketchDimension).map(d=>({id:d.id,kind:sketch.id,label:sketch.name+" · "+d.id+"  "+d.value})))??[];
   const renderItems = tab !== "render" ? [] : visibleRenderItems(snap);
   const state={
-    renderItems,
+    renderItems, rollbackAfter:snap.rollbackAfter,
     filters:filterBarOpen?filters?.kinds.map(id=>({id,label:filterLabels[id],selected:filters.has(id)})):[],
     configs:snap.design?.configurations?.map(a=>({id:a.id,label:a.name,selected:a.id===snap?.design?.activeId})),
     dimensions:[...dimensions,...(snap.modelDimensions??[]).map(a=>({id:a.spec.id,kind:"model",label:a.label}))],
@@ -10222,6 +10229,11 @@ async function nativeAction({kind,id,value}:NativeAction){
       return;
     }
     case "tab":tab=id as Tab;break;
+    case "rollback":
+      if (value?.docID === snap.docId && value.revision === snap.revision && !snap.sketch && !snap.sketch3d) {
+        apply(await Solid.rollbackTo(id));
+      }
+      break;
     case "filter":{const f=activeFilterSet();const k=f?.kinds.find(k=>k===id);if(k)f?.toggle(k);else f?.clear();refreshFilters();break}
     case "config":apply(await Solid.configure({action:"activate",id},snap.docId,snap.revision));break;
     case "dimension":{

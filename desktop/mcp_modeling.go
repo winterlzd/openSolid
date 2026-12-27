@@ -3911,6 +3911,7 @@ func describeSolidWorksExport(out map[string]any, path string, hasSolids, hasShe
 		out["scope"] = "fixed instances"
 	case ".slddrw":
 		out["scope"] = "non-associative sheets"
+		out["associative"] = false
 	}
 }
 
