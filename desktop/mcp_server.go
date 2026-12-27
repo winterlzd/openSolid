@@ -180,7 +180,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs, thumbnail, references. SOLIDWORKS reportOnly, SLDASM useCachedMeshes.",
+		Description: "Files, tabs, references. SLDASM useCachedMeshes.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -379,7 +379,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "OCCT brep, robot mjcf/sdf/usda, PDF/SVG/DXF. params.skipReadback for step-exact/iges. Offline SOLIDWORKS (experimental).",
+		Description: "Export. skipReadback for step-exact/iges.",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",

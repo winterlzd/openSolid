@@ -2,11 +2,12 @@ package pcb
 
 import (
 	"fmt"
-	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 var fs = regexp.MustCompile(`^FS([LT])AX([0-6])([0-7])Y([0-6])([0-7])$`)

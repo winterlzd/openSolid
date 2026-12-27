@@ -570,6 +570,13 @@ func (s *nativeWorkspace) saveMenu(m *ui.Menu) {
 	switch st.DocType {
 	case "part", "assembly":
 		action("export:step-exact", "导出精确 STEP…")
+		if st.DocType == "part" {
+			action("export:brep", "导出 OCCT B-Rep (.brep)…")
+		} else {
+			action("export:mjcf", "导出 MuJoCo (.xml)…")
+			action("export:sdf", "导出 Gazebo (.sdf)…")
+			action("export:usda", "导出 OpenUSD 物理代理 (.usda)…")
+		}
 	case "drawing":
 		action("drw:exportBook", "全部图纸 PDF")
 	}

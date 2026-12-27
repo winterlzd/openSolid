@@ -4,11 +4,12 @@ package pcb
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 type board struct {
@@ -34,6 +35,7 @@ func Format(path string, data []byte) string {
 	}
 	return ""
 }
+
 func Import(path, format string, data []byte) (*cad.Document, error) {
 	if len(data) > 32<<20 {
 		return nil, fmt.Errorf("PCB 文件超过 32 MiB")
@@ -63,6 +65,7 @@ func Import(path, format string, data []byte) (*cad.Document, error) {
 	}
 	return d, nil
 }
+
 func (b *board) add(k cad.EntityKind, r float64, cw bool, p ...cad.Vec2) {
 	if b.err != nil {
 		return
@@ -83,8 +86,11 @@ func (b *board) add(k cad.EntityKind, r float64, cw bool, p ...cad.Vec2) {
 	}
 	b.sketch.Entities = append(b.sketch.Entities, &cad.Entity{ID: b.doc.NewID("e"), Kind: k, Pts: p, CW: cw, Radius: r})
 }
-func (b *board) line(a, c cad.Vec2)           { b.add(cad.EntityLine, 0, false, a, c) }
+
+func (b *board) line(a, c cad.Vec2) { b.add(cad.EntityLine, 0, false, a, c) }
+
 func (b *board) circle(a cad.Vec2, r float64) { b.add(cad.EntityCircle, r, false, a) }
+
 func (b *board) num(s string) float64 {
 	v, e := strconv.ParseFloat(s, 64)
 	if e != nil || math.IsNaN(v) || math.IsInf(v, 0) {
@@ -92,9 +98,11 @@ func (b *board) num(s string) float64 {
 	}
 	return v
 }
+
 func (b *board) xy(x, y string, scale float64) cad.Vec2 {
 	return cad.V2(b.num(x)*scale, -b.num(y)*scale)
 }
+
 func (b *board) easy(data []byte) error {
 	var file struct{ Shape []string }
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -137,9 +145,40 @@ func (b *board) easy(data []byte) error {
 			}
 		case "ARC":
 			if len(f) > 2 && f[2] == "10" {
-				return fmt.Errorf("暂不支持嘉立创 ARC 板框，请转换为 Gerber")
+				if len(f) < 5 {
+					return fmt.Errorf("缺少嘉立创圆弧路径")
+				}
+				if err := b.easyArc(f[4], u); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	return b.err
+}
+
+// EasyEDA stores an SVG endpoint arc in screen coordinates. Reflect Y
+// once, then choose the center from the large-arc and sweep flags.
+func (b *board) easyArc(path string, u float64) error {
+	parts := strings.Fields(strings.NewReplacer("M", " M ", "A", " A ", ",", " ").Replace(path))
+	if len(parts) != 11 || parts[0] != "M" || parts[3] != "A" || parts[7] != "0" && parts[7] != "1" || parts[8] != "0" && parts[8] != "1" {
+		return fmt.Errorf("仅支持单段 M A 圆弧")
+	}
+	a, c := b.xy(parts[1], parts[2], u), b.xy(parts[9], parts[10], u)
+	r := b.num(parts[4]) * u
+	if r <= 0 || r != b.num(parts[5])*u || a == c {
+		return fmt.Errorf("无效或非圆形 ARC")
+	}
+	d := c.Sub(a)
+	half := d.Len() / 2
+	if half > r+1e-5 {
+		return fmt.Errorf("ARC 半径小于半弦长")
+	}
+	h := math.Sqrt(math.Max(0, r*r-half*half))
+	if parts[7] != parts[8] {
+		h = -h
+	}
+	center := a.Add(c).Scale(.5).Add(cad.V2(-d.Y, d.X).Scale(h / (2 * half)))
+	b.add(cad.EntityArc, 0, parts[8] == "1", center, a, c)
 	return b.err
 }

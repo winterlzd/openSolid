@@ -4,11 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/xml"
 	"fmt"
-	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 type urdfBox struct {
@@ -85,11 +86,14 @@ func ExportSimulation(asm *cad.AssemblyDoc, b *cad.AssemblyBuildResult, format s
 	}
 	return bundle, nil
 }
+
 func simVec(v string) (a cad.Vec3) { fmt.Sscan(v, &a.X, &a.Y, &a.Z); return }
+
 func simPose(o urdfOrigin) cad.Pose {
 	r := simVec(o.RPY)
 	return cad.Pose{Pos: simVec(o.XYZ), Rot: cad.QuatFromAxisAngle(cad.V3(0, 0, 1), r.Z).Mul(cad.QuatFromAxisAngle(cad.V3(0, 1, 0), r.Y)).Mul(cad.QuatFromAxisAngle(cad.V3(1, 0, 0), r.X))}
 }
+
 func (s simulation) mjcf() string {
 	var out strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&out, f+"\n", a...) }
@@ -141,6 +145,7 @@ func (s simulation) mjcf() string {
 	w("</equality></mujoco>")
 	return out.String()
 }
+
 func (s simulation) sdf() string {
 	var out strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&out, f+"\n", a...) }
@@ -181,8 +186,11 @@ func (s simulation) sdf() string {
 	w("</model></sdf>")
 	return out.String()
 }
-func usdVec(v cad.Vec3) string  { return fmt.Sprintf("(%g, %g, %g)", v.X, v.Y, v.Z) }
+
+func usdVec(v cad.Vec3) string { return fmt.Sprintf("(%g, %g, %g)", v.X, v.Y, v.Z) }
+
 func usdQuat(q cad.Quat) string { return fmt.Sprintf("(%g, %g, %g, %g)", q.W, q.X, q.Y, q.Z) }
+
 func (s simulation) usda() string {
 	var out strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&out, f+"\n", a...) }
@@ -268,10 +276,15 @@ func (b *URDFBundle) WriteSimulation(path, format string, write func(string, fun
 	}
 	total := int64(0)
 	doc := string(b.URDFXML)
+	written := map[string]bool{}
 	for rel, payload := range b.Meshes {
 		digest := sha256.Sum256(payload)
 		asset := fmt.Sprintf("meshes/%x.stl", digest)
 		doc = strings.ReplaceAll(doc, rel, asset)
+		if written[asset] {
+			continue
+		}
+		written[asset] = true
 		dst := filepath.Join(filepath.Dir(path), filepath.FromSlash(asset))
 		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 			return 0, err

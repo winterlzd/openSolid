@@ -2,9 +2,10 @@ package pcb
 
 import (
 	"fmt"
-	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"strings"
 	"text/scanner"
+
+	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
 // Only collect direct board graphics. Footprint coordinates are local.
@@ -12,7 +13,7 @@ func (b *board) kicad(data string) error {
 	var s scanner.Scanner
 	s.Init(strings.NewReader(data))
 	s.Mode = scanner.ScanStrings | scanner.ScanIdents
-	s.IsIdentRune = func(ch rune, i int) bool { return ch != 40 && ch != 41 && ch != 34 && ch > 32 }
+	s.IsIdentRune = func(ch rune, i int) bool { return ch != '(' && ch != ')' && ch != '"' && ch > 32 }
 	s.Error = func(_ *scanner.Scanner, _ string) { b.err = fmt.Errorf("KiCad 字符串错误") }
 	depth := 0
 	root := false
@@ -40,8 +41,26 @@ func (b *board) kicad(data string) error {
 					}
 					return b.xy(v[0], v[1], 1)
 				}
-				end := point("end")
+				var end cad.Vec2
+				if kind != "gr_poly" {
+					end = point("end")
+				}
 				switch kind {
+				case "gr_poly":
+					xy := fields["xy"]
+					if len(xy) < 6 || len(xy)%2 != 0 {
+						return fmt.Errorf("KiCad 板框多边形缺少顶点")
+					}
+					start := b.xy(xy[0], xy[1], 1)
+					prev := start
+					for i := 2; i < len(xy); i += 2 {
+						v := b.xy(xy[i], xy[i+1], 1)
+						b.line(prev, v)
+						prev = v
+					}
+					if prev != start {
+						b.line(prev, start)
+					}
 				case "gr_circle":
 					c := point("center")
 					b.circle(c, end.Dist(c))
@@ -92,10 +111,10 @@ func (b *board) kicad(data string) error {
 						fields = map[string][]string{}
 					}
 				}
-				if depth == 3 {
+				if depth == 3 || depth == 4 && kind == "gr_poly" {
 					key = word
 				}
-			} else if depth == 3 && fields != nil {
+			} else if (depth == 3 || depth == 4 && kind == "gr_poly" && key == "xy") && fields != nil {
 				fields[key] = append(fields[key], strings.Trim(s.TokenText(), "\""))
 			}
 		}

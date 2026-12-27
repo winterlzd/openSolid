@@ -52,7 +52,7 @@ type docTab struct {
 	id              string
 	kind            DocKind
 	path            string
-	importSource    string // protect the original SOLIDWORKS file from replacement
+	importSource    string // protect the original imported file from replacement
 	solidWorksPath  string // optional exchange target paired with the editable path
 	savedJSON       string
 	dirty           bool
@@ -1386,6 +1386,7 @@ func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob
 		}
 		tab := buildPartTab(doc, "", exchange.ActivatePart)
 		tab.dirty = true
+		tab.importSource = path
 		tab.savedJSON = ""
 		tab.last = fmt.Sprintf("%s · 已导入 %d 个平面草图图元，仅机械参考，不含电气数据", format, len(doc.Sketches[0].Entities))
 		s.mu.Lock()

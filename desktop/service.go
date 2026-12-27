@@ -963,6 +963,10 @@ func (s *Solid) savePathGuarded(path, docID string, revision *int, relativeSourc
 		s.mu.Unlock()
 		return fmt.Errorf("保存前文档或修订号已更改，请重新检查目标文档")
 	}
+	if swPath == "" && t.importSource != "" && sameFilePath(t.importSource, path) {
+		s.mu.Unlock()
+		return fmt.Errorf("无法覆盖导入源文件，请另存为 openSolid 文档")
+	}
 	name := titleFromPath(path)
 	if swPath != "" {
 		if solidWorksFormat(t.kind) != extensionOf(swPath) {

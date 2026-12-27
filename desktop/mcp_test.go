@@ -11915,6 +11915,9 @@ func TestMCPBoardAndRobot(t *testing.T) {
 	if !valid {
 		t.Fatal("expected unsaved editable PCB sketch")
 	}
+	if err := s.SavePath(path); err == nil {
+		t.Fatal("overwrote PCB source")
+	}
 	c.mustTool("workspace", map[string]any{"action": "open", "path": "testdata/r5/limited-hinge.osa"})
 	for _, format := range []string{"mjcf", "sdf", "usda"} {
 		dst := filepath.Join(dir, "out."+format)

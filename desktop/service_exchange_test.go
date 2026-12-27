@@ -218,7 +218,7 @@ func TestOCCTPlateSTEPAndIGES(t *testing.T) {
 	if r.Model.Cylinders == 0 || r.Model.Planes < 6 {
 		t.Fatalf("missing analytic faces: %+v", r.Model)
 	}
-	for _, ext := range []string{"step", "iges", "fcstd"} {
+	for _, ext := range []string{"step", "iges", "fcstd", "brep"} {
 		t.Run(ext, func(t *testing.T) {
 			dst := filepath.Join(t.TempDir(), "带孔 安装板."+ext)
 			report, err := s.exportExact(ext, dst)
@@ -485,7 +485,7 @@ func TestForeignPartGuards(t *testing.T) {
 	buildPlateInActivePart(t, s, 12)
 	before := s.State()
 	t.Setenv("OPEN_SOLID_OCCT_WORKER", filepath.Join(t.TempDir(), "missing-worker"))
-	for _, format := range []string{"FCStd", "SLDPRT", "F3D"} {
+	for _, format := range []string{"FCStd", "SLDPRT", "F3D", "BREP"} {
 		path := filepath.Join(t.TempDir(), "Source."+format)
 		if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
 			t.Fatal(err)

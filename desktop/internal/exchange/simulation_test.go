@@ -54,3 +54,24 @@ func TestNativeBRepRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestSimulationDrives(t *testing.T) {
+	a := loadAssemblyFixture(t, filepath.Join("r5", "limited-hinge.osa"))
+	b := a.Rebuild(nil)
+	base, err := ExportAssemblyURDF(a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := base.Joints[0]
+	for _, f := range []string{"mjcf", "sdf"} {
+		bundle, err := ExportSimulation(a, b, f, map[string]JointDrive{name: {Damping: .125, Friction: .0625}})
+		if err != nil || !bytes.Contains(bundle.URDFXML, []byte("0.125")) || !bytes.Contains(bundle.URDFXML, []byte("0.0625")) {
+			t.Fatal(f, err)
+		}
+	}
+	for _, d := range []JointDrive{{Damping: -1}, {Mimic: name, Ratio: 1}, {Mimic: "missing", Ratio: 2}} {
+		if _, err := ExportSimulation(a, b, "mjcf", map[string]JointDrive{name: d}); err == nil {
+			t.Fatal(d)
+		}
+	}
+}

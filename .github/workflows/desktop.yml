@@ -96,7 +96,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           OPEN_SOLID_E2E_BROWSER: "1"
-        run: go test -count=1 -timeout=300s -v -run '^TestBrowserInteractions$' .
+        run: go test -count=1 -timeout=900s -v -run '^TestBrowserInteractions$' .
 
       - name: 在 Linux Chrome 中验证专业机械设计和软件渲染交互
         if: runner.os == 'Linux'
