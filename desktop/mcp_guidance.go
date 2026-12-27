@@ -139,7 +139,7 @@ var mcpProfileValidFields = []string{
 	"kind", "center", "width", "height", "length", "cornerRadius",
 	"x1", "y1", "x2", "y2", "a", "b", "radius", "diameter",
 	"rx", "ry", "rotation", "angleDeg", "sides", "inscribed",
-	"points", "start", "end", "cw", "closed", "holes", "segments",
+	"points", "start", "end", "cw", "closed", "holes", "segments", "rho", "startAngleDeg", "endAngleDeg",
 }
 
 var mcpBoltCircleValidFields = []string{"center", "diameter", "radius", "count", "startAngleDeg"}
@@ -705,7 +705,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"endCondition":     "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption",
 			"reverse":          "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "thinType": "one|reverse|midplane|two. Circle: one offsets outward, reverse inward", "holes": "profile[]", "merge": "bool", "strict": "bool",
 		},
-		Notes:   "profile kinds: rect, circle, polygon, slot, ellipse, polyline, spline, chain. attach auto-flips op=cut inward.",
+		Notes:   "Profiles include rect, circle, polygon, slot, ellipse, polyline, spline, chain. For straight extrusions also conic, parabola, partial_ellipse, centerpoint_arc_slot. attach auto-flips op=cut inward.",
 		Example: `{"kind":"extrude","op":"cut","attach":"top","profile":{"kind":"slot","width":12,"length":36},"through":true}`,
 	},
 	"revolve": {
@@ -920,7 +920,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Summary:  "Sweep a 2D profile along a path with optional arc-length twist and taper.",
 		Required: []string{"kind", "profile|sketchId", "pathProfile|pathSketchId|pathCurveId|pathPoints3d"},
 		Optional: map[string]any{"op": "boss|cut", "plane": "top|front|right|left", "pathPlane": "front|right|left|top", "pathPoints3d": "[[x,y,z],...] world polyline", "bendRadius": "mm for automatic tangent elbows", "holes": "profile[]", "twistDeg": "-3600..3600", "endScale": "0.01..100, linear by arc length on open paths", "merge": "bool"},
-		Notes:    "OCCT twist/taper on open tangent lines/arcs, rounded 3D paths and cylindrical helices. Leave clearance for the largest section at bends and between turns. Guide scaling remains mesh-only.",
+		Notes:    "OCCT twist/taper on open tangent lines/arcs, rounded 3D paths and cylindrical helices. With no bendRadius, a 2-64 leg open pathPoints3d can use ruled corners for a fixed line/arc profile without holes. Allow section clearance. Guide scaling remains mesh-only.",
 		Example:  `{"kind":"sweep","plane":"top","profile":{"kind":"circle","radius":4},"pathPlane":"front","pathProfile":{"kind":"polyline","points":[[0,0],[0,20],[20,30]],"closed":false}}`,
 	},
 	"pipe": {
@@ -1250,6 +1250,33 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"kind", "radius|diameter"},
 		Optional: map[string]any{"center": "[u,v]", "sides": "int (default 6)", "inscribed": "bool"},
 		Example:  `{"kind":"polygon","center":[0,0],"radius":15,"sides":6}`,
+	},
+	"conic": {
+		Tool: "profile", Kind: "conic",
+		Summary:  "A rational quadratic and its closing line. Straight extrude or cut, no holes.",
+		Required: []string{"kind", "points (start, end, tangent intersection)"},
+		Optional: map[string]any{"rho": "0.01 < rho < 0.99. Default 0.5"},
+		Example:  `{"kind":"conic","points":[[5,5],[45,5],[25,30]],"rho":0.65}`,
+	},
+	"parabola": {
+		Tool: "profile", Kind: "parabola",
+		Summary:  "A parabola closed by its chord for a straight extrude or cut. Both endpoints must lie on the curve.",
+		Required: []string{"kind", "points (focus, vertex, start, end)"},
+		Example:  `{"kind":"parabola","points":[[0,10],[0,0],[-10,2.5],[10,2.5]]}`,
+	},
+	"partial_ellipse": {
+		Tool: "profile", Kind: "partial_ellipse",
+		Summary:  "Elliptical arc and closing chord for a straight extrude or cut, no holes.",
+		Required: []string{"kind", "rx", "ry", "endAngleDeg"},
+		Optional: map[string]any{"center": "[u,v]", "angleDeg": "axis rotation", "startAngleDeg": "default 0", "cw": "clockwise"},
+		Example:  `{"kind":"partial_ellipse","rx":18,"ry":10,"endAngleDeg":180}`,
+	},
+	"centerpoint_arc_slot": {
+		Tool: "profile", Kind: "centerpoint_arc_slot",
+		Summary:  "An arc slot with semicircular ends for a straight extrude or cut. Width must be less than twice the centerline radius.",
+		Required: []string{"kind", "radius", "width", "endAngleDeg"},
+		Optional: map[string]any{"center": "[u,v]", "startAngleDeg": "default 0", "cw": "clockwise"},
+		Example:  `{"kind":"centerpoint_arc_slot","radius":16,"width":6,"endAngleDeg":117}`,
 	},
 	"ellipse": {
 		Tool:     "profile",

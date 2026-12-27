@@ -173,99 +173,12 @@ func sweepProfileAlongPath(profile *Sketch, world []Vec3, closed bool, opts Swee
 	if err != nil {
 		return nil, err
 	}
-	n := len(world)
-	if n < 2 {
-		return nil, fmt.Errorf("扫描路径太短")
+	stations, err := sweepStations(profile.Plane, world, closed, opts)
+	if err != nil {
+		return nil, err
 	}
-
-	// Cumulative arc-length fraction s[i] in [0, 1] for twist & guide interpolation.
-	cumLen := make([]float64, n)
-	totalLen := 0.0
-	for i := 1; i < n; i++ {
-		totalLen += world[i].Dist(world[i-1])
-		cumLen[i] = totalLen
-	}
-	if closed {
-		totalLen += world[0].Dist(world[n-1])
-	}
-	if totalLen < 1e-6 {
-		return nil, fmt.Errorf("扫描路径长度为 0")
-	}
-
-	// Segment tangents and mitered vertex tangents.
-	segTan := make([]Vec3, n)
-	for i := 0; i < n; i++ {
-		next := i + 1
-		if next == n {
-			if closed {
-				next = 0
-			} else {
-				segTan[i] = segTan[i-1]
-				continue
-			}
-		}
-		d := world[next].Sub(world[i]).Unit()
-		if d.Len() < 0.5 {
-			return nil, fmt.Errorf("扫描路径有重合点")
-		}
-		segTan[i] = d
-	}
-
-	tan := make([]Vec3, n)
-	for i := 0; i < n; i++ {
-		if !closed && (i == 0 || i == n-1) {
-			if i == 0 {
-				tan[i] = segTan[0]
-			} else {
-				tan[i] = segTan[n-2]
-			}
-			continue
-		}
-		prev := (i - 1 + n) % n
-		avg := segTan[prev].Add(segTan[i])
-		if avg.Len() < 1e-6 {
-			tan[i] = segTan[i]
-		} else {
-			tan[i] = avg.Unit()
-		}
-	}
-
-	if len(opts.spineTangents) == n {
-		tan = opts.spineTangents
-	}
-	frames := opts.spineFrames
-	if len(frames) == 0 {
-		initial, err := sweepStartFrame(profile.Plane, tan[0])
-		if err != nil {
-			return nil, err
-		}
-		u0, v0 := initial[0], initial[1]
-
-		frames = make([][2]Vec3, n)
-		frames[0] = [2]Vec3{u0, v0}
-		uCur := u0
-		for i := 1; i < n; i++ {
-			if opts.KeepNormal {
-				frames[i] = [2]Vec3{u0, v0}
-			} else {
-				axis := tan[i-1].Cross(tan[i])
-				angle := math.Atan2(axis.Len(), tan[i-1].Dot(tan[i]))
-				if axis.Len() > 1e-9 && math.Abs(angle) > 1e-9 {
-					uCur = rotateVec(uCur, axis.Unit(), angle)
-				}
-				uCur = uCur.Sub(tan[i].Scale(uCur.Dot(tan[i]))).Unit()
-				frames[i] = [2]Vec3{uCur, tan[i].Cross(uCur).Unit()}
-			}
-			// Apply linear twist if requested.
-			if math.Abs(opts.TwistDeg) > 1e-6 {
-				frac := cumLen[i] / totalLen
-				tw := opts.TwistDeg * math.Pi / 180.0 * frac
-				uTw := rotateVec(frames[i][0], tan[i], tw)
-				frames[i] = [2]Vec3{uTw, tan[i].Cross(uTw).Unit()}
-			}
-		}
-
-	}
+	n, totalLen, cumLen := len(world), stations.length, stations.cumulative
+	segTan, tan, frames := stations.segments, stations.tangents, stations.frames
 
 	// Optional guide curve radial scaling along sweep.
 	guideScale := make([]float64, n)
@@ -485,6 +398,112 @@ func samplePolyline3D(pts []Vec3, frac float64) Vec3 {
 		acc += l
 	}
 	return pts[len(pts)-1]
+}
+
+// The preview and the exact corner sweep share both the tangent bisector
+// at each corner and the rotation of the section about that tangent.
+type sweepStationData struct {
+	length             float64
+	cumulative         []float64
+	segments, tangents []Vec3
+	frames             [][2]Vec3
+}
+
+func sweepStations(plane Plane, world []Vec3, closed bool, opts SweepOptions) (*sweepStationData, error) {
+	n := len(world)
+	if n < 2 {
+		return nil, fmt.Errorf("扫描路径太短")
+	}
+
+	// Cumulative arc-length fraction s[i] in [0, 1] for twist & guide interpolation.
+	cumLen := make([]float64, n)
+	totalLen := 0.0
+	for i := 1; i < n; i++ {
+		totalLen += world[i].Dist(world[i-1])
+		cumLen[i] = totalLen
+	}
+	if closed {
+		totalLen += world[0].Dist(world[n-1])
+	}
+	if totalLen < 1e-6 {
+		return nil, fmt.Errorf("扫描路径长度为 0")
+	}
+
+	// Segment tangents and mitered vertex tangents.
+	segTan := make([]Vec3, n)
+	for i := 0; i < n; i++ {
+		next := i + 1
+		if next == n {
+			if closed {
+				next = 0
+			} else {
+				segTan[i] = segTan[i-1]
+				continue
+			}
+		}
+		d := world[next].Sub(world[i]).Unit()
+		if d.Len() < 0.5 {
+			return nil, fmt.Errorf("扫描路径有重合点")
+		}
+		segTan[i] = d
+	}
+
+	tan := make([]Vec3, n)
+	for i := 0; i < n; i++ {
+		if !closed && (i == 0 || i == n-1) {
+			if i == 0 {
+				tan[i] = segTan[0]
+			} else {
+				tan[i] = segTan[n-2]
+			}
+			continue
+		}
+		prev := (i - 1 + n) % n
+		avg := segTan[prev].Add(segTan[i])
+		if avg.Len() < 1e-6 {
+			tan[i] = segTan[i]
+		} else {
+			tan[i] = avg.Unit()
+		}
+	}
+
+	if len(opts.spineTangents) == n {
+		tan = opts.spineTangents
+	}
+	frames := opts.spineFrames
+	if len(frames) == 0 {
+		initial, err := sweepStartFrame(plane, tan[0])
+		if err != nil {
+			return nil, err
+		}
+		u0, v0 := initial[0], initial[1]
+
+		frames = make([][2]Vec3, n)
+		frames[0] = [2]Vec3{u0, v0}
+		uCur := u0
+		for i := 1; i < n; i++ {
+			if opts.KeepNormal {
+				frames[i] = [2]Vec3{u0, v0}
+			} else {
+				axis := tan[i-1].Cross(tan[i])
+				angle := math.Atan2(axis.Len(), tan[i-1].Dot(tan[i]))
+				if axis.Len() > 1e-9 && math.Abs(angle) > 1e-9 {
+					uCur = rotateVec(uCur, axis.Unit(), angle)
+				}
+				uCur = uCur.Sub(tan[i].Scale(uCur.Dot(tan[i]))).Unit()
+				frames[i] = [2]Vec3{uCur, tan[i].Cross(uCur).Unit()}
+			}
+			// Apply linear twist if requested.
+			if math.Abs(opts.TwistDeg) > 1e-6 {
+				frac := cumLen[i] / totalLen
+				tw := opts.TwistDeg * math.Pi / 180.0 * frac
+				uTw := rotateVec(frames[i][0], tan[i], tw)
+				frames[i] = [2]Vec3{uTw, tan[i].Cross(uTw).Unit()}
+			}
+		}
+
+	}
+	return &sweepStationData{totalLen, cumLen, segTan, tan, frames}, nil
 }
 
 // Align the section's local basis in the plane normal to the start

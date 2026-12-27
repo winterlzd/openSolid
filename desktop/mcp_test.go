@@ -4555,6 +4555,57 @@ func TestMCPTravelBoundsAndAtomicEdit(t *testing.T) {
 	}
 }
 
+func TestMCPConicExtrusionProfiles(t *testing.T) {
+	type obj = map[string]any
+	for _, tc := range []struct {
+		id      string
+		profile obj
+		area    float64
+		spans   int
+	}{
+		{"conic", obj{"points": [][]int{{5, 5}, {45, 5}, {25, 30}}, "rho": .65}, 406.089419651706, 1},
+		{"parabola", obj{"points": [][]float64{{0, 10}, {0, 0}, {-10, 2.5}, {10, 2.5}}}, 100. / 3, 1},
+		{"partial_ellipse", obj{"rx": 18, "ry": 10, "angleDeg": 25, "endAngleDeg": 180}, 90 * math.Pi, 2},
+		{"centerpoint_arc_slot", obj{"radius": 16, "width": 6, "startAngleDeg": 12, "endAngleDeg": 129}, 71.4 * math.Pi, 0},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			s := newSolid()
+			c := referenceClient(t, s)
+			tc.profile["kind"] = tc.id
+			c.mustTool("build_part", obj{"ops": []obj{{"type": "feature", "params": obj{"kind": "extrude", "depth": 12, "profile": tc.profile}}}})
+			snap := s.State()
+			if len(snap.Bodies) != 1 || len(snap.Sketches) != 1 || !snap.ExactReadiness.Ready {
+				t.Fatal(snap.Warnings, snap.ExactReadiness)
+			}
+			id := snap.Sketches[0].ID
+			exact := c.mustTool("sketch", obj{"action": "check_profile", "sketchId": id})["exact"].(obj)
+			if exact["eligible"] != true || math.Abs(num(exact, "area")-tc.area) > 1e-7 || num(exact, "quadratics") != float64(tc.spans) {
+				t.Fatal(exact)
+			}
+			sk := c.mustTool("inspect", obj{"what": "sketches", "sketchId": id})["sketches"].([]any)[0].(obj)
+			first := sk["entities"].([]any)[0].(obj)
+			if first["kind"] != tc.id || tc.id == "conic" && num(first, "rho") != .65 || tc.id == "centerpoint_arc_slot" && (num(first, "width") != 6 || math.Abs(num(first, "startAngleRad")-math.Pi/15) > 1e-9) {
+				t.Fatal(first)
+			}
+		})
+	}
+
+	s := newSolid()
+	c := referenceClient(t, s)
+	unchangedSketch(t, s, func() {
+		for _, profile := range []obj{
+			{"kind": "conic", "points": [][]int{{1, 2}, {3, 4}, {5, 6}}, "rho": 1},
+			{"kind": "parabola", "points": [][]int{{0, 5}, {0, 0}, {-4, 4}, {4, 4}}},
+			{"kind": "partial_ellipse", "rx": 18, "ry": 10, "endAngleDeg": 360},
+			{"kind": "centerpoint_arc_slot", "radius": 16, "width": 6, "endAngleDeg": 359},
+		} {
+			if _, fail, _ := c.callTool("create_feature", obj{"kind": "extrude", "depth": 5, "profile": profile}); !fail {
+				t.Fatal("accepted invalid curve", profile)
+			}
+		}
+	})
+}
+
 func TestMCPSplineChainAndRoundTrip(t *testing.T) {
 	type obj = map[string]any
 	s := newSolid()
@@ -11231,5 +11282,54 @@ func TestMCPSheetStage(t *testing.T) {
 	flat := c.mustTool("inspect", objMap{"what": "flat"})
 	if flat["netArea"] == nil || flat["meshBounds"] != nil || s.State().Revision != snap.Revision {
 		t.Fatal("stage leaked to flat")
+	}
+}
+
+func TestMCPSpatialCornerSweep(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	params := obj{"kind": "sweep", "plane": "right", "profile": obj{"kind": "circle", "radius": 4},
+		"pathPoints3d": [][]int{{0, 0, 0}, {40, 0, 0}, {40, 30, 20}}}
+	c.mustTool("build_part", obj{"ops": []obj{{"type": "feature", "params": params}}})
+	state := s.State()
+	if len(state.Features) != 1 || len(state.Bodies) != 1 || !state.ExactReadiness.Ready {
+		t.Fatal(state.ExactReadiness, state.Warnings)
+	}
+	f := c.mustTool("inspect", obj{"what": "features", "featureId": state.Features[0].ID})["features"].([]any)[0].(obj)
+	if f["pathKind"] != "sketch3d" || f["pathSketchId"] == "" || num(f, "pathLines") != 2 || f["bendRadius"] != nil {
+		t.Fatal(f)
+	}
+	if exchange.Available() {
+		report, err := s.InspectExact()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(report.Model.Volume-3263.106480961754) > 1e-5 {
+			t.Fatal(report.Model)
+		}
+	}
+}
+
+func TestMCPConicSlotExample(t *testing.T) {
+	requireOCCT(t)
+	raw, err := os.ReadFile("testdata/advanced/conic-slot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args map[string]any
+	if err := json.Unmarshal(raw, &args); err != nil {
+		t.Fatal(err)
+	}
+	s := newSolid()
+	referenceClient(t, s).mustTool("build_part", args)
+	report, err := s.InspectExact()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A 120-degree radius-6 arc of width 2, including two semicircles.
+	want := 12 * (406.0894196517056 - 9*math.Pi)
+	if report.Model.Solids != 1 || math.Abs(report.Model.Volume-want) > 1e-5 {
+		t.Fatalf("want one solid with volume %.9f: %+v", want, report.Model)
 	}
 }

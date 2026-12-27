@@ -182,7 +182,7 @@ func ClassifyAssemblyFeatureKind(kind AssemblyFeatureKind) (ExactSupportTier, st
 	}
 }
 
-func classifySweepSketch(sk *Sketch) (ExactSupportTier, string, string, bool) {
+func classifySweepSketch(sk *Sketch, extrude bool) (ExactSupportTier, string, string, bool) {
 	if sk == nil {
 		return "", "", "", false
 	}
@@ -199,6 +199,12 @@ func classifySweepSketch(sk *Sketch) (ExactSupportTier, string, string, bool) {
 				"Sketch contains text entities, which are currently mesh-only for OCCT exact export",
 				true
 		case EntityParabola, EntityConic, EntityPartialEllipse, EntityCenterpointArcSlot:
+			if extrude {
+				if _, err := extrusionProfile(sk, nil); err != nil {
+					return ExactSupportMeshOnly, err.Error(), "Check arc slots or close a single conic with its chord", true
+				}
+				return "", "", "", false
+			}
 			return ExactSupportMeshOnly,
 				fmt.Sprintf("草图包含高级曲线图元（%s），当前暂不支持 OCCT 精确导出", e.Kind),
 				fmt.Sprintf("Sketch contains unsupported curve entity (%s) for OCCT exact export", e.Kind),
@@ -284,7 +290,7 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 			}
 			if err != nil {
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Selected contours require mesh modeling"
-			} else if st, szh, sen, overridden := classifySweepSketch(sk); overridden {
+			} else if st, szh, sen, overridden := classifySweepSketch(sk, f.Kind == FeatExtrude); overridden {
 				tier, zh, en = st, szh, sen
 			}
 		}

@@ -228,6 +228,9 @@ func (d *Document) exactProfileSweep(f *Feature) (ExactStep, error) {
 	}
 	s, err := d.profileSpine(f)
 	if err != nil {
+		if path := d.Sketch3D(f.PathSketchID); path != nil && f.BendRadius == 0 && !f.Thin {
+			return d.exactCornerSweep(f, path)
+		}
 		return ExactStep{}, err
 	}
 	frame, err := sweepStartFrame(d.Sketch(f.SketchID).Plane, s.tangent)

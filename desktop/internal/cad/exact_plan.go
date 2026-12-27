@@ -286,7 +286,12 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 	if f.needsRuledExtrusion(s) {
 		return exactDraftExtrusion(f, s)
 	}
-	p, err := exactProfileParams(s)
+	var p []float64
+	if f.Kind == FeatExtrude {
+		p, err = extrusionProfile(s, nil)
+	} else {
+		p, err = exactProfileParams(s)
+	}
 	if err != nil {
 		return step, err
 	}

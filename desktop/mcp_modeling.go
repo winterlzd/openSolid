@@ -104,33 +104,36 @@ type mcpPlaneSpec struct {
 }
 
 type mcpProfileSpec struct {
-	Kind         string           `json:"kind"` // rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain
-	Center       []float64        `json:"center,omitempty"`
-	Width        float64          `json:"width,omitempty"`
-	Height       float64          `json:"height,omitempty"`
-	Length       float64          `json:"length,omitempty"`
-	CornerRadius float64          `json:"cornerRadius,omitempty"`
-	X1           *float64         `json:"x1,omitempty"`
-	Y1           *float64         `json:"y1,omitempty"`
-	X2           *float64         `json:"x2,omitempty"`
-	Y2           *float64         `json:"y2,omitempty"`
-	A            []float64        `json:"a,omitempty"`
-	B            []float64        `json:"b,omitempty"`
-	Radius       float64          `json:"radius,omitempty"`
-	Diameter     float64          `json:"diameter,omitempty"`
-	Rx           float64          `json:"rx,omitempty"`
-	Ry           float64          `json:"ry,omitempty"`
-	Rotation     float64          `json:"rotation,omitempty"`
-	AngleDeg     float64          `json:"angleDeg,omitempty"`
-	Sides        int              `json:"sides,omitempty"`
-	Inscribed    bool             `json:"inscribed,omitempty"`
-	Points       [][]float64      `json:"points,omitempty"`
-	Start        []float64        `json:"start,omitempty"`
-	End          []float64        `json:"end,omitempty"`
-	CW           bool             `json:"cw,omitempty"`
-	Closed       *bool            `json:"closed,omitempty"`
-	Holes        []mcpProfileSpec `json:"holes,omitempty"`
-	Segments     []mcpProfileSpec `json:"segments,omitempty"`
+	Kind          string           `json:"kind"` // See the on-demand profile schema.
+	Center        []float64        `json:"center,omitempty"`
+	Width         float64          `json:"width,omitempty"`
+	Height        float64          `json:"height,omitempty"`
+	Length        float64          `json:"length,omitempty"`
+	CornerRadius  float64          `json:"cornerRadius,omitempty"`
+	X1            *float64         `json:"x1,omitempty"`
+	Y1            *float64         `json:"y1,omitempty"`
+	X2            *float64         `json:"x2,omitempty"`
+	Y2            *float64         `json:"y2,omitempty"`
+	A             []float64        `json:"a,omitempty"`
+	B             []float64        `json:"b,omitempty"`
+	Radius        float64          `json:"radius,omitempty"`
+	Diameter      float64          `json:"diameter,omitempty"`
+	Rx            float64          `json:"rx,omitempty"`
+	Ry            float64          `json:"ry,omitempty"`
+	Rho           *float64         `json:"rho,omitempty"`
+	StartAngleDeg float64          `json:"startAngleDeg,omitempty"`
+	EndAngleDeg   float64          `json:"endAngleDeg,omitempty"`
+	Rotation      float64          `json:"rotation,omitempty"`
+	AngleDeg      float64          `json:"angleDeg,omitempty"`
+	Sides         int              `json:"sides,omitempty"`
+	Inscribed     bool             `json:"inscribed,omitempty"`
+	Points        [][]float64      `json:"points,omitempty"`
+	Start         []float64        `json:"start,omitempty"`
+	End           []float64        `json:"end,omitempty"`
+	CW            bool             `json:"cw,omitempty"`
+	Closed        *bool            `json:"closed,omitempty"`
+	Holes         []mcpProfileSpec `json:"holes,omitempty"`
+	Segments      []mcpProfileSpec `json:"segments,omitempty"`
 }
 
 type mcpLoftSectionSpec struct {
@@ -1622,6 +1625,75 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 	return populateSketchProfile(doc, sk, p, false)
 }
 
+// Inline closed curves create ordinary editable sketch entities. The
+// sketch stores angles in radians and evaluates its own endpoints.
+func addExtrusionCurve(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error {
+	kind := strings.ToLower(strings.TrimSpace(p.Kind))
+	if len(p.Holes) > 0 || len(p.Segments) > 0 || p.Closed != nil && !*p.Closed {
+		return fmt.Errorf("%s needs a single closed profile without holes", kind)
+	}
+	e := &cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityKind(kind)}
+	switch e.Kind {
+	case cad.EntityConic, cad.EntityParabola:
+		n := 3
+		if e.Kind == cad.EntityParabola {
+			n = 4
+		}
+		if len(p.Points) != n {
+			return fmt.Errorf("%s requires %d control points", kind, n)
+		}
+		for _, v := range p.Points {
+			if len(v) != 2 {
+				return fmt.Errorf("%s requires 2D points", kind)
+			}
+			e.Pts = append(e.Pts, parseVec2(v))
+		}
+		if e.Kind == cad.EntityConic {
+			e.Rho = .5
+			if p.Rho != nil {
+				e.Rho = *p.Rho
+			}
+			if e.Rho <= .01 || e.Rho >= .99 {
+				return fmt.Errorf("conic requires 0.01 < rho < 0.99")
+			}
+		}
+	case cad.EntityCenterpointArcSlot, cad.EntityPartialEllipse:
+		if len(p.Center) != 0 && len(p.Center) != 2 {
+			return fmt.Errorf("%s requires a 2D center", kind)
+		}
+		e.Pts = []cad.Vec2{parseVec2(p.Center)}
+		e.CW = p.CW
+		e.StartAngle, e.EndAngle = p.StartAngleDeg*math.Pi/180, p.EndAngleDeg*math.Pi/180
+		if e.Kind == cad.EntityPartialEllipse {
+			e.Rx, e.Ry = p.Rx, p.Ry
+			e.Rotation = p.Rotation
+			if e.Rotation == 0 {
+				e.Rotation = p.AngleDeg * math.Pi / 180
+			}
+		} else {
+			e.Width, e.Radius = p.Width, p.Radius
+		}
+	default:
+		return fmt.Errorf("unsupported extrusion profile %q", kind)
+	}
+	sk.Entities = append(sk.Entities, e)
+	if e.Kind != cad.EntityCenterpointArcSlot {
+		points := e.Polyline()
+		if len(points) < 3 {
+			return fmt.Errorf("invalid %s endpoints", kind)
+		}
+		a, b := points[0], points[len(points)-1]
+		if e.Kind == cad.EntityParabola && (e.Pts[2].Dist(a) > 1e-4 || e.Pts[3].Dist(b) > 1e-4) {
+			return fmt.Errorf("parabola endpoints must lie on the curve")
+		}
+		sk.Entities = append(sk.Entities, &cad.Entity{ID: doc.NewID("e"), Kind: cad.EntityLine, Pts: []cad.Vec2{b, a}})
+	}
+	if info := sk.ExactProfile(); !info.Eligible {
+		return fmt.Errorf("invalid %s profile: %s", kind, info.Error)
+	}
+	return nil
+}
+
 func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, fill bool) error {
 	if fill {
 		if len(p.Holes) > 64 {
@@ -2725,6 +2797,16 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		cp := *prof
 		if len(extraHoles) > 0 {
 			cp.Holes = append(append([]mcpProfileSpec{}, cp.Holes...), extraHoles...)
+		}
+		switch cad.EntityKind(strings.ToLower(strings.TrimSpace(cp.Kind))) {
+		case cad.EntityCenterpointArcSlot, cad.EntityConic, cad.EntityParabola, cad.EntityPartialEllipse:
+			if kind != cad.FeatExtrude || args.Thin || args.Draft != 0 || args.Draft2 != 0 {
+				return "", fmt.Errorf("%s needs an untapered extrusion", cp.Kind)
+			}
+			if err := addExtrusionCurve(doc, sk, cp); err != nil {
+				return "", err
+			}
+			return sk.ID, nil
 		}
 		if err := populateSketchProfile(doc, sk, cp, kind == cad.FeatSurfaceFill); err != nil {
 			return "", err

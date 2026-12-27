@@ -482,6 +482,12 @@ public static class VerifySolidWorks {
                 }
                 row["solids"] = actual.Solids = bodies.Length;
                 row["visibleSolids"] = Visible((PartDoc)doc);
+                // Record individual, unrounded API readings as diagnostics.
+                // Use the high-accuracy document measurement for acceptance.
+                if (bodies.Length > 1)
+                    row["bodyVolumesMM3"] = bodies.Cast<Body2>()
+                        .Select(b => ((double[])b.GetMassProperties(1000))[3] * 1e9)
+                        .OrderBy(v => v).ToArray();
                 row["hiddenMM3"] = actual.HiddenVolumes = HiddenVolumes(bodies);
                 if (expected != null) CheckVisibility(bodies, expected);
                 row["faces"] = bodies.Sum(b => ((Body2)b).GetFaceCount());

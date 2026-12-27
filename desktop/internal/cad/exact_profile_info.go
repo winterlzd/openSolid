@@ -16,14 +16,15 @@ type ExactProfileInfo struct {
 	Lines      int     `json:"lines,omitempty"`
 	Arcs       int     `json:"arcs,omitempty"`
 	Cubics     int     `json:"cubics,omitempty"`
+	Quadratics int     `json:"quadratics,omitempty"`
 	Ellipses   int     `json:"ellipses,omitempty"`
 	MaxJoinGap float64 `json:"maxJoinGap,omitempty"` // mm, after matching, before joining
 }
 
-// ExactProfile checks the same original sketch entities used by exactSweep.
+// ExactProfile checks the section for an ordinary, untapered extrusion.
 func (s *Sketch) ExactProfile() ExactProfileInfo {
 	var info ExactProfileInfo
-	if _, err := prepareExactProfile(s, &info); err != nil {
+	if _, err := extrusionProfile(s, &info); err != nil {
 		return ExactProfileInfo{Error: err.Error()}
 	}
 	if !isFinite(info.Area) || info.Area <= 0 {

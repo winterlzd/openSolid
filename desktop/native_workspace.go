@@ -194,7 +194,11 @@ type treeItem struct {
 	ID, Label, Kind, Icon, Parent string
 	Selected, Expandable, Muted   bool
 }
+type canvasPoint struct{ X, Y float32 }
+
 type workspaceState struct {
+	Breadcrumbs                                                                                                      []treeItem
+	BreadcrumbAt, ConfirmAt                                                                                          *canvasPoint
 	Choices                                                                                                          map[string][]treeItem
 	Revision                                                                                                         int
 	RollbackAfter                                                                                                    string
@@ -331,7 +335,7 @@ func (s *nativeWorkspace) sendWorkspaceTheme() {
 func (s *nativeWorkspace) send(kind, id string, value any) {
 	b, err := json.Marshal(map[string]any{"kind": kind, "id": id, "value": value})
 	if err == nil {
-		if s.web != nil && (kind == "command" || kind == "action" || kind == "switch" || kind == "activate" || kind == "select") {
+		if s.web != nil && (kind == "command" || kind == "action" || kind == "switch" || kind == "activate" || kind == "select" || kind == "breadcrumb") {
 			s.web.Focus()
 		}
 		s.emit(string(b))

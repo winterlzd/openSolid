@@ -104,6 +104,8 @@ func swValidationCases(t *testing.T) []swValidationCase {
 		"testdata/r2/reducer-wall.osd",
 		"testdata/r2/return-tube.osd",
 		"testdata/advanced/ring-array.osd",
+		"testdata/phase0/sketch2d-adv-plate.osd",
+		"testdata/phase0/sketch3d-pipe-frame.osd",
 		"testdata/mechanical/drive-train.osa",
 		"testdata/advanced/flexible-pair.osa",
 		"testdata/r5/flanged-slide.osa",
@@ -304,6 +306,47 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 			}
 			if err = os.WriteFile(path+".expected.json", data, 0600); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Compare the actual kernel result with independent geometric quantities
+// before staging the files. The SW reader also checks each body separately.
+func TestSolidWorksAdvancedProfiles(t *testing.T) {
+	requireOCCT(t)
+	// 120x80 plate with a 117-degree round-ended slot and three
+	// independent 12 mm extrusions. The conic area is the numerical
+	// integral of its original rational quadratic with rho = 0.65.
+	plate := 8 * (120*80 - math.Pi*(16*6*.65+9))
+	conics := 12 * (800./3 + 406.0894196517056 + 90*math.Pi)
+	// For a circular section at a right-angle bend, each straight
+	// ruling interpolates between perpendicular and 45-degree section
+	// planes. Projected area varies linearly along each leg.
+	frame := 16 * math.Pi * (40 + math.Hypot(30, 20)) * (1 + math.Sqrt(.5)) / 2
+	for _, tc := range []struct {
+		name   string
+		bodies int
+		volume float64
+	}{
+		{"sketch2d-adv-plate", 4, plate + conics},
+		{"sketch3d-pipe-frame", 1, frame},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSolid()
+			snap, err := s.OpenPath(filepath.Join("testdata", "phase0", tc.name+".osd"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !snap.ExactReadiness.Ready || len(snap.Bodies) != tc.bodies {
+				t.Fatal(snap.ExactReadiness, snap.Warnings)
+			}
+			report, err := s.InspectExact()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if int(report.Model.Solids) != tc.bodies || math.Abs(report.Model.Volume-tc.volume) > 1e-7*tc.volume {
+				t.Fatalf("want %d solids and %.9f mm³, got %+v", tc.bodies, tc.volume, report.Model)
 			}
 		})
 	}

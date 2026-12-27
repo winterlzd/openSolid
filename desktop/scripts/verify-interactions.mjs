@@ -170,11 +170,40 @@ async function canvasContextMenu() {
       await menu.getByText(label, {exact: true}).click();
       await menu.waitFor({state:"detached"});
     };
+    // D moves the selection path in WebView client coordinates. Selecting
+    // the parent body through it must also synchronize the tree and drop
+    // the previous face selection.
+    const canvas = page.locator("#canvas");
+    const box = await canvas.boundingBox();
+    await canvas.click({position:{x:Math.round(box.width*.475), y:Math.round(box.height*.39)}});
+    await page.waitForFunction(() => window.nativeState?.breadcrumbs?.at(-1)?.kind === "face");
+    const path = await page.evaluate(() => window.nativeState.breadcrumbs);
+    const body = path.find(it => it.kind === "body");
+    const solid = plate.bodies.find(b => b.id === body?.id);
+    assert.ok(solid);
+    assert.equal(body.label, solid.name || solid.id);
+    await page.mouse.move(56, 220);
+    await page.keyboard.press("d");
+    await page.waitForFunction(() => window.nativeState?.breadcrumbAt);
+    assert.deepEqual(await page.evaluate(() => window.nativeState.breadcrumbAt), {x:56,y:220});
+    await page.evaluate(it => window.trigger("workspace:input",JSON.stringify({kind:"breadcrumb",id:it.id,value:it.kind})),body);
+    await page.waitForFunction(id => !window.nativeState.breadcrumbAt &&
+      window.nativeState.breadcrumbs?.at(-1)?.kind === "body" &&
+      window.nativeState.tree.some(it => it.id === id && it.kind === "body" && it.selected),body.id);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !window.nativeState?.breadcrumbs?.length);
     // A point on the planar face between the central hole and the top edge.
     await choose(.475, .39, "在面上新建草图");
     const editing = await waitForDocument(page, d => !!d.sketch);
     assert.equal(editing.sketch.supportRef.kind, "face");
     await ready(page);
+    await page.mouse.move(333, 291);
+    await page.keyboard.press("d");
+    await page.waitForFunction(() => window.nativeState?.confirmAt);
+    assert.deepEqual(await page.evaluate(() => window.nativeState.confirmAt), {x:333,y:291});
+    assert.equal(await page.evaluate(() => !!window.nativeState.breadcrumbAt), false);
+    await page.keyboard.press("d");
+    await page.waitForFunction(() => !window.nativeState?.confirmAt);
     await choose(.20, .43, "放弃草图修改");
     const back = await waitForDocument(page, d => !d.sketch);
     assert.equal(back.docId, plate.docId);

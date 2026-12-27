@@ -1555,6 +1555,16 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		}
 	}
 	if f.Kind == cad.FeatSweep {
+		if path := t.partDoc.Sketch3D(f.PathSketchID); path != nil {
+			item["pathKind"] = "sketch3d"
+			lines := 0
+			for _, e := range path.Entities {
+				if e != nil && e.Kind == cad.Entity3DLine && !e.Construction {
+					lines++
+				}
+			}
+			item["pathLines"] = lines
+		}
 		if f.EndScale != 0 {
 			item["endScale"] = f.EndScale
 		}
@@ -1760,6 +1770,13 @@ func describeEntity(e *cad.Entity) map[string]any {
 	}
 	if e.Kind == cad.EntityArc {
 		item["cw"] = e.CW
+	}
+	if e.Kind == cad.EntityConic {
+		item["rho"] = e.Rho
+	}
+	if e.Kind == cad.EntityCenterpointArcSlot {
+		item["startAngleRad"], item["endAngleRad"], item["cw"] = e.StartAngle, e.EndAngle, e.CW
+		item["width"] = sketchScalar(e.Width)
 	}
 	if len(e.Pts) > 0 {
 		n := min(len(e.Pts), 64)

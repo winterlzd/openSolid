@@ -4884,6 +4884,7 @@ export function renderProfileReport(host: HTMLElement, report: ProfileReport,
         ${exact.eligible ? `<div class="pm-dims">
           <span>净面积</span><span>${Number((exact.area ?? 0).toPrecision(9))} mm²</span>
           <span>闭合环</span><span>${exact.loops ?? 0}</span>
+          ${exact.quadratics ? `<span>二次曲线段</span><span>${exact.quadratics}</span>` : ""}
           ${exact.cubics ? `<span>三次曲线段</span><span>${exact.cubics}</span>` : ""}
           </div>${exact.maxJoinGap ? `<small>构面时将接合端点，最大间隙 ${Number(exact.maxJoinGap.toPrecision(4))} mm。草图坐标保留。</small>` : ""}` :
           `<p>${escapeHTML(exact.error ?? "")}</p>`}
@@ -5168,8 +5169,11 @@ export function renderBreadcrumb(
   root = document.querySelector<HTMLElement>("#breadcrumb"),
   items: BreadcrumbItem[],
   onSelect: (item: BreadcrumbItem) => void,
+  atCursor?: { x: number; y: number } | null,
 ) {
   if (!root) return;
+  root.classList.toggle("teleported", !!atCursor);
+  root.style.left = root.style.top = root.style.maxWidth = "";
   if (items.length === 0) {
     root.hidden = true;
     root.replaceChildren();
@@ -5191,6 +5195,15 @@ export function renderBreadcrumb(
     btn.addEventListener("click", () => onSelect(it));
     root.appendChild(btn);
   });
+  if (atCursor) {
+    const vp = root.closest("#viewport")?.getBoundingClientRect();
+    if (!vp) return;
+    root.style.maxWidth = Math.max(1, vp.width - 16) + "px";
+    const x = atCursor.x + 12 + root.offsetWidth <= vp.right - 8
+      ? atCursor.x + 12 : atCursor.x - 12 - root.offsetWidth;
+    root.style.left = Math.max(vp.left + 8, x) + "px";
+    root.style.top = Math.max(vp.top + 8, Math.min(vp.bottom - 8 - root.offsetHeight, atCursor.y + 12)) + "px";
+  }
 }
 
 export function setBoxSelectionMarquee(rect: { x1: number; y1: number; x2: number; y2: number; crossing: boolean } | null) {
@@ -5977,7 +5990,7 @@ export function renderTaskPane(
     body.innerHTML = `
       <div class="tp-card">
         <h4>视口导航</h4>
-        <div class="pm-note">中键拖动：旋转视图<br/>Ctrl + 中键：平移视图<br/>Shift + 中键 / 滚轮：缩放<br/>双击中键 / F：适合窗口<br/>Space：视图定向 · S：快捷栏 · D：确认角</div>
+        <div class="pm-note">中键拖动：旋转视图<br/>Ctrl + 中键：平移视图<br/>Shift + 中键 / 滚轮：缩放<br/>双击中键 / F：适合窗口<br/>Space：视图定向 · S：快捷栏 · D：选择路径 / 确认角</div>
       </div>
       <div class="tp-card">
         <h4>草图与建模</h4>

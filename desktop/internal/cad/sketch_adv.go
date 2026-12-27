@@ -152,11 +152,21 @@ func sampleConic(pts []Vec2, rho float64) []Vec2 {
 	return out
 }
 
-// samplePartialEllipse discretizes an open elliptical arc from StartAngle to EndAngle.
-func samplePartialEllipse(e *Entity) []Vec2 {
-	if len(e.Pts) < 1 || e.Rx <= 0 || e.Ry <= 0 {
-		return nil
+// Reduce only the wrapped direction. An explicitly drawn multi-turn arc
+// remains distinguishable from a simple, exact profile. A modulo also
+// avoids unbounded iteration on malformed angles in imported documents.
+func directedSketchSpan(start, end float64, cw bool) float64 {
+	span := end - start
+	if cw && span >= 0 {
+		return math.Mod(span, 2*math.Pi) - 2*math.Pi
 	}
+	if !cw && span <= 0 {
+		return math.Mod(span, 2*math.Pi) + 2*math.Pi
+	}
+	return span
+}
+
+func partialEllipseRange(e *Entity) (float64, float64) {
 	c, s := math.Cos(e.Rotation), math.Sin(e.Rotation)
 	start := e.StartAngle
 	end := e.EndAngle
@@ -171,15 +181,18 @@ func samplePartialEllipse(e *Entity) []Vec2 {
 		start = toParamAngle(e.Pts[1])
 		end = toParamAngle(e.Pts[2])
 	}
-	span := end - start
-	if e.CW {
-		for span >= 0 {
-			span -= 2 * math.Pi
-		}
-	} else {
-		for span <= 0 {
-			span += 2 * math.Pi
-		}
+	return start, directedSketchSpan(start, end, e.CW)
+}
+
+// samplePartialEllipse discretizes an open elliptical arc from StartAngle to EndAngle.
+func samplePartialEllipse(e *Entity) []Vec2 {
+	if len(e.Pts) < 1 || e.Rx <= 0 || e.Ry <= 0 {
+		return nil
+	}
+	c, s := math.Cos(e.Rotation), math.Sin(e.Rotation)
+	start, span := partialEllipseRange(e)
+	if !isFinite(span) {
+		return nil
 	}
 	if math.Abs(span) < 1e-6 {
 		span = math.Pi
@@ -208,15 +221,9 @@ func sampleCenterpointArcSlot(e *Entity) []Vec2 {
 	center := e.Pts[0]
 	start := e.StartAngle
 	end := e.EndAngle
-	span := end - start
-	if e.CW {
-		for span >= 0 {
-			span -= 2 * math.Pi
-		}
-	} else {
-		for span <= 0 {
-			span += 2 * math.Pi
-		}
+	span := directedSketchSpan(start, end, e.CW)
+	if !isFinite(span) {
+		return nil
 	}
 	if math.Abs(span) < 1e-5 || math.Abs(span) >= 2*math.Pi-1e-4 {
 		return nil

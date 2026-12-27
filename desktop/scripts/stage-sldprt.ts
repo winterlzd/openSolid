@@ -40,6 +40,7 @@ export async function bundleReader() {
           .replace(shell, "if(shell.type!==(selected.sheet?'OPEN_SHELL':'CLOSED_SHELL'))")
           .replace(fallback, "return extraSurface(e, {get,curve,surface,pt,dir,L});") };
       });
+      b.onResolve({ filter: /^opensolid-spline-eval$/ }, () => ({ path: join(src,"spline-eval.js") }));
       b.onResolve({ filter: /^opensolid-bicubic$/ }, () => ({ path: join(src,"bicubic.js") }));
       b.onResolve({ filter: /^opensolid-curve-seed$/ }, () => ({ path: join(src,"curve-seed.js") }));
       b.onResolve({ filter: /^opensolid-surface-grid$/ }, () => ({ path: join(src,"surface-grid.js") }));
@@ -47,19 +48,23 @@ export async function bundleReader() {
         const source = readFileSync(args.path,"utf8");
         const core = "function bsplineSurface(s,u,v){";
         const grid = "const G=Math.max(24,nu*4),H=Math.max(24,nv*4),top=[];";
-        const sample = "d=dist(p,bsplineSurface(s,u,v).p);";
+        const curve = "function bsplineCurve(c,t){";
+        const surface = "function bsplineCore(s,u,v){";
         const seed = "let best={t:a,d:Infinity};\n  for(let i=0;i<=N;i++)";
-        if (![core,grid,sample,seed].every(s => source.split(s).length === 2)) throw new Error("SLDPRT 样条曲面接口已变化");
+        if (![core,grid,curve,surface,seed].every(s => source.split(s).length === 2)) throw new Error("SLDPRT 样条曲面接口已变化");
         // Retain the same eight seeds and all subsequent Newton iterations.
         return { loader: "js", contents: source.replace(core, `const {bicubic} = require('opensolid-bicubic');
-          const {projectionGrid,gridDistance} = require('opensolid-surface-grid');
+          const {projectionGrid,gridSeeds} = require('opensolid-surface-grid');
+          const {evaluateCurve,evaluateSurface} = require('opensolid-spline-eval');
           const {curveSeed} = require('opensolid-curve-seed');
           ${core} const patch = bicubic(s,u,v); if (patch) return patch;`)
           .replace(seed, `const coarse=curveSeed(c,p,a,b,N,span,basisFuns);
           let best=coarse||{t:a,d:Infinity};
           if (!coarse) for(let i=0;i<=N;i++)`)
-          .replace(grid, `${grid} const xyz=projectionGrid(s,G,H,bsplineSurface);`)
-          .replace(sample, `d=xyz?gridDistance(xyz,i*(H+1)+j,p):dist(p,bsplineSurface(s,u,v).p);`) };
+          .replace(curve, `${curve} if(c.degree<=32) return evaluateCurve(c,t,span);`)
+          .replace(surface, `${surface} if(s.du<=32 && s.dv<=32) return evaluateSurface(s,u,v,span);`)
+          .replace(grid, `${grid} const xyz=projectionGrid(s,G,H,bsplineSurface);
+            if (xyz) gridSeeds(s,G,H,xyz,p,top); else`) };
       });
       // A seam vertex on a closed spline projects to both ends of its
       // domain. Resolve this tie before testing the edge's travel direction.

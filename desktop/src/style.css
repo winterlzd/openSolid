@@ -1406,6 +1406,7 @@ html, body {
   .vp-top-center { order: -1; flex: 0 0 100%; }
   .vp-top-left, .vp-top-right { flex: 1 1 auto; }
 }
+.breadcrumb.teleported { position: fixed; z-index: 30; }
 .bc-item {
   border: 1px solid transparent;
   background: transparent;

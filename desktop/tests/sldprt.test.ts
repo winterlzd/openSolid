@@ -10,7 +10,8 @@ import { orientTrims } from "../integrations/sldprt/trim-charts.js";
 import { resolveEdgeBlends } from "../integrations/sldprt/blends.js";
 import { projectSpine, evaluateSpine, fullBlendRange, blendStationError, cachedStation } from "../integrations/sldprt/project.js";
 import { bicubic } from "../integrations/sldprt/bicubic.js";
-import { projectionGrid, gridDistance } from "../integrations/sldprt/surface-grid.js";
+import {evaluateCurve,evaluateSurface} from "../integrations/sldprt/spline-eval.js";
+import { projectionGrid, gridDistance, gridSeeds } from "../integrations/sldprt/surface-grid.js";
 import { interp } from "sldprt/src/brep/fit.js";
 import { span, basisFuns, bsplineCurve, curveProject, curvePoint, bsplineSurface, dist } from "sldprt/src/geom/eval.js";
 
@@ -457,4 +458,48 @@ test("both tolerant trims and endpoints must agree on the cylinder-plane minor a
   line.ctrl[0] = [Math.PI/2,h];
   model.vertices.set(1,{p:[r+1e-7,0,h]});
   expect(cylinderArc(edge,model)).toBeNull();
+});
+
+test("spline evaluator preserves positions and first derivatives across repeated knots", () => {
+  function knots(degree: number) {
+    return [...Array(degree+1).fill(0), .1, ...Array(degree).fill(.35), .79, ...Array(degree+1).fill(1)];
+  }
+  const params=[0,.07,.1,.3499999999999999,.35,.3500000000000001,.73,.79,1];
+  for (const [du,dv] of [[1,2],[3,1],[2,3],[5,6],[7,2],[1,1],[2,2],[3,3]] as const) {
+    const ku=knots(du), kv=knots(dv);
+    const ctrl=Array.from({length:ku.length-du-1},(_,i) =>
+      Array.from({length:kv.length-dv-1},(_,j)=>[i*1.1,j*.31,Math.sin(i-j*.3)]));
+    for (const rational of [true,false]) {
+      const weights=rational?ctrl.map((row,i)=>row.map((_,j)=>1.1+.36*Math.sin(i)*Math.cos(j))):undefined;
+      const s={type:"bspline",ctrl,weights,ku,kv,du,dv};
+      const c={type:"bspline",ctrl:ctrl[0],degree:dv,weights:weights?.[0],knots:kv};
+      for (const t of params) {
+        expect(evaluateCurve(c,t,span)).toEqual(bsplineCurve(c,t));
+        for(const v of params) expect(evaluateSurface(s,t,v,span)).toEqual(bsplineSurface(s,t,v));
+      }
+    }
+  }
+});
+
+test("grid culling retains all eight nearest projection seeds in order, including ties", () => {
+  const s={ctrl:[[0,1],[2,3]],ku:[-4,-4,5,5],kv:[.01,.01,2,2],du:1,dv:1};
+  for(const [g,h] of [[24,24],[63,33],[24,1153]] as const) {
+    const evaluate=(_:unknown,u:number,v:number)=>({p:[Math.cos(2*u),v,Math.sin(3*v)]});
+    const xyz=projectionGrid(s,g,h,evaluate)!;
+    for(const p of [[0,0,0],[4,3,5],[1,.02,.1],[-.9,1.5,.95]]) {
+      const expected=[];
+      for(let i=0;i<=g;i++)for(let j=0;j<=h;j++){
+        const u=-4+9*i/g,v=.01+(2-.01)*j/h;
+        expected.push({u,v,d:dist(p,evaluate(s,u,v).p)});
+      }
+      expected.sort((a,b)=>a.d-b.d);
+      const actual:typeof expected=[];
+      gridSeeds(s,g,h,xyz,p,actual);
+      expect(actual).toEqual(expected.slice(0,8));
+    }
+    const tied=projectionGrid({...s},g,h,()=>({p:[3,0,4]}))!;
+    const top:{u:number;v:number;d:number}[]=[];
+    gridSeeds(s,g,h,tied,[0,0,0],top);
+    expect(top).toEqual(Array.from({length:8},(_,j)=>({u:-4,v:.01+(2-.01)*j/h,d:5})));
+  }
 });

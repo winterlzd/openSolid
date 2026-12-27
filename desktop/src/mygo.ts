@@ -1802,6 +1802,7 @@ export interface ExactProfileInfo {
   lines?: number;
   arcs?: number;
   cubics?: number;
+  quadratics?: number;
   ellipses?: number;
   /** mm, after matching, before joining */
   maxJoinGap?: number;

@@ -3,6 +3,7 @@ package exchange
 import (
 	"bytes"
 	"math"
+	"os"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -97,4 +98,30 @@ func TestRuledRationalPatchMoments(t *testing.T) {
 			t.Fatal(m.InertiaCOM)
 		}
 	}
+}
+
+// The side of this 8 × 12 mm (radius × height) cylinder has a piecewise
+// linear pcurve on the top rim. Its final angle stops 0.001 rad short of
+// the common seam vertex, within that vertex's 0.00801 mm tolerance.
+// Both the 3D rim and supporting surface are complete and exact.
+func TestRuledTolerantCylinderSeam(t *testing.T) {
+	requireOCCT(t)
+	brep, err := os.ReadFile("testdata/tolerant-rim.brep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := InspectPart(&cad.ExactPlan{BRep: brep}, 7850)
+	if err != nil || r.Model.Solids != 1 || r.Model.Faces != 3 || r.MassProperties == nil {
+		t.Fatalf("cylinder with a tolerant rim: %+v, %v", r, err)
+	}
+	m := r.MassProperties
+	const radius, height = 8., 12.
+	assertRelNear(t, "volume", r.Model.Volume, math.Pi*radius*radius*height, 1e-7)
+	assertRelNear(t, "area", r.Model.Area, 2*math.Pi*radius*(radius+height), 1e-7)
+	if m.CenterOfMass.Dist(cad.V3(0, 0, height/2)) > 1e-6 {
+		t.Fatal(m.CenterOfMass)
+	}
+	assertRelNear(t, "Ixx", m.InertiaCOM.Ixx, m.Mass*(radius*radius/4+height*height/12), 1e-7)
+	assertRelNear(t, "Iyy", m.InertiaCOM.Iyy, m.InertiaCOM.Ixx, 1e-7)
+	assertRelNear(t, "Izz", m.InertiaCOM.Izz, m.Mass*radius*radius/2, 1e-7)
 }

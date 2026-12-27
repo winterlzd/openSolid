@@ -1,0 +1,24 @@
+{
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "feature",
+      "params": {
+        "kind": "extrude", "depth": 12,
+        "profile": {
+          "kind": "conic", "points": [[5,5],[45,5],[25,30]], "rho": 0.65
+        }
+      }
+    },
+    {
+      "type": "feature",
+      "params": {
+        "kind": "extrude", "op": "cut", "depth": 12,
+        "profile": {
+          "kind": "centerpoint_arc_slot", "center": [25,8],
+          "radius": 6, "width": 2, "startAngleDeg": 30, "endAngleDeg": 150
+        }
+      }
+    }
+  ]
+}

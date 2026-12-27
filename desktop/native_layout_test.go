@@ -153,3 +153,69 @@ func TestNativeRollbackBar(t *testing.T) {
 		t.Fatal("showed rollback on filtered history")
 	}
 }
+
+func TestNativeSelectionPathAndConfirmation(t *testing.T) {
+	s := newWorkspace()
+	st := workspaceState{DocID: "one", DocType: "part", Manager: "tree", Tab: "features"}
+	s.publish(st)
+	var sent struct {
+		Kind, ID string
+		Value    any
+	}
+	s.emit = func(data string) {
+		if err := json.Unmarshal([]byte(data), &sent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tt := ui.NewTester(s.view, 1120, 710)
+	defer checkBindings(t, tt)
+	canvas := s.canvasBox.Bounds()
+	verify := func(label, kind, id string) ui.Point {
+		t.Helper()
+		b, ok := tt.Find(label)
+		if !ok || b.X < canvas.X || b.X+b.W > canvas.X+canvas.W || b.Y < canvas.Y || b.Y+b.H > canvas.Y+canvas.H {
+			t.Fatalf("%s outside viewport %v in %v, found %v", label, b, canvas, ok)
+		}
+		sent.ID = ""
+		tt.ClickCount(b.Center(), 1)
+		if sent.Kind != kind || sent.ID != id {
+			t.Fatalf("%s sent %+v, want %s %s", label, sent, kind, id)
+		}
+		return b.Center()
+	}
+	st.Breadcrumbs = []treeItem{
+		{ID: "part", Kind: "part", Label: "支承板"},
+		{ID: "boss3", Kind: "body", Label: "左侧实体"},
+		{ID: "f2", Kind: "feature", Label: "沉头孔2"},
+		{ID: "f2/1", Kind: "face", Label: "面"},
+	}
+	st.BreadcrumbAt = &canvasPoint{canvas.W - 1, canvas.H - 1}
+	s.publish(st)
+	tt.Frame()
+	p := verify("左侧实体", "breadcrumb", "boss3")
+	if sent.Value != "body" || p.X < canvas.X+canvas.W/2 || p.Y < canvas.Y+canvas.H/2 {
+		t.Fatalf("selection path did not follow the cursor at bottom right: %v, %+v", p, sent)
+	}
+	verify("沉头孔2", "breadcrumb", "f2")
+	st.BreadcrumbAt, st.Breadcrumbs = nil, nil
+	st.Actions = commands("finish", "保存此草图", "diagnose", "检查", "cancel", "放弃此草图")
+	st.ConfirmAt = &canvasPoint{2, 2}
+	s.publish(st)
+	tt.Frame()
+	p = verify("放弃此草图", "action", "cancel")
+	if p.X > canvas.X+130 || p.Y > canvas.Y+80 {
+		t.Fatalf("did not move to top left: %v", p)
+	}
+	st.ConfirmAt = nil
+	s.publish(st)
+	tt.Frame()
+	if p = verify("保存此草图", "action", "finish"); p.X < canvas.X+canvas.W-95 {
+		t.Fatal("did not restore confirmation corner")
+	}
+	st.Actions = commands("finish", "保存此草图", "diagnose", "检查")
+	s.publish(st)
+	tt.Frame()
+	if _, ok := tt.Find("保存此草图"); ok {
+		t.Fatal("offered an unrelated secondary action as cancel")
+	}
+}

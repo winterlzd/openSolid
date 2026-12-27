@@ -134,9 +134,76 @@ func (s *nativeWorkspace) canvas() {
 func floating() ui.Element {
 	return row().Style(style.Position(style.Absolute), style.Gap(1), style.Padding(1, 3), style.Radius(3), style.Background(style.Palette.Background.Alpha(.95)), style.BorderWidth(1), style.BorderColor(style.Palette.Border))
 }
+
+// D uses WebView client coordinates. They are already in the same logical
+// units as the canvas, including on monitors with fractional display scales.
+// Anchor the short side to the cursor so the bar grows into the available
+// half of the canvas, without needing the text width before layout.
+func placeCanvasBar(bar, canvas ui.Element, at *canvasPoint, right bool) {
+	b := canvas.Bounds()
+	if at == nil || b.W < 160 || b.H < 80 {
+		if right {
+			bar.Style(style.Right(8), style.Top(38))
+		} else {
+			bar.Style(style.Left(8), style.Top(38), style.MaxWidth(style.Percent(65)))
+		}
+		return
+	}
+	y := at.Y + 12
+	if y+38 > b.H {
+		y = at.Y - 44
+	}
+	bar.Style(style.Top(max(float32(38), min(b.H-36, y))))
+	x := max(float32(0), min(b.W, at.X))
+	if x > b.W/2 {
+		bar.Style(style.Right(b.W-x+12), style.MaxWidth(x-18))
+	} else {
+		bar.Style(style.Left(x+12), style.MaxWidth(b.W-x-18))
+	}
+}
+
+// Property managers can also expose preview, diagnose and calculate actions.
+// A red cross must never run an adjacent action by its index.
+func confirmationActions(actions []commandSpec) (commandSpec, commandSpec, bool) {
+	find := func(ids ...string) commandSpec {
+		for _, id := range ids {
+			for _, a := range actions {
+				if a.ID == id {
+					return a
+				}
+			}
+		}
+		return commandSpec{}
+	}
+	accept := find("finish", "ok", "acceptEditor", "commitAndClose", "commit", "mirrorConfirm")
+	cancel := find("cancel", "dismiss", "mirrorCancel")
+	return accept, cancel, accept.ID != "" && cancel.ID != ""
+}
+
 func (s *nativeWorkspace) headsUp(canvas ui.Element) {
 	st := s.state.Get()
-	if st.Selection != "" {
+	if len(st.Breadcrumbs) > 1 {
+		bar := floating().Style(style.Height(28), style.Gap(2), style.Overflow(style.Clip))
+		placeCanvasBar(bar, canvas, st.BreadcrumbAt, false)
+		bar.Children(func() {
+			for i, it := range st.Breadcrumbs {
+				if i > 0 {
+					ui.Text("›").Style(style.TextColor(style.Palette.TextMuted))
+				}
+				b := flat(it.Label).Style(style.Height(24), style.MinWidth(0), style.Padding(0, 4), style.Overflow(style.Clip))
+				b.OnClick(func() { s.send("breadcrumb", it.ID, it.Kind) })
+				b.Children(func() {
+					row().Style(style.Gap(3), style.MinWidth(0)).Children(func() {
+						s.icon(it.Icon, 14)
+						label := ui.Text(it.Label).Style(style.NoWrap(true), style.MinWidth(0), style.FontSize(11), style.Overflow(style.Clip))
+						if i == len(st.Breadcrumbs)-1 {
+							label.Style(style.TextColor(style.Palette.Accent))
+						}
+					})
+				})
+			}
+		})
+	} else if st.Selection != "" {
 		floating().Style(style.Left(8), style.Top(38), style.Height(26), style.MaxWidth(style.Percent(65)), style.Padding(0, 9), style.Gap(7), style.Overflow(style.Clip)).Children(func() {
 			s.icon("logo", 15)
 			ui.Text(st.Title).Style(style.NoWrap(true), style.FontSize(11))
@@ -179,13 +246,21 @@ func (s *nativeWorkspace) headsUp(canvas ui.Element) {
 			}
 		})
 	})
-	if len(st.Actions) >= 2 && (st.Actions[0].ID == "ok" || st.Actions[0].ID == "finish" || st.Actions[0].ID == "acceptEditor") {
-		floating().Style(style.Right(8), style.Top(38)).Children(func() {
-			for i, a := range st.Actions[:2] {
-				flat(tr(a.Label)).Style(style.Width(28), style.Height(25)).Children(func() { s.icon([]string{"done", "cancel"}[i], 20) }).OnClick(func() {
+	if accept, cancel, ok := confirmationActions(st.Actions); ok {
+		bar := floating()
+		placeCanvasBar(bar, canvas, st.ConfirmAt, true)
+		bar.Children(func() {
+			button := func(a commandSpec, icon string) {
+				flat(tr(a.Label)).Style(style.Width(28), style.Height(25)).Children(func() { s.icon(icon, 20) }).OnClick(func() {
 					s.send("action", a.ID, nil)
 				})
 			}
+			icon := "done"
+			if accept.ID == "finish" {
+				icon = "exitSketch"
+			}
+			button(accept, icon)
+			button(cancel, "cancel")
 		})
 	}
 	if st.View != "" {
@@ -274,7 +349,8 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 						ui.Text(func() string { return s.state.Get().Title })
 						ui.Text(func() string { return tr(s.state.Get().Status) })
 					case "帮助":
-						ui.Text(tr("中键拖动旋转，Shift 加中键平移，滚轮缩放。按 F 适合窗口，按空格切换视图。"))
+						ui.Text(tr("拖动中键旋转，按住 Ctrl 平移，按住 Shift 缩放。按 F 适合窗口，按空格切换视图。"))
+						ui.Text(tr("按 D 将选择路径或确认角移至指针旁，再按一次复位。"))
 						ui.Text(tr("F9 显示或隐藏设计树，F10 显示或隐藏工具栏。双击标签切换命令管理器高度。"))
 					}
 					for _, a := range actions {

@@ -1465,7 +1465,15 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"kind":"extrude","op":"cut","plane":"front","offset":30,"reverse":true,"profile":{"kind":"circle","radius":3},"endCondition":"upToNext"}
 ```
 
-[双弯空心型材](testdata/advanced/spatial-sweep.json) 使用 `sweep`、`holes`、`pathPoints3d` 和 `bendRadius`，可改用 `sweep_cut` 切除。`pathPoints3d` 是 2–1025 个世界坐标 `[x,y,z]`，保存为三维草图，不能和其他路径参数同传。也可供 `curvePattern` 沿原折线布置实例。定截面精确空间扫描要求开放直线链，拐点必须有足够长度插入相切弯头。二维 `pathSketchId` 可直接使用相切圆弧、直线和整圆。带自动弯头的扫描写入 v29 零件。
+[双弯空心型材](testdata/advanced/spatial-sweep.json) 使用 `sweep`、`holes`、`pathPoints3d` 和 `bendRadius`，可改用 `sweep_cut` 切除。`pathPoints3d` 是 2–1025 个世界坐标 `[x,y,z]`，保存为三维草图，不能和其他路径参数同传。也可供 `curvePattern` 沿原折线布置实例。带弯曲半径的定截面空间扫描要求开放直线链，拐点必须有足够长度插入相切弯头。二维 `pathSketchId` 可直接使用相切圆弧、直线和整圆。带自动弯头的扫描写入 v29 零件。
+
+不设 `bendRadius` 时，开放的三维直线链还可按拐点处的截面直接过渡。下例与[折角管架](testdata/phase0/sketch3d-pipe-frame.osd)一致。相邻截面用直纹面连接，切向在折角处可以不连续。截面取进出方向的平分面，体积为 3263.106481 mm³。需要圆滑过渡时请指定弯曲半径。
+
+```json
+{"kind":"sweep","plane":"right","profile":{"kind":"circle","radius":4},"pathPoints3d":[[0,0,0],[40,0,0],[40,30,20]]}
+```
+
+折角模式支持 2–64 段直线，最多 256 片曲面。截面限直线、圆弧和圆组成的单个无孔闭环，不能添加薄壁、引导线、扭转或缩放。程序检查每段的截面投影和非相邻段间距。若轮廓包络不能保证净距，精确导出会报告对应路径段。`inspect(what="features")` 可读取 `pathKind="sketch3d"` 和三维草图中参与路径的直线数 `pathLines`。
 
 [三圈空心螺旋管](testdata/advanced/helical-sweep.json) 先用 `ref_geom` 的 `action:"add_curve",kind:"helix"` 建立螺旋线，再用 `pathCurveId:"$op1"` 做扫描。可用 `inspect what:"schema" kind:"helix"` 查询参数。扭转和缩放按实际弧长分配，绕路径切线按最小转动标架叠加 `twistDeg`。截面坐标相对路径起点，偏心量随比例改变。精确螺旋扫描需要非零螺距、恒定路径半径和足够的圈间净距。锥形螺旋线与平面涡状线仍可用于普通显示或曲线阵列。
 
@@ -1568,6 +1576,46 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 ```
 
 [扭转变径椭圆风管](testdata/advanced/elliptic-duct.json)可作为 `build_part` 参数。拉伸、旋转和填充保留完整椭圆边。变截面扫描采用正权有理二次曲线。椭圆孔不得与外轮廓或其它孔相切，旋转轴不得穿过椭圆。
+
+#### 二次曲线拉伸与切除
+
+`create_feature` 与 `build_part` 都能内联指定轮廓。[圆弧槽凸台](testdata/advanced/conic-slot.json)的以下参数可直接交给 `build_part`。第一步在平面上创建一块有理二次曲线截面的凸台，第二步用圆弧槽口切穿凸台。
+
+```json
+{
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "feature",
+      "params": {
+        "kind": "extrude", "depth": 12,
+        "profile": {
+          "kind": "conic", "points": [[5,5],[45,5],[25,30]], "rho": 0.65
+        }
+      }
+    },
+    {
+      "type": "feature",
+      "params": {
+        "kind": "extrude", "op": "cut", "depth": 12,
+        "profile": {
+          "kind": "centerpoint_arc_slot", "center": [25,8],
+          "radius": 6, "width": 2, "startAngleDeg": 30, "endAngleDeg": 150
+        }
+      }
+    }
+  ]
+}
+```
+
+| `profile.kind` | 平面参数 | 闭合方式 |
+|---|---|---|
+| `conic` | `points` 依次为起点、终点和两条端切线的交点。`rho` 默认为 0.5，须大于 0.01 且小于 0.99。 | 连接首尾端点 |
+| `parabola` | `points` 依次为焦点、顶点和曲线上两个端点，例如 `[[0,10],[0,0],[-10,2.5],[10,2.5]]`。 | 连接首尾端点 |
+| `partial_ellipse` | `rx`、`ry`、`center`、`angleDeg`、`startAngleDeg`、`endAngleDeg` 和 `cw`。椭圆参数角随半轴一起旋转。 | 连接首尾端点 |
+| `centerpoint_arc_slot` | `center`、中心线 `radius`、总宽 `width`、起止角 `startAngleDeg` 和 `endAngleDeg`、顺时针 `cw`。 | 两段同心圆弧及两段半圆 |
+
+前三项限单条曲线和一条直线闭合的直壁拉伸或切除。已有草图也可以用 `sketchId`。以 `sketch(action="check_profile")` 的 `exact.area` 检查面积，`exact.quadratics` 是分段后的二次曲线数。圆弧槽按圆弧计数。`inspect(what="sketches")` 返回的 `startAngleRad` 和 `endAngleRad` 使用弧度。
 
 #### 样条与混合截面
 

@@ -369,6 +369,7 @@ let weldProfile: { draft:WeldmentDraft; section:import("./mygo").WeldSection } |
 let weldmentCatalogCache: StructuralProfileSpec[] = []; // port-weldments
 let editFeatureId = "";
 let confirmAtCursor: { x: number; y: number } | null = null;
+let breadcrumbAtCursor: { x: number; y: number; key: string } | null = null;
 
 let sectionCfg: SectionViewConfig = {
   enabled: false,
@@ -2413,7 +2414,7 @@ function resetTransientWorkspaceState() {
   selectedEdges = [];
   selectedTreeKeys = [];
   selectedTreePrimary = "";
-  confirmAtCursor = null;
+  confirmAtCursor = breadcrumbAtCursor = null;
   interferenceSelectedPair = null;
   sectionCfg = { ...sectionCfg, enabled: false, editing: false };
   asmSectionDragPreviewing = false;
@@ -4508,61 +4509,113 @@ function renderConfirmCornerOverlay() {
   );
 }
 
-function renderBreadcrumbBar() {
-  if(nativeCanvas){scheduleNative();return}
-  if (!snap) return;
-  const docType = snap.docType || "part";
-  if (docType === "drawing" && snap.drawing) {
+// The WebView and the native window use the same selection path. A body
+// can contain faces from different operations. Prefer the picked topology's
+// feature over the body producer and never guess a name from its position.
+function selectionPath(): BreadcrumbItem[] {
+  if (!snap) return [];
+  const title = displayTitle(snap.title);
+  if (snap.drawing) {
+    const d = snap.drawing;
     const items: BreadcrumbItem[] = [
-      { id: "drawing", kind: "drawing", label: snap.title || "工程图1", icon: "drawingDoc" },
-      { id: snap.drawing.activeSheetId, kind: "view", label: snap.drawing.name, icon: "sheetFormat" },
+      { id: "drawing", kind: "drawing", label: title, icon: "drawingDoc" },
+      { id: d.activeSheetId, kind: "view", label: d.name, icon: "sheetFormat" },
     ];
-    if (drwSelected?.kind === "view") {
-      const v = snap.drawing.views.find((x) => x.view.id === drwSelected!.id);
-      if (v) items.push({ id: v.view.id, kind: "view", label: v.view.name, icon: "drawingView" });
-    }
-    renderBreadcrumb($("#breadcrumb"), items, (it) => {
-      if (it.kind === "view" && snap?.drawing?.views.some((v) => v.view.id === it.id)) {
-        openEditDrawingViewPM(it.id);
-      }
-    });
-    return;
+    const v = drwSelected?.kind === "view" && d.views.find(x => x.view.id === drwSelected?.id);
+    if (v) items.push({ id: v.view.id, kind: "view", label: v.view.name, icon: "drawingView" });
+    return items;
   }
-  if (docType === "assembly" && snap.assembly) {
-    const items: BreadcrumbItem[] = [
-      { id: "assembly", kind: "assembly", label: snap.title || "装配体1", icon: "assemblyDoc" },
-    ];
-    if (selectedAsmCompIds[0]) {
-      const comp = snap.assembly.components.find((c) => c.id === selectedAsmCompIds[0]);
-      if (comp) items.push({ id: comp.id, kind: "component", label: comp.name, icon: (comp.rigid || comp.flexible) ? "assemblyDoc" : "logo" });
-    }
-    renderBreadcrumb($("#breadcrumb"), items, (it) => {
-      if (it.kind === "component") {
-        void Solid.openComponentPart(it.id).then(apply).catch((err) => showToast(err, true));
-      }
-    });
-    return;
+  if (snap.assembly) {
+    const items: BreadcrumbItem[] = [{ id: "assembly", kind: "assembly", label: title, icon: "assemblyDoc" }];
+    const comp = snap.assembly.components.find(c => c.id === selectedAsmCompIds[0]);
+    if (comp) items.push({ id: comp.id, kind: "component", label: comp.name, icon: comp.rigid || comp.flexible ? "assemblyDoc" : "logo" });
+    return items;
   }
-  const items: BreadcrumbItem[] = [{ id: "part", kind: "part", label: snap.title || "*零件" }];
-  if (snap.sketch) {
-    items.push({ id: snap.sketch.id, kind: "sketch", label: snap.sketch.name });
-  } else if (vpSelection.length > 0) {
-    const first = vpSelection[0]!;
-    if (first.bodyId) items.push({ id: first.bodyId, kind: "body", label: "实体1" });
-    if (first.kind === "plane") items.push({ id: first.id, kind: "plane", label: first.label ?? planeLabelForKey(first.id) });
-    else if (first.kind === "face") items.push({ id: first.id, kind: "face", label: "面" });
-    else if (first.kind === "edge") items.push({ id: first.id, kind: "edge", label: "边线" });
-    else if (first.kind === "vertex") items.push({ id: first.id, kind: "vertex", label: "顶点" });
+  const items: BreadcrumbItem[] = [{ id: "part", kind: "part", label: title, icon: "logo" }];
+  const first = vpSelection[0];
+  const editing = snap.sketch || snap.sketch3d;
+  const feature = (id?: string) => {
+    const f = id && snap?.features?.find(x => x.id === id);
+    if (f) items.push({ id: f.id, kind: "feature", label: f.name, icon: featureIconName(f.kind, f.op) });
+  };
+  if (editing) {
+    items.push({ id: editing.id, kind: "sketch", label: editing.name, icon: "sketch" });
+  } else if (first) {
+    if (first.kind === "surface") {
+      feature(first.id);
+    } else if (first.bodyId) {
+      const body = snap.bodies?.find(b => b.id === first.bodyId);
+      if (body) {
+        items.push({ id: body.id, kind: "body", label: body.name || body.id, icon: "body" });
+        if (first.kind === "face") {
+          const face = body.faceGroups?.find(f => first.topoId ? f.topoId === first.topoId : f.faceId === first.faceId);
+          feature(face?.featureId || body.featureId);
+        } else if (first.kind === "edge") {
+          const edge = first.topoId && body.edgeGroups?.find(e => e.topoId === first.topoId);
+          feature((edge && edge.featureId) || body.featureId);
+        }
+      }
+    }
+    if (first.kind === "plane") items.push({ id: first.id, kind: "plane", label: first.label || planeLabelForKey(first.id), icon: "plane" });
+    if (first.kind === "face" || first.kind === "edge" || first.kind === "vertex") {
+      const label = { face: "面", edge: "边线", vertex: "顶点" }[first.kind];
+      items.push({ id: first.id, kind: first.kind, label: t(label), icon: "select" });
+    }
   } else if (selectedTreePrimary.startsWith("feature:")) {
-    const fid = selectedTreePrimary.slice("feature:".length);
-    const f = snap.features.find((x) => x.id === fid);
-    if (f) items.push({ id: f.id, kind: "feature", label: f.name });
+    feature(selectedTreePrimary.slice("feature:".length));
+  } else if (selectedTreePrimary.startsWith("sketch:")) {
+    const sk = snap.sketches?.find(s => "sketch:" + s.id === selectedTreePrimary);
+    if (sk) items.push({ id: sk.id, kind: "sketch", label: sk.name, icon: "sketch" });
   }
-  renderBreadcrumb($("#breadcrumb"), items, (it) => {
-    if (it.kind === "feature") void openEditFeature(it.id);
-    else if (it.kind === "sketch" && snap?.sketch?.id !== it.id) void Solid.editSketch(it.id).then(apply);
-    else if (it.kind === "plane") syncTreeSelectionToViewport(it.id, "plane");
-  });
+  return items;
+}
+
+function activateBreadcrumb(it: BreadcrumbItem) {
+  if (!snap || confirmationMode() !== "none") return;
+  breadcrumbAtCursor = null;
+  if (it.kind === "component") {
+    void Solid.openComponentPart(it.id).then(apply).catch(err => showToast(err, true));
+  } else if (it.kind === "view" && snap.drawing?.views.some(v => v.view.id === it.id)) {
+    openEditDrawingViewPM(it.id);
+  } else if (it.kind === "feature") {
+    void openEditFeature(it.id);
+  } else if (it.kind === "sketch") {
+    void Solid.editSketch(it.id).then(apply).catch(err => showToast(err, true));
+  } else if (it.kind === "body" || it.kind === "plane") {
+    const kind = it.kind === "plane" && !isStandardPlane(it.id) ? "refPlane" : it.kind;
+    selectedTreePrimary = canonicalTreeKey(kind, it.id);
+    selectedTreeKeys = [selectedTreePrimary];
+    syncTreeSelectionToViewport(it.id, kind);
+    renderTreePanel();
+  } else if (it.kind === "part" || it.kind === "assembly") {
+    selectedAsmCompIds = [];
+    quickMateRefs = [];
+    if (snap.assembly) vp.highlightComponents([]);
+    pages.select([]);
+    applyViewportSelection([], true);
+    hideContextToolbar();
+  } else if (it.kind === "face" || it.kind === "edge" || it.kind === "vertex") {
+    const p = vp.getLastPointer();
+    showPartSelectionToolbar(p.clientX, p.clientY);
+  }
+  renderBreadcrumbBar();
+}
+
+function breadcrumbKey(items: BreadcrumbItem[]) {
+  return JSON.stringify([snap?.docId, ...items.map(it => [it.kind, it.id])]);
+}
+
+function breadcrumbPosition(items: BreadcrumbItem[]) {
+  if (breadcrumbAtCursor && (confirmationMode() !== "none" || breadcrumbAtCursor.key !== breadcrumbKey(items))) {
+    breadcrumbAtCursor = null;
+  }
+  return breadcrumbAtCursor;
+}
+
+function renderBreadcrumbBar() {
+  if (nativeCanvas) { scheduleNative(); return; }
+  const items = selectionPath();
+  renderBreadcrumb($("#breadcrumb"), items, activateBreadcrumb, breadcrumbPosition(items));
 }
 
 function renderStatusBarUI(units: UnitSystem) {
@@ -6928,6 +6981,10 @@ function onKey(e: KeyboardEvent) {
       hideQuickMatesBar();
       return;
     }
+    if (confirmAtCursor) {
+      confirmAtCursor = null;
+      renderConfirmCornerOverlay();
+    }
     if (snap.docType === "assembly" && asmPanel) {
       closeAssemblyPanel(true);
       return;
@@ -7085,13 +7142,24 @@ function onKey(e: KeyboardEvent) {
     });
     return;
   }
-  if (key === "d") {
-    if (confirmationMode()!=="none") {
+  if (key === "d" && !e.shiftKey && !e.isComposing && !hasOpenPopup()) {
+    const confirming = confirmationMode() !== "none";
+    const items = confirming ? [] : selectionPath();
+    if (confirming || (items.length > 1 && !snap.drawing)) {
       e.preventDefault();
       if (e.repeat) return;
       const lp = vp.getLastPointer();
-      confirmAtCursor = confirmAtCursor ? null : { x: lp.clientX || window.innerWidth * 0.5, y: lp.clientY || window.innerHeight * 0.4 };
-      renderConfirmCornerOverlay();
+      const at = lp.clientX || lp.clientY
+        ? { x: lp.clientX, y: lp.clientY }
+        : { x: window.innerWidth * .5, y: window.innerHeight * .4 };
+      hideContextToolbar();
+      if (confirming) {
+        confirmAtCursor = confirmAtCursor ? null : at;
+        renderConfirmCornerOverlay();
+      } else {
+        breadcrumbAtCursor = breadcrumbPosition(items) ? null : { ...at, key: breadcrumbKey(items) };
+        renderBreadcrumbBar();
+      }
       return;
     }
   }
@@ -10324,7 +10392,12 @@ async function sendNativeState(){
   const filters=activeFilterSet();
   const dimensions=snap.sketches?.flatMap(sketch=>constraintsOf(sketch).filter(isSketchDimension).map(d=>({id:d.id,kind:sketch.id,label:sketch.name+" · "+d.id+"  "+d.value})))??[];
   const renderItems = tab !== "render" ? [] : visibleRenderItems(snap);
+  const path = selectionPath();
+  const breadcrumbs = path.length > 1 && !snap.drawing && confirmationMode() === "none" ? path : [];
+  const anchor = breadcrumbPosition(breadcrumbs);
   const state={
+    breadcrumbs, breadcrumbAt:anchor && {x:anchor.x, y:anchor.y},
+    confirmAt:confirmationMode() !== "none" ? confirmAtCursor : null,
     renderItems, rollbackAfter:snap.rollbackAfter,
     filters:filterBarOpen?filters?.kinds.map(id=>({id,label:filterLabels[id],selected:filters.has(id)})):[],
     configs:snap.design?.configurations?.map(a=>({id:a.id,label:a.name,selected:a.id===snap?.design?.activeId})),
@@ -10420,6 +10493,12 @@ async function nativeAction({kind,id,value}:NativeAction){
         });
       }else if(type==="view")openDrawingMenu("view",id,4,y);
       else openTreeContextMenu(id,type,4,y);
+      break;
+    }
+    case "breadcrumb": {
+      // Ignore a button left over from an earlier snapshot.
+      const item = selectionPath().find(it => it.id === id && it.kind === value);
+      if (item) activateBreadcrumb(item);
       break;
     }
     case "activate":
