@@ -1,0 +1,159 @@
+package cad
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"strings"
+)
+
+func dominantProfileAxis(v Vec2) (string, float64) {
+	if math.Abs(v.Y) > math.Abs(v.X) {
+		return "y", v.Y
+	}
+	return "x", v.X
+}
+
+// An undirected line has two possible orientations. Before a profile is
+// committed, choose the positive dominant coordinate to survive a reversal
+// of the source points. Once bound, measure the dominant coordinate in the
+// stored local frame, so a small edit across a global diagonal cannot rename
+// the two sides. A large turn has a separate name to prevent a silent swap.
+func (p *profileSupport) orientLine(reference Vec2) {
+	dir := p.p1.Sub(p.p0)
+	label, x := dominantProfileAxis(dir)
+	if reference != (Vec2{}) {
+		label, _ = dominantProfileAxis(reference)
+		x = dir.Dot(reference)
+		if y := reference.Cross(dir); math.Abs(y) > math.Abs(x) {
+			label += "/orthogonal"
+			x = y
+		}
+	}
+	p.axis = label
+	if x < 0 {
+		p.p0, p.p1 = p.p1, p.p0
+	}
+}
+
+func (f *Feature) usesTrimmedCells(sketchID string) bool {
+	for _, id := range f.ContourIDs {
+		if strings.HasPrefix(id, sketchID+"/trim/") {
+			return true
+		}
+	}
+	if len(f.ContourIDs) == 0 && f.SketchID == sketchID {
+		// Automatic fill may also leave a trimmed exterior, even with no
+		// user picks. Its downstream side names need the same provenance.
+		for key := range f.ProfileNames {
+			if strings.Contains(key, ":trim/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Keep old, unmodified parts readable in earlier builds. Curved text
+// placement and swept conic sections can otherwise silently change shape
+// on an older reader, even if the part needs no saved direction table.
+func (s *Sketch) hasCurvedText() bool {
+	for _, e := range s.Entities {
+		if e != nil && e.Kind == EntityText && e.TextCurveID != "" {
+			if g := s.Entity(e.TextCurveID); g != nil && g.Kind != EntityCenterline && g.Kind != EntityLine {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (d *Document) needsProfileVersion(f *Feature) bool {
+	if f.Kind == FeatRevolve && len(f.ContourIDs) > 0 {
+		return true
+	}
+	if f.Kind != FeatRevolve && f.Kind != FeatExtrude {
+		return false
+	}
+	usesNewProfile := func(id string) bool {
+		if f.usesTrimmedCells(id) {
+			return true
+		}
+		if f.Kind == FeatRevolve {
+			if s := d.Sketch(id); s != nil {
+				for _, e := range s.Entities {
+					if e != nil && !e.Construction {
+						switch e.Kind {
+						case EntityConic, EntityParabola, EntityPartialEllipse, EntityCenterpointArcSlot:
+							return true
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
+	if usesNewProfile(f.SketchID) {
+		return true
+	}
+	for _, id := range f.ProfileSketchIDs {
+		if usesNewProfile(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// Bind after a successful build only. Directions are immutable, including
+// those of temporarily deleted supports. Cold replays, previews and edits
+// in another document must not alter this sketch's original frame.
+func (d *Document) bindProfileDirections(f *Feature) {
+	if f.Kind != FeatExtrude && f.Kind != FeatRevolve || f.Thin {
+		return
+	}
+	for _, id := range append([]string{f.SketchID}, f.ProfileSketchIDs...) {
+		if !f.usesTrimmedCells(id) {
+			continue
+		}
+		s := d.Sketch(id)
+		if s == nil {
+			continue
+		}
+		var dirs map[string]Vec2
+		for _, e := range s.Entities {
+			if e == nil || e.Kind != EntityLine || e.Construction || e.ID == "" || len(e.Pts) < 2 {
+				continue
+			}
+			if _, bound := s.ProfileDirections[e.ID]; bound {
+				continue
+			}
+			v := e.Pts[1].Sub(e.Pts[0])
+			if !isFiniteVec2(v) || !isFinite(v.Len()) || v.Len() <= profileVertexTol {
+				continue
+			}
+			if _, sign := dominantProfileAxis(v); sign < 0 {
+				v = v.Scale(-1)
+			}
+			if dirs == nil {
+				dirs = maps.Clone(s.ProfileDirections)
+				if dirs == nil {
+					dirs = map[string]Vec2{}
+				}
+			}
+			dirs[e.ID] = v
+		}
+		if dirs != nil {
+			s.ProfileDirections = dirs
+		}
+	}
+}
+
+func (s *Sketch) validateProfileDirections(version int) error {
+	for id, v := range s.ProfileDirections {
+		_, dir := dominantProfileAxis(v)
+		if version < 52 || id == "" || !isFiniteVec2(v) || !isFinite(v.Len()) || v.Len() <= profileVertexTol || dir <= 0 {
+			return fmt.Errorf("草图 %s 的轮廓方向无效或文档版本低于 52", s.Name)
+		}
+	}
+	return nil
+}

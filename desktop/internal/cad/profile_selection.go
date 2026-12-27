@@ -12,6 +12,7 @@ import (
 // islands that would normally be holes. Outer stays in local sketch coordinates.
 type ProfileCell struct {
 	ID        string  `json:"id"`
+	ParentID  string  `json:"parentId,omitempty"`
 	Depth     int     `json:"depth"`
 	Area      float64 `json:"area"`
 	Outer     []Vec2  `json:"outer"`
@@ -21,6 +22,7 @@ type ProfileCell struct {
 	members   []string
 	loop      []exactSeg
 	intervals []profileInterval
+	section   *conicCell
 }
 
 func loopHierarchy(loops [][]Vec2) ([]int, []int) {
@@ -78,21 +80,29 @@ func (s *Sketch) DisplayContours() ([]ProfileCell, []ContourRegion) {
 }
 
 func (s *Sketch) ProfileCells() []ProfileCell {
-	cells := s.cellsForSelection()
+	cells := s.ProfileReferences()
 	for i := range cells {
 		cells[i].Outer = s.sampleCell(cells[i])
 	}
 	return cells
 }
 
-func (s *Sketch) cellsForSelection() []ProfileCell {
-	if cells, ok := s.analyticProfileCells(); ok {
-		return cells
+// ProfileReferences exposes names, nesting and areas for inspection.
+// Analytic cells defer display coordinates until ProfileCells is called.
+func (s *Sketch) ProfileReferences() []ProfileCell {
+	cells, ok := s.analyticProfileCells()
+	if !ok {
+		cells, ok = s.separatedProfileCells(true)
 	}
-	if cells, ok := s.separatedProfileCells(); ok {
-		return cells
+	if !ok {
+		cells = s.legacyProfileCells()
 	}
-	return s.legacyProfileCells()
+	for i := range cells {
+		if parent := cells[i].parent; parent >= 0 {
+			cells[i].ParentID = cells[parent].ID
+		}
+	}
+	return cells
 }
 
 func (s *Sketch) profileLoopKey() uint64 {
@@ -112,7 +122,8 @@ func (s *Sketch) legacyProfileCells() []ProfileCell {
 	var spans spanIndex
 	if len(loops) > len(keys) {
 		sourceKey = s.profileLoopKey()
-		spans = s.cornerSpans()
+		// Old /cell/ hashes depended on this exact set of curve kinds.
+		spans = s.profileSpans(false)
 	}
 	cells := make([]ProfileCell, len(loops))
 	for i, l := range loops {
@@ -155,7 +166,7 @@ func (s *Sketch) legacyProfileCells() []ProfileCell {
 // A boundary survives exactly when its two adjacent cells differ. This
 // removes internal walls when e.g. both the disk and annulus are selected.
 func (s *Sketch) selectedBoundaries(ids map[string]bool) ([]ProfileCell, int) {
-	cells := s.cellsForSelection()
+	cells := s.ProfileReferences()
 	// A pre-arrangement pick captured the old polygon boundary. Never map that
 	// ID to a new curved face by ordinal, nearest point or approximate area.
 	available := make(map[string]bool, len(cells))
@@ -170,6 +181,10 @@ func (s *Sketch) selectedBoundaries(ids map[string]bool) ([]ProfileCell, int) {
 			break
 		}
 	}
+	return boundaryCells(cells, ids)
+}
+
+func boundaryCells(cells []ProfileCell, ids map[string]bool) ([]ProfileCell, int) {
 	var out []ProfileCell
 	count := 0
 	for _, c := range cells {
@@ -313,9 +328,25 @@ func (d *Document) profileInputs(f *Feature, base *Sketch, display bool) (profil
 		} else {
 			result.sketch = selected
 		}
+		// An ellipse cap currently uses the isolated conic-and-chord
+		// encoder. Selecting both halves above restores the full ellipse.
+		if len(bounds) == 1 && (bounds[0].ellipticCap() || bounds[0].section != nil) {
+			if multi || count != len(f.ContourIDs) || selected == nil {
+				return result, fmt.Errorf("二次曲线分区需要单个草图的独立选区")
+			}
+			if section, err := selected.chordSection(); err != nil {
+				return result, err
+			} else if section == nil {
+				return result, fmt.Errorf("选区缺少二次曲线及其闭合弦")
+			}
+			if display {
+				result.sets = []LoopSet{{Outer: s.sampleCell(bounds[0])}}
+			}
+			return result, retainProfileAxis(f, base, result.sketch)
+		}
 		var next []LoopSet
 		var regions []profileRegion
-		if selected != nil && len(bounds) > 0 && (!display || !slices.ContainsFunc(bounds, func(c ProfileCell) bool { return len(c.loop) == 0 })) {
+		if selected != nil && len(bounds) > 0 && (!display || !slices.ContainsFunc(bounds, func(c ProfileCell) bool { return len(c.loop) == 0 && !c.ellipticCap() })) {
 			regions, err = selected.profileRegions()
 			if err != nil {
 				return result, err

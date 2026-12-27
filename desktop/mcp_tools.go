@@ -996,8 +996,11 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 				"entities":        ents,
 			}
 			var cells []map[string]any
-			for _, c := range sk.ProfileCells() {
+			for _, c := range sk.ProfileReferences() {
 				cell := map[string]any{"id": c.ID, "depth": c.Depth, "area": round4(c.Area)}
+				if c.ParentID != "" {
+					cell["parentId"] = c.ParentID
+				}
 				if sources := c.TrimmedSources(); len(sources) > 0 {
 					cell["sourceIds"] = sources
 				}

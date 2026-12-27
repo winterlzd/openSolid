@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"math"
+	"slices"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -46,6 +49,50 @@ func (s *Solid) RepairProfile(docID string, revision int, sketchID string, toler
 	return report, nil
 }
 
+func profileGeometry(sk *cad.Sketch) *cad.Sketch {
+	copy := &cad.Sketch{ID: sk.ID, Plane: sk.Plane, ProfileDirections: maps.Clone(sk.ProfileDirections),
+		Corners: slices.Clone(sk.Corners), Entities: make([]*cad.Entity, 0, len(sk.Entities))}
+	for _, e := range sk.Entities {
+		if e != nil {
+			copy.Entities = append(copy.Entities, e.Clone())
+		}
+	}
+	return copy
+}
+
+// PickProfileAt follows the frontend's priority order of visible coplanar
+// sketches. The input is a world-space point on their shared plane.
+func (s *Solid) PickProfileAt(docID string, revision int, sketchIDs []string, point cad.Vec3) (string, error) {
+	if n := point.Len(); math.IsInf(n, 0) || math.IsNaN(n) {
+		return "", fmt.Errorf("无效的轮廓选择坐标")
+	}
+	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
+	if t.id != docID || t.rev != revision || len(sketchIDs) > len(t.partDoc.Sketches) {
+		s.mu.Unlock()
+		return "", fmt.Errorf("零件已切换或更改，请重新选择")
+	}
+	ordered := make([]*cad.Sketch, 0, len(sketchIDs))
+	for _, id := range sketchIDs {
+		sk := t.partDoc.Sketch(id)
+		if sk == nil || math.Abs(point.Sub(sk.Plane.Origin).Dot(sk.Plane.Normal())) > 1e-5 {
+			continue
+		}
+		ordered = append(ordered, profileGeometry(sk))
+	}
+	s.mu.Unlock()
+	for _, sk := range ordered {
+		if id := sk.ProfileCellAt(sk.Plane.ToLocal(point)); id != "" {
+			return id, nil
+		}
+	}
+	return "", nil
+}
+
 // Take a private, geometry-only copy so a large check cannot hold up edits,
 // and never expose the mutable document to the caller.
 func (s *Solid) CheckSketchProfile(id string) (cad.ProfileReport, error) {
@@ -63,12 +110,7 @@ func (s *Solid) CheckSketchProfile(id string) (cad.ProfileReport, error) {
 		s.mu.Unlock()
 		return cad.ProfileReport{}, fmt.Errorf("请选择要检查的草图")
 	}
-	copy := &cad.Sketch{ID: id, Entities: make([]*cad.Entity, 0, len(sk.Entities))}
-	for _, e := range sk.Entities {
-		if e != nil {
-			copy.Entities = append(copy.Entities, e.Clone())
-		}
-	}
+	copy := profileGeometry(sk)
 	s.mu.Unlock()
 	report := copy.CheckProfile()
 	exact := copy.DefaultExactProfile()

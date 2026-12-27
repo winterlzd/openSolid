@@ -1234,6 +1234,8 @@ export function renderSketchAdvPM(
   if (kind === "text") {
     const existingText = ents.find((e) => h.selectedIds.includes(e.id) && e.kind === "text");
     const curves = ents.filter((e) => e.kind !== "text" && e.kind !== "point");
+    const guide = existingText?.textCurveId;
+    const missingGuide = guide && !curves.some(e => e.id === guide);
     body.innerHTML = `
       <div class="pm-group">
         <div class="pm-group-hd"><span>文字内容与样式</span></div>
@@ -1249,10 +1251,11 @@ export function renderSketchAdvPM(
           <div class="pm-row"><label>沿曲线</label>
             <select id="st-curve">
               <option value="">（无 — 自由放置）</option>
-              ${curves.map((c) => `<option value="${c.id}" ${existingText?.textCurveId === c.id ? "selected" : ""}>${esc(c.kind)} (${esc(c.id)})</option>`).join("")}
+              ${missingGuide ? `<option selected value="${esc(guide)}">基线已丢失（${esc(guide)}）</option>` : ""}
+              ${curves.map((c) => `<option value="${esc(c.id)}" ${existingText?.textCurveId === c.id ? "selected" : ""}>${esc(c.kind)} (${esc(c.id)})</option>`).join("")}
             </select>
           </div>
-          <div class="pm-note">退出草图后可直接对草图文字执行「拉伸凸台」或「拉伸切除」生成 3D 浮雕/刻字。</div>
+          <div class="pm-note">沿直线、圆弧、圆、椭圆或样条排布时，字形按弧长定位。仅用于定位的基线请设为构造线。退出草图后可拉伸或旋转文字。</div>
         </div>
       </div>`;
     wrap.querySelector("#pmadv-ok")!.addEventListener("click", async () => {

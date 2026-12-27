@@ -226,3 +226,108 @@ func TestNativePatternSiteHistory(t *testing.T) {
 		t.Fatal("lost restored site", ids(b), keep.BodyIndices)
 	}
 }
+
+func TestNativeEllipticCapExtrusion(t *testing.T) {
+	requireOCCT(t)
+	d := cad.NewDocument()
+	d.RequireExact = true
+	ellipse := &cad.Entity{ID: "rim", Kind: cad.EntityEllipse, Pts: []cad.Vec2{{X: 9}}, Rx: 6, Ry: 4}
+	chord := &cad.Entity{ID: "cut", Kind: cad.EntityLine, Pts: []cad.Vec2{{X: 10, Y: -8}, {X: 10, Y: 8}}}
+	s := &cad.Sketch{ID: "profile", Plane: cad.PlaneXY(), Support: "Front", Entities: []*cad.Entity{ellipse, chord}}
+	ids, err := s.PickProfileCells([]cad.Vec2{{X: 12}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Sketches = []*cad.Sketch{s}
+	d.Features = []*cad.Feature{{ID: "cap", Kind: cad.FeatExtrude, SketchID: s.ID, ContourIDs: ids, Depth: 4, Op: "boss"}}
+	var b *cad.BuildResult
+	for _, x := range []float64{10, 7, 9} {
+		chord.Pts[0].X, chord.Pts[1].X = x, x
+		slices.Reverse(chord.Pts)
+		slices.Reverse(s.Entities)
+		u := (x - 9) / 6
+		factor := math.Acos(u) - u*math.Sqrt(1-u*u)
+		center := 9 + 4*math.Pow(1-u*u, 1.5)/factor
+		b = checkBodyHistory(t, d, b, 1, 96*factor, center)
+	}
+}
+
+// A chord through the centre generates an ellipsoid. Move the same
+// directed axis through both sides of the centre, retain the picked cap
+// and check the first moment of the original ellipse, including overhangs.
+func TestNativeEllipticCapRevolution(t *testing.T) {
+	requireOCCT(t)
+	d := cad.NewDocument()
+	d.RequireExact = true
+	center := cad.V2(8, -6)
+	ellipse := &cad.Entity{ID: "rim", Kind: cad.EntityEllipse, Pts: []cad.Vec2{center}, Rx: 9, Ry: 5, Rotation: .6}
+	chord := &cad.Entity{ID: "axis", Kind: cad.EntityLine}
+	s := &cad.Sketch{ID: "profile", Plane: cad.PlaneXY(), Support: "Front", Entities: []*cad.Entity{ellipse, chord}}
+	f := &cad.Feature{ID: "cap", Kind: cad.FeatRevolve, SketchID: s.ID, Axis: "entity", AxisEntityID: chord.ID, Angle: 360, Op: "boss"}
+	d.Sketches, d.Features = []*cad.Sketch{s}, []*cad.Feature{f}
+	local := func(x, y float64) cad.Vec2 { return center.Add(cad.V2(x, y).Rotate(ellipse.Rotation)) }
+	var b *cad.BuildResult
+	for i, v := range []float64{0, .25, -.3, 0} {
+		ellipse.Ry = 5 + float64(i)
+		h := v * ellipse.Ry
+		chord.Pts = []cad.Vec2{local(-14, h), local(14, h)}
+		if i%2 != 0 {
+			slices.Reverse(chord.Pts)
+		}
+		slices.Reverse(s.Entities)
+		if i == 0 {
+			ids, err := s.PickProfileCells([]cad.Vec2{local(0, 4)})
+			if err != nil || len(ids) != 1 {
+				t.Fatal("missing elliptic cap", ids, err)
+			}
+			f.ContourIDs = ids
+		}
+		r := math.Sqrt(1 - v*v)
+		area := ellipse.Rx * ellipse.Ry * (math.Acos(v) - v*r)
+		moment := 2 * ellipse.Rx * ellipse.Ry * ellipse.Ry * r * r * r / 3
+		b = checkBodyHistory(t, d, b, 1, 2*math.Pi*(moment-h*area), local(0, h).X)
+		if b.Kernel.ReusedSteps != 0 {
+			t.Fatal("stale elliptic sweep after editing secant")
+		}
+	}
+}
+
+// Disconnected material can share a single display mesh. Assert the two
+// solids on the activated B-Rep and independently imported STEP instead.
+func TestNativeEllipticCapAutoFill(t *testing.T) {
+	requireOCCT(t)
+	d := cad.NewDocument()
+	d.RequireExact = true
+	s := &cad.Sketch{ID: "main", Plane: cad.PlaneXY(), Support: "Front", Entities: []*cad.Entity{
+		{ID: "rim", Kind: cad.EntityEllipse, Pts: []cad.Vec2{{}}, Rx: 8, Ry: 4},
+		{ID: "split", Kind: cad.EntityLine, Pts: []cad.Vec2{{X: -11}, {X: 11}}},
+		{ID: "other", Kind: cad.EntityCircle, Pts: []cad.Vec2{{X: 20}}, Radius: 2},
+	}}
+	d.Sketches = []*cad.Sketch{s}
+	f := &cad.Feature{ID: "pad", Kind: cad.FeatExtrude, SketchID: s.ID, Op: "boss", Depth: 3}
+	d.Features = []*cad.Feature{f}
+	ids, err := s.PickProfileCells([]cad.Vec2{{Y: 1}, {Y: -1}, {X: 20}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prev *cad.BuildResult
+	for _, pick := range [][]string{nil, ids} {
+		f.ContourIDs = pick
+		b := d.RebuildFrom(prev)
+		if err := ActivatePart(d, b, prev); err != nil || b.Kernel.Source != "occt" || b.Kernel.Metrics.Solids != 2 {
+			t.Fatal("expected two native bodies", err, b.Issues, b.Kernel)
+		}
+		assertRelNear(t, "native automatic fill", b.ReportedVolume(), 108*math.Pi, 1e-7)
+		plan, err := d.ExactHistory(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		reply, err := Evaluate(plan, "step", &out)
+		if err != nil || reply.Readback == nil || reply.Readback.Solids != 2 || out.Len() == 0 {
+			t.Fatal("two independent STEP solids", err, reply.Readback)
+		}
+		assertRelNear(t, "STEP automatic fill", reply.Readback.Volume, 108*math.Pi, 1e-7)
+		prev = b
+	}
+}

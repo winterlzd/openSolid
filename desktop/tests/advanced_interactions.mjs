@@ -1,13 +1,14 @@
 // bun run build:web
-// OPEN_SOLID_E2E_PORT=0 go test -v -count=1 -run '^TestE2EServe$' .
-// node tests/advanced_interactions.mjs http://127.0.0.1:<printed port>
+// With the matching OCCT worker available:
+// OPEN_SOLID_E2E_BROWSER=1 OPEN_SOLID_E2E_FOCUS=advanced go test -v -count=1 -run '^TestBrowserInteractions$' .
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
+import { chrome } from "../scripts/test-chrome.mjs";
 
 const url = process.argv[2];
 assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
 const browser = await chromium.launch({
-  executablePath:process.env.OPEN_SOLID_CHROME,
+  executablePath:chrome,
   args:["--use-angle=swiftshader","--enable-unsafe-swiftshader","--disable-dev-shm-usage"],
 });
 const page = await browser.newPage({viewport:{width:1140,height:760}});
@@ -49,7 +50,7 @@ const commit = async kind => {
   const last = doc.featureDetails.at(-1);
   assert.equal(last.params.kind, kind);
   assert.ok(!doc.features.at(-1).error);
-  console.log(kind, doc.surfaces?.length || 0, doc.volume);
+  console.log(kind, doc.surfaces?.length || 0, doc.kernel?.metrics?.volume ?? doc.volume);
   return last;
 };
 const rectangle = async (x0,x1) => {
@@ -88,8 +89,105 @@ try {
     const feature = await commit("revolve");
     assert.deepEqual(feature.params.contourIds,[sk.contours[0].id]);
     assert.equal(feature.params.axisEntityId,axis);
-    const volume = (await rpc("State")).volume;
-    assert.ok(Math.abs(volume - 4*Math.PI*125/3) < 14, "unexpected spherical volume "+volume);
+    const {kernel} = await rpc("State");
+    assert.equal(kernel.source, "occt", kernel.reason);
+    assert.ok(Math.abs(kernel.metrics.volume - 4*Math.PI*125/3) < 1e-5, "unexpected spherical volume "+kernel.metrics.volume);
+  }
+  // Changing the selected side of a secant is a model edit, even when
+  // a complete turn generates the same ellipsoid on both sides.
+  {
+    await reset();
+    const {sketchId} = await rpc("BeginSketch", "Front");
+    await rpc("AddEntity", {kind:"ellipse",pts:[{x:4,y:2}],rx:5,ry:3});
+    await rpc("AddEntity", {kind:"line",pts:[{x:-3,y:2},{x:12,y:2}]});
+    await rpc("FinishSketch");
+    const sk = (await rpc("State")).sketches.find(s=>s.id===sketchId);
+    const axis = sk.entities.find(e=>e.kind==="line").id;
+    assert.equal(sk.contours.length,2);
+    await open();
+    await command("feature:revolve");
+    await page.selectOption("#f-axis-line",axis);
+    await page.locator("[data-region]").last().uncheck();
+    const turn = await commit("revolve");
+    const check = (state,index) => {
+      const f = state.featureDetails.at(-1);
+      assert.equal(f.id,turn.id);
+      assert.equal(f.params.axisEntityId,axis);
+      assert.deepEqual(f.params.contourIds,[sk.contours[index].id]);
+      assert.equal(state.kernel.source,"occt",state.kernel.reason);
+      assert.equal(state.kernel.metrics.solids,1);
+      assert.ok(Math.abs(state.kernel.metrics.volume-60*Math.PI)<1e-5);
+    };
+    check(await rpc("State"),0);
+    await page.locator('[data-key="feature:'+turn.id+'"]').first().dispatchEvent("dblclick");
+    await page.locator("#pm-ok").waitFor();
+    await page.locator("[data-region]").last().check();
+    await page.locator("[data-region]").first().uncheck();
+    await commit("revolve");
+    check(await rpc("State"),1);
+    check(await rpc("Undo"),0);
+    check(await rpc("Redo"),1);
+  }
+  // Delay a real kernel reply across a panel change. Then make two
+  // additive picks and accept before the first result has been delivered.
+  {
+    await reset();
+    await rpc("BeginSketch","Front");
+    await rpc("AddEntity",{kind:"circle",pts:[{x:0,y:0}],radius:25});
+    await rpc("AddEntity",{kind:"line",pts:[{x:-30,y:0},{x:30,y:0}]});
+    await rpc("FinishSketch");
+    await open();
+    await page.evaluate(() => {
+      const original = window.mygo.callWith;
+      window.profileReplies = [];
+      window.mygo.callWith = async (method,args,opts) => {
+        const result = await original(method,args,opts);
+        if (method === "Solid.PickProfileAt") {
+          window.profileReplies.push(result);
+          if (window.holdPick) {
+            window.holdPick = false;
+            await new Promise(resolve => {window.releasePick = resolve;});
+          }
+        }
+        return result;
+      };
+    });
+    await command("feature:extrude");
+    await page.evaluate(()=>window.trigger("view:front"));
+    await page.waitForSelector("#canvas:not([data-camera-transition])");
+    await page.evaluate(()=>window.trigger("view:fit"));
+    await page.waitForSelector("#canvas:not([data-camera-transition])");
+    const b = await page.locator("#canvas").boundingBox();
+    const x=b.x+b.width/2+7, y=b.y+b.height/2;
+    const pick = async () => {
+      await page.evaluate(()=>{window.holdPick=true;window.releasePick=undefined;});
+      await page.mouse.click(x,y-32);
+      await page.waitForFunction(()=>!!window.releasePick);
+      assert.ok(await page.evaluate(()=>window.profileReplies.at(-1)));
+    };
+    await pick();
+    await page.click("#pm-cancel");
+    await command("feature:extrude");
+    await page.evaluate(()=>window.releasePick());
+    await page.evaluate(()=>new Promise(requestAnimationFrame));
+    assert.equal(await page.locator("[data-region]:checked").count(),2);
+    await pick();
+    await page.fill("#f-depth", "13");
+    await page.locator("#f-depth").blur();
+    await page.keyboard.down("Control");
+    await page.mouse.click(x,y+32);
+    await page.keyboard.up("Control");
+    await page.click("#pm-ok");
+    assert.equal(await page.locator("#pm-ok").count(),1);
+    await page.evaluate(()=>window.releasePick());
+    await page.locator("#pm-ok").waitFor({state:"hidden"});
+    const replies = await page.evaluate(()=>window.profileReplies.slice(1));
+    const state = await rpc("State");
+    assert.equal(new Set(replies).size,2);
+    assert.ok(replies.every(id=>id.includes("/trim/")));
+    assert.equal(state.featureDetails.at(-1).params.depth,13);
+    assert.deepEqual(state.featureDetails.at(-1).params.contourIds,replies);
+    console.log("ordered profile picks",replies.length);
   }
   // A manual world point must pass unchanged through preview, commit and
   // editing. Its projection onto the point sketch skips the first instance.

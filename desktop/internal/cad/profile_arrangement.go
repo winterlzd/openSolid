@@ -11,9 +11,11 @@ import (
 // only after face walking, for the viewport. In particular a 2-edge face
 // (arc and chord, or a lens) is a complete face.
 type profileCut struct {
-	t   float64
-	p   Vec2
-	key string // other support + root branch, empty at an original endpoint
+	t        float64
+	p        Vec2
+	key      string  // other support + root branch, empty at an original endpoint
+	rim      bool    // intersection of this line with a complete circle
+	previous *string // only set for a changed endpoint identity
 }
 
 type profileSupport struct {
@@ -24,27 +26,15 @@ type profileSupport struct {
 	minX, minY, maxX, maxY float64
 }
 
-func newProfileSupport(e *Entity) (profileSupport, bool) {
+func (sk *Sketch) newProfileSupport(e *Entity) (profileSupport, bool) {
 	var s profileSupport
 	switch e.Kind {
 	case EntityLine:
 		if len(e.Pts) < 2 || !isFiniteVec2(e.Pts[0]) || !isFiniteVec2(e.Pts[1]) {
 			return s, false
 		}
-		// A reversed line is the same geometric support. Orient it along
-		// the dominant positive coordinate and include that choice in cut
-		// names, so crossing a direction discontinuity cannot swap siblings.
 		s.p0, s.p1 = e.Pts[0], e.Pts[1]
-		d := s.p1.Sub(s.p0)
-		s.axis = "x"
-		v := d.X
-		if math.Abs(d.Y) > math.Abs(d.X) {
-			s.axis = "y"
-			v = d.Y
-		}
-		if v < 0 {
-			s.p0, s.p1 = s.p1, s.p0
-		}
+		s.orientLine(sk.ProfileDirections[e.ID])
 	case EntityArc:
 		var err error
 		s.exactSeg, err = arcEntityToExactSeg(e)
@@ -79,7 +69,7 @@ func newProfileSupport(e *Entity) (profileSupport, bool) {
 // t increases along the original entity. A complete circle has no distinguished
 // endpoint. Crossing its display seam must not rename either resulting arc.
 func (s *profileSupport) parameter(p Vec2) (float64, bool) {
-	if p.Dist(s.p0) <= exactGeomTol {
+	if !s.circle && p.Dist(s.p0) <= exactGeomTol {
 		return 0, true
 	}
 	if !s.circle && p.Dist(s.p1) <= exactGeomTol {
@@ -116,15 +106,17 @@ func splitSupports(a, b *profileSupport) bool {
 		if branch == 0 && b.kind == 1 && (cutA || cutB) {
 			return false
 		}
-		if cutA {
-			a.cuts = append(a.cuts, profileCut{ta, p, fmt.Sprintf("%q:%s:%d", b.sourceID, a.axis, branch)})
+		// A secant may stop exactly at the rim, or extend past it.
+		// Its active chord has the same two intersection branches.
+		if cutA || a.kind == 0 && b.circle {
+			a.cuts = append(a.cuts, profileCut{t: ta, p: p, key: fmt.Sprintf("%q:%s:%d", b.sourceID, a.axis, branch), rim: a.kind == 0 && b.circle})
 		}
 		axis := b.axis
 		if b.kind == 1 {
 			axis = a.axis
 		}
 		if cutB {
-			b.cuts = append(b.cuts, profileCut{tb, p, fmt.Sprintf("%q:%s:%d", a.sourceID, axis, branch)})
+			b.cuts = append(b.cuts, profileCut{t: tb, p: p, key: fmt.Sprintf("%q:%s:%d", a.sourceID, axis, branch)})
 		}
 		return true
 	}
@@ -190,8 +182,9 @@ func splitProfileSupports(supports []profileSupport) bool {
 }
 
 type profileInterval struct {
-	exactSeg   // canonical support direction, independent of traversal
-	begin, end string
+	exactSeg         // canonical support direction, independent of traversal
+	begin, end       string
+	oldBegin, oldEnd *string
 }
 
 func (e profileInterval) whole() bool { return e.begin == e.end }
@@ -203,6 +196,9 @@ func (e profileInterval) name() string {
 }
 
 func (e profileInterval) entity() *Entity {
+	if e.kind == profileEllipticArc {
+		return e.partialEllipse()
+	}
 	if e.kind == 1 {
 		return &Entity{ID: e.name(), Kind: EntityArc, Pts: []Vec2{e.center, e.p0, e.p1}, Radius: e.radius, CW: e.sweep < 0}
 	}
@@ -238,7 +234,7 @@ func mergeProfileIntervals(edges []profileInterval) []profileInterval {
 					break
 				}
 				used[j] = true
-				e.p1, e.end = edges[j].p1, edges[j].end
+				e.p1, e.end, e.oldEnd = edges[j].p1, edges[j].end, edges[j].oldEnd
 				e.sweep += edges[j].sweep
 			}
 			merged = append(merged, e)
@@ -253,6 +249,41 @@ type profileGraph struct {
 	from     []int // edge i has directed half-edges 2*i and 2*i+1
 }
 
+func cutKey(keys []string) string {
+	if len(keys) == 1 {
+		return keys[0]
+	}
+	slices.Sort(keys)
+	return fmt.Sprintf("%q", keys)
+}
+
+// A secant is delimited by its circle intersections. Other segments may
+// terminate on this same point. Extending them past the rim adds a line-
+// line intersection record, but it does not create a new chord vertex.
+func joinedCut(group []profileCut) profileCut {
+	c := group[0]
+	var keys, rims []string
+	for _, other := range group {
+		keys = append(keys, other.key)
+		if other.rim {
+			rims = append(rims, other.key)
+		}
+	}
+	if len(rims) == 0 {
+		c.key = cutKey(keys)
+		return c
+	}
+	c.key = cutKey(rims)
+	old := ""
+	if c.t != 0 && c.t != 1 {
+		old = cutKey(keys)
+	}
+	if old != c.key {
+		c.previous = &old
+	}
+	return c
+}
+
 func (g *profileGraph) add(s *profileSupport) bool {
 	slices.SortFunc(s.cuts, func(a, b profileCut) int {
 		if n := cmp.Compare(a.t, b.t); n != 0 {
@@ -260,6 +291,18 @@ func (g *profileGraph) add(s *profileSupport) bool {
 		}
 		return cmp.Compare(a.key, b.key)
 	})
+	// A full circle has no endpoint to snap to. If a multiway vertex
+	// straddles the angular seam, put its coincident cuts in one group
+	// while keeping an actual intersection as the representative.
+	if s.circle && len(s.cuts) > 1 {
+		first := s.cuts[0]
+		for i := len(s.cuts) - 1; i > 0 && s.cuts[i].t-first.t > .5 && s.cuts[i].p.Dist(first.p) <= exactGeomTol; i-- {
+			s.cuts[i].t = first.t
+		}
+		if s.cuts[len(s.cuts)-1].t == first.t {
+			slices.SortStableFunc(s.cuts, func(a, b profileCut) int { return cmp.Compare(a.t, b.t) })
+		}
+	}
 	// Several supports may meet at one vertex. Preserve the complete set of
 	// incidents in its name without using the order of pairwise intersections.
 	cuts := s.cuts[:0]
@@ -270,12 +313,7 @@ func (g *profileGraph) add(s *profileSupport) bool {
 			j++
 		}
 		if j > i+1 {
-			keys := make([]string, 0, j-i)
-			for _, other := range s.cuts[i:j] {
-				keys = append(keys, other.key)
-			}
-			slices.Sort(keys)
-			c.key = fmt.Sprintf("%q", keys)
+			c = joinedCut(s.cuts[i:j])
 		}
 		cuts = append(cuts, c)
 		i = j
@@ -294,7 +332,7 @@ func (g *profileGraph) add(s *profileSupport) bool {
 		if from == to {
 			return false
 		}
-		e := profileInterval{exactSeg: s.exactSeg, begin: a.key, end: b.key}
+		e := profileInterval{exactSeg: s.exactSeg, begin: a.key, end: b.key, oldBegin: a.previous, oldEnd: b.previous}
 		e.p0, e.p1, e.sweep = a.p, b.p, s.sweep*(b.t-a.t)
 		g.edges = append(g.edges, e)
 		g.from = append(g.from, from, to)

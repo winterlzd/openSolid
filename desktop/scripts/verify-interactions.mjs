@@ -1,18 +1,12 @@
 // Run via bun run test:interactions. TestBrowserInteractions supplies a
 // loopback-only in-memory Go workspace, distinct from the running application.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { chrome } from "./test-chrome.mjs";
 import { execFileSync } from "node:child_process";
 import { chromium } from "playwright-core";
 
 const url = process.argv[2];
 assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
-const chrome = process.env.OPEN_SOLID_CHROME || [
-  "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-].find(path => existsSync(path));
 const browser = await chromium.launch({
   executablePath: chrome,
   headless: true,

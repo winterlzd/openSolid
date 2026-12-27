@@ -9,62 +9,92 @@ import (
 // A bounded conic plus its chord has a simpler proof of closure: a regular
 // positive-weight quadratic stays on one side of its chord, and an ellipse
 // meets that chord only at its endpoints. Do not route other mixes through
-// this shortcut, or advertise support for draft, offset or revolution.
+// this shortcut, or advertise support for draft or offset.
 func extrusionProfile(sk *Sketch, info *ExactProfileInfo) ([]float64, error) {
 	return extrusionRegions(sk, info, nil)
 }
 
 func extrusionRegions(sk *Sketch, info *ExactProfileInfo, regions *[]profileRegion) ([]float64, error) {
+	profile, err := sk.chordSection()
+	if err != nil {
+		return nil, err
+	}
+	if profile != nil {
+		return profile.encode(info), nil
+	}
+	if sk.hasProfileEntity(EntityCenterpointArcSlot) {
+		sk, err = expandArcSlots(sk)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return collectExactRegions(sk, info, nil, regions)
+}
+
+// A single bounded conic and its closing line share one validated
+// representation for extrusion, revolution and driven pattern placement.
+type chordSection struct {
+	spans     []quadraticSpan
+	lo, hi    Vec2
+	area, gap float64
+}
+
+func (sk *Sketch) chordSection() (*chordSection, error) {
 	if sk == nil {
 		return nil, fmt.Errorf("草图为空")
 	}
 	var conic, chord *Entity
-	var count, slots int
+	var count int
 	for _, e := range sk.Entities {
 		if e == nil || e.Construction || e.Kind == EntityCenterline || e.Kind == EntityPoint {
 			continue
 		}
 		count++
 		switch e.Kind {
-		case EntityCenterpointArcSlot:
-			slots++
 		case EntityPartialEllipse, EntityParabola, EntityConic:
 			conic = e
 		case EntityLine:
 			chord = e
 		}
 	}
-	if conic != nil {
-		if count != 2 || chord == nil || len(chord.Pts) != 2 {
-			return nil, fmt.Errorf("二次曲线拉伸需要单条曲线与一条直线闭合")
-		}
-		return chordProfile(conic, chord, info)
+	if conic == nil {
+		return nil, nil
 	}
-	if slots == 0 {
-		return collectExactRegions(sk, info, nil, regions)
+	if count != 2 || chord == nil || len(chord.Pts) != 2 {
+		return nil, fmt.Errorf("二次曲线截面需要单条曲线与一条直线闭合")
 	}
-	if count+3*slots > exactMaxProfileSegs {
-		return nil, fmt.Errorf("精确轮廓最多支持 %d 段", exactMaxProfileSegs)
+	return chordProfile(conic, chord)
+}
+
+func arcSlotSpan(e *Entity) (float64, error) {
+	span := directedSketchSpan(e.StartAngle, e.EndAngle, e.CW)
+	if len(e.Pts) == 0 || !isFiniteVec2(e.Pts[0]) || !isFinite(span) ||
+		!isFinite(e.Radius) || !isFinite(e.Width) || e.Width <= 0 || e.Radius <= e.Width/2+1e-5 ||
+		math.Abs(span) < 1e-5 || math.Abs(span) >= 2*math.Pi-1e-4 {
+		return 0, fmt.Errorf("中心点圆弧槽半径、宽度或圆弧范围无效")
 	}
-	expanded, err := expandArcSlots(sk)
-	if err != nil {
-		return nil, err
-	}
-	return collectExactRegions(expanded, info, nil, regions)
+	return span, nil
 }
 
 func expandArcSlots(sk *Sketch) (*Sketch, error) {
 	expanded := &Sketch{ID: sk.ID, Plane: sk.Plane}
+	count := 0
 	for _, e := range sk.Entities {
+		if e != nil && !e.Construction && e.Kind != EntityCenterline && e.Kind != EntityPoint {
+			count++
+			if e.Kind == EntityCenterpointArcSlot {
+				count += 3
+			}
+			if count > exactMaxProfileSegs {
+				return nil, fmt.Errorf("精确轮廓最多支持 %d 段", exactMaxProfileSegs)
+			}
+		}
 		if e == nil || e.Construction || e.Kind != EntityCenterpointArcSlot {
 			expanded.Entities = append(expanded.Entities, e)
 			continue
 		}
-		span := directedSketchSpan(e.StartAngle, e.EndAngle, e.CW)
-		if len(e.Pts) == 0 || !isFiniteVec2(e.Pts[0]) || !isFinite(span) ||
-			!isFinite(e.Radius) || !isFinite(e.Width) || e.Width <= 0 || e.Radius <= e.Width/2+1e-5 ||
-			math.Abs(span) < 1e-5 || math.Abs(span) >= 2*math.Pi-1e-4 {
-			return nil, fmt.Errorf("中心点圆弧槽半径、宽度或圆弧范围无效")
+		if _, err := arcSlotSpan(e); err != nil {
+			return nil, err
 		}
 		arcs, _ := BuildCenterpointArcSlot(func(string) string { return e.ID }, e.Pts[0],
 			e.Radius, e.StartAngle, e.EndAngle, e.Width, e.CW, false)
@@ -81,21 +111,8 @@ type quadraticSpan struct {
 	weight              float64
 }
 
-// Green's theorem for weights (1,w,1). After translating the start to
-// zero the area factor is integral(w*t²/(1+2*(w-1)*t*(1-t))², t=0..1).
-// Expand in 1-w² near the polynomial limit to avoid cancellation.
 func (q quadraticSpan) signedArea() float64 {
-	w := q.weight
-	d := 1 - w*w
-	var factor float64
-	switch {
-	case math.Abs(d) < 1e-3:
-		factor = w * (1.0/3 + d*(1.0/10+d*(3.0/56+d*5.0/144)))
-	case d > 0:
-		factor = w * (math.Acos(w)/math.Sqrt(d) - w) / (2 * d)
-	default:
-		factor = w * (math.Acosh(w)/math.Sqrt(-d) - w) / (2 * d)
-	}
+	factor, _, _ := quadraticFactors(q.weight)
 	return factor * q.control.Sub(q.start).Cross(q.end.Sub(q.start))
 }
 
@@ -158,7 +175,7 @@ func sketchQuadratics(e *Entity) ([]quadraticSpan, error) {
 	return nil, fmt.Errorf("不支持的二次曲线")
 }
 
-func chordProfile(e, line *Entity, info *ExactProfileInfo) ([]float64, error) {
+func chordProfile(e, line *Entity) (*chordSection, error) {
 	segments, err := sketchQuadratics(e)
 	if err != nil {
 		return nil, err
@@ -173,7 +190,7 @@ func chordProfile(e, line *Entity, info *ExactProfileInfo) ([]float64, error) {
 	}
 
 	// A strictly positive denominator bounds the curve by its control hull.
-	// Only extrusion uses these bounds. Keep coordinates local to the chord
+	// Check the axis on the curve itself. Keep coordinates local to the chord
 	// when accumulating area, including between successive ellipse spans.
 	lo, hi := a, a
 	var area float64
@@ -190,6 +207,12 @@ func chordProfile(e, line *Entity, info *ExactProfileInfo) ([]float64, error) {
 	if !isFinite(area) || math.Abs(area) <= exactAreaTol || math.Abs(area)/a.Dist(b) <= 1e-7 {
 		return nil, fmt.Errorf("二次曲线截面面积无效")
 	}
+	return &chordSection{spans: segments, lo: lo, hi: hi, area: area, gap: gap}, nil
+}
+
+func (section *chordSection) encode(info *ExactProfileInfo) []float64 {
+	segments, lo, hi, area, gap := section.spans, section.lo, section.hi, section.area, section.gap
+	a, b := segments[0].start, segments[len(segments)-1].end
 	p := make([]float64, osBaseParamCount, osBaseParamCount+2+9*(len(segments)+1))
 	p[2] = osProfileSplineLoop
 	p[4], p[5], p[6], p[7] = lo.X, lo.Y, hi.X, hi.Y
@@ -215,5 +238,5 @@ func chordProfile(e, line *Entity, info *ExactProfileInfo) ([]float64, error) {
 			info.MaxJoinGap = gap
 		}
 	}
-	return p, nil
+	return p
 }

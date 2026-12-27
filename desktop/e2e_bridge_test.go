@@ -315,7 +315,11 @@ func TestBrowserInteractions(t *testing.T) {
 	}
 	server := httptest.NewServer(bridge.handler(dist))
 	defer server.Close()
-	cmd := exec.CommandContext(t.Context(), "node", "scripts/verify-interactions.mjs", server.URL)
+	script := "scripts/verify-interactions.mjs"
+	if os.Getenv("OPEN_SOLID_E2E_FOCUS") == "advanced" {
+		script = "tests/advanced_interactions.mjs"
+	}
+	cmd := exec.CommandContext(t.Context(), "node", script, server.URL)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)

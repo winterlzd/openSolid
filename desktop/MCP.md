@@ -1621,7 +1621,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 [扭转变径椭圆风管](testdata/advanced/elliptic-duct.json)可作为 `build_part` 参数。拉伸、旋转和填充保留完整椭圆边。变截面扫描采用正权有理二次曲线。椭圆孔不得与外轮廓或其它孔相切，旋转轴不得穿过椭圆。
 
-#### 二次曲线拉伸与切除
+#### 二次曲线的拉伸、旋转与切除
 
 `create_feature` 与 `build_part` 都能内联指定轮廓。[圆弧槽凸台](testdata/advanced/conic-slot.json)的以下参数可直接交给 `build_part`。第一步在平面上创建一块有理二次曲线截面的凸台，第二步用圆弧槽口切穿凸台。
 
@@ -1659,7 +1659,13 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 | `partial_ellipse` | `rx`、`ry`、`center`、`angleDeg`、`startAngleDeg`、`endAngleDeg` 和 `cw`。椭圆参数角随半轴一起旋转。 | 连接首尾端点 |
 | `centerpoint_arc_slot` | `center`、中心线 `radius`、总宽 `width`、起止角 `startAngleDeg` 和 `endAngleDeg`、顺时针 `cw`。 | 两段同心圆弧及两段半圆 |
 
-前三项限单条曲线和一条直线闭合的直壁拉伸或切除。已有草图也可以用 `sketchId`。以 `sketch(action="check_profile")` 的 `exact.area` 检查面积，`exact.quadratics` 是分段后的二次曲线数。圆弧槽按圆弧计数。`inspect(what="sketches")` 返回的 `startAngleRad` 和 `endAngleRad` 使用弧度。
+四种截面均支持直壁拉伸、旋转及对应的切除。前三项用一条曲线和它的弦闭合，截面不带孔，不使用薄壁或拔模。已有草图可以用 `sketchId`。以 `sketch(action="check_profile")` 的 `exact.area` 检查面积，`exact.quadratics` 是分段后的二次曲线数。圆弧槽按圆弧计数。`inspect(what="sketches")` 返回的 `startAngleRad` 和 `endAngleRad` 使用弧度。
+
+旋转时，截面应位于轴的一侧。闭合弦可以整段在轴上，曲线内部和圆弧槽不得接触或穿过轴。可用草图 X、Y 轴，或以 `axis:"entity"` 和 `axisEntityId` 指定直线或中心线。下例把半椭圆绕长轴旋转一周，生成体积为 `60π` mm³ 的椭球。精确重建需使用配套的 OCCT 交换组件。
+
+```json
+{"newPart":true,"requireExact":true,"ops":[{"type":"feature","params":{"kind":"revolve","plane":"front","axis":"x","angle":360,"profile":{"kind":"partial_ellipse","rx":5,"ry":3,"endAngleDeg":180}}}]}
+```
 
 #### 样条与混合截面
 
@@ -2152,14 +2158,18 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 ### 拉伸和旋转选区
 
-`inspect({"what":"sketches"})` 的 `contours` 列出区域的 `id`、嵌套层级 `depth` 和净面积 `area`（mm²）。由直线、圆弧、圆交点分出的区域还可返回 `sourceIds`。用区域 ID 引用完整边界，源图元 ID 仅用于核对。
+`inspect({"what":"sketches"})` 的 `contours` 列出区域的 `id`、嵌套层级 `depth` 和净面积 `area`（mm²）。内层区域的 `parentId` 指向直接外层。由直线、圆弧、圆及椭圆割线分出的区域还可返回 `sourceIds`。用区域 ID 引用完整边界，源图元 ID 仅用于核对。
 
 `create_feature` 和 `build_part` 的非薄壁 `extrude` 与 `revolve` 都支持以下两种选择方法。
 
 - `contourIds` 可传多个区域 ID。同一草图的相邻选区合并后去除公共边。跨草图时把其他同平面草图的 ID 放入 `profileSketchIds`，各草图的材料区域不得相交或相切。旋转轴 `axisEntityId` 来自主草图，选取局部直线后仍使用原轴的完整方向。
 - `contourPoints` 接受 1 至 2048 对草图局部坐标 `[[x,y],...]`，单位为 mm。选择包含该点的最内层解析区域。点落在边界、轮廓之外或重复命中同一区域时会拒绝操作。仅限单草图，可使用内联 `profile`，不得同时指定 `contourIds`、额外截面草图或 `regions`。创建时会将点解析为持久标识，后续重建跟随标识。`inspect` 的 `what="features"` 返回保存的 `contourIds`。
 
-省略选区时，普通草图按包含层级自动填充，同一层的相邻分区共用一圈外边界。独立的闭合椭圆和样条可用作外环或孔，暂不按交点剪裁。对于内联截面，未指定选区时 `holes` 应为外轮廓中的独立闭环。显式选区时可以用它提供参与分区的其他轮廓。下例选中两个半径 5 mm 的圆的交集，拉伸 3 mm。体积应为 `3 × (50 × acos(0.6) − 24)` mm³。
+`contourPoints` 也可选取单条抛物线、有理二次曲线或椭圆弧与弦闭合的区域，以及中心点圆弧槽。短弧和大于半圈的椭圆弧均按原始曲线判断，点选不能落在曲线或弦上。
+
+在同一草图中用一条非构造直线切开一个完整椭圆，线段须覆盖两个交点。任选一侧即可按椭圆弧与弦重建，选中两侧则恢复完整椭圆。旋转时可直接引用这条割线作为轴。多条割线、部分样条和带孔的椭圆弓形尚不支持。
+
+省略选区时，普通草图按包含层级自动填充，同一层的相邻分区共用一圈外边界。独立的闭合椭圆和样条可用作外环或孔。对于内联截面，未指定选区时 `holes` 应为外轮廓中的独立闭环。显式选区时可以用它提供参与分区的其他轮廓。下例选中两个半径 5 mm 的圆的交集，拉伸 3 mm。体积应为 `3 × (50 × acos(0.6) − 24)` mm³。
 
 ```json
 {"newPart":true,"requireExact":true,"ops":[{"type":"feature","params":{"kind":"extrude","plane":"front","depth":3,"profile":{"kind":"circle","center":[0,0],"radius":5},"holes":[{"kind":"circle","center":[6,0],"radius":5}],"contourPoints":[[3,0]]}}]}

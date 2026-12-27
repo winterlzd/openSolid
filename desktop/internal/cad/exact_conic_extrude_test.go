@@ -64,8 +64,9 @@ func TestConicExtrusionProfiles(t *testing.T) {
 			if twice <= 0 {
 				t.Fatalf("clockwise wire: %g", twice)
 			}
-			if _, err = exactSweep(&Feature{Kind: FeatRevolve, Op: "boss", Angle: 45}, sk); err == nil {
-				t.Fatal("extrusion-only record reached revolution")
+			revolved, err := exactSweep(&Feature{Kind: FeatRevolve, Op: "boss", Axis: "x", Angle: 45}, sk)
+			if err != nil || revolved.Kind != exactSplineBody || revolved.Values[0] != 1 || revolved.Values[35] != 4 {
+				t.Fatalf("quadratic meridian: %+v %v", revolved, err)
 			}
 			sk.Entities[0].Pts[0].X += exactEndpointTol / 2
 			if v := sk.ExactProfile(); !v.Eligible || math.Abs(v.MaxJoinGap-exactEndpointTol/2) > 1e-10 {

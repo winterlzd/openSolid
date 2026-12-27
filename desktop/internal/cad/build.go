@@ -87,7 +87,7 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		spans = s.cornerSpans()
 	}
 	byEntity := !opts.Thin && !drafted && (opts.sampledSpans != nil || len(s.Corners) > 0 || s.hasProfileEntity(EntitySpline))
-	traceArcs := !drafted && s.hasProfileEntity(EntityArc)
+	traceArcs := !drafted && (s.hasProfileEntity(EntityArc) || s.hasConicWall())
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		loops0, err := draftLoopsAt(loops, spans, stations[0].offset)
@@ -141,7 +141,7 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 						if entityNames && src.ID != "" {
 							sideID = makeFaceID(featureID, "side:entity:"+src.ID)
 						}
-						if src.Kind == EntitySpline && len(src.Pts) > 2 {
+						if src.Kind == EntitySpline && len(src.Pts) > 2 || src.conicWall() {
 							m.Faces[sideID] = FaceSurface{ID: sideID, FeatureID: featureID, Kind: SurfaceGeneral, splineWall: true, Origin: at(src.Pts[0], z0), Normal: n}
 						}
 						if src.Kind == EntityArc || src.Kind == EntityCircle {
@@ -649,7 +649,7 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	} else if thinProfile != nil {
 		spans = thinProfile.cornerSpans()
 	}
-	if opts.selected != nil || !opts.Thin && s.hasProfileEntity(EntitySpline) || thinProfile != nil && s.hasProfileEntity(EntityArc) {
+	if opts.selected != nil || !opts.Thin && (s.hasProfileEntity(EntitySpline) || s.hasConicWall()) || thinProfile != nil && s.hasProfileEntity(EntityArc) {
 		sideSources = spans
 	}
 	for ri, reg := range regions {
@@ -683,7 +683,7 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 					Normal:        axWorldDir,
 					Planar:        false,
 				}
-				if len(sources) > 0 && sources[gi].Kind == EntitySpline && len(sources[gi].Pts) > 2 {
+				if len(sources) > 0 && (sources[gi].Kind == EntitySpline && len(sources[gi].Pts) > 2 || sources[gi].conicWall()) {
 					fs.splineWall = true
 				} else if len(activeIdxs) == 1 {
 					i := activeIdxs[0]

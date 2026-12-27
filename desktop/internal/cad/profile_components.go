@@ -15,7 +15,7 @@ type boundedProfileEntity struct {
 	lo, hi [2]float64
 }
 
-func (s *Sketch) separatedProfileCells() ([]ProfileCell, bool) {
+func (s *Sketch) separatedProfileCells(allowDisplay bool) ([]ProfileCell, bool) {
 	var boxes []boundedProfileEntity
 	for i, e := range s.Entities {
 		if e == nil || e.Construction || e.Kind == EntityPoint || e.Kind == EntityCenterline {
@@ -26,11 +26,26 @@ func (s *Sketch) separatedProfileCells() ([]ProfileCell, bool) {
 		}
 		var ring []exactSeg
 		switch e.Kind {
-		case EntityEllipse:
+		case EntityEllipse, EntityPartialEllipse:
 			if len(e.Pts) == 0 || !(e.Rx > 0 && e.Ry > 0) {
 				return nil, false
 			}
 			ring = ellipseLoop(e).segs // also bounds a partial ellipse
+		case EntityParabola, EntityConic:
+			spans, err := sketchQuadratics(e)
+			if err != nil {
+				return nil, false
+			}
+			// Positive weights guarantee a convex-hull enclosure.
+			for _, q := range spans {
+				ring = append(ring, exactSeg{p0: q.start, p1: q.control}, exactSeg{p0: q.control, p1: q.end})
+			}
+		case EntityCenterpointArcSlot:
+			if _, err := arcSlotSpan(e); err != nil {
+				return nil, false
+			}
+			d := e.Radius + e.Width/2
+			ring = []exactSeg{{p0: e.Pts[0].Sub(V2(d, d)), p1: e.Pts[0].Add(V2(d, d))}}
 		case EntitySpline:
 			if len(e.Pts) > exactMaxProfileSegs {
 				return nil, false
@@ -43,7 +58,7 @@ func (s *Sketch) separatedProfileCells() ([]ProfileCell, bool) {
 				ring = append(ring, cubicBezierToExactSeg(span))
 			}
 		default:
-			support, ok := newProfileSupport(e)
+			support, ok := s.newProfileSupport(e)
 			if !ok {
 				return nil, false
 			}
@@ -91,6 +106,9 @@ func (s *Sketch) separatedProfileCells() ([]ProfileCell, bool) {
 		}
 		c, ok := part.analyticProfileCells()
 		if !ok {
+			if !allowDisplay {
+				return nil, false
+			}
 			c = part.legacyProfileCells()
 		}
 		for i := range c {

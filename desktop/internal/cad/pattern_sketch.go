@@ -67,9 +67,18 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 	if err != nil {
 		return Vec3{}, err
 	}
-	regions, err := s.profileRegions()
+	section, err := s.chordSection()
 	if err != nil {
 		return Vec3{}, err
+	}
+	var regions []profileRegion
+	if section == nil {
+		regions, err = s.profileRegions()
+		if err != nil {
+			return Vec3{}, err
+		}
+	} else if f.needsRuledExtrusion(s) {
+		return Vec3{}, fmt.Errorf("二次曲线阵列源需要等截面拉伸")
 	}
 	var rings [][]exactSeg
 	for _, region := range regions {
@@ -95,6 +104,16 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 	stations, err := opts.stations()
 	if err != nil {
 		return Vec3{}, err
+	}
+	if section != nil {
+		m := section.moments(false)
+		center := m.origin.Add(m.first.Scale(1 / m.area))
+		z := (stations[0].z + stations[len(stations)-1].z) / 2
+		p := s.Plane.ToWorld(center).Add(s.Plane.Normal().Scale(z))
+		if !isFiniteVec3(p) {
+			return Vec3{}, fmt.Errorf("二次曲线阵列源质心无效")
+		}
+		return p, nil
 	}
 	ref := rings[0][0].p0
 	var total float64

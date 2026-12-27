@@ -354,13 +354,33 @@ func prepareSolidProfile(f *Feature, s *Sketch) (*Sketch, error) {
 		s.Plane.XDir = pl.XDir.Scale(u.X).Add(pl.YDir.Scale(u.Y))
 		s.Plane.YDir = pl.Normal().Cross(s.Plane.XDir)
 		for _, e := range s.Entities {
+			if e == nil {
+				continue
+			}
 			for i, v := range e.Pts {
 				v = v.Sub(origin)
 				e.Pts[i] = V2(v.Dot(u), v.Dot(u.Perp()))
 			}
-			if e.Kind == EntityEllipse {
+			switch e.Kind {
+			case EntityEllipse, EntityPartialEllipse:
 				e.Rotation -= u.Angle()
+			case EntityCenterpointArcSlot:
+				e.StartAngle -= u.Angle()
+				e.EndAngle -= u.Angle()
 			}
+		}
+	}
+	if f.Kind == FeatRevolve && !f.Thin && s.hasProfileEntity(EntityCenterpointArcSlot) {
+		for _, e := range s.Entities {
+			if e != nil && !e.Construction && e.Kind == EntityCenterpointArcSlot {
+				if err := checkArcSlotAxis(e, Vec2{}, f.meridianNormal()); err != nil {
+					return nil, err
+				}
+			}
+		}
+		s, err = expandArcSlots(s)
+		if err != nil {
+			return nil, err
 		}
 	}
 	if f.Thin {
@@ -384,6 +404,25 @@ func solidProfileSteps(f *Feature, s *Sketch, forceRuled bool) ([]ExactStep, err
 	var rings [][]exactSeg
 	var regions []profileRegion
 	ruled := forceRuled || f.needsRuledExtrusion(s)
+	if f.Kind == FeatRevolve {
+		if ruled {
+			return nil, fmt.Errorf("旋转不支持拉伸拔模")
+		}
+		profile, err := s.chordSection()
+		if err != nil {
+			return nil, err
+		}
+		if profile != nil {
+			if err := checkQuadraticAxis(profile.spans, Vec2{}, f.meridianNormal(), true); err != nil {
+				return nil, err
+			}
+			step, err := encodeSolidSweep(f, s, profile.encode(nil))
+			if err != nil {
+				return nil, err
+			}
+			return []ExactStep{step}, nil
+		}
+	}
 	if ruled || f.Kind != FeatExtrude {
 		p, err = collectExactRegions(s, nil, &rings, &regions)
 	} else {

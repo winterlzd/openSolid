@@ -49,7 +49,13 @@ func (s *Sketch) intervalCell(g *profileGraph, face []int) (ProfileCell, bool) {
 		}
 		return s.circleCell(e), true
 	}
-	var names []string
+	c.ID, c.members = s.intervalIdentity(merged)
+	c.Area = exactLoopSignedArea(c.loop)
+	return c, isFinite(c.Area)
+}
+
+func (s *Sketch) intervalIdentity(merged []profileInterval) (string, []string) {
+	var names, members []string
 	whole := true
 	for _, e := range merged {
 		names = append(names, e.name())
@@ -58,12 +64,10 @@ func (s *Sketch) intervalCell(g *profileGraph, face []int) (ProfileCell, bool) {
 	slices.Sort(names)
 	family := "trim"
 	if whole {
-		c.members = names
+		members = names
 		family = "wire"
 	}
-	c.ID = fmt.Sprintf("%s/%s/%x", s.ID, family, stepID(fmt.Sprintf("%q", names)))
-	c.Area = exactLoopSignedArea(c.loop)
-	return c, isFinite(c.Area)
+	return fmt.Sprintf("%s/%s/%x", s.ID, family, stepID(fmt.Sprintf("%q", names))), members
 }
 
 // Only picking overlays and the legacy preview need display samples.
@@ -74,6 +78,12 @@ func (s *Sketch) sampleCell(c ProfileCell) []Vec2 {
 	}
 	if c.entity != "" {
 		return s.profilePolyline(s.Entity(c.entity))
+	}
+	if c.section != nil {
+		return s.profilePolyline(s.Entity(c.section.curveID))
+	}
+	if c.ellipticCap() {
+		return s.profilePolyline(c.intervals[0].partialEllipse())
 	}
 	segments := pairedArcSegments(c.loop)
 	for _, seg := range c.loop {
@@ -107,9 +117,21 @@ func (s *Sketch) analyticProfileCells() ([]ProfileCell, bool) {
 			return nil, false
 		}
 		sources[e.ID] = e
-		if (e.Kind == EntityEllipse || e.Kind == EntitySpline) && e.IsClosed() {
+		switch e.Kind {
+		case EntityPartialEllipse, EntityConic, EntityParabola:
+			return s.chordCell()
+		}
+		if (e.Kind == EntityEllipse || e.Kind == EntitySpline || e.Kind == EntityCenterpointArcSlot) && e.IsClosed() {
+			single := &Sketch{Entities: []*Entity{e}}
+			if e.Kind == EntityCenterpointArcSlot {
+				var err error
+				single, err = expandArcSlots(single)
+				if err != nil {
+					return nil, false
+				}
+			}
 			var rings [][]exactSeg
-			if _, err := collectExactProfile(&Sketch{Entities: []*Entity{e}}, nil, &rings); err != nil || len(rings) != 1 {
+			if _, err := collectExactProfile(single, nil, &rings); err != nil || len(rings) != 1 {
 				return nil, false
 			}
 			ring := rings[0]
@@ -126,11 +148,17 @@ func (s *Sketch) analyticProfileCells() ([]ProfileCell, bool) {
 			continue
 		}
 		budget++
-		support, ok := newProfileSupport(e)
+		support, ok := s.newProfileSupport(e)
 		if !ok {
 			return nil, false
 		}
 		supports = append(supports, support)
+	}
+	if len(cells) == 1 && len(cells[0].loop) == 1 && cells[0].loop[0].kind == exactEllipse &&
+		len(supports) == 1 && supports[0].kind == 0 {
+		if caps, ok := s.ellipticCaps(cells[0].loop[0], supports[0]); ok {
+			return caps, true
+		}
 	}
 	for _, c := range cells {
 		for _, support := range supports {
@@ -223,12 +251,39 @@ func cellWinding(p Vec2, loop []exactSeg) (int, bool) {
 	return exactLoopWinding(p, loop)
 }
 
+// ProfileCellAt is the viewport hit test. Only an existing display-only
+// cell can use its preview polygon. It cannot become a precise MCP pick.
+func (s *Sketch) ProfileCellAt(p Vec2) string {
+	cells := s.ProfileReferences()
+	if i, _ := profileHit(cells, p, true); i >= 0 {
+		return cells[i].ID
+	}
+	return ""
+}
+
+func profileHit(cells []ProfileCell, p Vec2, display bool) (int, bool) {
+	chosen := -1
+	for i, c := range cells {
+		inside, on := c.containsProfilePoint(p)
+		if on {
+			return -1, true
+		}
+		if display && len(c.loop) == 0 && !c.ellipticCap() && len(c.Outer) > 2 {
+			inside = PointInLoop(p, c.Outer)
+		}
+		if inside && (chosen < 0 || cells[chosen].Depth < c.Depth) {
+			chosen = i
+		}
+	}
+	return chosen, false
+}
+
 // PickProfileCells converts local sketch coordinates to persistent IDs once.
 // Rebuilds must follow these names and must never pick again at stale points.
 func (s *Sketch) PickProfileCells(points []Vec2) ([]string, error) {
-	cells := s.cellsForSelection()
+	cells := s.ProfileReferences()
 	if len(cells) == 0 || len(points) == 0 {
-		return nil, fmt.Errorf("按点选择需要有效的直线、圆和圆弧轮廓")
+		return nil, fmt.Errorf("按点选择需要有效的解析轮廓")
 	}
 	seen := make(map[string]bool)
 	var ids []string
@@ -236,18 +291,9 @@ func (s *Sketch) PickProfileCells(points []Vec2) ([]string, error) {
 		if !isFiniteVec2(p) {
 			return nil, fmt.Errorf("轮廓选择点无效")
 		}
-		chosen := -1
-		for i, c := range cells {
-			if len(c.loop) == 0 {
-				continue
-			}
-			w, on := cellWinding(p, c.loop)
-			if on {
-				return nil, fmt.Errorf("选择点位于轮廓边界上")
-			}
-			if w > 0 && (chosen < 0 || cells[chosen].Depth < c.Depth) {
-				chosen = i
-			}
+		chosen, on := profileHit(cells, p, false)
+		if on {
+			return nil, fmt.Errorf("选择点位于轮廓边界上")
 		}
 		if chosen < 0 {
 			return nil, fmt.Errorf("选择点不在封闭轮廓内")
@@ -265,18 +311,7 @@ func (s *Sketch) PickProfileCells(points []Vec2) ([]string, error) {
 // Toggle the elementary intervals, before coalescing adjacent remnants.
 // A whole edge on one side of a T-junction can face two different cells
 // on its other side. Toggling by source ID alone would lose both portions.
-func (s *Sketch) boundarySketch(bounds []ProfileCell) (*Sketch, error) {
-	seen := map[string]bool{}
-	for _, e := range s.Entities {
-		if e == nil || e.Construction || e.Kind == EntityPoint || e.Kind == EntityCenterline {
-			continue
-		}
-		if e.ID == "" || seen[e.ID] {
-			return nil, fmt.Errorf("选区的草图图元标识缺失或重复")
-		}
-		seen[e.ID] = true
-	}
-
+func profileBoundarySources(bounds []ProfileCell) (map[string]bool, []profileInterval, error) {
 	keep := make(map[string]bool)
 	pieces := make(map[string]profileInterval)
 	for _, c := range bounds {
@@ -297,15 +332,34 @@ func (s *Sketch) boundarySketch(bounds []ProfileCell) (*Sketch, error) {
 				keep[id] = !keep[id]
 			}
 		default:
-			return nil, fmt.Errorf("该选区暂不支持精确导出")
+			return nil, nil, fmt.Errorf("该选区暂不支持精确导出")
 		}
 	}
 	var edges []profileInterval
 	for _, e := range pieces {
 		edges = append(edges, e)
 	}
+	return keep, mergeProfileIntervals(edges), nil
+}
+
+func (s *Sketch) boundarySketch(bounds []ProfileCell) (*Sketch, error) {
+	seen := map[string]bool{}
+	for _, e := range s.Entities {
+		if e == nil || e.Construction || e.Kind == EntityPoint || e.Kind == EntityCenterline {
+			continue
+		}
+		if e.ID == "" || seen[e.ID] {
+			return nil, fmt.Errorf("选区的草图图元标识缺失或重复")
+		}
+		seen[e.ID] = true
+	}
+
+	keep, edges, err := profileBoundarySources(bounds)
+	if err != nil {
+		return nil, err
+	}
 	var trimmed []*Entity
-	for _, e := range mergeProfileIntervals(edges) {
+	for _, e := range edges {
 		if e.whole() {
 			keep[e.sourceID] = true
 			continue
@@ -346,13 +400,16 @@ func (s *Sketch) automaticProfile(cells []ProfileCell) (*Sketch, []profileRegion
 		var ok bool
 		cells, ok = s.analyticProfileCells()
 		if !ok {
+			cells, ok = s.separatedProfileCells(false)
+		}
+		if !ok {
 			return nil, nil
 		}
 	}
 	partition := false
 	active := make(map[string]bool)
 	for _, c := range cells {
-		if len(c.loop) == 0 {
+		if len(c.loop) == 0 && !c.ellipticCap() {
 			return nil, nil
 		}
 		if c.entity != "" {

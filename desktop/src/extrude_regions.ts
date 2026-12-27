@@ -1,28 +1,12 @@
-import type { ProfileCell, SketchView, Vec2 } from "./mygo";
+import type { ProfileCell, SketchView } from "./mygo";
 import * as THREE from "three";
 
-export function insideLoop(p: Vec2, loop: Vec2[]) {
-  let inside = false;
-  for (let i = 0, j = loop.length - 1; i < loop.length; j = i++) {
-    const a = loop[i]!, b = loop[j]!;
-    if ((a.y > p.y) !== (b.y > p.y) && p.x < (b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x) inside = !inside;
-  }
-  return inside;
-}
-
-export function cellAt(cells: ProfileCell[], point: Vec2) {
-  let hit: ProfileCell | undefined;
-  for (const c of cells) {
-    if ((!hit || c.depth > hit.depth) && insideLoop(point, c.outer)) hit = c;
-  }
-  return hit;
-}
-
-// Omitted IDs preserve legacy alternating fill and follow new loops on rebuild.
+// The CAD kernel already knows containment. Testing the first sampled
+// vertex against another display polygon can misclassify a narrow annulus.
 export function defaultCut(cells: ProfileCell[]) {
-  if (!cells.some(c => c.depth > 0)) return undefined;
-  return cells.filter(c => !cells.some(child => child.depth === c.depth + 1 &&
-    insideLoop(child.outer[0]!, c.outer))).map(c => c.id);
+  const parents = new Set(cells.flatMap(c => c.parentId ? [c.parentId] : []));
+  if (!parents.size) return undefined;
+  return cells.filter(c => !parents.has(c.id)).map(c => c.id);
 }
 
 export function selectedCells(sk: SketchView, ids?: string[]) {

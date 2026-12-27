@@ -3101,6 +3101,7 @@ export interface Pose {
  */
 export interface ProfileCell {
   id: string;
+  parentId?: string;
   depth: number;
   area: number;
   outer: Vec2[];
@@ -3685,6 +3686,8 @@ export interface SheetText {
  * relate them. Its points are the solver's variables.
  */
 export interface Sketch {
+  /** Canonical directions of line supports in a partitioned solid profile. */
+  profileDirections?: Record<string, Vec2>;
   solidWorks?: SolidWorksSketch;
   id: string;
   name: string;
@@ -5218,6 +5221,11 @@ export const Solid = {
   pickAssemblyReferences: bind<[], AssemblyReferences>("Solid.PickAssemblyReferences", () => []),
   /** PickDocumentPath lets the workspace show progress after the native picker closes. */
   pickDocumentPath: bind<[], string>("Solid.PickDocumentPath", () => []),
+  /**
+   * PickProfileAt follows the frontend's priority order of visible coplanar
+   * sketches. The input is a world-space point on their shared plane.
+   */
+  pickProfileAt: bind<[string, number, string[], Vec3], string>("Solid.PickProfileAt", (docID: string, revision: number, sketchIDs: string[], point: Vec3) => [docID, revision, sketchIDs, point]),
   /** PickSolidWorksPath selects a local part or assembly for reconstruction. */
   pickSolidWorksPath: bind<[], string>("Solid.PickSolidWorksPath", () => []),
   /** PickStepAssemblyPath separates the dialog from the long-running import. */

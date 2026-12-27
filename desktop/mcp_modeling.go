@@ -1629,7 +1629,7 @@ func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error 
 
 // Inline closed curves create ordinary editable sketch entities. The
 // sketch stores angles in radians and evaluates its own endpoints.
-func addExtrusionCurve(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error {
+func addSolidProfileCurve(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error {
 	kind := strings.ToLower(strings.TrimSpace(p.Kind))
 	if len(p.Holes) > 0 || len(p.Segments) > 0 || p.Closed != nil && !*p.Closed {
 		return fmt.Errorf("%s needs a single closed profile without holes", kind)
@@ -1676,15 +1676,14 @@ func addExtrusionCurve(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) erro
 			e.Width, e.Radius = p.Width, p.Radius
 		}
 	default:
-		return fmt.Errorf("unsupported extrusion profile %q", kind)
+		return fmt.Errorf("unsupported solid profile %q", kind)
 	}
 	sk.Entities = append(sk.Entities, e)
 	if e.Kind != cad.EntityCenterpointArcSlot {
-		points := e.Polyline()
-		if len(points) < 3 {
-			return fmt.Errorf("invalid %s endpoints", kind)
+		a, b, err := e.QuadraticEndpoints()
+		if err != nil {
+			return fmt.Errorf("invalid %s endpoints: %w", kind, err)
 		}
-		a, b := points[0], points[len(points)-1]
 		if e.Kind == cad.EntityParabola && (e.Pts[2].Dist(a) > 1e-4 || e.Pts[3].Dist(b) > 1e-4) {
 			return fmt.Errorf("parabola endpoints must lie on the curve")
 		}
@@ -2851,10 +2850,10 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 		switch cad.EntityKind(strings.ToLower(strings.TrimSpace(cp.Kind))) {
 		case cad.EntityCenterpointArcSlot, cad.EntityConic, cad.EntityParabola, cad.EntityPartialEllipse:
-			if kind != cad.FeatExtrude || args.Thin || args.Draft != 0 || args.Draft2 != 0 {
-				return "", fmt.Errorf("%s needs an untapered extrusion", cp.Kind)
+			if kind != cad.FeatExtrude && kind != cad.FeatRevolve || args.Thin || args.Draft != 0 || args.Draft2 != 0 {
+				return "", fmt.Errorf("%s needs a solid extrusion or revolution without draft", cp.Kind)
 			}
-			if err := addExtrusionCurve(doc, sk, cp); err != nil {
+			if err := addSolidProfileCurve(doc, sk, cp); err != nil {
 				return "", err
 			}
 			return sk.ID, nil
@@ -3174,7 +3173,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 					continue
 				}
 				found := false
-				for _, c := range doc.Sketch(skID).ProfileCells() {
+				for _, c := range doc.Sketch(skID).ProfileReferences() {
 					if (id == "inner" && c.Depth == 1) || (id == "outer" && c.Depth == 0) {
 						found = true
 						in.ContourIDs = append(in.ContourIDs, c.ID)

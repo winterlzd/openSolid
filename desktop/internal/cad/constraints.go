@@ -40,6 +40,9 @@ func (src *SolidWorksSketch) validLabelPositions() bool {
 // Sketch is a 2D profile on a support: entities and the constraints that
 // relate them. Its points are the solver's variables.
 type Sketch struct {
+	// Canonical directions of line supports in a partitioned solid profile.
+	ProfileDirections map[string]Vec2 `json:"profileDirections,omitempty"`
+
 	SolidWorks  *SolidWorksSketch `json:"solidWorks,omitempty"`
 	ID          string            `json:"id"`
 	Name        string            `json:"name"`
@@ -91,6 +94,7 @@ func (s *Sketch) Clone() *Sketch {
 	}
 	cp := *s
 	cp.SupportRef = s.SupportRef.Clone()
+	cp.ProfileDirections = maps.Clone(s.ProfileDirections)
 	if s.SolidWorks != nil {
 		info := *s.SolidWorks
 		info.LabelPositions = maps.Clone(info.LabelPositions)

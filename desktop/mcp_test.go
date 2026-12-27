@@ -12165,3 +12165,118 @@ func TestMCPCurvedLabel(t *testing.T) {
 		t.Fatal("letter volume", volume)
 	}
 }
+
+func TestMCPConicRevolution(t *testing.T) {
+	type obj = map[string]any
+	for _, tc := range []struct {
+		profile obj
+		vol     float64
+	}{
+		{obj{"kind": "partial_ellipse", "rx": 5, "ry": 3, "endAngleDeg": 180}, 60 * math.Pi},
+		{obj{"kind": "parabola", "points": [][]float64{{0, 7.5}, {0, -2.5}, {-10, 0}, {10, 0}}}, 200 * math.Pi / 3},
+		{obj{"kind": "conic", "points": [][]float64{{-10, 0}, {10, 0}, {0, 5}}, "rho": .5}, 200 * math.Pi / 3},
+	} {
+		t.Run(str(tc.profile, "kind"), func(t *testing.T) {
+			s := newSolid()
+			c := referenceClient(t, s)
+			p := obj{"kind": "revolve", "plane": "front", "axis": "x", "angle": 360, "profile": tc.profile}
+			batch := obj{"newPart": true, "requireExact": exchange.Available(), "ops": []obj{{"type": "feature", "params": p}}}
+			result := c.mustTool("build_part", batch)
+			volume := num(result["summary"].(obj), "volume")
+			if math.Abs(volume-tc.vol) > .03*tc.vol || exchange.Available() && math.Abs(volume-tc.vol) > .001 {
+				t.Fatal("conic volume", volume, tc.vol)
+			}
+			y := 1.
+			if str(tc.profile, "kind") == "parabola" {
+				y = -1
+			}
+			p["contourPoints"] = [][]float64{{0, y}}
+			picked := c.mustTool("build_part", batch)
+			if got := num(picked["summary"].(obj), "volume"); math.Abs(got-volume) > .001 {
+				t.Fatal("picked section differs from full wire", got, volume)
+			}
+			row := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj)
+			f, err := s.GetFeature(str(row, "id"))
+			if err != nil || len(f.ContourIDs) != 1 || !strings.Contains(f.ContourIDs[0], "/wire/") {
+				t.Fatal("missing conic wire", err, f)
+			}
+			before := s.State()
+			p["axis"] = "y"
+			if _, bad, _ := c.callTool("build_part", batch); !bad {
+				t.Fatal("accepted crossing axis")
+			}
+			if now := s.State(); now.DocID != before.DocID || now.Revision != before.Revision {
+				t.Fatal("a failed revolve changed the active part")
+			}
+		})
+	}
+}
+
+func TestMCPEllipticCap(t *testing.T) {
+	type obj = map[string]any
+	svc := newSolid()
+	c := referenceClient(t, svc)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{
+		{"kind": "ellipse", "pts": []obj{{"x": 4, "y": 2}}, "rx": 5, "ry": 3},
+		{"kind": "line", "pts": []obj{{"x": -3, "y": 2}, {"x": 12, "y": 2}}},
+	}})
+	s := svc.State().Sketch
+	c.mustTool("sketch", obj{"action": "finish"})
+	sk := c.mustTool("inspect", obj{"what": "sketches", "sketchId": s.ID})["sketches"].([]any)[0].(obj)
+	cells := sk["contours"].([]any)
+	if len(cells) != 2 {
+		t.Fatalf("unexpected elliptic cap count: %v", cells)
+	}
+	var ids []string
+	for _, raw := range cells {
+		cell := raw.(obj)
+		src := cell["sourceIds"].([]any)
+		if math.Abs(num(cell, "area")-7.5*math.Pi) > 1e-4 || len(src) != 2 || !slices.Contains(src, any(s.Entities[0].ID)) || !slices.Contains(src, any(s.Entities[1].ID)) || cell["outer"] != nil {
+			t.Fatal("incomplete cap description", cell)
+		}
+		ids = append(ids, str(cell, "id"))
+	}
+	p := obj{"kind": "revolve", "sketchId": s.ID, "axis": "entity", "axisEntityId": s.Entities[1].ID, "angle": 360}
+	batch := obj{"ops": []obj{{"type": "feature", "params": p}}, "requireExact": exchange.Available()}
+	before := svc.State()
+	for _, xy := range [][]float64{{4, 2}, {4, 5}, {40, 12}} {
+		p["contourPoints"] = [][]float64{xy}
+		if _, bad, _ := c.callTool("build_part", batch); !bad {
+			t.Fatalf("accepted ambiguous or missing pick: %v", xy)
+		}
+		if now := svc.State(); now.DocID != before.DocID || now.Revision != before.Revision {
+			t.Fatal("missing pick changed document")
+		}
+	}
+	p["contourPoints"] = [][]float64{{4, 4.999}}
+	got := num(c.mustTool("build_part", batch)["summary"].(obj), "volume")
+	want := 60 * math.Pi
+	if math.Abs(got-want) > .03*want || exchange.Available() && math.Abs(got-want) > 1e-3 {
+		t.Fatal("ellipsoid volume", got, want)
+	}
+	row := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj)
+	f, err := svc.GetFeature(str(row, "id"))
+	if err != nil || len(f.ContourIDs) != 1 || !slices.Contains(ids, f.ContourIDs[0]) || f.AxisEntityID != s.Entities[1].ID {
+		t.Fatal("lost cap or axis", err, f)
+	}
+}
+
+func TestMCPProfileNesting(t *testing.T) {
+	type obj = map[string]any
+	svc := newSolid()
+	c := referenceClient(t, svc)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	for _, radius := range []int{4, 10, 7} {
+		c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{{"kind": "circle", "pts": []obj{{"x": 2, "y": 2}}, "radius": radius}}})
+	}
+	sk := c.mustTool("inspect", obj{"what": "sketches", "sketchId": svc.State().Sketch.ID})["sketches"].([]any)[0].(obj)
+	levels := map[int]obj{}
+	for _, raw := range sk["contours"].([]any) {
+		cell := raw.(obj)
+		levels[int(num(cell, "depth"))] = cell
+	}
+	if len(levels) != 3 || levels[0]["parentId"] != nil || str(levels[1], "parentId") != str(levels[0], "id") || str(levels[2], "parentId") != str(levels[1], "id") {
+		t.Fatal("incorrect nesting", levels)
+	}
+}

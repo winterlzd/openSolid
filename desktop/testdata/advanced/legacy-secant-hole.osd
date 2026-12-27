@@ -1,0 +1,250 @@
+{
+  "version": 8,
+  "title": "零件",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk",
+      "name": "",
+      "support": "Front",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "rim",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "radius": 5
+        },
+        {
+          "id": "cut",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -4,
+              "y": 3
+            },
+            {
+              "x": 4,
+              "y": 3
+            }
+          ]
+        }
+      ],
+      "constraints": null
+    },
+    {
+      "id": "other",
+      "name": "",
+      "support": "Front",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "disk",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": -12,
+              "y": 0
+            }
+          ],
+          "radius": 2
+        }
+      ],
+      "constraints": null
+    },
+    {
+      "id": "site",
+      "name": "",
+      "support": "",
+      "supportRef": {
+        "kind": "face",
+        "id": "",
+        "face": {
+          "topoId": "f:side:1:0:0",
+          "point": {
+            "x": 1,
+            "y": 3,
+            "z": 1.5
+          },
+          "normal": {
+            "x": 0,
+            "y": -1,
+            "z": 0
+          }
+        }
+      },
+      "plane": {
+        "origin": {
+          "x": 1,
+          "y": 3,
+          "z": 1.5
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": -0,
+          "y": 0,
+          "z": 1
+        }
+      },
+      "entities": [
+        {
+          "id": "pt",
+          "kind": "point",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ]
+        }
+      ],
+      "constraints": null
+    }
+  ],
+  "features": [
+    {
+      "profileNames": {
+        "5:other:arc:sk/trim/0abe953eb4191be03008b1e4936feccc": "f:side:1:0:1",
+        "5:other:circle:other/disk": "f:side:0:0:0",
+        "5:other:line:sk/cut": "f:side:1:0:0"
+      },
+      "id": "f",
+      "name": "cap",
+      "kind": "extrude",
+      "sketchId": "other",
+      "op": "boss",
+      "depth": 3,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "contourIds": [
+        "sk/trim/bf8a2b0cf7e35b2460523f80baf6cc6c",
+        "other/entity/disk"
+      ],
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "profileSketchIds": [
+        "sk"
+      ],
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "id": "bore",
+      "name": "Drill",
+      "kind": "hole",
+      "sketchId": "site",
+      "op": "cut",
+      "depth": 0.5,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0.5,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "drillPointAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 1,
+  "created": "2026-12-27T22:46:54.475335049Z"
+}

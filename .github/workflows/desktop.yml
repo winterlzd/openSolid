@@ -163,6 +163,27 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: 在 Chrome 中验证 OCCT 选区、撤销重做和复杂特征重建
+        if: runner.os == 'Linux'
+        env:
+          OPEN_SOLID_E2E_BROWSER: "1"
+          OPEN_SOLID_E2E_FOCUS: advanced
+          OPEN_SOLID_E2E_TIMEOUT_MS: "45000"
+        run: |
+          set -o pipefail
+          export OPEN_SOLID_OCCT_WORKER="$PWD/resources/linux-amd64/occt/opensolid-occt"
+          test -x "$OPEN_SOLID_OCCT_WORKER"
+          report=$(mktemp)
+          trap 'rm -f "$report"' EXIT
+          cases='^Test(BrowserInteractions$|NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap)'
+          if ! go test -count=1 -timeout=600s -v -run "$cases" ./internal/exchange . 2>&1 | tee "$report"; then
+            # Surface the specific failing feature in the check summary.
+            awk '/--- FAIL:|_test[.]go:[0-9]+:|AssertionError|Error:|advanced_interactions[.]mjs:[0-9]+/ && n++ < 20 {
+              gsub(/%/, "%25"); gsub(/\r/, ""); print "::error title=OCCT::" substr($0,1,600)
+            }' "$report"
+            exit 1
+          fi
+
       - name: 验证 SLDPRT 两种导入模式、特征树和 Python 几何比较
         if: runner.os == 'Linux'
         env:

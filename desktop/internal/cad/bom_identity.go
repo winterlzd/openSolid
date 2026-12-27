@@ -82,6 +82,7 @@ func bomDocumentFingerprint(doc *Document) string {
 		}
 		sk := s.Clone()
 		sk.Name, sk.Hidden = "", false
+		sk.ProfileDirections = nil
 		if sk.SolidWorks != nil {
 			sk.SolidWorks.LabelPositions = nil
 		}

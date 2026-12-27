@@ -28,10 +28,8 @@ func chainEndpoints(e *Entity) (Vec2, Vec2, bool) {
 		b = len(e.Pts) - 1
 	case EntityEllipse, EntityPartialEllipse, EntityParabola:
 		// Parametric endpoints need not coincide with control points.
-		if p := e.Polyline(); len(p) >= 2 {
-			return p[0], p[len(p)-1], true
-		}
-		return Vec2{}, Vec2{}, false
+		start, end, err := e.QuadraticEndpoints()
+		return start, end, err == nil
 	default:
 		return Vec2{}, Vec2{}, false
 	}

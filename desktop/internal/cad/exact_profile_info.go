@@ -93,13 +93,32 @@ func joinSplineLoop(edges []exactSeg, info *ExactProfileInfo) error {
 	return nil
 }
 
-// Even when all twelve display chords are clear of the axis, the curve can
+// Even when every display chord is clear of the axis, a curve can
 // pass through it. Check the extrema of each span in axis-local coordinates.
 // A sketch can contain independent regions on opposite sides of the axis.
 func checkRevolveCurves(s *Sketch, origin, axis Vec2) error {
+	// A single conic closed by its chord may meet the axis only where
+	// that chord forms both poles. Mixed preview wires are checked below.
+	if section, err := s.chordSection(); err == nil && section != nil {
+		return checkQuadraticAxis(section.spans, origin, axis.Perp(), true)
+	}
 	for _, e := range s.Entities {
 		if e == nil || e.Construction {
 			continue
+		}
+		switch e.Kind {
+		case EntityCenterpointArcSlot:
+			if err := checkArcSlotAxis(e, origin, axis.Perp()); err != nil {
+				return err
+			}
+		case EntityPartialEllipse, EntityConic, EntityParabola:
+			spans, err := sketchQuadratics(e)
+			if err != nil {
+				return err
+			}
+			if err := checkQuadraticAxis(spans, origin, axis.Perp(), false); err != nil {
+				return err
+			}
 		}
 		if e.Kind == EntityCircle && len(e.Pts) > 0 && math.Abs(e.Pts[0].Sub(origin).Dot(axis.Perp())) < e.Radius-1e-7 {
 			return fmt.Errorf("圆形轮廓不能穿过旋转轴")

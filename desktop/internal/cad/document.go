@@ -742,6 +742,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			}
 		}
 
+		d.bindProfileDirections(f)
 		res.namePlanarBranches(f, ops)
 		record.capture(res, f.ID)
 		d.sampleEdgePoints(res, f.ID)
@@ -749,7 +750,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			// Resolved selectors become part of the saved record. Capture
 			// their updated endpoints/classes in this checkpoint too.
 			switch f.Kind {
-			case FeatExtrude, FeatRevolve, FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatReplaceFace, FeatSplitBody:
+			case FeatExtrude, FeatRevolve, FeatSketchPattern, FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatReplaceFace, FeatSplitBody:
 				if current, err := d.featureDigest(f); err == nil {
 					digest = current
 				} else {
@@ -1401,7 +1402,7 @@ func (d *Document) forStorage() *Document {
 		if f.KnitSolid() {
 			cp.Version = max(cp.Version, 20)
 		}
-		if len(f.PatternSites) != 0 {
+		if len(f.PatternSites) != 0 || d.needsProfileVersion(f) {
 			cp.Version = max(cp.Version, 52)
 		}
 		if f.ReorderedProfile {
@@ -1438,6 +1439,9 @@ func (d *Document) forStorage() *Document {
 		}
 	}
 	for _, s := range d.Sketches {
+		if len(s.ProfileDirections) > 0 || s.hasCurvedText() {
+			cp.Version = max(cp.Version, 52)
+		}
 		for _, e := range s.Entities {
 			if e != nil && e.Projection != nil && e.Projection.VertexID != "" {
 				cp.Version = max(cp.Version, 46)
@@ -1760,6 +1764,9 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		if s == nil {
 			return fmt.Errorf("零件包含空草图")
 		}
+		if err := s.validateProfileDirections(d.Version); err != nil {
+			return err
+		}
 		if src := s.SolidWorks; src != nil {
 			if len(src.Dimensions) > 64 || len(src.ReferenceIDs) > 64 || src.ID == 0 || !src.validLabelPositions() {
 				return fmt.Errorf("草图 %s 的来源信息无效", s.Name)
@@ -1846,6 +1853,7 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		}
 	}
 	d.upgradeContourIDs()
+	d.upgradeSecantIDs()
 	return nil
 }
 

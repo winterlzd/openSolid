@@ -36,8 +36,11 @@ func TestPatternSiteIdentity(t *testing.T) {
 			t.Fatal(b.Issues, keep.BodyRefs, f.PatternSites)
 		}
 	}
-	b := d.Rebuild()
+	b := d.RebuildFrom(nil)
 	check(b, 200)
+	if again := d.RebuildFrom(b); again.Stats.Evaluated != 0 {
+		t.Fatal("newly bound site table invalidated the first checkpoint", again.Stats)
+	}
 	sites := slices.Clone(f.PatternSites)
 	if len(sites) != 3 {
 		t.Fatal(sites)

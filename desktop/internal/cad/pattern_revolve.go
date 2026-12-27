@@ -90,9 +90,16 @@ func revolutionAnchor(f *Feature, s *Sketch) (Vec3, error) {
 	if err != nil {
 		return Vec3{}, err
 	}
-	regions, err := s.profileRegions()
+	section, err := s.chordSection()
 	if err != nil {
 		return Vec3{}, err
+	}
+	var regions []profileRegion
+	if section == nil {
+		regions, err = s.profileRegions()
+		if err != nil {
+			return Vec3{}, err
+		}
 	}
 	a, b, err := f.revolveOptions().angles()
 	if err != nil {
@@ -100,6 +107,12 @@ func revolutionAnchor(f *Feature, s *Sketch) (Vec3, error) {
 	}
 	yAxis := f.AxisEntityID == "" && f.Axis != "x"
 	var volume, axial, radial float64
+	if section != nil {
+		if err := checkQuadraticAxis(section.spans, Vec2{}, f.meridianNormal(), true); err != nil {
+			return Vec3{}, err
+		}
+		volume, axial, radial = section.moments(yAxis).revolution()
+	}
 	for _, region := range regions {
 		if f.crossesRevolveAxis(region) {
 			return Vec3{}, fmt.Errorf("旋转轮廓不能穿过旋转轴")

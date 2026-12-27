@@ -9,7 +9,7 @@ import { ViewportPages } from "./viewport_pages";
 import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model_selection";
 import "./macos.css";
 import { filterKeys, filterLabels, renderFilterBar } from "./selection_filters";
-import { cellAt, defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
+import { defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
 import "./windows.css";
 import "./cad-popups.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
@@ -836,17 +836,9 @@ const vp = new Viewport(canvas, overlay, {
       const profiles = pickableProfiles(snap.sketches, draft.sketchId, draft.profileSketchIds);
       const primary = profiles[0];
       const hit = primary && vp.rayOnWorldPlane(ev.x, ev.y, sketchPlane(primary));
-      if (primary && hit) for (const sk of profiles) {
-        const point = vp.toSketch(sk, new THREE.Vector3().copy(hit));
-        const cell = cellAt(sk.contours ?? [], point);
-        if (cell) {
-          const ids = selectedCells(primary, draft.contourIds);
-          const next = ev.ctrl || ev.shift ? (ids.includes(cell.id) ? ids.filter(id => id !== cell.id) : [...ids,cell.id]) : [cell.id];
-          draft = {...draft, ...regionPatch(snap.sketches, primary.id, next)};
-          schedulePreview();
-          renderProps();
-          return;
-        }
+      if (primary && hit) {
+        queueProfilePick(ev, profiles, hit);
+        return;
       }
     }
     const hit = vp.pickAt(ev.x, ev.y);
@@ -1625,6 +1617,44 @@ function selectSketchSource(hit: ViewportPick, ev: CanvasEvent) {
   if (sources.length && !vpSelection.some(i=>i.kind==="sketchPoint" || i.kind==="sketchEntity")) {
     showConnectedToolbar(ev.clientX,ev.clientY,sources.length);
   }
+}
+
+// Serialize additive clicks. Accepting immediately after a pick must use
+// the new contour, and a late reply cannot edit another draft or revision.
+type ProfilePickQueue = { target: FeatureDraft; done: Promise<void>; accept: boolean };
+let pendingProfilePick: ProfilePickQueue | undefined;
+
+function queueProfilePick(ev: CanvasEvent, profiles: SketchView[], point: Vec3) {
+  if (!snap || !draft) return;
+  const { docId, revision } = snap;
+  const primary = profiles[0]!;
+  const queue: ProfilePickQueue = pendingProfilePick?.target === draft ? pendingProfilePick :
+    { target: draft, done: Promise.resolve(), accept: false };
+  pendingProfilePick = queue;
+  const current = () => queue.target === draft && snap?.docId === docId && snap.revision === revision;
+  const done = queue.done.then(async () => {
+    if (!current()) return;
+    const id = await Solid.pickProfileAt(docId, revision, profiles.map(sk => sk.id), point);
+    if (!current() || !draft || !snap) return;
+    if (!id) {
+      handlePartViewportPick(vp.pickAt(ev.x, ev.y), ev);
+      return;
+    }
+    const ids = selectedCells(primary, draft.contourIds);
+    const next = ev.ctrl || ev.shift ? (ids.includes(id) ? ids.filter(v => v !== id) : [...ids, id]) : [id];
+    queue.target = draft = {...draft, ...regionPatch(snap.sketches, primary.id, next)};
+    schedulePreview();
+    renderProps();
+  }).catch(error => {
+    queue.accept = false;
+    if (current()) showToast(error, true);
+  });
+  queue.done = done;
+  void done.then(() => {
+    if (pendingProfilePick !== queue || queue.done !== done) return;
+    pendingProfilePick = undefined;
+    if (queue.accept && current()) void commitFeature();
+  });
 }
 
 function handlePartViewportPick(hit: ViewportPick | null, ev: CanvasEvent) {
@@ -4184,7 +4214,15 @@ function renderProps() {
           selectedFace = null;
           vp.setSelection([]);
         }
+        const previous = draft;
         draft = { ...draft!, ...patch };
+        // Keep queued picks across an independent parameter edit. A new
+        // sketch, selection or tool takes precedence over a pending click.
+        if (pendingProfilePick && pendingProfilePick.target === previous && !resetRegions &&
+          !("contourIds" in patch || "profileSketchIds" in patch || "thin" in patch ||
+            "kind" in patch || "activeSlot" in patch)) {
+          pendingProfilePick.target = draft;
+        }
         if ((draft.plastic||draft.wall) && patch.faces) showSupportSelection(patch.faces);
         if (draft.sheetForm && (patch.sheetPeers || patch.sheetForm && !keepForm)) showSheetSelection(draft);
         if (resetRegions) {
@@ -5281,6 +5319,7 @@ async function commitFeature() {
   // If the user hits Enter just after clicking the support, commit the
   // new point when the kernel returns its local coordinates.
   if (pendingPlacement?.target===draft) {pendingPlacement.accept=true;return}
+  if (pendingProfilePick?.target === draft) {pendingProfilePick.accept = true;return}
   if (draft.plastic && !validMechanicalFields(true)) return;
   if (missingRegion(draft)) { showToast("请至少选择一个封闭区域", true); return; }
   const current = draft;
