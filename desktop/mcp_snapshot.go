@@ -378,10 +378,11 @@ func computeAssemblyBounds(ab *cad.AssemblyBuildResult) *mcpBounds {
 // --- Pure-Go 3D/2D Software CAD Snapshot Renderer ---
 
 type snapMesh struct {
-	mesh   *cad.Mesh
-	edges  [][]cad.Vec3
-	color  [3]float64
-	finish cad.MaterialSpec
+	noEdges bool // Small document thumbnails omit the full adjacency map.
+	mesh    *cad.Mesh
+	edges   [][]cad.Vec3
+	color   [3]float64
+	finish  cad.MaterialSpec
 }
 
 // Copy just the two buffers used by software drawing. A full mesh clone
@@ -851,7 +852,7 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 	for _, sm := range meshes {
 		m := sm.mesh
 		var creaseEdges map[edgeKey]edgeInfo
-		if len(sm.edges) == 0 {
+		if len(sm.edges) == 0 && !sm.noEdges {
 			creaseEdges = make(map[edgeKey]edgeInfo, len(m.Tris)*2)
 		}
 		shine, gloss, alpha := 24., 0.16, 1.
@@ -929,7 +930,7 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 			}
 
 			// Record dihedral crease edges when no explicit EdgeGroups are provided.
-			if len(sm.edges) == 0 {
+			if len(sm.edges) == 0 && !sm.noEdges {
 				pairs := [3][2]int{{tri[0], tri[1]}, {tri[1], tri[2]}, {tri[2], tri[0]}}
 				for _, p := range pairs {
 					a, b := p[0], p[1]
@@ -948,6 +949,9 @@ func render3DViewport(img *image.RGBA, rect image.Rectangle, meshes []snapMesh, 
 			}
 		}
 
+		if sm.noEdges {
+			continue
+		}
 		// Draw crisp dark feature edges with slight z-bias toward viewer.
 		edgeCol := color.RGBA{34, 42, 54, 255}
 		zBias := spanZ * 0.004

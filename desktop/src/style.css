@@ -3970,3 +3970,75 @@ html:lang(ja) { --font: "Yu Gothic UI", "Hiragino Kaku Gothic ProN", "Noto Sans 
 }
 #isolate-bar button:focus-visible { outline: 2px solid var(--accent); }
 #isolate-bar svg { width: 18px; height: 18px; }
+
+/* Open documents */
+dialog.document-browser {
+  margin: auto;
+  padding: 0;
+  border: 1px solid #8495a3;
+  border-radius: 3px;
+  max-width: calc(100vw - 28px);
+  box-shadow: 0 10px 34px #152a4347;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+}
+.document-browser::backdrop { background: rgb(33 46 60 / 17%); }
+.document-browser header {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 9px 12px;
+  background: var(--chrome);
+  color: var(--chrome-text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.document-browser header strong { font-size: 13px; font-weight: 600; }
+.document-browser header > span { font-variant-numeric: tabular-nums; }
+.document-path, .document-caption span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.document-grid {
+  position: relative;
+  display: grid;
+  gap: 6px;
+  width: min(calc(100vw - 32px), calc(20px + var(--count) * 186px));
+  max-height: min(462px, calc(100vh - 84px));
+  padding: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  overflow-y: auto;
+}
+.document-grid button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 5px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--ink);
+  outline: none;
+  cursor: pointer;
+}
+.document-grid button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.document-image {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  height: 102px;
+  background: linear-gradient(#dbe4ef, #fff);
+  border: 1px solid #b7c5d2;
+  overflow: hidden;
+}
+.document-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.document-caption { display: flex; align-items: center; gap: 5px; padding: 0 3px; font-size: 12px; text-align: left; }

@@ -104,6 +104,11 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(map[string]any{"docId": state.DocID, "configurationId": state.Design.ActiveID, "revision": state.Revision, "volume": round4(state.reportedVolume())}), nil
+	case "thumbnail":
+		if textToolProfile(ctx) {
+			return mcp.ErrorResult("Image previews require a visual session. Use workspace status or inspect views."), nil
+		}
+		return a.tabThumbnail(args)
 	case "status":
 		return mcp.JSONResult(a.compactWorkspace()), nil
 	case "settings":
@@ -3680,6 +3685,9 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		out := inferredAssemblySummary(state)
+		if out["fittedBearingInstances"] != 0 {
+			out["bearingGeometry"] = "singleSolid"
+		}
 		if args.InferredOnly {
 			out["inferredOnly"] = true
 		}

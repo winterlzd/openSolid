@@ -217,6 +217,7 @@ type SolidWorksInstance struct {
 	ResolvedFile    string `json:"resolvedFile,omitempty"`    // Imported basename only. Never used for path resolution.
 	EmptyAssembly   bool   `json:"emptyAssembly,omitempty"`   // Resolved configuration has no child references.
 	BodyPartition   bool   `json:"bodyPartition,omitempty"`   // Saved Parasolid body after assembly machining.
+	BearingBalls    int    `json:"bearingBalls,omitempty"`    // Rolling elements in a verified one-piece bearing.
 	CylinderOverlay bool   `json:"cylinderOverlay,omitempty"` // A verified duplicate shank display band was separated.
 	Inferred        bool   `json:"inferred,omitempty"`        // New geometry fitted to a saved mesh, not original SOLIDWORKS history.
 	MeshOnly        bool   `json:"meshOnly,omitempty"`

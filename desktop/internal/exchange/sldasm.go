@@ -47,43 +47,44 @@ type SolidWorksOccurrence struct {
 }
 
 type SolidWorksAssemblyReport struct {
-	RenamedInstances    int                        `json:"renamedInstances,omitempty"`
-	ExplodedActive      bool                       `json:"explodedActive,omitempty"`
-	ExplodedView        string                     `json:"explodedView,omitempty"`
-	ExplodedComponents  int                        `json:"explodedComponents,omitempty"`
-	FlexiblePlacements  int                        `json:"flexiblePlacements,omitempty"`
-	CachedDefinitions   int                        `json:"cachedDefinitions,omitempty"`
-	CachedInstances     int                        `json:"cachedInstances,omitempty"`
-	CacheSource         string                     `json:"cacheSource,omitempty"`
-	MeshInstances       int                        `json:"meshInstances,omitempty"`
-	CylinderOverlays    int                        `json:"cylinderOverlays,omitempty"`
-	InferredInstances   int                        `json:"inferredInstances,omitempty"`
-	MachinedInstances   int                        `json:"machinedInstances,omitempty"`
-	UnverifiedCuts      int                        `json:"unverifiedCuts,omitempty"`
-	PartitionInstances  int                        `json:"partitionInstances,omitempty"`
-	File                string                     `json:"file"`
-	Format              string                     `json:"format"`
-	Version             string                     `json:"sourceVersion"`
-	Configuration       string                     `json:"configuration"`
-	ConfigurationID     string                     `json:"configurationId"`
-	Configurations      []SolidWorksAssemblyConfig `json:"configurations,omitempty"`
-	Count               int                        `json:"count"`
-	Parts               int                        `json:"partInstances"`
-	Loaded              int                        `json:"loadedInstances"`
-	MixedInstances      int                        `json:"mixedInstances,omitempty"`
-	Definitions         int                        `json:"loadedDefinitions"`
-	Subassemblies       int                        `json:"subassemblies"`
-	Suppressed          int                        `json:"suppressed"`
-	Missing             int                        `json:"missing"`
-	Unsupported         int                        `json:"unsupported"`
-	Stale               bool                       `json:"needsUpdate,omitempty"`
-	HasAssemblyFeatures bool                       `json:"assemblyFeatures,omitempty"`
-	Flexible            bool                       `json:"flexible,omitempty"`
-	Preview             bool                       `json:"preview"`
-	MateRecords         int                        `json:"mateRecords,omitempty"`
-	MateKinds           map[cad.MateKind]int       `json:"indexedMateKinds,omitempty"`
-	RecoveredMates      []SolidWorksMate           `json:"recoveredMates,omitempty"`
-	Instances           []*SolidWorksOccurrence    `json:"instances,omitempty"`
+	RenamedInstances       int                        `json:"renamedInstances,omitempty"`
+	ExplodedActive         bool                       `json:"explodedActive,omitempty"`
+	ExplodedView           string                     `json:"explodedView,omitempty"`
+	ExplodedComponents     int                        `json:"explodedComponents,omitempty"`
+	FlexiblePlacements     int                        `json:"flexiblePlacements,omitempty"`
+	CachedDefinitions      int                        `json:"cachedDefinitions,omitempty"`
+	CachedInstances        int                        `json:"cachedInstances,omitempty"`
+	CacheSource            string                     `json:"cacheSource,omitempty"`
+	MeshInstances          int                        `json:"meshInstances,omitempty"`
+	FittedBearingInstances int                        `json:"fittedBearingInstances,omitempty"`
+	CylinderOverlays       int                        `json:"cylinderOverlays,omitempty"`
+	InferredInstances      int                        `json:"inferredInstances,omitempty"`
+	MachinedInstances      int                        `json:"machinedInstances,omitempty"`
+	UnverifiedCuts         int                        `json:"unverifiedCuts,omitempty"`
+	PartitionInstances     int                        `json:"partitionInstances,omitempty"`
+	File                   string                     `json:"file"`
+	Format                 string                     `json:"format"`
+	Version                string                     `json:"sourceVersion"`
+	Configuration          string                     `json:"configuration"`
+	ConfigurationID        string                     `json:"configurationId"`
+	Configurations         []SolidWorksAssemblyConfig `json:"configurations,omitempty"`
+	Count                  int                        `json:"count"`
+	Parts                  int                        `json:"partInstances"`
+	Loaded                 int                        `json:"loadedInstances"`
+	MixedInstances         int                        `json:"mixedInstances,omitempty"`
+	Definitions            int                        `json:"loadedDefinitions"`
+	Subassemblies          int                        `json:"subassemblies"`
+	Suppressed             int                        `json:"suppressed"`
+	Missing                int                        `json:"missing"`
+	Unsupported            int                        `json:"unsupported"`
+	Stale                  bool                       `json:"needsUpdate,omitempty"`
+	HasAssemblyFeatures    bool                       `json:"assemblyFeatures,omitempty"`
+	Flexible               bool                       `json:"flexible,omitempty"`
+	Preview                bool                       `json:"preview"`
+	MateRecords            int                        `json:"mateRecords,omitempty"`
+	MateKinds              map[cad.MateKind]int       `json:"indexedMateKinds,omitempty"`
+	RecoveredMates         []SolidWorksMate           `json:"recoveredMates,omitempty"`
+	Instances              []*SolidWorksOccurrence    `json:"instances,omitempty"`
 }
 
 // RecoveredInstances counts replacements for unresolved source references.
@@ -312,6 +313,9 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 		for _, item := range report.Instances {
 			if item.Source.Inferred {
 				item.Status = "inferred"
+				if item.Source.BearingBalls > 0 {
+					report.FittedBearingInstances++
+				}
 				if item.Source.CylinderOverlay {
 					report.CylinderOverlays++
 				}

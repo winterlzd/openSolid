@@ -35,6 +35,7 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 	type definition struct {
 		model           *cad.Document
 		cylinderOverlay bool
+		bearingBalls    int
 	}
 	candidates := map[key]definition{}
 	count := 0
@@ -69,7 +70,9 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 			d := c.EmbeddedPart
 			// A normal open may already have reconstructed this part. Retain
 			// its current parameters, including any edits, in a filtered copy.
-			if d != nil && c.SolidWorks != nil && c.SolidWorks.Inferred && d.Imported == nil && len(d.Features) > 0 {
+			if d != nil && c.SolidWorks != nil && c.SolidWorks.Inferred &&
+				(d.Imported == nil && len(d.Features) > 0 ||
+					c.SolidWorks.BearingBalls > 0 && d.Imported != nil && !d.Imported.MeshOnly()) {
 				count++
 				kept = append(kept, c)
 				continue
@@ -82,13 +85,21 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 						return fmt.Errorf("推断特征最多支持 256 个独立零件定义")
 					}
 					fit := d.Imported.InferDisplayFeatures()
-					entry = definition{validateDisplayFit(ctx, fit), fit.CylinderOverlay}
+					entry = definition{model: validateDisplayFit(ctx, fit), cylinderOverlay: fit.CylinderOverlay}
+					if fit.Bearing != nil {
+						entry.bearingBalls = fit.Bearing.Balls
+					}
 					candidates[k] = entry
 				}
 				if candidate := entry.model; candidate != nil {
 					// Each occurrence stays editable independently after opening a part.
 					part := *d
-					part.Imported = nil
+					part.Imported = candidate.Imported
+					if part.Imported != nil {
+						body := *part.Imported
+						body.Name = part.Title
+						part.Imported = &body
+					}
 					part.Sketches = nil
 					part.Features = nil
 					part.NextID = max(part.NextID, candidate.NextID)
@@ -103,6 +114,7 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 					c.SolidWorks.MeshOnly = false
 					c.SolidWorks.Inferred = true
 					c.SolidWorks.CylinderOverlay = entry.cylinderOverlay
+					c.SolidWorks.BearingBalls = entry.bearingBalls
 					count++
 					kept = append(kept, c)
 					continue
@@ -130,7 +142,19 @@ func validatedFeatures(ctx context.Context, b *cad.ImportedBody) *cad.Document {
 
 func validateDisplayFit(ctx context.Context, fit cad.DisplayFit) *cad.Document {
 	d, m := fit.Document, fit.Reference
-	if d == nil {
+	if fit.Bearing != nil {
+		plan, err := fit.Bearing.ExactPlan()
+		if err != nil {
+			return nil
+		}
+		body, err := rebuildPartContext(ctx, plan)
+		if err != nil {
+			return nil
+		}
+		d = cad.NewDocument()
+		d.Imported = body
+	}
+	if d == nil || m == nil || fit.Bearing == nil && len(d.Features) == 0 {
 		return nil
 	}
 	build, err := d.RebuildContext(ctx, nil, nil)
@@ -155,8 +179,17 @@ func validateDisplayFit(ctx context.Context, fit cad.DisplayFit) *cad.Document {
 		return nil
 	}
 	ratio := m.SignedVolume() / model.Volume
-	if math.Abs(ratio-1) > .01 && !regularSectorVolume(d, m, ratio) {
+	if math.Abs(ratio-1) > .01 && (d.Imported != nil || !regularSectorVolume(d, m, ratio)) {
 		return nil
+	}
+	if fit.Bearing != nil {
+		// Even a small, misplaced ball must not disappear inside the
+		// mass tolerance. Compare the actual OCCT mesh in both directions.
+		mesh := build.Bodies[0]
+		if !mesh.SingleDisplayShell() || !m.MatchesDisplaySurface(mesh, tol*.6) {
+			return nil
+		}
+		return d
 	}
 	// Axial intervals alone are insufficient to certify a set of bosses or
 	// pockets. Check both surfaces, including the interiors of the caps.

@@ -214,6 +214,69 @@ async function canvasContextMenu() {
   } finally { await page.close(); }
 }
 
+async function documentBrowser() {
+  await reset();
+  const part = await rpc("OpenPath", "testdata/r2/countersunk-plate.osd");
+  await rpc("NewDoc", "assembly");
+  const asm = await rpc("InsertComponent", {presetKind:"block", fixed:true});
+  const drawing = await rpc("OpenPath", "testdata/r6/inspection-plate.osdrw");
+  const current = await rpc("SwitchTab",asm.docId);
+  const page = await open("win32", 1.25, "/canvas.html?graphics=software");
+  const keyboard = page.keyboard;
+  const tray = page.locator(".document-browser[open]");
+  const selected = tray.locator('button[aria-pressed="true"]');
+  const switches = [];
+  page.on("request", req => {
+    if (req.url().endsWith("/rpc/Solid.SwitchTab")) switches.push(req.postDataJSON()[0]);
+  });
+  try {
+    await page.locator("#canvas").focus();
+    await keyboard.down("Control");
+    await keyboard.press("Tab");
+    await tray.waitFor();
+    const tabs = current.tabs;
+    const next = (id, step=1) => tabs[(tabs.findIndex(t => t.id === id) + tabs.length + step) % tabs.length].id;
+    const first = next(current.docId);
+    assert.equal(await selected.getAttribute("data-doc-id"), first);
+    for (const id of [part.docId, asm.docId, drawing.docId]) {
+      await tray.locator('button[data-doc-id="'+id+'"] img').waitFor();
+    }
+    await keyboard.press("Tab");
+    assert.equal(await selected.getAttribute("data-doc-id"), next(first));
+    await keyboard.press("ArrowLeft");
+    assert.equal(await selected.getAttribute("data-doc-id"), first);
+    await keyboard.press("Shift+Tab");
+    assert.equal(await selected.getAttribute("data-doc-id"), current.docId);
+    await keyboard.press("Escape");
+    await keyboard.up("Control");
+    await tray.waitFor({state:"detached"});
+    assert.deepEqual(switches, []);
+    assert.equal((await state()).docId, current.docId);
+    await keyboard.down("Control");
+    await keyboard.press("Tab");
+    await tray.waitFor();
+    await keyboard.press("ArrowRight");
+    assert.deepEqual(switches, []);
+    await keyboard.up("Control");
+    await waitForDocument(page, d => d.docId === next(first));
+    assert.deepEqual(switches, [next(first)]);
+    await page.evaluate(() => window.triggerAsync("command","browseDocuments"));
+    await tray.waitFor();
+    const target = tray.locator('button[data-doc-id="'+asm.docId+'"]');
+    await target.hover();
+    await page.waitForFunction(id => document.querySelector('.document-browser button[aria-pressed="true"]')?.dataset.docId === id, asm.docId);
+    await target.click();
+    await waitForDocument(page, d => d.docId === asm.docId);
+    assert.deepEqual(switches, [next(first),asm.docId]);
+    await page.evaluate(() => window.triggerAsync("command","browseDocuments"));
+    await tray.waitFor();
+    await page.mouse.click(6,6);
+    await tray.waitFor({state:"detached"});
+    assert.equal(switches.length, 2);
+    console.log("PASS Ctrl+Tab, document thumbnails without activation, arrows, Escape, release, Window menu and outside click");
+  } finally { await page.close(); }
+}
+
 async function canvasVisibility() {
   for (const assembly of [false, true]) {
     await reset();
@@ -5535,7 +5598,11 @@ try {
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "visibility") {
     await canvasVisibility();
     await canvasIsolation();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "documents") {
+    await documentBrowser();
+    await componentDrag();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-desktop") {
+    await documentBrowser();
     await canvasContextMenu();
     await canvasVisibility();
     await canvasIsolation();

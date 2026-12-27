@@ -553,6 +553,12 @@ func TestMCPLowTierToolProfilesPromptAndSnapshotTriad(t *testing.T) {
 			t.Fatalf("text profile tool count=%d size=%d error=%v", len(tools.Tools), len(result), err)
 		}
 		t.Logf("text profile tools/list %d bytes", len(result))
+		if strings.Contains(string(result), "thumbnail") {
+			t.Fatal("image action in text-only schema")
+		}
+		if _, bad, _ := textClient.callTool("workspace", obj{"action": "thumbnail", "docId": "missing", "ifRevision": 1}); !bad {
+			t.Fatal("text session requested an image")
+		}
 		for _, tool := range tools.Tools {
 			switch tool.Name {
 			case "create_primitive", "sketch", "build_part":

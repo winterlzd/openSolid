@@ -54,10 +54,7 @@ func menuSources(items []*mygo.MenuItem) map[*mygo.MenuItem]menuLabel {
 	var collect func([]*mygo.MenuItem)
 	collect = func(items []*mygo.MenuItem) {
 		for _, item := range items {
-			if item.Role != "" {
-				continue
-			}
-			if item.Label != "" {
+			if item.Role == "" && item.Label != "" {
 				labels[item] = menuLabel{source: item.Label}
 			}
 			collect(item.Submenu)

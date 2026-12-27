@@ -49,6 +49,8 @@ type nativeWorkspace struct {
 	canvasBox                             ui.Element
 	width                                 *ui.Signal[float32]
 	managerHidden, toolsHidden, minimized *ui.Signal[bool]
+	fullScreen, revealMenu                *ui.Signal[bool]
+	otherLayout                           workspaceLayout
 	searchOpen, newOpen, blurDisabled     *ui.Signal[bool]
 	progress                              windowProgress
 	query, filter, task, coords, notice   *ui.Signal[string]
@@ -70,7 +72,9 @@ func newWorkspace() *nativeWorkspace {
 		icons: map[string]*ui.SVG{}, canvasView: ui.NewSignal[*mygo.WebView](nil),
 		menuIcons:     map[string]*mygo.MenuIcon{},
 		managerHidden: ui.NewSignal(false), toolsHidden: ui.NewSignal(false), minimized: ui.NewSignal(false),
-		width: ui.NewSignal(float32(245)), gesture: ui.NewSignal(&gestureState{}),
+		fullScreen: ui.NewSignal(false), revealMenu: ui.NewSignal(false),
+		otherLayout: workspaceLayout{managerHidden: true, toolsHidden: true},
+		width:       ui.NewSignal(float32(245)), gesture: ui.NewSignal(&gestureState{}),
 		toolbar: ui.NewSignalFunc[[]commandSpec](nil, nil), dialog: ui.NewSignal[*prompt](nil),
 		searchOpen: ui.NewSignal(false), newOpen: ui.NewSignal(false), blurDisabled: ui.NewSignal(false),
 		progress: windowProgress{fallback: ui.NewSignal[*progressInfo](nil)},
@@ -123,6 +127,9 @@ func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 	opts.Content = ui.View(s.view)
 	w := mygo.NewWindow(opts)
 	s.window = w
+	// Native controls and the window manager can also change modes.
+	w.OnEnterFullScreen(func() { w.Update(func() { s.applyFullScreen(true) }) })
+	w.OnLeaveFullScreen(func() { w.Update(func() { s.applyFullScreen(false) }) })
 	s.attachProgress(w)
 	w.OnClosed(func() {
 		if s.renderCancel != nil {
@@ -144,7 +151,7 @@ func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 		w.OnClosed(mygo.Theme.OnUpdated(s.sendWorkspaceTheme))
 	}
 	w.OnClosed(func() { workspaces.Delete(w) })
-	w.Update(func() { s.canvasView.Set(web) })
+	w.Update(func() { s.canvasView.Set(web); s.applyFullScreen(w.IsFullScreen()) })
 	return w
 }
 
@@ -362,6 +369,12 @@ func (s *nativeWorkspace) run(id string) {
 		return
 	}
 	switch id {
+	case "view:tree":
+		s.toggleWorkspace("F9")
+	case "view:toolbars":
+		s.toggleWorkspace("F10")
+	case "view:fullscreen":
+		s.toggleWorkspace("F11")
 	case "home":
 		s.showHome()
 	case "open":
@@ -574,6 +587,11 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 		if platform != "darwin" && !empty {
 			s.applicationMenu()
 		}
+		ui.Show(s.fullScreen.Get, func() {
+			flat(tr("退出全屏视图 (F11)")).Style(style.Height(25), style.Padding(0, 7), style.NoShrink(true)).Children(func() {
+				ui.Text(tr("退出全屏")).Style(style.FontSize(12), style.NoWrap(true))
+			}).OnClick(func() { s.toggleWorkspace("F11") })
+		})
 		separator(16)
 		button("home", "主页", "home")
 		button("newDialog", "新建", "new")
@@ -767,7 +785,7 @@ func (s *nativeWorkspace) view() {
 	c := ui.Current()
 	// The canvas has its own WebView focus and forwards these keys via
 	// workspaceVisibility. Other controls use this window's shortcuts.
-	for key, name := range map[ui.Key]string{ui.KeyF9: "F9", ui.KeyF10: "F10"} {
+	for key, name := range map[ui.Key]string{ui.KeyF9: "F9", ui.KeyF10: "F10", ui.KeyF11: "F11"} {
 		ui.Shortcut(0, key, func() {
 			if !c.ShortcutRepeated() {
 				s.toggleWorkspace(name)
@@ -778,7 +796,8 @@ func (s *nativeWorkspace) view() {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.When(func() bool { return !c.Vibrancy().Get() || s.blurDisabled.Get() }, style.Background(style.Palette.Background))).Children(func() {
 		platform := ui.NewMemo(func() string { return s.state.Get().Platform })
 		empty := ui.NewMemo(func() bool { return s.state.Get().DocType == "home" })
-		ui.Dynamic(func() { s.catalog.Get(); s.titleBar(platform.Get(), empty.Get()) })
+		title := func() { ui.Dynamic(func() { s.catalog.Get(); s.titleBar(platform.Get(), empty.Get()) }) }
+		ui.Show(func() bool { return !s.fullScreen.Get() || empty.Get() }, title)
 		ui.Show(empty.Get, func() {
 			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(12)).Children(func() {
 				s.icon("logo", 56)
@@ -816,7 +835,15 @@ func (s *nativeWorkspace) view() {
 				}
 			})
 		})
-		ui.Show(func() bool { return !empty.Get() }, func() { ui.Dynamic(func() { s.catalog.Get(); s.status() }) })
+		ui.Show(func() bool { return !empty.Get() && !s.fullScreen.Get() }, func() { ui.Dynamic(func() { s.catalog.Get(); s.status() }) })
+		ui.Show(func() bool { return s.fullScreen.Get() && !empty.Get() }, func() {
+			// Keep the canvas at its full size when the pointer reveals
+			// the menu. Moving on to a menu button stays in the same row.
+			ui.Column().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.MinHeight(4),
+				style.Background(style.Palette.Surface)).OnHover(func(in bool) { s.revealMenu.Set(in) }).Children(func() {
+				ui.Show(s.revealMenu.Get, title)
+			})
+		})
 	})
 	ui.Watch(s.home.open.Get, func(open, _ bool) { s.homeVisible.Store(open) })
 	ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.homeView() })

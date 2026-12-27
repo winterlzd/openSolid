@@ -219,3 +219,72 @@ func TestNativeSelectionPathAndConfirmation(t *testing.T) {
 		t.Fatal("offered an unrelated secondary action as cancel")
 	}
 }
+
+func TestWorkspaceFullScreen(t *testing.T) {
+	s := newWorkspace()
+	s.catalog.Set(&commandCatalog{Labels: map[string]string{"features": "特征"}})
+	st := workspaceState{DocID: "one", Revision: 11, DocType: "part", Manager: "tree", Tab: "features"}
+	s.publish(st)
+	s.emit = func(message string) { t.Fatal("unexpected model command", message) }
+	tt := ui.NewTester(s.view, 1280, 880)
+	defer checkBindings(t, tt)
+	normal := s.canvasBox.Bounds()
+	tt.Key(ui.Shift, ui.KeyF11)
+	if s.fullScreen.Peek() {
+		t.Fatal("intercepted a modified key")
+	}
+	tt.Key(0, ui.KeyF11)
+	full := s.canvasBox.Bounds()
+	if !s.fullScreen.Peek() || full.W <= normal.W || full.H <= normal.H || !s.managerHidden.Peek() || !s.toolsHidden.Peek() {
+		t.Fatal(normal, full)
+	}
+	if _, ok := tt.Find("主菜单"); ok {
+		t.Fatal("did not hide menu")
+	}
+	tt.MoveTo(ui.Point{X: 80, Y: 2})
+	tt.Frame()
+	if !s.revealMenu.Peek() || s.canvasBox.Bounds() != full {
+		t.Fatal("menu did not overlay canvas", s.revealMenu.Peek(), s.canvasBox.Bounds())
+	}
+	if err := tt.Hover("主菜单"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	if !s.revealMenu.Peek() {
+		t.Fatal("moving onto menu closed it")
+	}
+	tt.MoveTo(full.Center())
+	tt.Frame()
+	if s.revealMenu.Peek() {
+		t.Fatal("menu remained visible")
+	}
+	tt.Key(0, ui.KeyF9)
+	tt.Key(0, ui.KeyF10)
+	if err := tt.Click("收起命令管理器"); err != nil {
+		t.Fatal(err)
+	}
+	compact := s.canvasBox.Bounds()
+	s.applyFullScreen(true)
+	tt.Frame()
+	if s.canvasBox.Bounds() != compact {
+		t.Fatal("duplicate event reset layout")
+	}
+	tt.Key(0, ui.KeyF11)
+	if s.fullScreen.Peek() || s.canvasBox.Bounds() != normal || s.minimized.Peek() {
+		t.Fatal("did not restore normal layout", normal, s.canvasBox.Bounds())
+	}
+	tt.Key(0, ui.KeyF9)
+	s.run("view:fullscreen")
+	tt.Frame()
+	if s.canvasBox.Bounds() != compact || !s.minimized.Peek() || s.managerHidden.Peek() {
+		t.Fatal("lost full screen choices")
+	}
+	tt.MoveTo(ui.Point{X: 85, Y: 1})
+	tt.Frame()
+	if err := tt.Click("退出全屏视图 (F11)"); err != nil {
+		t.Fatal(err)
+	}
+	if s.fullScreen.Peek() || !s.managerHidden.Peek() || s.state.Peek().Revision != 11 {
+		t.Fatal("lost normal choices or mutated document")
+	}
+}

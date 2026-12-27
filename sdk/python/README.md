@@ -56,6 +56,8 @@ with OpenSolidClient() as cad:
 
 `OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations (plus `docId` / `revision` guards on `assembly` and `drawing` mutations). If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
 
+For a small preview of another open tab, read its `id` and `revision` from `client.workspace("status")["tabs"]`, then call `client.workspace("thumbnail", doc_id=tab["id"], if_revision=tab["revision"])`. Check `available` before using the base64 PNG in `image.data`. A preview returns `tabId` and `tabRevision` and leaves the client's active edit guards unchanged. Text-only profiles omit this action.
+
 ## Numeric views and isolated previews
 
 For a text-only session, use `?profile=text` to list seven tools. This example previews a plate and checks the material thickness before creating the new part. The server reports millimetres. The thickness and section data come from the display tessellation.

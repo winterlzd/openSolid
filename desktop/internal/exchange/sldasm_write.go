@@ -10,10 +10,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -52,22 +54,29 @@ func swVirtualName(name string, id int, group bool) string {
 	case ".sldasm", ".sldprt", ".step", ".stp", ".osd", ".osa":
 		base = strings.TrimSuffix(base, ext)
 	}
+	// In VirtualComp the storage key (including the disambiguating
+	// suffix) must fit in 31 UTF-16 code units. OpenDoc6 can return
+	// success while silently suppressing every occurrence of a longer key.
+	suffix := "_P"
+	if group {
+		suffix = "_A"
+	}
+	suffix += strconv.Itoa(id)
+	remaining := 31 - len(suffix)
 	var b strings.Builder
 	for _, r := range base {
-		if b.Len() >= 32 {
-			break
-		}
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+			remaining -= utf16.RuneLen(r)
+			if remaining < 0 {
+				break
+			}
 			b.WriteRune(r)
 		}
 	}
 	if b.Len() == 0 {
 		b.WriteString("Model")
 	}
-	if group {
-		return b.String() + "_A" + strconv.Itoa(id)
-	}
-	return b.String() + "_P" + strconv.Itoa(id)
+	return b.String() + suffix
 }
 
 func (g *swGroup) tree() ([]byte, error) {
@@ -136,6 +145,32 @@ func (g *swGroup) archive(ctx context.Context) (swArchive, error) {
 	return a, nil
 }
 
+// Only overlap independently verified, small B-Reps. A short procedural
+// history can still expand into a large pattern, so run those alone.
+func swSmallDefinition(p *cad.ExactPlan) bool {
+	return p != nil && len(p.Steps) == 0 && len(p.BRep) > 0 && len(p.BRep) <= 1<<20 &&
+		len(p.SolidWorksGeometry()) <= 1<<20 && len(p.PendingSolidWorksGeometry()) <= 1<<20
+}
+
+// At most one speculative translation. The first definition's error
+// takes precedence, and no worker or temporary file outlives the pair.
+func swWritePair(ctx context.Context, first int, write func(context.Context, int) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	task, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- write(task, first+1) }()
+	err := write(ctx, first)
+	if err != nil {
+		cancel()
+		<-done
+		return err
+	}
+	return <-done
+}
+
 // Build each definition once, then serialize child assemblies before their
 // owners. The same local placements feed the binary model and XML graph.
 func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPlan, verified map[string]swVerifiedPart, report *Report) error {
@@ -152,7 +187,16 @@ func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPl
 	}
 	total, archiveBytes := 0, 0
 	parts := make([]swVirtual, len(plan.Parts))
-	for i, part := range plan.Parts {
+	type result struct {
+		body        *cad.ImportedBody
+		revalidated int
+	}
+	// Workers own disjoint slots. Only the caller mutates the report,
+	// cumulative budgets and lookup map, in original definition order.
+	var pair [2]result
+	first := 0
+	write := func(ctx context.Context, i int) error {
+		part := plan.Parts[i]
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -168,7 +212,6 @@ func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPl
 			if len(body.Archive) > partLimit-archiveBytes {
 				return fmt.Errorf("装配实体归档累计超限")
 			}
-			archiveBytes += len(body.Archive)
 			checked = body
 			doc := cad.NewDocument()
 			doc.Imported = body
@@ -183,13 +226,38 @@ func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPl
 		if err != nil {
 			return fmt.Errorf("组件 %s：%w", plan.PartNames[i], err)
 		}
-		report.RevalidatedDefinitions += childReport.RevalidatedDefinitions
-		total += dst.Len()
-		if total > partLimit {
-			return fmt.Errorf("SLDASM 组件数据超过 128 MiB")
-		}
 		child.data = dst.Bytes()
-		verified["VirtualComp/"+child.name] = swVerifiedPart{sha256.Sum256(child.data), checked}
+		pair[i-first] = result{checked, childReport.RevalidatedDefinitions}
+		return nil
+	}
+	for first < len(plan.Parts) {
+		end := first + 1
+		if end < len(plan.Parts) && runtime.GOMAXPROCS(0) >= 2 &&
+			swSmallDefinition(plan.Parts[first]) && swSmallDefinition(plan.Parts[end]) && swWorkerHeadroom() {
+			if err := swWritePair(ctx, first, write); err != nil {
+				return err
+			}
+			end++
+		} else if err := write(ctx, first); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for i := first; i < end; i++ {
+			child, r := &parts[i], pair[i-first]
+			report.RevalidatedDefinitions += r.revalidated
+			archiveBytes += len(r.body.Archive)
+			if archiveBytes > partLimit {
+				return fmt.Errorf("装配实体归档累计超限")
+			}
+			total += len(child.data)
+			if total > partLimit {
+				return fmt.Errorf("SLDASM 组件数据超过 128 MiB")
+			}
+			verified["VirtualComp/"+child.name] = swVerifiedPart{sha256.Sum256(child.data), r.body}
+		}
+		first = end
 	}
 
 	type link struct {

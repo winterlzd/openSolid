@@ -354,7 +354,7 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 					case "帮助":
 						ui.Text(tr("拖动中键旋转，按住 Ctrl 平移，按住 Shift 缩放。按 F 适合窗口，按空格切换视图。"))
 						ui.Text(tr("按 D 将选择路径或确认角移至指针旁，再按一次复位。"))
-						ui.Text(tr("F9 显示或隐藏设计树，F10 显示或隐藏工具栏。双击标签切换命令管理器高度。"))
+						ui.Text(tr("F9 切换设计树，F10 切换工具栏，F11 切换全屏。全屏时将指针移至顶部可打开菜单。"))
 					}
 					for _, a := range actions {
 						b := ui.ButtonBase().Label(tr(a.Label)).Style(style.Height(30), style.Padding(0, 8), style.Justify(style.Start), style.Radius(5), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Background))

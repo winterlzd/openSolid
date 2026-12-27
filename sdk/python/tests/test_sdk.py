@@ -494,6 +494,10 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
                     return self._json_tool_result(
                         {"activeDocId": state.doc_id, "docType": state.doc_type, "revision": state.revision}
                     )
+                if action == "thumbnail":
+                    return self._json_tool_result({
+                        "tabId": args["docId"], "tabRevision": args.get("ifRevision"), "available": False
+                    })
                 if action == "new":
                     state.doc_id = "doc-2"
                     state.doc_type = args.get("docKind", "part")
@@ -831,6 +835,13 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(status["activeDocId"], "doc-2")
             self.assertNotIn("ifRevision", self.state.calls[-1]["arguments"])
 
+            # Previews use a separate tab revision and cannot retarget a subsequent edit.
+            peek = client.workspace("thumbnail", doc_id="doc-1", if_revision=9)
+            self.assertEqual(peek["tabRevision"], 9)
+            self.assertEqual((client.doc_id, client.revision), ("doc-2", 1))
+            client.workspace("thumbnail", doc_id="doc-1")
+            self.assertNotIn("ifRevision", self.state.calls[-1]["arguments"])
+
             # 2. create_primitive -> sends ifRevision=1, server increments to 2
             prim = client.create_primitive(
                 "box", plane="front", width=100, height=80, depth=12
@@ -1159,7 +1170,18 @@ class TestOpenSolidCLI(unittest.TestCase):
         self.log_path = self.root / "cli_calls.jsonl"
         self.part_path = self.root / "bracket.osd"
         self.part_path.write_text("{}", encoding="utf-8")
-        self.cli = OpenSolidCLI(self.bin_path)
+        if os.name == "nt":
+            # CreateProcess does not interpret the test script's shebang.
+            # Still exercise the SDK's real subprocess and error handling.
+            script = str(self.bin_path)
+
+            class ScriptCLI(OpenSolidCLI):
+                def _run(self, args, **kwargs):
+                    return super()._run([script, *args], **kwargs)
+
+            self.cli = ScriptCLI(sys.executable)
+        else:
+            self.cli = OpenSolidCLI(self.bin_path)
 
     def tearDown(self) -> None:
         self.tmp_dir.cleanup()

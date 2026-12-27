@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -268,4 +269,80 @@ func TestSWStoredPartMustMatchBRep(t *testing.T) {
 		t.Fatal("expected distinct packets")
 	}
 	check(bytes.Replace(first, a, b, 1), 0)
+}
+
+func TestSWWritePair(t *testing.T) {
+	small := &cad.ExactPlan{BRep: []byte{1, 2}}
+	if !swSmallDefinition(small) || swSmallDefinition(nil) || swSmallDefinition(&cad.ExactPlan{}) || swSmallDefinition(&cad.ExactPlan{BRep: make([]byte, 1<<20+1)}) || swSmallDefinition(&cad.ExactPlan{BRep: small.BRep, Steps: []cad.ExactStep{{}}}) {
+		t.Fatal("incorrect parallel definition selection")
+	}
+	for _, fail := range []int{-1, 0, 1} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		first, second := make(chan struct{}), make(chan struct{})
+		stopped := make(chan struct{})
+		var results [2]int
+		want := errors.New("part failure")
+		err := swWritePair(ctx, 4, func(ctx context.Context, i int) error {
+			if i == 4 {
+				close(first)
+				select {
+				case <-second:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			} else {
+				defer close(stopped)
+				close(second)
+				select {
+				case <-first:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				if fail == 0 {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+			}
+			results[i-4] = i
+			if i-4 == fail {
+				return want
+			}
+			return nil
+		})
+		cancel()
+		select {
+		case <-stopped:
+		default:
+			t.Fatal("left an active child")
+		}
+		if fail < 0 && (err != nil || results != [2]int{4, 5}) || fail >= 0 && !errors.Is(err, want) {
+			t.Fatal(fail, err, results)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := swWritePair(ctx, 0, func(context.Context, int) error { t.Error("started after cancellation"); return nil }); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkSolidWorksAssemblyExport(b *testing.B) {
+	path := os.Getenv("OPEN_SOLID_BENCH_SLDASM")
+	if path == "" {
+		b.Skip("set OPEN_SOLID_BENCH_SLDASM to a complete assembly")
+	}
+	doc, _, err := ImportSolidWorksAssembly(b.Context(), path, SolidWorksAssemblyOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	plan, err := doc.ExactAssemblyWithSheets(doc.Rebuild(nil))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		r, err := exportSWAssembly(b.Context(), plan, io.Discard)
+		if err != nil || r.Readback == nil || r.Parts != len(plan.Parts) {
+			b.Fatal("failed assembly round trip", err)
+		}
+	}
 }

@@ -31,7 +31,7 @@ DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 _UNSET: Any = object()
 
 _READ_ONLY_ACTIONS: dict[str, set[str]] = {
-    "workspace": {"status", "list_recovery"},
+    "workspace": {"status", "settings", "references", "recent", "thumbnail", "list_recovery"},
     "sketch": {"diagnose", "check_profile"},
     "assembly": {
         "inspect",

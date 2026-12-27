@@ -154,6 +154,14 @@ var mcpFeatureKinds = []string{"extrude", "revolve", "sweep", "pipe", "loft", "b
 
 var mcpSketchActions = []string{"begin", "edit", "reattach", "check_profile", "repair_profile", "select_chain", "toggle_construction", "convert", "rebind", "detach", "finish", "cancel", "delete", "add_entities", "move", "add_relation", "add_dimension", "update_dimension", "diagnose", "repair", "fillet", "chamfer", "offset", "mirror", "trim", "pattern", "delete_entities", "add_text", "split", "dynamic_mirror", "transform", "block", "fully_define", "sketch3d"}
 
+func workspaceActions(images bool) []string {
+	actions := []string{"status", "settings", "references", "new", "open", "save", "recent", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure", "design_intent"}
+	if images {
+		return append(actions, "thumbnail")
+	}
+	return actions
+}
+
 func (a *mcpAdapter) registerTools() {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: mcp.BoolPtr(true), OpenWorldHint: mcp.BoolPtr(false)}
 	mut := &mcp.ToolAnnotations{DestructiveHint: mcp.BoolPtr(false), OpenWorldHint: mcp.BoolPtr(false)}
@@ -172,13 +180,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs, references. SOLIDWORKS reportOnly, SLDASM useCachedMeshes.",
+		Description: "Files/tabs, thumbnail, references. SOLIDWORKS reportOnly, SLDASM useCachedMeshes.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"status", "settings", "references", "new", "open", "save", "recent", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure", "design_intent"}},
+				"action":     map[string]any{"enum": workspaceActions(true)},
 				"title":      strT,
 				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing", "driveTrain"}},
 				"docId":      strT,
@@ -733,6 +741,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"solidWorksBodyVisibility":   localSW,
 		"solidWorksMixedAssembly":    localSW,
 		"solidWorksCylinderOverlay":  localSW,
+		"solidWorksBearingFit":       localSW,
 		"solidWorksExplodedView":     localSW,
 		"solidWorksGeometryReadback": localSW,
 		"solidWorksRenamedParts":     localSW,
@@ -761,7 +770,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"dirty":                      t.dirty,
 		"canUndo":                    len(t.undo) > 0,
 		"canRedo":                    len(t.redo) > 0,
-		"tabs":                       workspaceSummariesLocked(a.svc.ws),
+		"tabs":                       a.svc.ws.summaries(),
 	}
 }
 

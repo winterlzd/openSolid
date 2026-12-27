@@ -8535,6 +8535,49 @@ func TestMCPSolidWorksOverlaidCylinder(t *testing.T) {
 	}
 }
 
+func TestMCPSolidWorksFittedBearing(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	spec := cad.BearingFit{Balls: 8, HalfWidth: 4, InnerRadius: 5, OuterRadius: 11, EdgeRadius: .25, PitchRadius: 8, BallRadius: 1.55, GrooveRadius: 1.5, LeftOffset: 1, RightOffset: 1, Phase: .2}
+	plan, err := spec.ExactPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := cad.NewDocument()
+	original.Imported, err = exchange.RebuildPart(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := original.Rebuild().Bodies[0]
+	faces := map[cad.TopoID][]swTestFacet{}
+	var order []cad.TopoID
+	for i, tri := range m.Tris {
+		id := m.FaceIDs[i]
+		if len(faces[id]) == 0 {
+			order = append(order, id)
+		}
+		faces[id] = append(faces[id], swTestFacet{m.Verts[tri[0]], m.Verts[tri[1]], m.Verts[tri[2]]})
+	}
+	file := swNestedDisplayFixture(t, append(swDisplayName("kit-1@sample/pin-1@kit"), swFaceStrips(faces, order)...))
+	s := newDesktopSolid()
+	c := referenceClient(t, s)
+	r := c.mustTool("workspace", obj{"action": "open", "path": file, "params": obj{"useCachedMeshes": true}})
+	report := r["import"].(obj)
+	if num(report, "inferredInstances") != 4 || num(report, "fittedBearingInstances") != 4 || report["meshInstances"] != nil {
+		t.Fatal(report)
+	}
+	state := s.State()
+	view := c.mustTool("assembly", obj{"action": "inspect", "componentId": state.Assembly.Components[0].ID})
+	leaf := view["leaves"].([]any)[0].(obj)
+	if info := leaf["solidWorks"].(obj); num(info, "bearingBalls") != 8 || info["inferred"] != true {
+		t.Fatal(leaf)
+	}
+	fit := c.mustTool("assembly", obj{"action": "infer_features", "docId": state.DocID, "revision": state.Revision, "params": obj{"inferredOnly": true}})
+	if num(fit, "fittedBearingInstances") != 4 || fit["exactReady"] != true || fit["bearingGeometry"] != "singleSolid" || strings.Contains(fmt.Sprint(fit), "positions") {
+		t.Fatal(fit)
+	}
+}
+
 func TestMCPSolidWorksAutoInference(t *testing.T) {
 	requireOCCT(t)
 	type obj = map[string]any
@@ -11705,5 +11748,83 @@ func TestMCPViewIsolation(t *testing.T) {
 	many := compactIsolation(&ViewIsolation{Mode: "hidden", IDs: make([]string, 200)}).(obj)
 	if many["truncated"] != true || len(many["ids"].([]string)) != 32 {
 		t.Fatal("unbounded response")
+	}
+}
+
+func TestMCPDocumentThumbnail(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "plane": "front", "width": 20, "height": 15, "depth": 8})
+	prev := c.mustTool("workspace", obj{"action": "status"})
+	id, rev := str(prev, "activeDocId"), int(num(prev, "revision"))
+	c.mustTool("workspace", obj{"action": "new", "docKind": "part"})
+	active := c.mustTool("workspace", obj{"action": "status"})
+	if id == str(active, "activeDocId") {
+		t.Fatal("expected a second tab")
+	}
+	args := obj{"action": "thumbnail", "docId": id, "ifRevision": rev}
+	res := c.rpc("tools/call", obj{"name": "workspace", "arguments": args})
+	var tr mcp.ToolResult
+	if err := json.Unmarshal(res.Result, &tr); err != nil || len(tr.Content) != 2 || tr.Content[0].MimeType != "image/png" || !strings.Contains(tr.Content[1].Text, `"available":true`) {
+		t.Fatalf("thumbnail response: %v %v", res.Error, err)
+	}
+	var details obj
+	if json.Unmarshal([]byte(tr.Content[1].Text), &details) != nil || str(details, "tabId") != id || int(num(details, "tabRevision")) != rev || details["docId"] != nil || details["revision"] != nil {
+		t.Fatal("inactive preview changed edit guards", details)
+	}
+	data, err := base64.StdEncoding.DecodeString(tr.Content[0].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	im, err := png.Decode(bytes.NewReader(data))
+	if err != nil || im.Bounds().Dx() != 192 || im.Bounds().Dy() != 120 || im.At(96, 60) == im.At(0, 60) {
+		t.Fatal("missing geometry", err)
+	}
+	if cur := c.mustTool("workspace", obj{"action": "status"}); !reflect.DeepEqual(cur["tabs"], active["tabs"]) || cur["activeDocId"] != active["activeDocId"] {
+		t.Fatal(cur)
+	}
+	for _, bad := range []obj{{"action": "thumbnail", "docId": id, "ifRevision": rev + 1}, {"action": "thumbnail", "docId": "missing", "ifRevision": rev}} {
+		if _, failed, _ := c.callTool("workspace", bad); !failed {
+			t.Fatal(bad)
+		}
+	}
+	blank := c.mustTool("workspace", obj{"action": "thumbnail", "docId": active["activeDocId"], "ifRevision": active["revision"]})
+	if blank["available"] != false {
+		t.Fatal(blank)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	part := s.ws.findTab(id)
+	part.hiddenIDs = map[string]bool{"body:body1": true}
+	if meshes, _ := tabGeometry(part); len(meshes) != 0 {
+		t.Fatal("hidden solid in preview")
+	}
+}
+
+func TestThumbnailGeometry(t *testing.T) {
+	m := &cad.Mesh{Verts: []cad.Vec3{{}, {X: 1}, {Y: 1}}, Tris: []cad.Tri{{0, 1, 2}}}
+	root := &cad.ResolvedComponent{Comp: &cad.AssemblyComponent{ID: "group", Hidden: true}}
+	comp := &cad.ResolvedComponent{Comp: &cad.AssemblyComponent{ID: "leaf"}, OwnerID: "group", WorldMeshes: []*cad.Mesh{m}}
+	tab := &docTab{kind: DocKindAssembly, asmBuild: &cad.AssemblyBuildResult{Components: []*cad.ResolvedComponent{comp}, ByID: map[string]*cad.ResolvedComponent{"group": root}}}
+	if meshes, _ := tabGeometry(tab); len(meshes) != 0 {
+		t.Fatal("hidden group")
+	}
+	root.Comp.Hidden = false
+	meshes, _ := tabGeometry(tab)
+	m.Verts[1].X = 2
+	if len(meshes) != 1 || meshes[0].mesh.Verts[1].X != 1 || !meshes[0].noEdges {
+		t.Fatal("not a bounded copy")
+	}
+	comp.WorldMeshes = append(comp.WorldMeshes, &cad.Mesh{Tris: make([]cad.Tri, 120000)})
+	if meshes, _ := tabGeometry(tab); len(meshes) != 0 {
+		t.Fatal("partial preview")
+	}
+	v := &cad.ProjectedViewResult{VisibleLines: []cad.Line2D{{B: cad.V2(100, 70)}}}
+	d := &cad.DrawingBuildResult{SheetWidth: 210, SheetHeight: 297, Views: map[string]*cad.ProjectedViewResult{"front": v}}
+	clone := thumbnailDrawing(d)
+	v.VisibleLines[0].B.X = 1e10
+	if clone == nil || clone.Views["front"].VisibleLines[0].B.X != 100 || thumbnailDrawing(d) != nil {
+		t.Fatal("sheet bounds/clone")
 	}
 }

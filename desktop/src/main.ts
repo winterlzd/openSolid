@@ -107,7 +107,6 @@ import { relationIconName, relationLabel } from "./relation_icons";
 import { constraintsOf, defaultStandardPlanesVisible, entitiesOf } from "./doc";
 import { sectionPlaneNormal, type SectionPresetPlane } from "./section_math";
 import {
-  cycleDocTab,
   docKindLabel,
   hideNewDocDialog,
   isNewDocDialogOpen,
@@ -115,6 +114,7 @@ import {
   showNewDocDialog,
   type DocKind,
 } from "./ui_tabs";
+import { browseDocuments, checkDocumentBrowser } from "./ui_document_browser";
 import {
   // port-assembly-ext
   assemblyFeatureDraftToInput,
@@ -2459,6 +2459,7 @@ function resetTransientWorkspaceState() {
 }
 
 function apply(nextRaw: Snapshot) {
+  checkDocumentBrowser(nextRaw.tabs ?? []);
   expandViewportTriangles(nextRaw.bodies ?? []);
   if (document.querySelector(".other-menu") ||
       (snap?.docId !== nextRaw.docId && document.getElementById("view-orientation-panel"))) hideAllPopups();
@@ -5653,9 +5654,18 @@ async function openFlatView() {
 
 let savingDocument = false;
 
+function openDocumentBrowser(key?: KeyboardEvent) {
+  if (!snap || isNewDocDialogOpen() || document.querySelector("dialog[open]")) return;
+  hideAllPopups();
+  browseDocuments(snap.tabs ?? [], id => {
+    void sketch.finishDrag(true).then(() => Solid.switchTab(id)).then(apply).catch(err => showToast(err, true));
+  }, key);
+}
+
 async function runCommand(id: string) {
   if (openingDocument || externalOpens) return;
   if (snap?.docType === "home" && !["open", "new", "newDialog", "recover", "app:settings", "refresh"].includes(id)) return;
+  if (id === "browseDocuments") { openDocumentBrowser(); return; }
   if (id === "view:orient") { openViewOrientation(); return; }
   if (nativeCanvas && id.startsWith("render:")) { await syncNative("renderCommand", id.slice(7)); return; }
   if (id!=="sheet:unfold" && id!=="sheet:flat" && !id.startsWith("view:") && !id.startsWith("export:")) {
@@ -7060,7 +7070,7 @@ function onKey(e: KeyboardEvent) {
   const key = e.key.toLowerCase();
 
   if (nativeCanvas && !mod && !e.altKey && !e.shiftKey && !e.isComposing &&
-      (e.key === "F9" || e.key === "F10")) {
+      (e.key === "F9" || e.key === "F10" || e.key === "F11")) {
     e.preventDefault();
     if (!e.repeat) void syncNative("workspaceVisibility", e.key);
     return;
@@ -7100,11 +7110,9 @@ function onKey(e: KeyboardEvent) {
   }
   if (visibilityKey(e)) return;
 
-  // Ctrl+Tab cycles open document tabs (SolidWorks multi-doc workflow)
-  if (e.ctrlKey && e.key === "Tab") {
+  if (e.ctrlKey && e.key === "Tab" && !e.altKey && !e.metaKey && !e.isComposing) {
     e.preventDefault();
-    const nextId = cycleDocTab(snap.tabs ?? [], e.shiftKey);
-    if (nextId) void Solid.switchTab(nextId).then(apply).catch((err) => showToast(err, true));
+    if (!e.repeat) openDocumentBrowser(e);
     return;
   }
 

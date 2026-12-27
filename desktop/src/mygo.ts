@@ -1093,6 +1093,7 @@ export type DocKind = "part" | "assembly" | "drawing";
 
 /** DocTabSummary describes one open document tab for the UI tab bar and pickers. */
 export interface DocTabSummary {
+  revision: number;
   configurations?: ConfigurationChoice[];
   id: string;
   /** "part" | "assembly" | "drawing" */
@@ -4002,6 +4003,8 @@ export interface SolidWorksInstance {
   emptyAssembly?: boolean;
   /** Saved Parasolid body after assembly machining. */
   bodyPartition?: boolean;
+  /** Rolling elements in a verified one-piece bearing. */
+  bearingBalls?: number;
   /** A verified duplicate shank display band was separated. */
   cylinderOverlay?: boolean;
   /** New geometry fitted to a saved mesh, not original SOLIDWORKS history. */
@@ -4979,6 +4982,12 @@ export const Solid = {
    * No filesystem lookups, loading, or rebuilds are needed to open the list.
    */
   documentReferences: bind<[], ReferenceList>("Solid.DocumentReferences", () => []),
+  /**
+   * DocumentThumbnail renders a revision of an already open tab. Never switch
+   * documents, rebuild, read a referenced file or ask a worker to make a preview.
+   * An empty string asks the picker to keep its document icon.
+   */
+  documentThumbnail: bind<[string, number], string>("Solid.DocumentThumbnail", (docID: string, revision: number) => [docID, revision]),
   /** DragCircleRadius resizes a free radius without changing a fixed or dimensioned one. */
   dragCircleRadius: bind<[string, number], Snapshot>("Solid.DragCircleRadius", (entity: string, radius: number) => [entity, radius]),
   /**

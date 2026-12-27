@@ -4308,18 +4308,21 @@ func missingSWFileNames(items []*exchange.SolidWorksOccurrence) int {
 }
 
 func inferredAssemblySummary(s Snapshot) map[string]any {
-	count, overlays := 0, 0
+	count, overlays, bearings := 0, 0, 0
 	for _, list := range [][]ComponentView{s.Assembly.Components, s.Assembly.Leaves} {
 		for _, c := range list {
 			if c.SolidWorks != nil && c.SolidWorks.Inferred && !c.Suppressed {
 				count++
+				if c.SolidWorks.BearingBalls > 0 {
+					bearings++
+				}
 				if c.SolidWorks.CylinderOverlay {
 					overlays++
 				}
 			}
 		}
 	}
-	return map[string]any{"docId": s.DocID, "revision": s.Revision, "title": s.Title, "inferredInstances": count, "cylinderOverlays": overlays, "exactCount": s.ExactReadiness.ExactCount, "meshOnlyCount": s.ExactReadiness.MeshOnlyCount, "exactReady": s.ExactReadiness.Ready, "message": s.Message}
+	return map[string]any{"docId": s.DocID, "revision": s.Revision, "title": s.Title, "inferredInstances": count, "cylinderOverlays": overlays, "fittedBearingInstances": bearings, "exactCount": s.ExactReadiness.ExactCount, "meshOnlyCount": s.ExactReadiness.MeshOnlyCount, "exactReady": s.ExactReadiness.Ready, "message": s.Message}
 }
 
 func addConfigurationSummary(item map[string]any, rc *cad.ResolvedComponent) {
@@ -5879,19 +5882,22 @@ func compactExact(r exchange.Report) any {
 	}{r, "assembled", "unsuppressed", densityBasis}
 }
 
-// Comparisons can guard the inactive tab without switching documents.
-type mcpTabSummary struct {
-	DocTabSummary
-	Revision int `json:"revision"`
-}
-
-func workspaceSummariesLocked(ws *WorkspaceManager) []mcpTabSummary {
-	tabs := ws.summaries()
-	out := make([]mcpTabSummary, len(tabs))
-	for i, t := range tabs {
-		out[i] = mcpTabSummary{t, ws.tabs[i].rev}
+// Thumbnail revisions address a particular tab, including inactive ones.
+func (a *mcpAdapter) tabThumbnail(args mcpWorkspaceArgs) (*mcp.ToolResult, error) {
+	if args.DocID == "" || args.IfRevision == nil || *args.IfRevision <= 0 || args.Path != "" || args.DocKind != "" {
+		return nil, mcp.InvalidParamsError("thumbnail requires docId and ifRevision from workspace status")
 	}
-	return out
+	data, err := a.svc.DocumentThumbnail(args.DocID, *args.IfRevision)
+	if err != nil {
+		return mcp.JSONErrorResult("revision_conflict", "Tab closed or changed. Refresh workspace status.", map[string]any{"docId": args.DocID}), nil
+	}
+	// Avoid changing a client's active edit guards when previewing another tab.
+	meta := map[string]any{"tabId": args.DocID, "tabRevision": *args.IfRevision, "available": data != ""}
+	if data == "" {
+		return mcp.JSONResult(meta), nil
+	}
+	meta["width"], meta["height"] = thumbWidth, thumbHeight
+	return mcp.ImageResult("image/png", data, meta), nil
 }
 
 // Frozen conversion evidence is distinct from the current model. Expose

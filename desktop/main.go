@@ -174,6 +174,20 @@ func (s *Solid) SetGBViews(enabled bool) {
 	}
 }
 
+// Keep the platform's standard window actions. Ctrl+Tab is handled by
+// the canvas so releasing Ctrl can commit just one switch.
+func documentWindowMenu() *mygo.MenuItem {
+	browse := &mygo.MenuItem{Label: "浏览打开的文档… (Ctrl+Tab)", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "browseDocuments") }}
+	if runtime.GOOS == "darwin" {
+		return &mygo.MenuItem{Role: mygo.RoleWindowMenu, Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleMinimize}, {Role: mygo.RoleZoom}, mygo.Separator(), browse, mygo.Separator(), {Role: mygo.RoleFront},
+		}}
+	}
+	return &mygo.MenuItem{Label: "窗口", Submenu: []*mygo.MenuItem{
+		browse, mygo.Separator(), {Role: mygo.RoleMinimize}, {Role: mygo.RoleClose},
+	}}
+}
+
 func buildAppMenu(svc *Solid) *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
@@ -232,6 +246,10 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 			{Label: "适合窗口", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:fit") }},
 			{Label: "剖面视图", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:section") }},
 			mygo.Separator(),
+			{Label: "设计树区域 (F9)", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:tree") }},
+			{Label: "工具栏 (F10)", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:toolbars") }},
+			{Label: "全屏视图 (F11)", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "view:fullscreen") }},
+			mygo.Separator(),
 			{ID: "style.shadedEdges", Type: mygo.MenuItemRadio, Checked: true, Label: "带边线上色", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:shadedEdges") }},
 			{ID: "style.shaded", Type: mygo.MenuItemRadio, Label: "上色", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:shaded") }},
 			{ID: "style.hlv", Type: mygo.MenuItemRadio, Label: "消除隐藏线", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "style:hlv") }},
@@ -284,7 +302,7 @@ func buildAppMenu(svc *Solid) *mygo.Menu {
 			mygo.Separator(),
 			{Label: "设置…", Accelerator: "CmdOrCtrl+,", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "app:settings") }},
 		}},
-		{Role: mygo.RoleWindowMenu},
+		documentWindowMenu(),
 		{Label: "帮助", Submenu: []*mygo.MenuItem{
 			{Label: "快捷键参考", Click: func(_ *mygo.MenuItem, w *mygo.Window) { run(w, "help:shortcuts") }},
 			{Label: "关于 openSolid", Click: func(_ *mygo.MenuItem, w *mygo.Window) {
@@ -473,7 +491,7 @@ func run(w *mygo.Window, command string) {
 		}
 		return
 	}
-	if value, ok := workspaces.Load(w); ok && (command == "app:settings" || command == "newDialog" || command == "home" || strings.HasPrefix(command, "new:") || command == "new" || command == "open") {
+	if value, ok := workspaces.Load(w); ok && (command == "view:fullscreen" || command == "view:tree" || command == "view:toolbars" || command == "app:settings" || command == "newDialog" || command == "home" || strings.HasPrefix(command, "new:") || command == "new" || command == "open") {
 		w.Update(func() { value.(*nativeWorkspace).run(command) })
 		return
 	}

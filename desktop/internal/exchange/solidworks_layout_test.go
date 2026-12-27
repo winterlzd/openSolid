@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -413,5 +414,29 @@ func TestSWSurfaceMassCache(t *testing.T) {
 				t.Fatalf("surface cache at %d: got %g, want %g", i, got, want)
 			}
 		}
+	}
+}
+
+func TestVirtualComponentNames(t *testing.T) {
+	for _, tc := range []struct {
+		in    string
+		id    int
+		group bool
+		want  string
+	}{
+		{"angular contact ball bearing_68_iso.SLDPRT<5>", 8, false, "angularcontactballbearing_68_P8"},
+		{strings.Repeat("齿", 33), 17, false, strings.Repeat("齿", 27) + "_P17"},
+		{strings.Repeat("𠀀", 16), 8, true, strings.Repeat("𠀀", 14) + "_A8"},
+		{strings.Repeat("𠀀", 16), 10, true, strings.Repeat("𠀀", 13) + "_A10"},
+		{"...<1>", 0, false, "Model_P0"},
+	} {
+		got := swVirtualName(tc.in, tc.id, tc.group)
+		if got != tc.want || len(utf16.Encode([]rune(got))) > 31 {
+			t.Errorf("virtual key %q, want %q", got, tc.want)
+		}
+	}
+	common := strings.Repeat("part", 9)
+	if swVirtualName(common, 10, false) == swVirtualName(common, 11, false) {
+		t.Fatal("lost unique suffix")
 	}
 }

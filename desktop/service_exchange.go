@@ -706,8 +706,11 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 		if report.PartitionInstances > 0 {
 			t.last += fmt.Sprintf(" · %d 个实例使用装配内嵌实体", report.PartitionInstances)
 		}
-		if report.InferredInstances > 0 {
-			t.last += fmt.Sprintf(" · %d 个实例已从缓存网格推断可编辑特征，请核对尺寸", report.InferredInstances)
+		if editable := report.InferredInstances - report.FittedBearingInstances; editable > 0 {
+			t.last += fmt.Sprintf(" · %d 个实例已从缓存网格推断可编辑特征，请核对尺寸", editable)
+		}
+		if report.FittedBearingInstances > 0 {
+			t.last += fmt.Sprintf(" · %d 个轴承已拟合为单一实体，请核对尺寸", report.FittedBearingInstances)
 		}
 		if report.CylinderOverlays > 0 {
 			t.last += fmt.Sprintf(" · %d 个实例已核对并去除重叠的圆柱显示面", report.CylinderOverlays)

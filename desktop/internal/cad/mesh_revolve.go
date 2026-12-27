@@ -192,6 +192,9 @@ func meridianLoop(edges []meridianEdge) []meridianEdge {
 // checking the analytic result. It never changes the embedded source.
 func (b *ImportedBody) InferFeatures() (*Document, *Mesh) {
 	fit := b.InferDisplayFeatures()
+	if fit.Document == nil {
+		return nil, nil
+	}
 	return fit.Document, fit.Reference
 }
 
@@ -201,6 +204,9 @@ type DisplayFit struct {
 	Document        *Document
 	Reference       *Mesh
 	CylinderOverlay bool
+	// A fused bearing is checked as a complete kernel rebuild. Its saved
+	// mesh cannot be edited as a set of independent rolling elements.
+	Bearing *BearingFit
 }
 
 // InferDisplayFeatures also records whether a second tessellation of the
@@ -249,20 +255,23 @@ func (b *ImportedBody) InferDisplayFeatures() DisplayFit {
 	for _, axis := range []int{1, 0, 2} {
 		if d := inferTurn(m, faces, areas, axis); d != nil {
 			d.Title = b.Name
-			return DisplayFit{d, m, overlay}
+			return DisplayFit{Document: d, Reference: m, CylinderOverlay: overlay}
 		}
 	}
 	// A separated cylindrical display band supports turned parts only.
 	if overlay {
 		return DisplayFit{}
 	}
+	if b := inferRaceway(m, faces, adjacent); b != nil {
+		return DisplayFit{Reference: m, Bearing: b}
+	}
 	if d := inferBearing(m, faces, adjacent); d != nil {
 		d.Title = b.Name
-		return DisplayFit{d, m, overlay}
+		return DisplayFit{Document: d, Reference: m, CylinderOverlay: overlay}
 	}
 	if d := inferAxialFeatures(m, faces, areas, adjacent); d != nil {
 		d.Title = b.Name
-		return DisplayFit{d, m, overlay}
+		return DisplayFit{Document: d, Reference: m, CylinderOverlay: overlay}
 	}
 	return DisplayFit{}
 }

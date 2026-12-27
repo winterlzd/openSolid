@@ -208,8 +208,7 @@ func swBoxStrips(height float64) []byte {
 func swBandStrips() []byte {
 	const n = 36
 	axis := cad.V3(1, 0, 0)
-	type facet [3]cad.Vec3
-	faces := map[cad.TopoID][]facet{}
+	faces := map[cad.TopoID][]swTestFacet{}
 	for k, span := range [][2]float64{{1, 15}, {1, 6}, {6, 15}} {
 		m := cad.CylinderMesh(axis.Scale(span[0]), axis, 5, span[1]-span[0], n)
 		for i, tri := range m.Tris {
@@ -220,9 +219,15 @@ func swBandStrips() []byte {
 				}
 				id = "band"
 			}
-			faces[id] = append(faces[id], facet{m.Verts[tri[0]], m.Verts[tri[1]], m.Verts[tri[2]]})
+			faces[id] = append(faces[id], swTestFacet{m.Verts[tri[0]], m.Verts[tri[1]], m.Verts[tri[2]]})
 		}
 	}
+	return swFaceStrips(faces, []cad.TopoID{"cyl:top", "cyl:bot", "cyl:side", "band"})
+}
+
+type swTestFacet [3]cad.Vec3
+
+func swFaceStrips(faces map[cad.TopoID][]swTestFacet, order []cad.TopoID) []byte {
 	var b []byte
 	words := func(values ...uint32) {
 		for _, v := range values {
@@ -232,7 +237,7 @@ func swBandStrips() []byte {
 	vec := func(v cad.Vec3) {
 		words(math.Float32bits(float32(v.X)), math.Float32bits(float32(v.Y)), math.Float32bits(float32(v.Z)))
 	}
-	for _, id := range []cad.TopoID{"cyl:top", "cyl:bot", "cyl:side", "band"} {
+	for _, id := range order {
 		triangles := faces[id]
 		count := uint32(len(triangles))
 		words(4, 8, 2, count)

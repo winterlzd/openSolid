@@ -8,6 +8,8 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 
 `workspace` 传入 `{"action":"recent"}` 可只读获取最近十条文件和恢复记录。普通文件带 `path`，有 `recoveryId` 的项目可用 `{"action":"recover","recoveryId":"…"}` 作为未保存副本打开，`backup:true` 表示上次保存的版本。完整恢复列表仍用 `list_recovery`。
 
+`workspace(action="thumbnail",docId="p1",ifRevision=3)` 可预览非活动标签。先用 `workspace(action="status")` 取得 `tabs[].id` 和 `tabs[].revision`。响应包含一个 192 × 120 PNG 和简短说明。返回标识使用 `tabId`、`tabRevision`，以免覆盖活动文档的编辑保护字段。`text` 和 `no_vision` 会话不提供此操作。没有可用的显示几何、正在孤立显示或数据超过[预览上限](GUIDE.md#命令管理器和特征树)时，仅返回 `available:false` 等元数据。标签关闭或版本改变时返回 `revision_conflict`。不会激活标签、加载引用、重建、保存或修改历史。
+
 `workspace.save` 与桌面保存共用写入流程。已有写入任务时会返回忙碌错误。如果写入期间切换标签或文档版本改变，会放弃临时文件。重新读取 `workspace.status` 核对文档和修订号后再保存。
 
 未命名零件在工作区和摘要中统一显示为 `*零件`，请按 `docId` 区分同名标签。`dirty` 独立表示是否有未保存的编辑。可以通过 `workspace` 传入 `{"action":"new","docKind":"part","title":"支板"}`，或在 `build_part` 中同时指定 `newPart:true` 和 `title`。省略标题时不自动编号。
@@ -1287,18 +1289,21 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `unverifiedCuts` | 检测到绑定分区但未能确认切除的记录，保留原零件 | 需另行核对 |
 | `partitionInstances` | 缺少源零件时与整个实例匹配的内嵌实体 | `solidWorks.bodyPartition` |
 | `inferredInstances` | 通过 OCCT 核对的推断件 | `solidWorks.inferred` |
+| `fittedBearingInstances` | 通过拟合重建为单实体的轴承实例数 | `solidWorks.bearingBalls` 记录滚珠数量 |
 | `cylinderOverlays` | 推断件中分离出重复圆柱显示面的实例数 | `solidWorks.cylinderOverlay` |
 | `meshInstances` | 仅有缓存网格 | `solidWorks.meshOnly` |
 
-后三项为零时省略。`missing`、`unsupported` 记录原始引用问题，可能包含已恢复实例。存在活动网格时不能导出整机精确 STEP。精确特征数按实例累计，一个零件可能有多个特征，导入的实体基体本身没有原始特征历史。
+`inferredInstances`、`fittedBearingInstances`、`cylinderOverlays` 和 `meshInstances` 为零时省略。`missing`、`unsupported` 记录原始引用问题，可能包含已恢复实例。存在活动网格时不能导出整机精确 STEP。精确特征数按实例累计，一个零件可能有多个特征，导入的实体基体本身没有原始特征历史。
 
 `import.mixedInstances` 统计 `loadedInstances` 中同时含独立曲面和实体的实例，零值省略。`loadedDefinitions` 按已使用的源零件配置去重。`cachedDefinitions` 是复用工作区几何的源定义数，与显示缓存的 `cachedInstances` 分开统计。装配切除计数不再计入缺件恢复总数。空子装配保留 `solidWorks.emptyAssembly` 标记和位姿，不计作零件。装配显示和质量只计实体。活动独立曲面随 `sldasm` 导出，仍会阻止整机精确 STEP 导出。用 `assembly(action="inspect")` 的 `components[].importedSurfaceFaces` 或子装配的 `leaves[].importedSurfaceFaces` 定位零件。`open_part` 返回相同的源曲面数，可在零件标签中单独导出精确 STEP。
 
 使用 `assembly(action="inspect",componentId="c3")` 获取子装配的 `leaves[].id`，再调用 `assembly(action="open_part",docId="a1",revision=5,componentId="c3/c2")`。用当前装配的文档标识、修订号和实际零件路径替换示例值。返回活动零件的 `docId`、`revision`、`features`、`sketches` 和 `exactReady`。编辑会同步到这一实例。切回装配并重新读取修订号，再另存 `.osa`。适用于自包含的 SOLIDWORKS 装配中的活动内嵌零件。
 
+工作区能力 `solidWorksBearingFit` 表示具备单排球轴承简化件拟合能力。`fittedBearingInstances` 属于 `inferredInstances`。含此类零件时 `assembly(action="infer_features")` 还会返回 `bearingGeometry:"singleSolid"`。内圈、外圈和球构成一个静态实体，不能据此获得滚动配合或独立运动。请对照图纸核查尺寸。
+
 工作区能力 `solidWorksCylinderOverlay` 表示支持识别重复的圆柱显示面。仅处理同轴、等径、同范围且朝外的完整显示面，保留的一层须与其余面闭合。导入报告和 `assembly(action="infer_features")` 的 `cylinderOverlays` 是 `inferredInstances` 的子集。它不表示创建了螺纹。
 
-对于已有的独立刚性装配，`assembly(action="infer_features",docId="...",revision=...)` 在新标签页创建副本，默认保留全部组件。`params={"inferredOnly":true}` 仅保留之前和本次重建的活动推断件及其已编辑参数，排除导入实体和剩余网格。返回新文档的 `docId`、`revision`、`inferredInstances`、`exactCount`、`meshOnlyCount` 和 `exactReady`。显示缓存无法恢复原始特征历史、约束和配合，推断尺寸须核对。详见[识别范围与验证条件](GUIDE.md#从缓存网格推断特征)。
+对于已有的独立刚性装配，`assembly(action="infer_features",docId="...",revision=...)` 在新标签页创建副本，默认保留全部组件。`params={"inferredOnly":true}` 仅保留之前和本次重建的活动推断件及其已编辑参数，包括以单一实体保存的拟合轴承，排除直接读取的原始实体和剩余网格。返回新文档的 `docId`、`revision`、`inferredInstances`、`exactCount`、`meshOnlyCount` 和 `exactReady`。显示缓存无法恢复原始特征历史、约束和配合，推断尺寸须核对。详见[识别范围与验证条件](GUIDE.md#从缓存网格推断特征)。
 
 若预查报告中有 `mateRecords`，可在完整导入时请求重建。`indexedMateKinds` 仅统计类型已确认的记录，合计可小于 `mateRecords`，几何是否能匹配须看重建结果。`recoverMates` 不能和 `reportOnly`、`useCachedMeshes` 或 `allowPartial` 同用。
 

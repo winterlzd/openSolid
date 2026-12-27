@@ -22,8 +22,27 @@ func (s *nativeWorkspace) applicationMenu() {
 	})
 }
 
+type workspaceLayout struct {
+	managerHidden, toolsHidden, minimized bool
+}
+
+// A window has two independent sets of pane and ribbon choices. Swap
+// them once per native mode transition, including system-initiated ones.
+func (s *nativeWorkspace) applyFullScreen(full bool) {
+	if s.fullScreen.Peek() == full {
+		return
+	}
+	next := s.otherLayout
+	s.otherLayout = workspaceLayout{s.managerHidden.Peek(), s.toolsHidden.Peek(), s.minimized.Peek()}
+	s.revealMenu.Set(false)
+	s.fullScreen.Set(full)
+	s.managerHidden.Set(next.managerHidden)
+	s.toolsHidden.Set(next.toolsHidden)
+	s.minimized.Set(next.minimized)
+}
+
 func (s *nativeWorkspace) toggleWorkspace(key string) {
-	if s.state.Peek().DocType == "home" || s.dialog.Peek() != nil || s.home.open.Peek() ||
+	if s.state.Peek().DocType == "home" && !(key == "F11" && s.fullScreen.Peek()) || s.dialog.Peek() != nil || s.home.open.Peek() ||
 		s.settingsOpen || s.searchOpen.Peek() || s.newOpen.Peek() {
 		return
 	}
@@ -32,6 +51,12 @@ func (s *nativeWorkspace) toggleWorkspace(key string) {
 		s.managerHidden.Set(!s.managerHidden.Peek())
 	case "F10":
 		s.toolsHidden.Set(!s.toolsHidden.Peek())
+	case "F11":
+		if s.window == nil {
+			s.applyFullScreen(!s.fullScreen.Peek())
+			return
+		}
+		s.window.ToggleFullScreen()
 	}
 }
 

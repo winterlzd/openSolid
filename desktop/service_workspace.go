@@ -27,6 +27,7 @@ const (
 
 // DocTabSummary describes one open document tab for the UI tab bar and pickers.
 type DocTabSummary struct {
+	Revision       int                       `json:"revision"`
 	Configurations []cad.ConfigurationChoice `json:"configurations,omitempty"`
 	ID             string                    `json:"id"`
 	Kind           string                    `json:"kind"` // "part" | "assembly" | "drawing"
@@ -365,6 +366,7 @@ func (wm *WorkspaceManager) summaries() []DocTabSummary {
 	out := make([]DocTabSummary, 0, len(wm.tabs))
 	for _, t := range wm.tabs {
 		out = append(out, DocTabSummary{
+			Revision:       t.rev,
 			Configurations: t.partDoc.ConfigurationChoices(),
 			ID:             t.id,
 			Kind:           string(t.kind),
