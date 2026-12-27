@@ -3,15 +3,26 @@
 // integrations and exposes poorly converged higher moments.
 #include "operations.hpp"
 
+#include <Adaptor2d_Curve2d.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <BRep_Tool.hxx>
+#include <GCE2d_MakeSegment.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Precision.hxx>
 #include <GProp_GProps.hxx>
 #include <Standard_Failure.hxx>
 #include <TColStd_Array1OfReal.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <TopoDS_Wire.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec.hxx>
 #include <gp_Vec2d.hxx>
@@ -172,8 +183,9 @@ struct RuledBoundary {
     }
 
     template<size_t N>
-    bool evaluate(const BRepAdaptor_Curve2d &curve, double lo, double hi,
+    bool evaluate(const Adaptor2d_Curve2d &curve, double lo, double hi,
                   const Nodes (&rule)[N], Flux &out) const {
+        const double radius=area && surface.GetType()==GeomAbs_Cylinder ? surface.Cylinder().Radius() : 0.;
         for (auto pair:rule) for (double x:{-pair[0],pair[0]}) {
             gp_Pnt2d uv;
             gp_Vec2d d;
@@ -181,6 +193,13 @@ struct RuledBoundary {
             const double span=(alongU ? uv.X() : uv.Y())-start;
             const double weight=pair[1]*(hi-lo)*span*.25*(alongU ? d.Y() : -d.X());
             if (weight==0.) continue;
+            if (radius>0.) {
+                // The area Jacobian is constant on the whole cylinder.
+                const double value=weight*2.*radius;
+                out.sums[0]+=value;
+                out.magnitudes[0]+=std::abs(value);
+                continue;
+            }
             // Two-point Gauss is exact for moments: position and normal
             // are affine and their scalar product is at most linear in r.
             constexpr double node=.577350269189625765;
@@ -208,7 +227,7 @@ struct RuledBoundary {
         return true;
     }
 
-    bool segment(const BRepAdaptor_Curve2d &curve, double a, double b,
+    bool segment(const Adaptor2d_Curve2d &curve, double a, double b,
                  double sign, int depth=0) const {
         if (--sum.budget<0) return false;
         Flux fine,coarse;
@@ -227,7 +246,7 @@ struct RuledBoundary {
 
     // Split each pcurve span at crossings of knots in the non-linear
     // parameter. A spline pcurve need not have a linear parameterization.
-    bool edge(const BRepAdaptor_Curve2d &curve, const std::vector<double> &knots,
+    bool edge(const Adaptor2d_Curve2d &curve, const std::vector<double> &knots,
               double sign) const {
         const int n=curve.NbIntervals(GeomAbs_CN);
         if (n<1 || n>sum.budget) return false;
@@ -261,6 +280,53 @@ struct RuledBoundary {
         }
         return true;
     }
+
+    // Green's theorem requires a closed path in parameter space. On
+    // imported threads the two pcurves at a *shared* vertex may end at
+    // slightly different positions, both within its model tolerance.
+    // Integrate the short missing interval, without healing or modifying
+    // any geometry. Never bridge a seam or join separate wires.
+    bool junction(const TopoDS_Vertex &vertex, const gp_Pnt2d &a, const gp_Pnt2d &b,
+                  const std::vector<double> &knots) const {
+        if (a.IsEqual(b,Precision::PConfusion())) return true;
+        if ((surface.IsUPeriodic() && std::abs(b.X()-a.X())>surface.UPeriod()*.5) ||
+            (surface.IsVPeriodic() && std::abs(b.Y()-a.Y())>surface.VPeriod()*.5)) return false;
+        const auto point=BRep_Tool::Pnt(vertex);
+        const auto tolerance=BRep_Tool::Tolerance(vertex)+Precision::Confusion();
+        for (double f:{0.,.25,.5,.75,1.}) {
+            const auto p=surface.Value(a.X()+f*(b.X()-a.X()),a.Y()+f*(b.Y()-a.Y()));
+            if (!(point.Distance(p)<=tolerance)) return false;
+        }
+        return edge(Geom2dAdaptor_Curve(GCE2d_MakeSegment(a,b).Value()),knots,1.);
+    }
+
+    bool wire(const TopoDS_Wire &w, const TopoDS_Face &face,
+              const std::vector<double> &knots) const {
+        int remaining=0;
+        for (TopExp_Explorer it(w,TopAbs_EDGE);it.More();it.Next()) ++remaining;
+        gp_Pnt2d startUV,endUV;
+        TopoDS_Vertex startVertex,previous;
+        for (BRepTools_WireExplorer it(w,face);it.More();it.Next()) {
+            // A disconnected or branched wire can be only partly visited.
+            if (--remaining<0) return false;
+            const auto &e=it.Current();
+            if (e.Orientation()!=TopAbs_FORWARD && e.Orientation()!=TopAbs_REVERSED) return false;
+            BRepAdaptor_Curve2d curve(e,face);
+            const bool forward=e.Orientation()==TopAbs_FORWARD;
+            const auto a=curve.Value(forward ? curve.FirstParameter() : curve.LastParameter());
+            const auto v=TopExp::FirstVertex(e,Standard_True);
+            if (v.IsNull()) return false;
+            if (startVertex.IsNull()) {
+                startUV=a;
+                startVertex=v;
+            } else if (!v.IsSame(previous) || !junction(v,endUV,a,knots)) return false;
+            if (!edge(curve,knots,forward ? 1. : -1.)) return false;
+            endUV=curve.Value(forward ? curve.LastParameter() : curve.FirstParameter());
+            previous=TopExp::LastVertex(e,Standard_True);
+        }
+        return !remaining && !startVertex.IsNull() && previous.IsSame(startVertex) &&
+               junction(startVertex,endUV,startUV,knots);
+    }
 };
 
 bool ruled(const TopoDS_Face &input, const BRepAdaptor_Surface &s, bool area, Sum &sum) {
@@ -271,15 +337,29 @@ bool ruled(const TopoDS_Face &input, const BRepAdaptor_Surface &s, bool area, Su
         // ends of a ruling give a rational, non-affine parameter.
         const int nu=s.NbUPoles(), nv=s.NbVPoles();
         if (std::max(nu,nv)>4097 || std::max(nu,nv)<8) return false;
-        alongU=s.UDegree()==1 && nu==2 && !s.IsUPeriodic();
-        if (!alongU && !(s.VDegree()==1 && nv==2 && !s.IsVPeriodic())) return false;
+        // A trimmed patch may have extension poles outside the face.
+        // Extra knots outside the active span do not break affinity.
         const auto spline=s.BSpline();
-        if (spline.IsNull()) return false;
-        for (int i=1;i<=(alongU ? nv : nu);++i) {
-            if (alongU ? spline->Weight(1,i)!=spline->Weight(2,i)
-                       : spline->Weight(i,1)!=spline->Weight(i,2)) return false;
-        }
-    } else if (s.GetType()==GeomAbs_Cylinder && !area) {
+        if (spline.IsNull() || nu*nv>65536) return false;
+        auto affine=[&](bool u) {
+            if (u ? s.UDegree()!=1 || s.IsUPeriodic() : s.VDegree()!=1 || s.IsVPeriodic()) return false;
+            const double lo=u ? s.FirstUParameter() : s.FirstVParameter();
+            const double hi=u ? s.LastUParameter() : s.LastVParameter();
+            const int nk=u ? spline->NbUKnots() : spline->NbVKnots();
+            for (int k=2;k<nk;++k) {
+                const double knot=u ? spline->UKnot(k) : spline->VKnot(k);
+                if (knot>lo && knot<hi) return false;
+            }
+            for (int i=1;i<=(u ? nv : nu);++i) {
+                const double w=u ? spline->Weight(1,i) : spline->Weight(i,1);
+                for (int j=2;j<=(u ? nu : nv);++j)
+                    if ((u ? spline->Weight(j,i) : spline->Weight(i,j))!=w) return false;
+            }
+            return true;
+        };
+        alongU=affine(true);
+        if (!alongU && !affine(false)) return false;
+    } else if (s.GetType()==GeomAbs_Cylinder) {
         // Ordinary cylinders are already cheap. Threaded cylinders can
         // have many hundreds of pcurve spans along each boundary.
         bool complex=false;
@@ -297,11 +377,8 @@ bool ruled(const TopoDS_Face &input, const BRepAdaptor_Surface &s, bool area, Su
     const double start=alongU ? s.FirstUParameter() : s.FirstVParameter();
     RuledBoundary boundary{s,alongU,area,start,sum};
     sum.budget=65536;
-    for (TopExp_Explorer it(face,TopAbs_EDGE);it.More();it.Next()) {
-        const auto &edge=TopoDS::Edge(it.Current());
-        if (edge.Orientation()!=TopAbs_FORWARD && edge.Orientation()!=TopAbs_REVERSED) continue;
-        const double sign=edge.Orientation()==TopAbs_FORWARD ? 1. : -1.;
-        if (!boundary.edge(BRepAdaptor_Curve2d(edge,face),knots,sign)) return false;
+    for (TopExp_Explorer it(face,TopAbs_WIRE);it.More();it.Next()) {
+        if (!boundary.wire(TopoDS::Wire(it.Current()),face,knots)) return false;
     }
     if (!(std::abs(sum.total[0])>1.e-8*sum.absoluteVolume)) return false;
     for (double x:sum.total) if (!std::isfinite(x)) return false;

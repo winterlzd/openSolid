@@ -82,8 +82,8 @@ public static class VerifySolidWorks {
     }
 
     public class Instance {
-        public int Solids;
-        public double VolumeMM3;
+        public int Solids, SurfaceFaces;
+        public double VolumeMM3, SurfaceAreaMM2;
         public bool DefinitionVolume;
         public string Name;
     }
@@ -100,6 +100,14 @@ public static class VerifySolidWorks {
         if (bodies == null || bodies.Length == 0)
             throw new IOException("No solid bodies for " + c.Name2);
         var result = new Instance { Solids = bodies.Length, Name = c.Name2 };
+        object sheetInfo;
+        var sheets = c.GetBodies3((int)swBodyType_e.swSheetBody, out sheetInfo) as object[];
+        if (sheets != null) {
+            foreach (Body2 sheet in sheets) {
+                result.SurfaceFaces += sheet.GetFaceCount();
+                result.SurfaceAreaMM2 += SheetArea(sheet);
+            }
+        }
         // GetMassProperties on a Body2 offers no accuracy setting. Only
         // ordinary, unmodified occurrences in the active part configuration
         // can use the document's high-accuracy volume. Assembly cuts must
@@ -171,6 +179,8 @@ public static class VerifySolidWorks {
         if (!viewOnly) {
             var verified = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             result.InstanceGeometry = parts.Select(c => MeasureInstance(c, verified)).ToArray();
+            result.SurfaceFaces = result.InstanceGeometry.Sum(i => i.SurfaceFaces);
+            result.SurfaceAreaMM2 = result.InstanceGeometry.Sum(i => i.SurfaceAreaMM2);
         }
     }
 
@@ -195,11 +205,14 @@ public static class VerifySolidWorks {
                 Instance size = measured.InstanceGeometry[i];
                 Instance reference = geometry[parts[index]];
                 index = parts.FindIndex(j => SamePosition(p, expected.Placements[j]) &&
+                    size.SurfaceFaces == geometry[j].SurfaceFaces &&
+                    Math.Abs(size.SurfaceAreaMM2 - geometry[j].SurfaceAreaMM2) <= Math.Max(1e-6, geometry[j].SurfaceAreaMM2 * 1e-5) &&
                     size.Solids == geometry[j].Solids && Math.Abs(size.VolumeMM3 - geometry[j].VolumeMM3) <=
                     Math.Max(1e-6, geometry[j].VolumeMM3 * 1e-5));
                 if (index < 0) throw new GeometryMismatch(String.Format(System.Globalization.CultureInfo.InvariantCulture,
-                    "Geometry at {0}: {1} solids, {2:R} mm3, expected {3} solids, {4:R} mm3",
-                    size.Name, size.Solids, size.VolumeMM3, reference.Solids, reference.VolumeMM3));
+                    "Geometry at {0} is {1} solids, {2:R} mm3, {5} sheet faces, {6:R} mm2, expected {3} solids, {4:R} mm3, {7} sheet faces, {8:R} mm2",
+                    size.Name, size.Solids, size.VolumeMM3, reference.Solids, reference.VolumeMM3,
+                    size.SurfaceFaces, size.SurfaceAreaMM2, reference.SurfaceFaces, reference.SurfaceAreaMM2));
             }
             parts.RemoveAt(index);
         }
@@ -260,13 +273,17 @@ public static class VerifySolidWorks {
 
     // The fourth mass-property value on a sheet is area (m²), not volume.
     // Face2.GetArea is an approximation and cannot be summed reliably.
+    static double SheetArea(Body2 b) {
+        double[] values = b.GetMassProperties(1000) as double[];
+        if (values == null || values.Length < 4 || !(values[3] > 0) || Double.IsInfinity(values[3]))
+            throw new IOException("Missing sheet area in " + b.Name);
+        return SurfaceIntegral.Measure(b, false, values[3] * 1e6);
+    }
+
     static void MeasureSurfaces(PartDoc part, Expected result) {
         foreach (Body2 b in Bodies(part, 1)) {
-            double[] values = b.GetMassProperties(1000) as double[];
-            if (values == null || values.Length < 4 || !(values[3] > 0) || Double.IsInfinity(values[3]))
-                throw new IOException("Missing sheet area in " + b.Name);
             result.SurfaceFaces += b.GetFaceCount();
-            result.SurfaceAreaMM2 += SurfaceIntegral.Measure(b, false, values[3] * 1e6);
+            result.SurfaceAreaMM2 += SheetArea(b);
         }
     }
 
@@ -345,6 +362,9 @@ public static class VerifySolidWorks {
                     throw new IOException("Missing or unresolved original component");
                 source = new Expected();
                 ReadPlacements(items, source);
+                row["originalSurfaceFaces"] = source.SurfaceFaces;
+                row["originalSurfaceAreaMM2"] = source.SurfaceAreaMM2;
+                CheckSurfaces(actual, source, "original", 1e-5);
                 row["originalInstances"] = source.InstanceGeometry.Length;
                 row["originalDefinitionVolumes"] = source.InstanceGeometry.Count(s => s.DefinitionVolume);
                 try { CheckPlacements(source, actual); }
@@ -472,6 +492,8 @@ public static class VerifySolidWorks {
                     throw new IOException("Missing or unresolved component");
                 row["components"] = actual.Components = items.Length;
                 ReadPlacements(items, actual);
+                row["surfaceFaces"] = actual.SurfaceFaces;
+                row["surfaceAreaMM2"] = actual.SurfaceAreaMM2;
                 row["checkedInstances"] = actual.InstanceGeometry.Length;
                 row["definitionVolumes"] = actual.InstanceGeometry.Count(s => s.DefinitionVolume);
                 row["groupPlacements"] = actual.GroupPlacements.Length;
@@ -480,6 +502,8 @@ public static class VerifySolidWorks {
                 if (expected != null) {
                     if (items.Cast<Component2>().Any(c => !c.IsFixed()))
                         throw new IOException("Unexpected floating component");
+                    row["sourceSurfaceAreaMM2"] = expected.SurfaceAreaMM2;
+                    CheckSurfaces(actual, expected, "openSolid", 1e-5);
                     CheckPlacements(actual, expected);
                     row["compareInstanceGeometry"] = expected.InstanceGeometry != null;
                     row["placements"] = expected.Placements.Length;
@@ -506,6 +530,8 @@ public static class VerifySolidWorks {
             if (type == 2) {
                 rebuiltAssembly = new Expected();
                 ReadPlacements((object[])((AssemblyDoc)doc).GetComponents(false), rebuiltAssembly);
+                row["rebuiltSurfaceAreaMM2"] = rebuiltAssembly.SurfaceAreaMM2;
+                CheckSurfaces(rebuiltAssembly, actual, "before rebuild", 1e-7);
                 CheckPlacements(rebuiltAssembly, actual);
             }
             if (CheckBodies(doc) != checkedBodies) throw new IOException("Body count changed on rebuild");

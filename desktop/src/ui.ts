@@ -1465,7 +1465,7 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
         if (it.id?.startsWith("export:") && exactExports.has(it.id.slice(7))) {
           if (it.id === "export:f3d" && !/^(Win|Mac)/i.test(navigator.platform))
             return { ...it, disabled: true, reason: "需要 macOS 或 Windows 上的 Autodesk Fusion，可改用精确 STEP" };
-          const reason = exactUnavailable(latestTopBar.snapshot, it.id !== "export:step-exact");
+          const reason = exactUnavailable(latestTopBar.snapshot, it.id !== "export:step-exact" && it.id !== "export:sldasm");
           if (reason) return { ...it, disabled: true, reason };
           const r = latestTopBar.snapshot.exactReadiness;
           if (r && r.meshOnlyCount > 0) {
@@ -1475,7 +1475,7 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
               reason: r.warning || "包含仅网格特征，点击查看受限详情与替代导出方式",
             };
           }
-          if (r && latestTopBar.snapshot.docType === "assembly" && r.hasOpenSurface) {
+          if (r && latestTopBar.snapshot.docType === "assembly" && r.hasOpenSurface && it.id !== "export:sldasm") {
             return {
               ...it,
               label: `${it.label} (含开放曲面)`,
@@ -3030,7 +3030,7 @@ export function renderStatusBar(state: StatusBarState, handlers: StatusBarHandle
         exactBtn.className = "stat stat-btn stat-exact mesh-only";
         exactBtn.title = k.reason || t("未获得可用的精确实体");
       } else if (docType === "assembly" && r?.hasOpenSurface) {
-        exactBtn.textContent = t("⚠ 含开放曲面(仅网格导出)");
+        exactBtn.textContent = t("⚠ 含开放曲面（装配 STEP 受限）");
         exactBtn.className = "stat stat-btn stat-exact mesh-only";
         exactBtn.title = readinessText(r, true);
       } else if (r?.ready) {
@@ -6103,7 +6103,7 @@ export type ExactExportDecision = "proceed" | "mesh-step" | "cancel";
 function formatMeshOnlyListHTML(r: ExactReadinessSummary): string {
   const items = r.meshOnlyFeatures ?? [];
   if (items.length === 0 && r.hasOpenSurface) {
-    return `<ul class="exact-warn-list"><li><strong>开放曲面</strong><span>装配体精确 STEP 导出仅支持封闭实体，请先加厚曲面。</span></li></ul>`;
+    return `<ul class="exact-warn-list"><li><strong>开放曲面</strong><span>装配体精确 STEP 导出仅支持封闭实体。SLDASM 可保留同时含实体和开放曲面的零件。</span></li></ul>`;
   }
   return `<ul class="exact-warn-list">${items
     .map(
@@ -6122,7 +6122,7 @@ export function confirmStepIgesExport(snap: SnapshotEx, format: string): Promise
   if (!r) return Promise.resolve("proceed");
   const isExact = exactExports.has(format);
   const isMeshStep = format === "step" || format === "stp";
-  const blockedExact = isExact && (r.meshOnlyCount > 0 || (snap.docType === "assembly" && r.hasOpenSurface));
+  const blockedExact = isExact && (r.meshOnlyCount > 0 || (format !== "sldasm" && snap.docType === "assembly" && r.hasOpenSurface));
   const warnMeshStep = isMeshStep && r.meshOnlyCount > 0;
   if (!blockedExact && !warnMeshStep) {
     return Promise.resolve("proceed");

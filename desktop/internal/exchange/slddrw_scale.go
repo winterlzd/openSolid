@@ -23,7 +23,9 @@ func swLinearFilters(source, target, start, count int) []swLinearFilter {
 	out := make([]swLinearFilter, count)
 	weights := make([]float64, 0, 2*(source+count))
 	for i := range out {
-		pos := (float64(i+start)+.5)*scale - .5
+		// Round the scaled center before shifting it. Fusing the
+		// subtraction on arm64 can bias an exact 50:50 sample.
+		pos := float64((float64(i+start)+.5)*scale) - .5
 		lo := max(0, int(math.Floor(pos-radius)))
 		hi := min(source, int(math.Ceil(pos+radius)))
 		first := len(weights)

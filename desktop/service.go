@@ -1181,7 +1181,7 @@ func (s *Solid) exportDialog(format string, target exportTarget) (string, error)
 			return "", fmt.Errorf("装配精确交换请选择 STEP")
 		}
 		if (ext == "step-exact" || ext == "sldasm") && t.asmDoc != nil {
-			if summary, _ := t.asmDoc.ExactReadiness(t.asmBuild); summary.MeshOnlyCount > 0 || summary.HasOpenSurface {
+			if summary, _ := t.asmDoc.ExactReadiness(t.asmBuild); summary.MeshOnlyCount > 0 || ext == "step-exact" && summary.HasOpenSurface {
 				s.mu.Unlock()
 				return "", fmt.Errorf("%s", summary.Warning)
 			}

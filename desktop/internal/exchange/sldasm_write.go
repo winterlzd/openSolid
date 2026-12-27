@@ -172,7 +172,7 @@ func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPl
 			checked = body
 			doc := cad.NewDocument()
 			doc.Imported = body
-			lo, hi := cad.BodyBounds(doc.Rebuild().Bodies)
+			lo, hi := cad.BodyBounds(doc.Rebuild().ActiveFaceMeshes())
 			child.box = swBounds{Min: [3]float64{lo.X * .001, lo.Y * .001, lo.Z * .001}, Max: [3]float64{hi.X * .001, hi.Y * .001, hi.Z * .001}}
 			if !child.box.valid() {
 				return fmt.Errorf("组件视图范围无效")
@@ -339,7 +339,7 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 	if r.Loaded != before.Instances || r.Definitions != before.Parts || r.Subassemblies != before.Subassemblies {
 		return Report{}, fmt.Errorf("SLDASM 回读组件数量不符")
 	}
-	loaded, err := doc.ExactAssembly(doc.Rebuild(nil))
+	loaded, err := doc.ExactAssemblyWithSheets(doc.Rebuild(nil))
 	if err != nil {
 		return Report{}, err
 	}
@@ -350,7 +350,7 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 	if err != nil {
 		return Report{}, err
 	}
-	if !sameExchangeGeometry(before.Model, after.Model) {
+	if before.Model.SurfaceFaces != after.Model.SurfaceFaces || !sameExchangeGeometry(before.Model, after.Model) {
 		return Report{}, fmt.Errorf("SLDASM 回读实体数、体积或面积不符")
 	}
 	if before.MassProperties == nil || after.MassProperties == nil || math.Abs(before.MassProperties.Mass-after.MassProperties.Mass) > 1e-5*before.MassProperties.Mass {

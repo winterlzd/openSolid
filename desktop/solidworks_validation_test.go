@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,8 +16,8 @@ import (
 )
 
 type swExpectedInstance struct {
-	Solids    uint32
-	VolumeMM3 float64
+	Solids, SurfaceFaces      uint32
+	VolumeMM3, SurfaceAreaMM2 float64
 }
 
 type swExpectedSheet struct {
@@ -33,6 +34,59 @@ func swWorldPose(p cad.Pose) []float64 {
 type swValidationCase struct {
 	source, name, format string
 	book                 bool
+}
+
+// Two occurrences must each retain the separate 20 x 20 mm sheet. It
+// is outside the solid envelope, contributes area and has no mass.
+func mixedAssemblyFixture(t *testing.T) string {
+	t.Helper()
+	part := cad.NewPresetPart("block")
+	part.Title = "带片体的零件"
+	sk := &cad.Sketch{ID: part.NewID("sk"), Name: "片体草图", Plane: cad.PlaneXY(), Support: "Front"}
+	sk.Entities = []*cad.Entity{{ID: part.NewID("e"), Kind: cad.EntityLine, Pts: []cad.Vec2{cad.V2(-10, 100), cad.V2(10, 100)}}}
+	part.Sketches = append(part.Sketches, sk)
+	part.Features = append(part.Features, &cad.Feature{ID: part.NewID("f"), Name: "片体", Kind: cad.FeatSurfaceExtrude,
+		Op: "surface", SketchID: sk.ID, Depth: 20})
+	a := cad.NewAssemblyDoc("混合片体装配")
+	for i := range 2 {
+		p := cad.IdentityPose()
+		p.Pos = cad.V3(200*float64(i), 0, 0)
+		a.Components = append(a.Components, &cad.AssemblyComponent{ID: a.NewID("c"), Name: fmt.Sprintf("带片体的零件<%d>", i+1),
+			PartName: part.Title, InstanceNum: i + 1, EmbeddedPart: part, Pose: p, Fixed: true})
+	}
+	data, err := cad.MarshalAssembly(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "混合片体装配.osa")
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestSolidWorksMixedAssemblyPlan(t *testing.T) {
+	s := newSolid()
+	if _, err := s.OpenPath(mixedAssemblyFixture(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.exactPlan(exportTarget{}); err == nil {
+		t.Fatal("STEP must not drop the sheets")
+	}
+	job, err := s.exactPlan(exportTarget{allowAssemblySheets: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := job.assembly
+	if p == nil || len(p.Parts) != 1 || len(p.Instances) != 2 || p.Instances[1].Pose.Pos.X != 200 {
+		t.Fatal("incorrect mixed assembly plan", p)
+	}
+	if exchange.Available() {
+		def, err := exchange.InspectPart(p.Parts[0], 0)
+		if err != nil || def.Model.Solids != 1 || def.Model.SurfaceFaces != 1 || math.Abs(def.Model.SurfaceArea-400) > 1e-6 {
+			t.Fatal("missing separate sheet", def, err)
+		}
+	}
 }
 
 // An optional local manifest lets the same checks run on third-party
@@ -60,7 +114,7 @@ func swValidationCases(t *testing.T) []swValidationCase {
 	}
 	list := os.Getenv("OPEN_SOLID_SW_VERIFY_LIST")
 	if list == "" {
-		files = append(files, machinedAssemblyFixture(t), emptyFrameFixture(t))
+		files = append(files, machinedAssemblyFixture(t), emptyFrameFixture(t), mixedAssemblyFixture(t))
 	} else {
 		data, err := os.ReadFile(list)
 		if err != nil {
@@ -176,9 +230,15 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 					t.Fatal(err)
 				}
 				expected.VolumeMM3 = report.Model.Volume
+				expected.SurfaceFaces = report.Model.SurfaceFaces
+				expected.SurfaceAreaMM2 = report.Model.SurfaceArea
 				if tc.format == "sldasm" {
 					expected.Components = report.Instances + report.Subassemblies
-					plan, err := tab.asmDoc.ExactAssembly(tab.asmBuild)
+					if tc.name == "混合片体装配" && os.Getenv("OPEN_SOLID_SW_VERIFY_LIST") == "" &&
+						(report.Instances != 2 || report.Model.Solids != 2 || report.Model.SurfaceFaces != 2 || math.Abs(report.Model.SurfaceArea-800) > 1e-6) {
+						t.Fatalf("expected two solids plus two 400 mm² sheets: %+v", report.Model)
+					}
+					plan, err := tab.asmDoc.ExactAssemblyWithSheets(tab.asmBuild)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -203,7 +263,8 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 						if err != nil {
 							t.Fatalf("cannot inspect assembly definition %d: %v", i, err)
 						}
-						defs[i] = swExpectedInstance{metrics.Model.Solids, metrics.Model.Volume}
+						defs[i] = swExpectedInstance{Solids: metrics.Model.Solids, VolumeMM3: metrics.Model.Volume,
+							SurfaceFaces: metrics.Model.SurfaceFaces, SurfaceAreaMM2: metrics.Model.SurfaceArea}
 					}
 					for _, part := range plan.Instances {
 						expected.Placements = append(expected.Placements, swWorldPose(part.Pose))
@@ -211,8 +272,6 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 					}
 				} else {
 					expected.Solids = report.Model.Solids
-					expected.SurfaceFaces = report.Model.SurfaceFaces
-					expected.SurfaceAreaMM2 = report.Model.SurfaceArea
 					expected.HiddenSolids = []uint32{}
 					for i, b := range snap.Bodies {
 						if b.Hidden {

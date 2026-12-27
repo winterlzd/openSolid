@@ -102,6 +102,18 @@ func (build *AssemblyBuildResult) TravelPlaneOffsets(moving, fixed string, direc
 // Hidden components are included, suppressed components are omitted, and
 // assembled (non-exploded) poses are preserved without mutating any document.
 func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyPlan, error) {
+	return a.assemblyPlan(build, false)
+}
+
+// ExactAssemblyWithSheets is for inspection and SLDASM export. Each
+// physical component still requires a solid. Retain its separate sheets
+// in the definition and measure their area apart from volume and mass.
+// STEP assembly exchange and collision checks use ExactAssembly.
+func (a *AssemblyDoc) ExactAssemblyWithSheets(build *AssemblyBuildResult) (*ExactAssemblyPlan, error) {
+	return a.assemblyPlan(build, true)
+}
+
+func (a *AssemblyDoc) assemblyPlan(build *AssemblyBuildResult, allowSheets bool) (*ExactAssemblyPlan, error) {
 	if a == nil {
 		return nil, fmt.Errorf("未找到装配文档")
 	}
@@ -109,7 +121,7 @@ func (a *AssemblyDoc) ExactAssembly(build *AssemblyBuildResult) (*ExactAssemblyP
 		return nil, err
 	}
 
-	return a.exactProducts(build, true)
+	return a.exactProducts(build, true, allowSheets)
 }
 
 // ExactSelection resolves a set of occurrence or subassembly IDs against
@@ -165,10 +177,10 @@ func (a *AssemblyDoc) exactSelection(build *AssemblyBuildResult, ids []string, u
 			return nil, fmt.Errorf("组件 %s 不存在、已压缩或没有实体", id)
 		}
 	}
-	return a.exactProducts(&subset, useCheckpoint)
+	return a.exactProducts(&subset, useCheckpoint, false)
 }
 
-func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult, useCheckpoint bool) (*ExactAssemblyPlan, error) {
+func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult, useCheckpoint, allowSheets bool) (*ExactAssemblyPlan, error) {
 	// Validate finite poses for all active physical leaves upfront.
 	for _, rc := range build.Components {
 		if rc == nil || rc.Comp == nil || rc.Comp.Suppressed {
@@ -198,7 +210,10 @@ func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult, useCheckpoint bo
 		if rc.PartDoc == nil || rc.PartBuild == nil {
 			return nil, fmt.Errorf("组件 %s 缺少精确零件历史，禁止回退网格", label)
 		}
-		if hasOpenSurface(rc.PartBuild, nil) {
+		if allowSheets && rc.PartBuild.OnlySurfaces() {
+			return nil, fmt.Errorf("组件 %s 仅有开放曲面，装配组件至少需要一个实体", label)
+		}
+		if !allowSheets && hasOpenSurface(rc.PartBuild, nil) {
 			return nil, fmt.Errorf("组件 %s 包含开放曲面，精确装配导出仅支持封闭实体", label)
 		}
 		style, err := ProductStyle{
@@ -232,7 +247,7 @@ func (a *AssemblyDoc) exactProducts(build *AssemblyBuildResult, useCheckpoint bo
 			if err != nil {
 				return nil, fmt.Errorf("组件 %s 无法生成精确几何历史：%w", label, err)
 			}
-			if hasOpenSurface(rc.PartBuild, partPlan) {
+			if !allowSheets && hasOpenSurface(rc.PartBuild, partPlan) {
 				return nil, fmt.Errorf("组件 %s 包含开放曲面，精确装配导出仅支持封闭实体", label)
 			}
 			if partPlan == nil || (len(partPlan.BRep) == 0 && len(partPlan.Steps) == 0) {

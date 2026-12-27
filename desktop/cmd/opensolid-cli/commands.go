@@ -683,7 +683,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 
 		var exactReport *exchange.Report
 		if *exactFlag {
-			if !summary.Ready {
+			if !summary.Ready && (!summary.HasOpenSurface || summary.MeshOnlyCount > 0) {
 				msg := summary.WarningEN
 				if msg == "" {
 					msg = summary.SummaryEN
@@ -691,7 +691,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "exact assembly inspection blocked: %s\n", msg)
 				return 1
 			}
-			plan, err := loaded.assembly.ExactAssembly(build)
+			plan, err := loaded.assembly.ExactAssemblyWithSheets(build)
 			if err != nil {
 				fmt.Fprintf(stderr, "exact assembly plan error: %v\n", err)
 				return 1
@@ -1133,10 +1133,14 @@ func exportAssemblySingle(asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, 
 	switch format {
 	case "step-exact", "sldasm":
 		summary, _ := asm.ExactReadiness(build)
-		if summary.MeshOnlyCount > 0 || summary.HasOpenSurface {
+		if summary.MeshOnlyCount > 0 || format == "step-exact" && summary.HasOpenSurface {
 			return "", 0, fmt.Errorf("%s", summary.WarningEN)
 		}
-		plan, err := asm.ExactAssembly(build)
+		makePlan := asm.ExactAssembly
+		if format == "sldasm" {
+			makePlan = asm.ExactAssemblyWithSheets
+		}
+		plan, err := makePlan(build)
 		if err != nil {
 			return "", 0, err
 		}

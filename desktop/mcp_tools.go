@@ -210,6 +210,10 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 						}
 					}
 				}
+				if t.asmDoc != nil && t.asmBuild != nil {
+					readiness, _ := t.asmDoc.ExactReadiness(t.asmBuild)
+					sheets = readiness.HasOpenSurface
+				}
 				describeSolidWorksExport(out, t.solidWorksPath, solids, sheets)
 			}
 		}

@@ -261,6 +261,10 @@ public:
 double faceArea(const TopoDS_Face &input, const BRepAdaptor_Surface &surface) {
     if (surface.GetType() == GeomAbs_OffsetSurface || surface.GetType() == GeomAbs_BSplineSurface)
         return opensolid_desktop::patchArea(input);
+    if (surface.GetType() == GeomAbs_Cylinder) {
+        double area;
+        if (opensolid_desktop::ruledPatchArea(input,area)) return area;
+    }
     if (surface.GetType() != GeomAbs_SurfaceOfExtrusion) {
         GProp_GProps props;
         BRepGProp::SurfaceProperties(input, props, 1e-9);
@@ -440,17 +444,19 @@ Metrics assemblyMetrics(const std::vector<Metrics> &definitions,
     Metrics total{};
     for (auto index : occurrences) {
         const auto &part = definitions.at(index);
-        require(part.solids && !part.surfaceFaces, "Expected closed assembly definition");
+        require(part.solids, "Each physical assembly definition needs a solid");
         for (auto field : {&Metrics::solids, &Metrics::shells, &Metrics::faces, &Metrics::edges,
-                           &Metrics::vertices, &Metrics::planes, &Metrics::cylinders}) {
+                           &Metrics::vertices, &Metrics::planes, &Metrics::cylinders, &Metrics::surfaceFaces}) {
             auto &n = total.*field;
             require(part.*field <= UINT32_MAX - n, "Assembly topology count overflow");
             n += part.*field;
         }
         total.volume += part.volume;
         total.area += part.area;
+        total.surfaceArea += part.surfaceArea;
     }
-    require(total.solids && std::isfinite(total.volume) && std::isfinite(total.area),
+    require(total.solids && std::isfinite(total.volume) && std::isfinite(total.area) &&
+            std::isfinite(total.surfaceArea),
             "Invalid assembly measures");
     return total;
 }

@@ -128,10 +128,11 @@ struct Group {
 
 // A single part may be a multi-solid body. Retain its local B-Rep intact
 // even if its top-level type is a compound.
-uint32_t solidCount(const TopoDS_Shape &part) {
+uint32_t solidCount(const TopoDS_Shape &part, bool allowSheets) {
     uint32_t count = 0;
     for (TopExp_Explorer it(part, TopAbs_SOLID); it.More(); it.Next()) ++count;
-    check(count && !TopExp_Explorer(part, TopAbs_FACE, TopAbs_SOLID).More(), "Assembly requires closed solids");
+    check(count && (allowSheets || !TopExp_Explorer(part, TopAbs_FACE, TopAbs_SOLID).More()),
+          "Assembly requires closed solids");
     return count;
 }
 
@@ -162,7 +163,7 @@ struct Products {
 
 // XDE exchange and geometric checks use the same part and placement reader.
 // Keep physical occurrences in wire order so pair indices remain stable.
-Products readProducts(std::istream &in, const PartReader &readPart) {
+Products readProducts(std::istream &in, const PartReader &readPart, bool allowSheets) {
     Products result;
     check(number(in) == 0x3141534f, "Invalid OSA1 request");
     const auto definitions = number(in), count = number(in);
@@ -172,7 +173,7 @@ Products readProducts(std::istream &in, const PartReader &readPart) {
     for (uint32_t i = 0; i < definitions; ++i) {
         try {
             const auto part = readPart(in);
-            sizes[i] = solidCount(part);
+            sizes[i] = solidCount(part, allowSheets);
             result.shapes.push_back(part);
         } catch (const std::exception &error) {
             throw std::runtime_error("Part " + std::to_string(i + 1) + ": " + error.what());
@@ -198,7 +199,7 @@ Products readProducts(std::istream &in, const PartReader &readPart) {
 } // namespace
 
 std::vector<TopoDS_Shape> readPlacedProducts(std::istream &in, const PartReader &readPart) {
-    const auto products = readProducts(in, readPart);
+    const auto products = readProducts(in, readPart, false);
     check(in.peek() == std::char_traits<char>::eof(), "Unexpected placement data");
     std::vector<TopoDS_Shape> placed;
     placed.reserve(products.instances.size());
@@ -210,7 +211,11 @@ std::vector<TopoDS_Shape> readPlacedProducts(std::istream &in, const PartReader 
 
 TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output,
                       std::vector<uint32_t> &occurrences) {
-    auto products = readProducts(in, readPart);
+    // Inspecting physical assemblies for SLDASM can include a component's
+    // independent sheets. XDE STEP transfer and collision queries still
+    // require closed solids exclusively.
+    const bool allowSheets = output == nullptr;
+    auto products = readProducts(in, readPart, allowSheets);
     auto &instances = products.instances;
     const auto definitions = products.shapes.size();
     const auto solids = products.solids;
@@ -281,7 +286,7 @@ TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output,
     for (const auto &group : groups) check(group.count, "Empty sub-assembly");
     tool->UpdateAssemblies();
     const auto result = tool->GetShape(groups.front().item);
-    check(!result.IsNull() && solidCount(result) == solids, "XDE lost assembly instances");
+    check(!result.IsNull() && solidCount(result, allowSheets) == solids, "XDE lost assembly instances");
     if (output) {
         STEPCAFControl_Writer writer;
         writer.SetNameMode(Standard_True);

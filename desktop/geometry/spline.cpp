@@ -15,6 +15,7 @@
 #include <GeomConvert.hxx>
 #include <Geom_Circle.hxx>
 #include <Precision.hxx>
+#include <TColStd_Array1OfReal.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
@@ -56,7 +57,7 @@ TopoDS_Wire ellipseWire(const gp_Pnt &c, const gp_Vec &u, const gp_Vec &v) {
     return wire.Wire();
 }
 
-// Mixed-loop format 9. Use one analytic edge per line, arc or cubic span.
+// Mixed-loop format 9. One exact edge per line, arc, cubic or rational quadratic.
 // The same vertex object closes adjacent spans, including the loop seam.
 TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial, bool extrude) {
     BRepBuilderAPI_MakeWire wire;
@@ -90,6 +91,23 @@ TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial, bool extrud
             // Keep Bezier edges for the revolution axis extrema check.
             if (extrude) curve = GeomConvert::CurveToBSplineCurve(curve);
             edge.Init(curve, previous, next, 0, 1);
+            hasSpecial = true;
+        } else if (data[0] == 4) {
+            // Start/end, the tangent intersection and its positive weight.
+            // Preserve the exact conic as one clamped rational span. The
+            // revolution axis checker only handles polynomial Beziers.
+            check(extrude && std::isfinite(data[5]) && std::isfinite(data[6]) &&
+                  data[7] >= .01 && data[7] <= 100 && data[8] == 0,
+                  "二次曲线拉伸参数无效");
+            TColgp_Array1OfPnt poles(1, 3);
+            poles(1) = from;
+            poles(2) = gp_Pnt(data[5], data[6], 0);
+            poles(3) = to;
+            TColStd_Array1OfReal weights(1, 3);
+            weights(1) = weights(3) = 1;
+            weights(2) = data[7];
+            Handle(Geom_Curve) conic = new Geom_BezierCurve(poles, weights);
+            edge.Init(GeomConvert::CurveToBSplineCurve(conic), previous, next, 0, 1);
             hasSpecial = true;
         } else if (data[0] == 1) {
             const double radius = data[5], sweep = data[6];

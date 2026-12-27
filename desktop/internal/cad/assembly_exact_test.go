@@ -502,6 +502,10 @@ func TestExactAssemblyFailures(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error for surviving open surface")
 		}
+		mixed, mixedErr := root.ExactAssemblyWithSheets(build)
+		if mixedErr != nil || len(mixed.Parts) != 1 || len(mixed.Groups) != 2 || !hasOpenSurface(nil, mixed.Parts[0]) {
+			t.Fatal("SLDASM lost the nested mixed part or its surface history", mixedErr)
+		}
 		for _, want := range []string{"曲面节点<1> / 混合曲面件<1>", "sNode/surfLeaf"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("error %q missing %q", err.Error(), want)
@@ -518,6 +522,9 @@ func TestExactAssemblyFailures(t *testing.T) {
 		_, err := asm.ExactAssembly(build)
 		if err == nil {
 			t.Fatal("expected error for open-surface-only component")
+		}
+		if _, e := asm.ExactAssemblyWithSheets(asm.Rebuild(nil)); e == nil {
+			t.Fatal("accepted a sheet-only component in a physical assembly")
 		}
 		if !strings.Contains(err.Error(), "纯曲面<1>") {
 			t.Fatalf("error %q missing component name", err.Error())

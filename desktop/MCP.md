@@ -1182,12 +1182,12 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | 文档 | `format` | 回读范围 |
 | --- | --- | --- |
 | 零件 | `sldprt` | 当前配置的实体和独立曲面，回读检查实体数、独立曲面面数、体积及面积。单个闭合实体可做双向差集，多实体或混合件可比较重心和惯量。离线写入整件统一的材料及密度，不保留逐实体材料 |
-| 装配体 | `sldasm` | 未压缩组件的固定姿态，检查定义数、实例数、子装配数、位置和几何。另查总质量、各层隐藏及 openSolid 的排除明细表状态 |
+| 装配体 | `sldasm` | 未压缩组件的固定姿态，检查定义数、实例数、子装配数、位置和几何。每个组件至少要有一个实体，可带独立片体。另查总质量、各层隐藏及 openSolid 的排除明细表状态 |
 | 工程图 | `slddrw` | 全部图纸，先用 `validate_drawing` 检查图纸。写出纸面线条、文字和图片，回读为非关联预览或静态矢量图元 |
 
 三平台由 openSolid 离线写入，不启动 SOLIDWORKS，不需要 COM、VBScript 或用户模板。工作区摘要中的 `offlineSolidWorksExport` 列出当前可用的格式。工程图支持本地写入，零件和装配还需随包的 OCCT 与 SLDPRT 组件。
 
-成功导出和成对保存会返回 `writer: "openSolid-offline"`、`experimental: true`、`scope` 和 `readbackVerified: true`。三维导出另有 `exact.model` 和 `exact.readback`。工作区状态 `solidWorksSheetBodies:true` 表示可写独立曲面。零件的 `scope` 分为 `saved solids`、`sheet bodies`、`saved solids and sheet bodies`。用 `exact.model.surfaceFaces` 和 `surfaceArea` 核对独立曲面面数及面积（mm²）。回读由 openSolid 在替换目标文件前完成，结果不代表收件方已验证文件。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
+成功导出和成对保存会返回 `writer: "openSolid-offline"`、`experimental: true`、`scope` 和 `readbackVerified: true`。三维导出另有 `exact.model` 和 `exact.readback`。工作区状态 `solidWorksSheetBodies:true` 表示可写独立曲面。`solidWorksMixedAssembly:true` 表示装配零件可以同时包含实体和独立片体。这类装配的 `scope` 为 `fixed instances with separate sheet bodies`，面数和面积按未压缩的零件实例累计。零件的 `scope` 分为 `saved solids`、`sheet bodies`、`saved solids and sheet bodies`。用 `exact.model.surfaceFaces` 和 `surfaceArea` 核对独立曲面面数及面积（mm²）。回读由 openSolid 在替换目标文件前完成，结果不代表收件方已验证文件。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
 
 需要可编辑副本时，改用 `workspace` 显式保存。这个操作递增修订号，返回 `path`、`editablePath` 和 `experimental:true`。在该标签内再次调用 `save` 时可省略 `path`，沿用已选的两个目标。文档引用、自动恢复和备份使用 `editablePath`。`workspace` 的 `settings` 返回 `defaultSolidWorks`，默认 `false`。该偏好只影响桌面保存面板，MCP 首次保存须明确给出路径。
 
@@ -1260,7 +1260,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 后三项为零时省略。`missing`、`unsupported` 记录原始引用问题，可能包含已恢复实例。存在活动网格时不能导出整机精确 STEP。精确特征数按实例累计，一个零件可能有多个特征，导入的实体基体本身没有原始特征历史。
 
-`import.mixedInstances` 统计 `loadedInstances` 中同时含独立曲面和实体的实例，零值省略。`loadedDefinitions` 按已使用的源零件配置去重。`cachedDefinitions` 是复用工作区几何的源定义数，与显示缓存的 `cachedInstances` 分开统计。装配切除计数不再计入缺件恢复总数。空子装配保留 `solidWorks.emptyAssembly` 标记和位姿，不计作零件。装配显示和质量只计实体，活动独立曲面会阻止整机精确 STEP 导出。用 `assembly(action="inspect")` 的 `components[].importedSurfaceFaces` 或子装配的 `leaves[].importedSurfaceFaces` 定位零件。`open_part` 返回相同的源曲面数，可在零件标签中单独导出精确 STEP。
+`import.mixedInstances` 统计 `loadedInstances` 中同时含独立曲面和实体的实例，零值省略。`loadedDefinitions` 按已使用的源零件配置去重。`cachedDefinitions` 是复用工作区几何的源定义数，与显示缓存的 `cachedInstances` 分开统计。装配切除计数不再计入缺件恢复总数。空子装配保留 `solidWorks.emptyAssembly` 标记和位姿，不计作零件。装配显示和质量只计实体。活动独立曲面随 `sldasm` 导出，仍会阻止整机精确 STEP 导出。用 `assembly(action="inspect")` 的 `components[].importedSurfaceFaces` 或子装配的 `leaves[].importedSurfaceFaces` 定位零件。`open_part` 返回相同的源曲面数，可在零件标签中单独导出精确 STEP。
 
 使用 `assembly(action="inspect",componentId="c3")` 获取子装配的 `leaves[].id`，再调用 `assembly(action="open_part",docId="a1",revision=5,componentId="c3/c2")`。用当前装配的文档标识、修订号和实际零件路径替换示例值。返回活动零件的 `docId`、`revision`、`features`、`sketches` 和 `exactReady`。编辑会同步到这一实例。切回装配并重新读取修订号，再另存 `.osa`。适用于自包含的 SOLIDWORKS 装配中的活动内嵌零件。
 

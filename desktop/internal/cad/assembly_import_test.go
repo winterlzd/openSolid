@@ -219,6 +219,10 @@ func TestSolidWorksMixedAssemblyRetainsSheet(t *testing.T) {
 		if _, err := doc.ExactAssembly(build); err == nil {
 			t.Fatal("silently dropped a surface from assembly export")
 		}
+		mixed, err := doc.ExactAssemblyWithSheets(build)
+		if err != nil || len(mixed.Parts) != 1 || len(mixed.Instances) != 1 || len(mixed.Parts[0].BRep) == 0 {
+			t.Fatal("missing mixed component in SLDASM plan", err)
+		}
 	}
 }
 

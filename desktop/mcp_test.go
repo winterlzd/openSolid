@@ -8515,6 +8515,23 @@ func TestMCPSolidWorksMixedSource(t *testing.T) {
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatal("unexpected assembly output", err)
 	}
+	if c.mustTool("workspace", obj{"action": "status"})["solidWorksMixedAssembly"] != true {
+		t.Fatal("missing mixed assembly capability")
+	}
+	dst := filepath.Join(t.TempDir(), "assembly.SLDASM")
+	exported := c.mustTool("export", obj{"format": "sldasm", "path": dst})
+	exact := exported["exact"].(obj)
+	model, check := exact["model"].(obj), exact["readback"].(obj)
+	if exported["scope"] != "fixed instances with separate sheet bodies" || num(model, "surfaceFaces") != 2*faces ||
+		num(check, "surfaceFaces") != 2*faces || num(check, "surfaceArea") <= 0 ||
+		math.Abs(num(model, "surfaceArea")-num(check, "surfaceArea")) > num(model, "surfaceArea")*1e-5 {
+		t.Fatal(exported)
+	}
+	other := referenceClient(t, newSolid())
+	reopened := other.mustTool("workspace", obj{"action": "open", "path": dst})
+	if num(reopened["import"].(obj), "mixedInstances") != 2 {
+		t.Fatal(reopened)
+	}
 	part := c.mustTool("assembly", obj{"action": "open_part", "componentId": components[0].(obj)["id"], "docId": view["docId"], "revision": view["revision"]})
 	if num(part, "importedSurfaceFaces") != faces || len(s.State().Surfaces) == 0 {
 		t.Fatal(part)

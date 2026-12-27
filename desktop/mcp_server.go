@@ -730,6 +730,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"localSolidWorks":         localSW,
 		"offlineSolidWorksExport": offline,
 		"solidWorksSheetBodies":   localSW,
+		"solidWorksMixedAssembly": localSW,
 		"solidWorksSketchLayouts": map[string]string{"4700": "OLE lines + terminal inward shell", "15000..19000": "lines, circles, arcs in supported records", "19000": "also checked label anchors"},
 		"solidWorksSketchModes":   []string{"auto", "skip", "require", "rebuild"},
 		"solidWorksDimension":     map[string]string{"tool": "sketch", "action": "update_dimension", "by": "sketchId + params.sourceDimension or dimensionId", "set": "params.value | labelPos:[x,y] mm | restoreLabel:true", "read": "inspect sketches kind=dimensions: pos, sourcePos"},

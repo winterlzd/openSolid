@@ -175,13 +175,14 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (o
 }
 
 type exportTarget struct {
-	skipReadback bool
-	flat         bool
-	stock        *cad.WeldmentStockOptions
-	bodyIndices  []int
-	frameID      string
-	id           string
-	rev          int
+	allowAssemblySheets bool
+	skipReadback        bool
+	flat                bool
+	stock               *cad.WeldmentStockOptions
+	bodyIndices         []int
+	frameID             string
+	id                  string
+	rev                 int
 }
 
 // SetVerifyExactExport controls the next interactive STEP or IGES export.
@@ -276,7 +277,11 @@ func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 		if summary.MeshOnlyCount > 0 {
 			return exactJob{}, fmt.Errorf("%s", summary.Warning)
 		}
-		j.assembly, err = t.asmDoc.ExactAssembly(t.asmBuild)
+		if target.allowAssemblySheets {
+			j.assembly, err = t.asmDoc.ExactAssemblyWithSheets(t.asmBuild)
+		} else {
+			j.assembly, err = t.asmDoc.ExactAssembly(t.asmBuild)
+		}
 		return j, err
 	}
 	summary, _ := t.partDoc.ExactReadiness(t.partBuild)
@@ -361,6 +366,7 @@ func (s *Solid) InspectExactBodies(density float64, frameID string, indices []in
 }
 
 func (s *Solid) inspectExactTarget(density float64, target exportTarget) (exchange.Report, error) {
+	target.allowAssemblySheets = true
 	j, err := s.exactPlan(target)
 	if err != nil {
 		return exchange.Report{}, err
@@ -423,6 +429,7 @@ func (s *Solid) stageExact(parent context.Context, progress *progressJob, format
 		target.flat = true
 		format = strings.TrimPrefix(format, "flat-")
 	}
+	target.allowAssemblySheets = format == "sldasm"
 	j, err := s.exactPlan(target)
 	if err != nil {
 		return report, err

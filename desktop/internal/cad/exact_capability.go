@@ -707,10 +707,10 @@ func populateReadinessMessages(s *ExactReadinessSummary, isAssembly, hasModel, h
 		return
 	}
 	if isAssembly && s.HasOpenSurface {
-		s.Summary = "含开放曲面零件，精确装配导出仅支持封闭实体"
-		s.SummaryEN = "Contains open-surface component; exact assembly export requires closed solids"
-		s.Warning = "装配体中包含未加厚的开放曲面零件，精确 STEP 导出仅支持封闭实体；请加厚曲面或改用网格导出。"
-		s.WarningEN = "Assembly contains unthickened open-surface component(s); exact STEP export requires closed solids."
+		s.Summary = "含开放曲面，装配体的精确 STEP 导出要求封闭实体"
+		s.SummaryEN = "Open surfaces prevent exact STEP assembly export"
+		s.Warning = "装配体的精确 STEP 导出要求封闭实体。SLDASM 可保留同时含实体和开放曲面的零件。"
+		s.WarningEN = "Exact STEP assembly export requires closed solids. SLDASM can retain separate sheets in components that also have solids."
 		return
 	}
 	if !hasModel {
