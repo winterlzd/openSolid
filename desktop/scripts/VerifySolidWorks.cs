@@ -84,6 +84,12 @@ public static class VerifySolidWorks {
     public class Instance {
         public int Solids;
         public double VolumeMM3;
+        public bool DefinitionVolume;
+        public string Name;
+    }
+
+    sealed class GeometryMismatch : IOException {
+        public GeometryMismatch(string message) : base(message) {}
     }
 
     // Assembly features can modify just one instance of a shared part.
@@ -93,7 +99,30 @@ public static class VerifySolidWorks {
         var bodies = c.GetBodies3(0, out info) as object[];
         if (bodies == null || bodies.Length == 0)
             throw new IOException("No solid bodies for " + c.Name2);
-        var result = new Instance { Solids = bodies.Length };
+        var result = new Instance { Solids = bodies.Length, Name = c.Name2 };
+        // GetMassProperties on a Body2 offers no accuracy setting. Only
+        // ordinary, unmodified occurrences in the active part configuration
+        // can use the document's high-accuracy volume. Assembly cuts must
+        // always use the actual occurrence bodies.
+        var kinds = info as Array;
+        if (kinds != null && kinds.Length == bodies.Length &&
+            kinds.Cast<object>().All(k => Convert.ToInt32(k) == (int)swBodyInfo_e.swNormalBody_e)) {
+            var model = c.GetModelDoc2() as ModelDoc2;
+            if (model != null && model.GetType() == 1 &&
+                String.Equals(c.ReferencedConfiguration, model.ConfigurationManager.ActiveConfiguration.Name,
+                    StringComparison.OrdinalIgnoreCase) &&
+                Bodies((PartDoc)model, 0).Length == bodies.Length) {
+                int status;
+                var data = model.Extension.GetMassProperties2(2, out status, false) as double[];
+                if (data != null && data.Length >= 4 && status == 0 && data[3] > 0 && !Double.IsInfinity(data[3])) {
+                    result.VolumeMM3 = data[3] * 1e9;
+                    if (bodies.Length == 1)
+                        result.VolumeMM3 = SurfaceIntegral.Measure((Body2)bodies[0], true, result.VolumeMM3);
+                    result.DefinitionVolume = true;
+                    return result;
+                }
+            }
+        }
         foreach (Body2 b in bodies) {
             var values = b.GetMassProperties(1000) as double[];
             if (values == null || values.Length < 4 || !(values[3] > 0) || Double.IsInfinity(values[3]))
@@ -148,10 +177,13 @@ public static class VerifySolidWorks {
             if (index < 0) throw new IOException("Unexpected part position at occurrence " + (i + 1));
             if (!viewOnly && geometry != null) {
                 Instance size = measured.InstanceGeometry[i];
+                Instance reference = geometry[parts[index]];
                 index = parts.FindIndex(j => SamePosition(p, expected.Placements[j]) &&
                     size.Solids == geometry[j].Solids && Math.Abs(size.VolumeMM3 - geometry[j].VolumeMM3) <=
                     Math.Max(1e-6, geometry[j].VolumeMM3 * 1e-5));
-                if (index < 0) throw new IOException("Solid count or volume differs at occurrence " + (i + 1));
+                if (index < 0) throw new GeometryMismatch(String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "Geometry at {0}: {1} solids, {2:R} mm3, expected {3} solids, {4:R} mm3",
+                    size.Name, size.Solids, size.VolumeMM3, reference.Solids, reference.VolumeMM3));
             }
             parts.RemoveAt(index);
         }
@@ -297,7 +329,9 @@ public static class VerifySolidWorks {
                 var source = new Expected();
                 ReadPlacements(items, source);
                 row["originalInstances"] = source.InstanceGeometry.Length;
+                row["originalDefinitionVolumes"] = source.InstanceGeometry.Count(s => s.DefinitionVolume);
                 try { CheckPlacements(source, actual); }
+                catch (GeometryMismatch) { throw; }
                 catch (IOException ex) { placementError = ex; }
             }
             // Evaluate volume after capturing the initial positions. Computing
@@ -422,6 +456,7 @@ public static class VerifySolidWorks {
                 row["components"] = actual.Components = items.Length;
                 ReadPlacements(items, actual);
                 row["checkedInstances"] = actual.InstanceGeometry.Length;
+                row["definitionVolumes"] = actual.InstanceGeometry.Count(s => s.DefinitionVolume);
                 row["groupPlacements"] = actual.GroupPlacements.Length;
                 if (expected != null && items.Length != expected.Components)
                     throw new IOException("Component count differs from openSolid");

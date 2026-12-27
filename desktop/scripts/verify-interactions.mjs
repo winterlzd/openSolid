@@ -89,6 +89,36 @@ async function open(platform = "linux", dpr = 1, entry = "", graphicsFailure = "
   return page;
 }
 
+// Wait for the canvas to receive input at the intended point, including
+// the first layout after loading the system fonts. Send exactly one click.
+async function rightClickCanvas(page, dx, dy, scenario) {
+  const canvas = page.locator("#canvas");
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    window.menuTrace = [];
+    for (const name of ["pointerdown", "pointerup", "contextmenu"]) {
+      document.addEventListener(name, e => {
+        window.menuTrace.push([e.type, e.target.id || e.target.className, e.button]);
+      }, {once:true, capture:true});
+    }
+  });
+  const box = await canvas.boundingBox();
+  const position = {x:Math.round(box.width * dx), y:Math.round(box.height * dy)};
+  const menu = page.locator(".ctx-menu");
+  try {
+    await canvas.click({button:"right", position, delay:50});
+    await menu.waitFor();
+    assert.equal(await menu.count(), 1);
+  } catch (error) {
+    console.error("Context menu failed", scenario, await page.evaluate(() => ({
+      events: window.menuTrace, canceled: window.menuEvents, boot: document.documentElement.dataset.boot,
+      doc: document.querySelector("#canvas")?.dataset.revision, focus: document.hasFocus(),
+    })), errors);
+    throw error;
+  }
+  return menu;
+}
+
 async function canvasContextMenu() {
   for (const [platform, entry] of [["win32", "/canvas.html?graphics=software"], ["win32", ""], ["linux", ""], ["darwin", "/canvas.html"]]) {
     await reset();
@@ -99,12 +129,7 @@ async function canvasContextMenu() {
         window.menuEvents = [];
         window.addEventListener("contextmenu", e => window.menuEvents.push(e.defaultPrevented));
       });
-      const box = await canvas.boundingBox();
-      const x = box.x + box.width * .76, y = box.y + box.height * .4;
-      await page.mouse.click(x, y, { button: "right" });
-      const menu = page.locator(".ctx-menu");
-      await menu.waitFor();
-      assert.equal(await menu.count(), 1);
+      const menu = await rightClickCanvas(page, .76, .4, platform + " " + entry);
       assert.deepEqual(await page.evaluate(() => window.menuEvents), [true]);
       // A release can be retargeted to the just-mounted popup or a HUD.
       const canceled = await page.evaluate(() => {
@@ -121,6 +146,8 @@ async function canvasContextMenu() {
       await menu.locator(".ctx-item").filter({hasText:"适合窗口"}).click();
       await menu.waitFor({state:"detached"});
       await ready(page);
+      const box = await canvas.boundingBox();
+      const x = box.x + box.width * .76, y = box.y + box.height * .4;
       await page.mouse.move(x,y);
       await page.mouse.down({button:"right"});
       await page.mouse.move(x+64,y,{steps:6});
@@ -138,12 +165,8 @@ async function canvasContextMenu() {
       window.menuEvents = [];
       window.addEventListener("contextmenu", e => window.menuEvents.push(e.defaultPrevented));
     });
-    const box = await page.locator("#canvas").boundingBox();
     const choose = async (dx, dy, label) => {
-      await page.mouse.click(box.x + dx * box.width, box.y + dy * box.height, {button: "right"});
-      const menu = page.locator(".ctx-menu");
-      await menu.waitFor();
-      assert.equal(await menu.count(), 1);
+      const menu = await rightClickCanvas(page, dx, dy, label);
       await menu.getByText(label, {exact: true}).click();
       await menu.waitFor({state:"detached"});
     };
