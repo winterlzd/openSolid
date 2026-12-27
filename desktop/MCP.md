@@ -4,7 +4,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 
 ## 新建和保存零件
 
-桌面应用无文档时，`workspace action=status` 和 `inspect what=summary` 返回 `docType: "home"`，活动文档 ID 为空。`inspect what=runtime` 可查询此时的 `homeVisible`。先用 `workspace` 的 `new`、`open` 或 `recover` 进入文档，也可直接用 `build_part newPart:true` 预演并提交。关闭最后一个桌面标签会回到主页。独立 `--mcp-stdio` 和 `--mcp-http` 会话仍从空零件开始。
+桌面应用无文档时，`workspace action=status` 和 `inspect what=summary` 返回 `docType: "home"`，活动文档 ID 为空。`inspect what=runtime` 及其 `kind=workspace` 简版提供 `homeUI`、`homeVisible` 和 `workspaceVisible`。macOS 标准构建启动后独立主页为 `appkit`，主页可见，MyGo 建模窗口隐藏。其他平台的主页为 `mygo`。先用 `workspace` 的 `new`、`open` 或 `recover` 进入文档，也可直接用 `build_part newPart:true` 预演并提交。关闭最后一个桌面标签会回到主页。独立 `--mcp-stdio` 和 `--mcp-http` 会话仍从空零件开始。
 
 `workspace` 传入 `{"action":"recent"}` 可只读获取最近十条文件和恢复记录。普通文件带 `path`，有 `recoveryId` 的项目可用 `{"action":"recover","recoveryId":"…"}` 作为未保存副本打开，`backup:true` 表示上次保存的版本。完整恢复列表仍用 `list_recovery`。
 

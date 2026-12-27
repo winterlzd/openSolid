@@ -49,7 +49,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 	)
 
 	const textGuide = `openSolid CAD, mm, Y up. Start with inspect {"what":"summary"} and reuse nextInspect. ` +
-		`UI: inspect {"what":"runtime","kind":"workspace"}, kind="progress" for operation and stage, kind="navigation" for frame stats. Arguments: inspect {"what":"schema","kind":"box"} (or sketch, move, views, pick, section_view, build_part, fastener). ` +
+		`UI: inspect {"what":"runtime","kind":"workspace"} for homeUI and visibility, kind="progress" for stage, kind="navigation" for frames. Args: inspect {"what":"schema","kind":"box"} (or sketch, move, views, pick, section_view, build_part, fastener). ` +
 		`Top (u,v,depth)=(X,-Z,Y), front=(X,Y,Z). "side" follows settings. ` +
 		`Try build_part {"dryRun":true,"ops":[{"type":"primitive","params":{"kind":"box","width":40,"height":20,"depth":8}}],"inspect":{"what":"views","mapWidth":0}}. ` +
 		`To commit, repeat ops with commitGuard.docId and ifRevision at top level. Omit dryRun and inspect. ` +

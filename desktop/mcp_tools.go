@@ -696,6 +696,11 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		info := compactRuntimeInfo(a.runtimeInfo(ctx))
 		if kind == "workspace" {
 			workspace := map[string]any{"viewport": info["viewport"], "workspaceUI": info["workspaceUI"], "canvasOnly": info["canvasOnly"]}
+			for _, key := range []string{"homeUI", "homeVisible", "workspaceVisible"} {
+				if value, ok := info[key]; ok {
+					workspace[key] = value
+				}
+			}
 			if profile := info["webglProfile"]; profile != nil {
 				workspace["webglProfile"] = profile
 			}

@@ -4488,7 +4488,7 @@ func compactRuntimeInfo(info map[string]any) map[string]any {
 	keys := []string{"platform", "arch", "occt", "workspaceUI", "canvasOnly", "viewport", "boot", "visible", "width", "height", "dpr", "revision", "docId", "docType"}
 	switch info["docType"] {
 	case "home":
-		keys = append(keys, "homeVisible")
+		keys = append(keys, "homeVisible", "homeUI", "workspaceVisible")
 	case "drawing":
 		keys = append(keys, "views", "rasterViews", "dimensions", "controls", "finishes")
 	case "assembly":

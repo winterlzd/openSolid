@@ -2,6 +2,12 @@
 
 更新于 2026-12-27。开发、构建、缓存和平台约定见 [AGENTS.md](AGENTS.md)。本文件区分当前能力、实际验证和剩余问题。
 
+## 2026-12-27 桌面版启动与 macOS 主页
+
+- macOS 标准构建的主页使用独立 AppKit 窗口。保留顶部主页与最近切换、横排四项操作、最近文档、底部最近文件夹与资源。MyGo 建模窗口在后台初始化，无文档时不注册自动显示回调或超时显示计时器。首份文档状态到达后显示工作区，关闭最后一个标签回到主页。Windows、Linux 和禁用 cgo 的构建保留 MyGo 主页，首帧从服务的空文档状态开始。
+- 四个大按钮使用 `NSButton` 子类，边框和焦点环圆角为 10 pt。AppKit 独立进程用示例数据检查浅色与深色布局、四按钮位置、最近列表展开与搜索后选择、最近文件夹、空恢复列表、最小窗口和关闭重开。`inspect what=runtime` 在主页报告 `homeUI`、`homeVisible` 和 `workspaceVisible`。非 macOS 平台未在本机构建或实测。
+- macOS arm64 3.4.0 构建、签名校验、DMG 校验、`TestMacHome` 和 `TestPackagedDesktopSmoke` 通过。冷启动前 5 秒采集系统窗口列表 568 次，只出现一个主页窗口。`bun run typecheck`、`go vet ./...` 和 `go test -race ./...` 通过。缺少 `actool`，使用已有图标资源。
+
 ## 2026-12-27 桌面版 SOLIDWORKS 离线交换与 Windows 画布
 
 - 三平台的导出、成对保存和 MCP 统一用 openSolid 离线写入。移除 Windows COM 导出和两份 VBScript，保留单独运行的只读检查器。SLDPRT 生成最终实体、独立曲面和导入特征，SLDASM 内嵌固定零件与子装配，SLDDRW 生成逐页纸面草图、格式、注释和图片。实验性支持范围、记录来源和复测方法见[验证说明](desktop/SOLIDWORKS.md)。保留原文档以便编辑特征、配合及关联图纸。

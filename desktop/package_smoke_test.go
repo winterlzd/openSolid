@@ -405,16 +405,30 @@ func testPackagedDesktop(t *testing.T, progressSource string) {
 	if start := c.mustTool("workspace", map[string]any{"action": "status"}); start["docType"] != "home" || start["activeDocId"] != "" {
 		t.Fatalf("expected Home without a document: %v", start)
 	}
-	deadline = time.Now().Add(40 * time.Second)
-	for {
-		status := c.mustTool("inspect", map[string]any{"what": "runtime"})
-		if status["docType"] == "home" && status["workspaceUI"] == "mygo" && status["homeVisible"] == true && status["boot"] == "ready" {
-			break
+	awaitHome := func() {
+		t.Helper()
+		deadline := time.Now().Add(40 * time.Second)
+		for {
+			status := c.mustTool("inspect", map[string]any{"what": "runtime"})
+			if status["docType"] == "home" && status["workspaceUI"] == "mygo" && status["homeVisible"] == true && status["boot"] == "ready" {
+				if runtime.GOOS == "darwin" && (status["homeUI"] != "appkit" || status["workspaceVisible"] != false) {
+					t.Fatalf("expected only AppKit Home: %v", status)
+				}
+				t.Logf("native Home %v", status)
+				return
+			}
+			if status["boot"] == "error" || time.Now().After(deadline) {
+				t.Fatalf("native Home not ready: %v", status)
+			}
+			time.Sleep(200 * time.Millisecond)
 		}
-		if status["boot"] == "error" || time.Now().After(deadline) {
-			t.Fatalf("native Home not ready: %v", status)
-		}
-		time.Sleep(200 * time.Millisecond)
+	}
+	awaitHome()
+	if runtime.GOOS == "darwin" {
+		c.mustTool("workspace", map[string]any{"action": "new", "docKind": "assembly"})
+		awaitDisplay("assembly", "webgl2", nil)
+		c.mustTool("workspace", map[string]any{"action": "close"})
+		awaitHome()
 	}
 	c.mustTool("workspace", map[string]any{"action": "new", "docKind": "part"})
 	awaitFrame(0)

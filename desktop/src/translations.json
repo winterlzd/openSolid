@@ -556,6 +556,7 @@
   "全部查看": ["View all", "すべて表示"],
   "全部查看 ›": ["View all ›", "すべて表示 ›"],
   "暂无最近文档": ["No recent documents", "最近の文書はありません"],
+  "没有可恢复的文档": ["No documents to recover", "復元できる文書はありません"],
   "没有匹配的文档": ["No matching documents", "該当する文書はありません"],
   "无效的工作区窗口": ["Invalid workspace window", "無効な作業ウィンドウです"],
   "当前无法切换到软件渲染": ["Software rendering is unavailable", "ソフトウェアレンダリングに切り替えられません"],

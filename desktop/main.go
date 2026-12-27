@@ -141,6 +141,19 @@ func main() {
 		app.OnWindowAllClosed(func() {})
 		app.OnActivate(func(hasVisibleWindows bool) {
 			if !hasVisibleWindows {
+				if w := activeWindow(); w != nil {
+					if value, ok := workspaces.Load(w); ok {
+						s := value.(*nativeWorkspace)
+						w.Update(func() {
+							if s.state.Peek().DocType == "home" {
+								s.showHome()
+							} else if s.state.Peek().DocID != "" {
+								w.Show()
+							}
+						})
+					}
+					return
+				}
 				openWindow(svc, "")
 			}
 		})
@@ -368,7 +381,7 @@ func observeInitialPage(w *mygo.Window) {
 func openWindow(svc *Solid, initialCommand string) *mygo.Window {
 	snap := svc.State()
 	title := windowTitle(snap)
-	w := newWorkspaceWindow(platformWindowOptions(title))
+	w := newWorkspaceWindow(platformWindowOptions(title), snap)
 	configurePlatformWindow(w)
 	if runtime.GOOS == "windows" {
 		observeInitialPage(w)
@@ -491,9 +504,17 @@ func run(w *mygo.Window, command string) {
 		}
 		return
 	}
-	if value, ok := workspaces.Load(w); ok && (command == "view:fullscreen" || command == "view:tree" || command == "view:toolbars" || command == "app:settings" || command == "newDialog" || command == "home" || strings.HasPrefix(command, "new:") || command == "new" || command == "open") {
-		w.Update(func() { value.(*nativeWorkspace).run(command) })
-		return
+	if value, ok := workspaces.Load(w); ok {
+		s := value.(*nativeWorkspace)
+		switch command {
+		case "view:fullscreen", "view:tree", "view:toolbars", "app:settings", "newDialog", "home", "new", "open", "recover":
+			w.Update(func() { s.run(command) })
+			return
+		}
+		if strings.HasPrefix(command, "new:") {
+			w.Update(func() { s.run(command) })
+			return
+		}
 	}
 	_ = Command.EmitPage(canvasPage(w), command)
 }

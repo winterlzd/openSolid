@@ -92,13 +92,13 @@ func attachPlatformWindowLifecycle(lc platformWindowLifecycle) {
 		})
 	}
 
-	offReady := lc.onReadyToShow(reveal)
-
-	delay := lc.fallbackDelay
-	if delay <= 0 {
-		delay = macOSRevealFallbackDelay
-	}
-	if !revealed.Load() {
+	var offReady func()
+	if lc.show != nil {
+		offReady = lc.onReadyToShow(reveal)
+		delay := lc.fallbackDelay
+		if delay <= 0 {
+			delay = macOSRevealFallbackDelay
+		}
 		timerMu.Lock()
 		if !revealed.Load() {
 			fallbackTimer = time.AfterFunc(delay, reveal)
@@ -145,9 +145,15 @@ func configurePlatformWindow(w *mygo.Window) {
 		return
 	}
 	installDisplayLink(w)
+	// AppKit Home owns startup. Only a published document can reveal its
+	// workspace, even when the ready callback or fallback timer fires first.
+	show := w.Show
+	if value, ok := workspaces.Load(w); ok && value.(*nativeWorkspace).home.panel != nil {
+		show = nil
+	}
 	attachPlatformWindowLifecycle(platformWindowLifecycle{
 		isDestroyed:        w.IsDestroyed,
-		show:               w.Show,
+		show:               show,
 		setVibrancy:        func(v mygo.Vibrancy) { setWorkspaceBackdrop(w, v) },
 		onReadyToShow:      w.OnReadyToShow,
 		onClosed:           w.OnClosed,

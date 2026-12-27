@@ -82,6 +82,7 @@ func (s *nativeWorkspace) setLanguage(language string) {
 	// menu. The canvas stays mounted and retains the active editing session.
 	if s.language != lang {
 		s.language = lang
+		s.refreshHome()
 		catalog := *s.catalog.Peek()
 		s.catalog.Set(&catalog)
 	}

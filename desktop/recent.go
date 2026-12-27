@@ -74,10 +74,17 @@ func (s *Solid) recentDocuments() ([]recentDocument, []string) {
 			folders = append(folders, dir)
 		}
 	}
+	items = append(items, s.recoveryDocuments()...)
+	slices.SortStableFunc(items, func(a, b recentDocument) int { return b.Time.Compare(a.Time) })
+	return items[:min(recentLimit, len(items))], folders
+}
+
+func (s *Solid) recoveryDocuments() []recentDocument {
 	recovery, err := s.ListRecovery()
 	if err != nil {
 		log.Printf("读取恢复列表失败：%v", err)
 	}
+	var items []recentDocument
 	for _, entry := range recovery {
 		at, err := time.Parse(time.RFC3339, entry.SavedAt)
 		if err != nil {
@@ -85,8 +92,7 @@ func (s *Solid) recentDocuments() ([]recentDocument, []string) {
 		}
 		items = append(items, recentDocument{Title: entry.Title, Kind: entry.Kind, Time: at, RecoveryID: entry.ID, Backup: entry.Backup})
 	}
-	slices.SortStableFunc(items, func(a, b recentDocument) int { return b.Time.Compare(a.Time) })
-	return items[:min(recentLimit, len(items))], folders
+	return items
 }
 
 func (s *Solid) openRecent(item recentDocument) (Snapshot, error) {

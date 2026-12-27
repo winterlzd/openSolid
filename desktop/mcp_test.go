@@ -1907,6 +1907,10 @@ func TestMCPNavigationSummary(t *testing.T) {
 }
 
 func TestMCPWorkspaceDiagnostics(t *testing.T) {
+	home := compactRuntimeInfo(map[string]any{"docType": "home", "homeUI": "appkit", "homeVisible": true, "workspaceVisible": false, "folders": []string{"private"}})
+	if len(home) != 4 || home["homeUI"] != "appkit" || home["homeVisible"] != true || home["workspaceVisible"] != false {
+		t.Fatal(home)
+	}
 	c := referenceClient(t, newSolid())
 	idle := c.mustTool("inspect", map[string]any{"what": "runtime", "kind": "progress"})
 	if len(idle) != 1 || idle["visible"] != false {

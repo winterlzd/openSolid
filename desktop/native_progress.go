@@ -82,7 +82,7 @@ type progressJob struct {
 func (s *nativeWorkspace) attachProgress(w *mygo.Window) {
 	h := &s.progress
 	h.post = w.Update
-	h.show = func() progressPanel { return systemProgress(w.NativeHandle()) }
+	h.show = func() progressPanel { return systemProgress(s.dialogOwner()) }
 	w.OnClosed(h.shutdown)
 }
 

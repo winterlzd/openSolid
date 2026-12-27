@@ -18,10 +18,29 @@ type homeHistory struct {
 }
 
 type homeDialog struct {
+	panel      systemHome
+	recovery   bool
 	open, busy *ui.Signal[bool]
 	history    *ui.Signal[*homeHistory]
 	problem    *ui.Signal[string]
 	request    int
+}
+
+// Only the window thread operates the system panel. Platforms without a
+// separate Home use the same history and actions in the MyGo dialog.
+type systemHome interface {
+	update(*homeDialog)
+	show()
+	hide()
+	owner() uintptr
+	destroy()
+}
+
+func (s *nativeWorkspace) dialogOwner() uintptr {
+	if s.home.panel != nil && s.home.open.Peek() {
+		return s.home.panel.owner()
+	}
+	return s.window.NativeHandle()
 }
 
 func newHomeDialog() homeDialog {
@@ -29,25 +48,86 @@ func newHomeDialog() homeDialog {
 }
 
 func (s *nativeWorkspace) showHome() {
+	s.presentHome(false)
+}
+
+func (s *nativeWorkspace) refreshHome() {
+	if h := &s.home; h.panel != nil && h.open.Peek() {
+		h.panel.update(h)
+	}
+}
+
+func (s *nativeWorkspace) dismissHome() {
 	h := &s.home
+	h.request++
+	h.open.Set(false)
+	if h.panel != nil {
+		h.panel.hide()
+		s.homeVisible.Store(false)
+	}
+}
+
+func (s *nativeWorkspace) presentHome(recovery bool) {
+	h := &s.home
+	if h.recovery != recovery {
+		h.history.Set(&homeHistory{})
+	}
+	h.recovery = recovery
 	h.problem.Set("")
 	h.open.Set(true)
+	if h.panel != nil {
+		if s.state.Peek().DocType == "home" && s.window.IsVisible() {
+			s.window.Hide()
+		}
+		s.refreshHome()
+		h.panel.show()
+		s.homeVisible.Store(true)
+	}
 	h.request++
 	request, w, svc := h.request, s.window, appReg.svc
 	if w == nil || svc == nil {
 		return
 	}
 	go func() {
-		documents, folders := svc.recentDocuments()
+		data := &homeHistory{}
+		if recovery {
+			data.documents = svc.recoveryDocuments()
+		} else {
+			data.documents, data.folders = svc.recentDocuments()
+		}
 		w.Update(func() {
-			if h.request == request {
-				h.history.Set(&homeHistory{documents, folders})
+			if !w.IsDestroyed() && h.request == request {
+				h.history.Set(data)
+				s.refreshHome()
 			}
 		})
 	}()
 }
 
 func (s *nativeWorkspace) homeOpenFile(dir string, item recentDocument) {
+	s.homeAction(func(svc *Solid) (bool, error) {
+		if item.Path == "" && item.RecoveryID == "" {
+			path, err := svc.pickDocumentIn(dir)
+			if err != nil || path == "" {
+				return false, err
+			}
+			item.Path = path
+		}
+		finish := beginFileOpen(s.window)
+		defer finish()
+		_, err := svc.openRecent(item)
+		return true, err
+	})
+}
+
+func (s *nativeWorkspace) homeNew(kind string) {
+	s.homeAction(func(svc *Solid) (bool, error) {
+		_, err := svc.NewDoc(kind)
+		return true, err
+	})
+}
+
+func (s *nativeWorkspace) homeAction(action func(*Solid) (bool, error)) {
 	h := &s.home
 	w, svc := s.window, appReg.svc
 	if h.busy.Peek() || w == nil || svc == nil {
@@ -55,25 +135,24 @@ func (s *nativeWorkspace) homeOpenFile(dir string, item recentDocument) {
 	}
 	h.problem.Set("")
 	h.busy.Set(true)
+	s.refreshHome()
 	go func() {
-		var err error
-		if item.Path == "" && item.RecoveryID == "" {
-			item.Path, err = svc.pickDocumentIn(dir)
-		}
-		chosen := item.Path != "" || item.RecoveryID != ""
-		if err == nil && chosen {
-			finish := beginFileOpen(w)
-			_, err = svc.openRecent(item)
-			finish()
-		}
+		chosen, err := action(svc)
 		w.Update(func() {
+			if w.IsDestroyed() {
+				return
+			}
 			h.busy.Set(false)
 			if err != nil {
-				h.open.Set(true)
+				if !h.open.Peek() {
+					s.showHome()
+				}
 				h.problem.Set(tr("打开失败 · ") + err.Error())
-			} else if chosen {
-				h.open.Set(false)
+			} else if chosen && (h.panel == nil || s.state.Peek().DocID != "") {
+				// From empty Home wait for publish to reveal the first document.
+				s.dismissHome()
 			}
+			s.refreshHome()
 		})
 	}()
 }
@@ -100,7 +179,7 @@ func homeDate(at time.Time) string {
 	return local.Format("2006/01/02  15:04")
 }
 
-func (s *nativeWorkspace) homeDocumentRow(doc recentDocument) {
+func homeDocumentPath(doc recentDocument) string {
 	path := filepath.Dir(doc.Path)
 	if doc.RecoveryID != "" {
 		path = tr("自动恢复副本")
@@ -108,6 +187,11 @@ func (s *nativeWorkspace) homeDocumentRow(doc recentDocument) {
 			path = tr("上次保存的版本")
 		}
 	}
+	return path
+}
+
+func (s *nativeWorkspace) homeDocumentRow(doc recentDocument) {
+	path := homeDocumentPath(doc)
 	flat(doc.Title).Tooltip(path).Disabled(s.home.busy.Get).Style(style.Height(46), style.NoShrink(true), style.Padding(0, 12), style.Radius(7)).Children(func() {
 		row().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 			s.icon(homeDocIcon(doc.Kind), 24)

@@ -109,13 +109,16 @@ func (s *nativeWorkspace) publish(next workspaceState) {
 		s.task.Set("")
 		s.showHome()
 	} else if next.DocID != "" && previous.DocID != next.DocID {
-		s.home.open.Set(false)
+		s.dismissHome()
+		if s.home.panel != nil && previous.DocID == "" {
+			s.window.Show()
+		}
 	}
 	s.progress.presented(next.DocID, next.Revision)
 	s.ready.Store(true)
 }
 
-func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
+func newWorkspaceWindow(opts mygo.WindowOptions, initial Snapshot) *mygo.Window {
 	registerWorkspaceFonts()
 	if runtime.GOOS == "darwin" && os.Getenv("OPEN_SOLID_TEST_PACKAGED") == "1" {
 		// WKWebView's default data store is shared with the installed app.
@@ -124,6 +127,12 @@ func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 		opts.StateKey = ""
 	}
 	s := newWorkspace()
+	// The first native frame can precede the canvas handshake. Never let an
+	// uninitialized document kind select the default part ribbon.
+	if initial.DocType == "home" {
+		s.state.Set(&workspaceState{DocType: "home", Platform: initial.Platform, Revision: initial.Revision})
+	}
+	s.home.panel = newSystemHome(s)
 	opts.Content = ui.View(s.view)
 	w := mygo.NewWindow(opts)
 	s.window = w
@@ -132,6 +141,9 @@ func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 	w.OnLeaveFullScreen(func() { w.Update(func() { s.applyFullScreen(false) }) })
 	s.attachProgress(w)
 	w.OnClosed(func() {
+		if s.home.panel != nil {
+			s.home.panel.destroy()
+		}
 		if s.renderCancel != nil {
 			s.renderCancel()
 		}
@@ -151,7 +163,13 @@ func newWorkspaceWindow(opts mygo.WindowOptions) *mygo.Window {
 		w.OnClosed(mygo.Theme.OnUpdated(s.sendWorkspaceTheme))
 	}
 	w.OnClosed(func() { workspaces.Delete(w) })
-	w.Update(func() { s.canvasView.Set(web); s.applyFullScreen(w.IsFullScreen()) })
+	w.Update(func() {
+		s.canvasView.Set(web)
+		s.applyFullScreen(w.IsFullScreen())
+		if s.state.Peek().DocType == "home" {
+			s.showHome()
+		}
+	})
 	return w
 }
 
@@ -360,6 +378,16 @@ func (s *nativeWorkspace) send(kind, id string, value any) {
 	}
 }
 func (s *nativeWorkspace) run(id string) {
+	if s.home.panel != nil && (s.home.open.Peek() || s.state.Peek().DocType == "home") {
+		switch id {
+		case "new:part", "new:assembly", "new:drawing":
+			s.homeNew(strings.TrimPrefix(id, "new:"))
+			return
+		case "recover", "new", "newDialog":
+			s.presentHome(id == "recover")
+			return
+		}
+	}
 	if strings.HasPrefix(id, "render:") {
 		s.renderCommand(strings.TrimPrefix(id, "render:"))
 		return
@@ -845,7 +873,9 @@ func (s *nativeWorkspace) view() {
 			})
 		})
 	})
-	ui.Watch(s.home.open.Get, func(open, _ bool) { s.homeVisible.Store(open) })
-	ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.homeView() })
+	if s.home.panel == nil {
+		ui.Watch(s.home.open.Get, func(open, _ bool) { s.homeVisible.Store(open) })
+		ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.homeView() })
+	}
 	s.modals()
 }
