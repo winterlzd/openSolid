@@ -67,6 +67,12 @@ export function showFileReferences(report: ReferenceList) {
   }
   const body = back.querySelector("tbody")!;
   const notice = back.querySelector("[role=status]")!;
+  if (!report.truncated && report.archiveBytes && report.referencedBytes && report.archiveBytes < report.referencedBytes) {
+    const totals = document.createElement("div");
+    const mib = (bytes: number) => (bytes / (1 << 20)).toFixed(2) + " MiB";
+    totals.textContent = t("内嵌归档") + " " + mib(report.archiveBytes) + " · " + t("按引用合计") + " " + mib(report.referencedBytes);
+    notice.before(totals);
+  }
   const items = (report.rows ?? []).map(row => {
     const cells = referenceCells(row);
     return { row, cells, text: cells.join("\t").toLowerCase() };

@@ -1187,7 +1187,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 三平台由 openSolid 离线写入，不启动 SOLIDWORKS，不需要 COM、VBScript 或用户模板。工作区摘要中的 `offlineSolidWorksExport` 列出当前可用的格式。工程图支持本地写入，零件和装配还需随包的 OCCT 与 SLDPRT 组件。
 
-成功导出和成对保存会返回 `writer: "openSolid-offline"`、`experimental: true`、`scope` 和 `readbackVerified: true`。三维导出另有 `exact.model` 和 `exact.readback`。工作区状态 `solidWorksSheetBodies:true` 表示可写独立曲面。`solidWorksMixedAssembly:true` 表示装配零件可以同时包含实体和独立片体。这类装配的 `scope` 为 `fixed instances with separate sheet bodies`，面数和面积按未压缩的零件实例累计。零件的 `scope` 分为 `saved solids`、`sheet bodies`、`saved solids and sheet bodies`。用 `exact.model.surfaceFaces` 和 `surfaceArea` 核对独立曲面面数及面积（mm²）。回读由 openSolid 在替换目标文件前完成，结果不代表收件方已验证文件。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
+成功导出和成对保存会返回 `writer: "openSolid-offline"`、`experimental: true`、`scope` 和 `readbackVerified: true`。三维导出另有 `exact.model` 和 `exact.readback`。工作区状态 `solidWorksGeometryReadback:true` 表示可以复核工程随附的解析几何。使用 `export` 导出 SLDPRT、SLDASM 时，若有从工程重新打开、通过 B-Rep 及重新编码记录逐字节对照并实际采用的定义，`revalidatedDefinitions` 返回其数量。多个实例共享一个定义时只计一次。工作区状态 `solidWorksSheetBodies:true` 表示可写独立曲面。`solidWorksMixedAssembly:true` 表示装配零件可以同时包含实体和独立片体。这类装配的 `scope` 为 `fixed instances with separate sheet bodies`，面数和面积按未压缩的零件实例累计。零件的 `scope` 分为 `saved solids`、`sheet bodies`、`saved solids and sheet bodies`。用 `exact.model.surfaceFaces` 和 `surfaceArea` 核对独立曲面面数及面积（mm²）。回读由 openSolid 在替换目标文件前完成，结果不代表收件方已验证文件。特征历史、配合和制图关联不会随交换文件恢复。详细限制见[导出指南](GUIDE.md#实验性导出-solidworks-文件)。
 
 当 `workspace.status` 的 `solidWorksExplodedView` 为真时，打开原件的报告可带 `explodedView`、`explodedActive` 和 `explodedComponents`。数量为零或省略表示没有可核实的平移步骤。用 `assembly` 的 `inspect` 查阅 `explodeViewId`、`explodeName`、`explodeStepCount` 和 `explodeFactor`。顶层组件的 `pos` 始终是装配位置，展开时另有 `displayPos`，单位均为 mm。
 
@@ -1236,6 +1236,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```json
 {"action":"references","params":{"offset":0,"limit":24}}
 ```
+
+用 `{"action":"references","params":{"reportOnly":true}}` 只取总数和内嵌几何用量，返回空的 `rows`，此时不能传非零分页参数。工作区状态的 `referenceArchiveSizes` 表示支持统计。存在导入归档时，`archiveBytes` 按实际共享的几何和显示缓存计一次，`referencedBytes` 按每个列出的引用重复计入。分页不改变两个计数。遇到 `truncated=true` 时只包含截止到截断处的引用。两项都是内嵌数据字节数，不能直接推算进程内存、文件大小或导入预算。
 
 支持 `docId` 和 `ifRevision` 核对活动文档。每页最多 64 行。`rows` 包括层级 `depth`、使用位置 `use`、文件名或内嵌名称 `file`、引用配置及状态。原文件名与找到的文件名不同时，`original` 给出旧名。`folder` 仅显示已知的外部链接或打开的文档位置，不会把 SOLIDWORKS 源路径当作可访问文件。`linked` 表示记录了链接，未检查文件是否存在。`static` 是静态视图记录，`mesh` 和 `inferred` 分别表示显示网格和推断件。`renamed`、`virtual` 和 `imported` 记录原始来源。已保存的来源不会因修改内嵌实例而变为实时链接。
 

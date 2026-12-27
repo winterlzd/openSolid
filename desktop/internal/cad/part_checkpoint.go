@@ -11,8 +11,9 @@ import (
 // is shared. JSON carries its digest, all editable fields and the same version
 // as a standalone save. Files and recovery copies always include the archive.
 type PartCheckpoint struct {
-	JSON    string
-	archive []byte
+	JSON     string
+	archive  []byte
+	geometry *retainedSolid
 }
 
 func (d *Document) Checkpoint() (*PartCheckpoint, error) {
@@ -21,6 +22,7 @@ func (d *Document) Checkpoint() (*PartCheckpoint, error) {
 	cp := &PartCheckpoint{}
 	if state.Imported != nil {
 		base := *state.Imported
+		cp.geometry = base.retained
 		cp.archive, base.Archive = base.Archive, nil
 		state.Imported = &base
 	}
@@ -42,6 +44,7 @@ func (cp *PartCheckpoint) document() (*Document, error) {
 	}
 	if d.Imported != nil {
 		d.Imported.Archive = cp.archive
+		d.Imported.retained = cp.geometry
 	}
 	return &d, nil
 }
@@ -58,7 +61,7 @@ func (cp *PartCheckpoint) WriteBackup(w io.Writer) error {
 			return err
 		}
 	}
-	return json.NewEncoder(w).Encode(d)
+	return json.NewEncoder(w).Encode(partForDisk(d))
 }
 
 func (cp *PartCheckpoint) Restore() (*Document, error) {

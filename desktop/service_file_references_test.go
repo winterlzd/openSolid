@@ -90,7 +90,7 @@ func TestNativeReferenceDialog(t *testing.T) {
 	s.publish(workspaceState{DocID: "a", DocType: "assembly"})
 	tt := ui.NewTester(s.view, 700, 500)
 	defer checkBindings(t, tt)
-	list := &ReferenceList{DocID: "a", Title: "Assembly", Rows: []FileReference{
+	list := &ReferenceList{DocID: "a", Title: "Assembly", ArchiveBytes: 3 << 20, ReferencedBytes: 6 << 20, Rows: []FileReference{
 		{Index: 1, Use: "Left", Original: "part1.sldprt", File: "new file.sldprt", Status: "renamed"},
 		{Index: 2, Use: "Right", File: "other.sldprt", Status: "imported"},
 	}}
@@ -102,6 +102,7 @@ func TestNativeReferenceDialog(t *testing.T) {
 			t.Fatalf("want %q visible %v", text, yes)
 		}
 	}
+	visible(tr("内嵌归档")+" 3.00 MiB · "+tr("按引用合计")+" 6.00 MiB", true)
 	visible("new file.sldprt", true)
 	visible("other.sldprt", true)
 	for _, text := range []string{"平坦视图", "只看改名项", "复制列表", "关闭"} {

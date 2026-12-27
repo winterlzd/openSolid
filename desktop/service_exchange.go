@@ -554,7 +554,10 @@ func (s *Solid) publishExact(ctx context.Context, j exactJob, tmp, dst string, r
 	}
 	j.tab.last = fmt.Sprintf("%s %s · %s", label, filepath.Base(dst), summary)
 	if exchange.IsSolidWorksFormat(extensionOf(dst)) {
-		j.tab.last += " · 实验性，仅保留实体和位置"
+		if report.RevalidatedDefinitions > 0 {
+			j.tab.last += fmt.Sprintf(" · 已复核 %d 个内嵌几何定义", report.RevalidatedDefinitions)
+		}
+		j.tab.last += " · 实验性，保留最终几何和显示位置"
 	}
 	// A successful read-only export changes only the status text. Do not
 	// invalidate the selection or notify MCP of a model edit.
@@ -651,7 +654,8 @@ func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	progress.allowCancel(cancel)
-	doc, report, err := exchange.ImportSolidWorksAssemblyWithCache(ctx, path, options, &s.importCache)
+	var load cad.AssemblyLoad
+	doc, report, err := exchange.LoadSolidWorksAssembly(ctx, path, options, &s.importCache, &load)
 	if err != nil || options.ReportOnly {
 		return Snapshot{}, report, err
 	}
@@ -659,7 +663,7 @@ func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options
 		return Snapshot{}, report, err
 	}
 	progress.stage("正在装入零件…")
-	state, err := s.attachImportedAssembly(ctx, path, doc, report, nil)
+	state, err := s.attachImportedAssembly(ctx, path, doc, report, &load)
 	state.ImportCacheHit = err == nil && report.CachedDefinitions > 0 && report.CachedDefinitions == report.Definitions &&
 		report.Missing == 0 && report.Unsupported == 0
 	return state, report, err

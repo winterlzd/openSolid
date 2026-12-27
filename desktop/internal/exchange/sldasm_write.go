@@ -138,7 +138,7 @@ func (g *swGroup) archive(ctx context.Context) (swArchive, error) {
 
 // Build each definition once, then serialize child assemblies before their
 // owners. The same local placements feed the binary model and XML graph.
-func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPlan, verified map[string]swVerifiedPart) error {
+func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPlan, verified map[string]swVerifiedPart, report *Report) error {
 	groups := make([]swGroup, len(plan.Groups))
 	world := make([]cad.Pose, len(groups))
 	for i, g := range plan.Groups {
@@ -179,9 +179,11 @@ func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPl
 			}
 			return nil
 		}
-		if _, err := exportForeignPart(ctx, part, "sldprt", &dst, style, capture); err != nil {
+		childReport, err := exportForeignPart(ctx, part, "sldprt", &dst, style, capture)
+		if err != nil {
 			return fmt.Errorf("组件 %s：%w", plan.PartNames[i], err)
 		}
+		report.RevalidatedDefinitions += childReport.RevalidatedDefinitions
 		total += dst.Len()
 		if total > partLimit {
 			return fmt.Errorf("SLDASM 组件数据超过 128 MiB")
@@ -324,7 +326,7 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 			plan = &cp
 			before.Subassemblies += len(plan.EmptyGroups)
 		}
-		err = writeSWAssembly(ctx, path, plan, verified)
+		err = writeSWAssembly(ctx, path, plan, verified, &before)
 	}
 	if ctx.Err() != nil {
 		return Report{}, ctx.Err()
@@ -332,14 +334,15 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 	if err != nil {
 		return Report{}, err
 	}
-	doc, r, err := importSWAssembly(ctx, path, SolidWorksAssemblyOptions{}, verified, nil)
+	var load cad.AssemblyLoad
+	doc, r, err := importSWAssembly(ctx, path, SolidWorksAssemblyOptions{}, verified, nil, &load)
 	if err != nil {
 		return Report{}, fmt.Errorf("SLDASM 回读失败：%w", err)
 	}
 	if r.Loaded != before.Instances || r.Definitions != before.Parts || r.Subassemblies != before.Subassemblies {
 		return Report{}, fmt.Errorf("SLDASM 回读组件数量不符")
 	}
-	loaded, err := doc.ExactAssemblyWithSheets(doc.Rebuild(nil))
+	loaded, err := doc.ExactAssemblyWithSheets(load.Rebuild(doc, nil))
 	if err != nil {
 		return Report{}, err
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -180,4 +181,91 @@ func BenchmarkSWAssemblyStreams(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func TestSWStoredPartMustMatchBRep(t *testing.T) {
+	requireOCCT(t)
+	dir := t.TempDir()
+	// Translated blocks have identical area and volume. A second, perfectly
+	// valid analytic packet must not substitute one for the other.
+	native := func(n string, x float64) []byte {
+		t.Helper()
+		doc := cad.NewDocument()
+		sketch := addRectSketch(doc, "base", planeZ(0), x, 0, x+10, 15)
+		doc.Features = []*cad.Feature{{ID: doc.NewID("f"), Kind: cad.FeatExtrude, SketchID: sketch.ID, Op: "boss", Depth: 12}}
+		plan, err := doc.ExactHistory(doc.Rebuild())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if _, err = Evaluate(plan, "sldprt", &buf); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(dir, n+".sldprt")
+		if err = os.WriteFile(file, buf.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		imp, err := ImportSolidWorks(file, "skip")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := imp.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	first := native("base", 0)
+	second := native("shifted", 75)
+	check := func(data []byte, want int) {
+		t.Helper()
+		doc, err := cad.UnmarshalDocument(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := doc.ExactHistory(doc.Rebuild())
+		if err != nil || plan.PendingSolidWorksGeometry() == "" || plan.SolidWorksGeometry() != "" {
+			t.Fatal("invalid pending geometry", err)
+		}
+		var out bytes.Buffer
+		report, err := Evaluate(plan, "sldprt", &out)
+		if err != nil || report.RevalidatedDefinitions != want || report.Readback == nil {
+			t.Fatal("revalidation", report, err)
+		}
+		path := filepath.Join(dir, "result.sldprt")
+		if err = os.WriteFile(path, out.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		built, err := ImportSolidWorks(path, "skip")
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := built.ExactHistory(built.Rebuild())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := evaluatePartContext(t.Context(), result, "", nil, 1000)
+		if err != nil || r.MassProperties == nil || math.Abs(r.MassProperties.CenterOfMass.X-5) > 1e-6 {
+			t.Fatal("wrong geometry after export", err)
+		}
+	}
+	check(first, 1)
+	packet := func(data []byte) []byte {
+		t.Helper()
+		var d struct {
+			Geometry map[string]string `json:"solidWorksGeometry"`
+		}
+		if err := json.Unmarshal(data, &d); err != nil || len(d.Geometry) != 1 {
+			t.Fatal("missing geometry", err)
+		}
+		for _, v := range d.Geometry {
+			return []byte(v)
+		}
+		panic("empty")
+	}
+	a, b := packet(first), packet(second)
+	if bytes.Equal(a, b) {
+		t.Fatal("expected distinct packets")
+	}
+	check(bytes.Replace(first, a, b, 1), 0)
 }

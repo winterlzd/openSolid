@@ -1049,6 +1049,8 @@
   "标准件": ["Toolbox", "規格部品"],
   "按名称、配置或文件夹筛选": ["Filter by name, configuration or folder", "名前、構成、フォルダーで絞り込み"],
   "平坦视图": ["Flat view", "フラット表示"],
+  "内嵌归档": ["Embedded archives", "埋め込みアーカイブ"],
+  "按引用合计": ["Across references", "参照別の合計"],
   "只看改名项": ["Renamed only", "名前変更のみ"],
   "复制列表": ["Copy list", "リストをコピー"],
   "列表已复制": ["List copied", "リストをコピーしました"],

@@ -118,6 +118,9 @@ func referenceDialog(list *ReferenceList, closeDialog func()) {
 		ui.Show(func() bool { return len(rows.Get()) == 0 }, func() { ui.Text(tr("没有匹配的引用")) })
 		if list.Truncated {
 			ui.Text(tr("引用数量超出上限，仅显示前 16384 项"))
+		} else if list.ReferencedBytes > list.ArchiveBytes {
+			ui.Text(fmt.Sprintf("%s %.2f MiB · %s %.2f MiB", tr("内嵌归档"), float64(list.ArchiveBytes)/(1<<20),
+				tr("按引用合计"), float64(list.ReferencedBytes)/(1<<20))).Style(style.FontSize(12))
 		}
 		row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
 			ui.Text(func() string { return fmt.Sprintf("%d / %d", len(rows.Get()), len(list.Rows)) })

@@ -57,8 +57,8 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 	}
 	if action == "references" {
 		if args.Path != "" || args.DocKind != "" || args.Offset < 0 || args.Limit < 0 || args.Limit > 64 || args.OnlyIssues || args.OnlyRenamed ||
-			args.SketchMode != "" || args.ReportOnly || args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || args.Configuration != "" || args.ConfigurationID != "" || len(args.SearchRoots) > 0 {
-			return nil, mcp.InvalidParamsError("references accepts an offset >= 0, limit <= 64 and active document guards")
+			args.SketchMode != "" || args.ReportOnly && (args.Offset != 0 || args.Limit != 0) || args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || args.Configuration != "" || args.ConfigurationID != "" || len(args.SearchRoots) > 0 {
+			return nil, mcp.InvalidParamsError("references accepts reportOnly or offset >= 0 and limit <= 64, plus active document guards")
 		}
 		return a.referencePage(args), nil
 	}
@@ -3445,6 +3445,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 
 	var metrics any
 	var verified, solids, sheets bool
+	var revalidated int
 	if err := validatePartExtension(format, path); err != nil {
 		return mcp.ErrorResult(err.Error()), nil
 	}
@@ -3455,6 +3456,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		}
 		metrics = compactExact(report)
 		verified = report.Readback != nil
+		revalidated = report.RevalidatedDefinitions
 		solids, sheets = report.Model.Solids > 0, report.Model.SurfaceFaces > 0
 	} else if format == "cam-csv" {
 		in, err := decodeCamInput(raw, true)
@@ -3492,6 +3494,9 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 	}
 	if exchange.IsSolidWorksFormat(format) {
 		describeSolidWorksExport(response, path, solids, sheets, explodeFactor)
+		if revalidated > 0 {
+			response["revalidatedDefinitions"] = revalidated
+		}
 	}
 	if args.FrameID != "" {
 		response["frameId"] = args.FrameID

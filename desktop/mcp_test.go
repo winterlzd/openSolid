@@ -11463,11 +11463,34 @@ func TestMCPSolidWorksRenamedReferences(t *testing.T) {
 	if num(refs, "count") != 2 || refs["more"] != false || num(refs, "offset") != 1 {
 		t.Fatal(refs)
 	}
+	summary := c.mustTool("workspace", obj{"action": "references", "docId": imported["docId"], "params": obj{"reportOnly": true}})
+	if num(summary, "count") != 2 || len(summary["rows"].([]any)) != 0 || num(summary, "archiveBytes") <= 0 ||
+		num(summary, "referencedBytes") != 2*num(summary, "archiveBytes") || refs["archiveBytes"] != summary["archiveBytes"] || refs["referencedBytes"] != summary["referencedBytes"] {
+		t.Fatal("expected complete archive totals without duplicating shared data", summary, refs)
+	}
+	for _, p := range []obj{{"limit": 1, "reportOnly": true}, {"offset": 1, "reportOnly": true}} {
+		resp := c.rpc("tools/call", obj{"name": "workspace", "arguments": obj{"action": "references", "params": p}})
+		if resp.Error == nil || resp.Error.Code != mcp.ErrCodeInvalidParams {
+			t.Fatal("accepted pagination with reportOnly", p)
+		}
+	}
 	if r := refs["rows"].([]any)[0].(obj); r["file"] != "改名.sLdPrT" || r["original"] != "Part5.SLDPRT" || r["status"] != "renamed" || r["folder"] != nil {
 		t.Fatal(r)
 	}
 	if _, bad, _ := c.callTool("workspace", obj{"action": "references", "docId": before.DocID}); !bad {
 		t.Fatal("accepted stale document guard")
+	}
+	dirOut := t.TempDir()
+	native := filepath.Join(dirOut, "matched.osa")
+	c.mustTool("workspace", obj{"action": "save", "path": native})
+	other := newSolid()
+	if _, err := other.OpenPath(native); err != nil {
+		t.Fatal(err)
+	}
+	e := referenceClient(t, other)
+	out := e.mustTool("export", obj{"format": "sldasm", "path": filepath.Join(dirOut, "matched.SLDASM")})
+	if num(out, "revalidatedDefinitions") != 1 || out["readbackVerified"] != true || e.mustTool("workspace", obj{"action": "status"})["solidWorksGeometryReadback"] != true {
+		t.Fatal("expected one revalidated definition for both instances", out)
 	}
 	if num(result, "renamedInstances") != 2 || num(result, "loadedDefinitions") != 1 || num(result, "loadedInstances") != 2 || len(result["instances"].([]any)) != 2 || num(imported, "volume") != 2000 {
 		t.Fatal(imported)

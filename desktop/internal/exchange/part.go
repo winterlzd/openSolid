@@ -157,20 +157,23 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 	}
 	defer os.RemoveAll(dir)
 	step := filepath.Join(dir, "model.step")
-	var retained string
+	var retained, pending string
 	if format == "sldprt" {
 		retained = plan.SolidWorksGeometry()
+		pending = plan.PendingSolidWorksGeometry()
 	}
-	if retained != "" {
-		// Inspect the current OCCT model as usual. Its validated analytic
-		// counterpart needs no intermediate STEP file.
-		report, err = EvaluateContext(ctx, plan, "", nil)
-	} else {
-		err = createPartFile(step, func(out io.Writer) error {
+	prepareStep := func() error {
+		return createPartFile(step, func(out io.Writer) error {
 			var e error
 			report, e = EvaluateContext(ctx, plan, "step", out)
 			return e
 		})
+	}
+	if retained != "" || pending != "" {
+		// Always inspect the current OCCT model, even for a pristine base.
+		report, err = EvaluateContext(ctx, plan, "", nil)
+	} else {
+		err = prepareStep()
 	}
 	if err != nil {
 		return Report{}, err
@@ -180,6 +183,7 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 	}
 	dst := filepath.Join(dir, "part."+format)
 	solidWorks := format == "sldprt"
+	var check *cad.ImportedBody
 	if format == "fcstd" {
 		body, _, e := importWithContext(ctx, step, "step", nil)
 		if e != nil {
@@ -198,10 +202,24 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 		if style.Material == "" && style.Density != 7850 {
 			style.Material = fmt.Sprintf("%g kg/m³", style.Density)
 		}
-		if retained != "" {
-			err = writeSWBodies(ctx, strings.NewReader(retained), dst, style, report, plan.HiddenSolids)
-		} else {
-			err = writeSWPart(ctx, step, dst, style, report, plan.HiddenSolids)
+		if pending != "" {
+			trial := filepath.Join(dir, "trial.sldprt")
+			check = checkSavedSWGeometry(ctx, plan, pending, trial, style, report)
+			if check != nil {
+				dst = trial
+				report.RevalidatedDefinitions = 1
+			} else if err = ctx.Err(); err == nil {
+				// A modified packet, incompatible reader or differently
+				// parameterized B-Rep cannot serve as the exact source.
+				err = prepareStep()
+			}
+		}
+		if check == nil && err == nil {
+			if retained != "" {
+				err = writeSWBodies(ctx, strings.NewReader(retained), dst, style, report, plan.HiddenSolids)
+			} else {
+				err = writeSWPart(ctx, step, dst, style, report, plan.HiddenSolids)
+			}
 		}
 	} else {
 		err = convertVendor(ctx, format, step, dst)
@@ -209,9 +227,11 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 	if err != nil {
 		return Report{}, err
 	}
-	check, _, err := importWithContext(ctx, dst, format, nil)
-	if err != nil {
-		return Report{}, fmt.Errorf("零件回读失败：%w", err)
+	if check == nil {
+		check, _, err = importWithContext(ctx, dst, format, nil)
+		if err != nil {
+			return Report{}, fmt.Errorf("零件回读失败：%w", err)
+		}
 	}
 	if solidWorks && (check.Parasolid == nil || !slices.Equal(plan.HiddenSolids, check.Parasolid.HiddenSolids)) {
 		return Report{}, fmt.Errorf("SLDPRT 回读的隐藏实体不符")
@@ -254,6 +274,21 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 	}
 	report.Readback = &after
 	return report, copyPartFile(contextWriter{ctx, w}, dst)
+}
+
+// The trial stays private. The offline reader must reconstruct the same
+// B-Rep byte for byte and regenerate exactly the same standalone topology
+// from the reachable records, without source attributes or external links.
+// Require both properties before permitting normal publication checks.
+func checkSavedSWGeometry(ctx context.Context, plan *cad.ExactPlan, packet, path string, style cad.ProductStyle, report Report) *cad.ImportedBody {
+	if err := writeSWBodies(ctx, strings.NewReader(packet), path, style, report, plan.HiddenSolids); err != nil {
+		return nil
+	}
+	body, _, err := importWithContext(ctx, path, "sldprt", nil)
+	if err != nil || !plan.ConfirmsSolidWorksGeometry(body) {
+		return nil
+	}
+	return body
 }
 
 // Use a uniform density, independent of the document's material assignments.

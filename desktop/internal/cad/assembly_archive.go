@@ -15,6 +15,7 @@ const minAssemblyArchiveSavings = 64 << 10
 
 type assemblyFile struct {
 	*AssemblyDoc
+	Geometry savedSWGeometry   `json:"solidWorksGeometry,omitempty"`
 	Archives map[string][]byte `json:"sharedArchives,omitempty"`
 }
 
@@ -34,7 +35,65 @@ func (a *AssemblyDoc) importedParts(yield func(*Document) bool) bool {
 
 // Cap expansion before handing any shared data to the display decoder. The
 // OSM1 triangle count follows the 4-byte magic and 44-byte metrics record.
-type archiveBudget struct{ count, bytes, triangles, meshTriangles int }
+type archiveBudget struct {
+	count, bytes, triangles, meshTriangles int
+	usage                                  sharedArchiveUsage
+}
+
+// The B-Rep is the immutable tail of an OSM1 archive. An unmodified
+// SOLIDWORKS part can be referenced many times but that tail is neither
+// copied per occurrence nor decoded into the world mesh. Always charge
+// every copy of the display data and bound even the hypothetical size of
+// a fully expanded document. New geometry, overrides and patterns do not
+// qualify. A basename or an untrusted digest alone never proves sharing.
+type sharedArchiveUsage struct {
+	expanded int
+	seen     map[*byte]sharedArchiveEntry
+}
+
+type sharedArchiveEntry struct {
+	size, display int
+	hash          string
+}
+
+const maxExpandedArchiveBytes = 2 * maxImportedAssemblyArchiveBytes
+
+func (sw *SolidWorksInstance) sharesSolid() bool {
+	return sw != nil && !sw.Unavailable && !sw.Inferred && !sw.MeshOnly
+}
+
+func (u *sharedArchiveUsage) charge(p *ImportedBody, copies int, shared bool) (int, bool) {
+	data := p.Archive
+	n := len(data)
+	if copies < 1 || copies > maxAssemblyComponents || n > (maxExpandedArchiveBytes-u.expanded)/copies {
+		return 0, false
+	}
+	u.expanded += n * copies
+	if !shared || copies != 1 || p.Format != "sldprt" || p.Parasolid == nil || n < 56 || string(data[:4]) != "OSM1" || !p.hasFaceMetrics() {
+		return n, true
+	}
+	key := &data[0]
+	if u.seen == nil {
+		u.seen = map[*byte]sharedArchiveEntry{}
+	}
+	prior, ok := u.seen[key]
+	if !ok {
+		u.seen[key] = sharedArchiveEntry{size: n, hash: p.SHA256}
+		return n, true
+	}
+	if prior.size != n || prior.hash != p.SHA256 {
+		return 0, false
+	}
+	if prior.display == 0 {
+		_, raw, err := p.ExchangeData()
+		if err != nil || len(raw) == 0 {
+			return 0, false
+		}
+		prior.display = n - len(raw)
+		u.seen[key] = prior
+	}
+	return prior.display, true
+}
 
 func (b *archiveBudget) add(data []byte, copies int) bool {
 	if len(data) >= 12 && string(data[:4]) == "OSG1" {
@@ -86,8 +145,13 @@ func (b *archiveBudget) fits(a *AssemblyDoc, copies int) bool {
 		if c.EmbeddedAssembly != nil && !b.fits(c.EmbeddedAssembly, n) {
 			return false
 		}
-		if d := c.EmbeddedPart; d != nil && d.Imported != nil && !b.add(d.Imported.Archive, n) {
-			return false
+		if d := c.EmbeddedPart; d != nil && d.Imported != nil {
+			plain := c.SolidWorks.sharesSolid() && !c.Suppressed && !c.Mirrored && !c.Flexible && c.ConfigurationID == "" &&
+				c.SourceDocID == "" && c.SourcePath == "" && len(d.Features) == 0 && len(d.Sketches) == 0 && d.Design == nil && len(a.Features) == 0
+			size, ok := b.usage.charge(d.Imported, n, plain)
+			if !ok || !b.add(d.Imported.Archive[:size], n) {
+				return false
+			}
 		}
 	}
 	return true
@@ -140,6 +204,7 @@ func MarshalAssembly(a *AssemblyDoc) ([]byte, error) {
 }
 
 func assemblyForDisk(prepared *AssemblyDoc) (*assemblyFile, error) {
+	geometry := prepared.geometryForDisk()
 	archives, err := prepared.detachArchives(true)
 	if err != nil {
 		return nil, err
@@ -147,7 +212,7 @@ func assemblyForDisk(prepared *AssemblyDoc) (*assemblyFile, error) {
 	if len(archives) != 0 {
 		prepared.Version = max(prepared.Version, sharedArchiveVersion)
 	}
-	return &assemblyFile{prepared, archives}, nil
+	return &assemblyFile{AssemblyDoc: prepared, Geometry: geometry, Archives: archives}, nil
 }
 
 func UnmarshalAssembly(data []byte) (*AssemblyDoc, error) {
@@ -174,6 +239,7 @@ func (load *AssemblyLoad) Unmarshal(data []byte) (*AssemblyDoc, error) {
 	if err := a.normalizeLoaded(make(map[string][]byte), load); err != nil {
 		return nil, err
 	}
+	a.restoreGeometry(f.Geometry)
 	return a, nil
 }
 
@@ -200,6 +266,7 @@ func (a *AssemblyDoc) attachArchives(archives map[string][]byte, disk bool) erro
 type AssemblyCheckpoint struct {
 	JSON     string
 	archives map[string][]byte
+	geometry map[string]*retainedSolid
 }
 
 func (a *AssemblyDoc) Checkpoint() (*AssemblyCheckpoint, error) {
@@ -215,7 +282,7 @@ func (a *AssemblyDoc) Checkpoint() (*AssemblyCheckpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &AssemblyCheckpoint{string(raw), archives}, nil
+	return &AssemblyCheckpoint{JSON: string(raw), archives: archives, geometry: state.checkpointGeometry()}, nil
 }
 
 func (cp *AssemblyCheckpoint) Restore() (*AssemblyDoc, error) {
@@ -248,6 +315,14 @@ func (cp *AssemblyCheckpoint) document() (*AssemblyDoc, error) {
 	}
 	if err := a.attachArchives(cp.archives, false); err != nil {
 		return nil, err
+	}
+	if len(cp.geometry) > 0 {
+		a.importedParts(func(d *Document) bool {
+			if d.Imported.Format == "sldprt" {
+				d.Imported.retained = cp.geometry[d.Imported.SHA256]
+			}
+			return true
+		})
 	}
 	return &a, nil
 }

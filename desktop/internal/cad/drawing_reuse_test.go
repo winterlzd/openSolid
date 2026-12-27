@@ -10,11 +10,9 @@ import (
 	"testing"
 )
 
-func TestDrawingCheckpointSharesOnlyArchive(t *testing.T) {
-	part := NewDocument()
-	// Include OAF1 exact metrics: forStorage must see the archive header to
-	// choose version 41 before the checkpoint separates the binary data.
-	box := makeSolidOSM1ImportedBody(t, "source.step", 20, 15, 5, bytes.Repeat([]byte{1}, 65536))
+func makeMetricBox(t testing.TB, name, format string, size int) *ImportedBody {
+	t.Helper()
+	box := makeSolidOSM1ImportedBody(t, name, 20, 15, 5, bytes.Repeat([]byte{1}, size))
 	data := append([]byte(nil), box.Archive[:52]...)
 	data = append(data, "OAF1"...)
 	faces := box.Archive[52:]
@@ -24,10 +22,18 @@ func TestDrawingCheckpointSharesOnlyArchive(t *testing.T) {
 		data = binary.LittleEndian.AppendUint64(data, math.Float64bits(area))
 		faces = faces[60:]
 	}
-	imp, err := NewImportedBody(box.Name, box.Format, append(data, faces...))
+	imp, err := NewImportedBody(name, format, append(data, faces...))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return imp
+}
+
+func TestDrawingCheckpointSharesOnlyArchive(t *testing.T) {
+	part := NewDocument()
+	// Include OAF1 exact metrics: forStorage must see the archive header to
+	// choose version 41 before the checkpoint separates the binary data.
+	imp := makeMetricBox(t, "source.step", "step", 65536)
 	part.Imported = imp
 	doc := NewDrawingDoc("test", "A3", "landscape")
 	vs := CreateStandard3Views(doc, doc.ActiveSheet(), "part", "", "", part, nil, true)

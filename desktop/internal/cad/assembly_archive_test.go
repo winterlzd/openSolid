@@ -260,3 +260,91 @@ func TestAssemblySharedArchiveConfigurationPins(t *testing.T) {
 		t.Fatal("a shared definition masked an invalid configuration")
 	}
 }
+
+// Repeated SOLIDWORKS instances share only the verified B-Rep. This fixture
+// crosses the old expanded archive limit without allocating a large assembly.
+func TestSWSharedArchiveBudget(t *testing.T) {
+	const raw = 512 << 10
+	body := makeMetricBox(t, "block.SLDPRT", "sldprt", raw)
+	body.Parasolid = &ParasolidInfo{Configuration: "0"}
+	nodes := make([]ImportedNode, 260)
+	for i := range nodes {
+		nodes[i] = ImportedNode{SolidWorks: &SolidWorksInstance{File: body.Name}, Pose: IdentityPose()}
+		nodes[i].Pose.Pos.X = 30 * float64(i)
+	}
+	parts := []*ImportedBody{body}
+	a, err := NewImportedAssembly("blocks", parts, nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := len(body.Archive)
+	check := func(doc *AssemblyDoc) {
+		t.Helper()
+		var b archiveBudget
+		if !b.fits(doc, 1) || b.count != len(nodes) || b.triangles != 12*len(nodes) || b.bytes != raw+(size-raw)*len(nodes) || b.usage.expanded != size*len(nodes) {
+			t.Fatal("archive accounting", b)
+		}
+		var over archiveBudget
+		over.triangles = maxImportedAssemblyTriangles - 12*len(nodes) + 1
+		if over.fits(doc, 1) {
+			t.Fatal("lost the instance triangle cap")
+		}
+		over = archiveBudget{bytes: maxImportedAssemblyArchiveBytes - b.bytes + 1}
+		if over.fits(doc, 1) {
+			t.Fatal("lost the display byte cap")
+		}
+	}
+	check(a)
+	data, err := a.Marshal()
+	if err != nil || !bytes.Contains(data, []byte("\"sharedArchives\"")) || len(data) > 3*size {
+		t.Fatal("not compact", err, len(data))
+	}
+	reopened, err := UnmarshalAssembly(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(reopened)
+	c1, c2 := reopened.Components[0], reopened.Components[1]
+	if c1.EmbeddedPart == c2.EmbeddedPart || &c1.EmbeddedPart.Imported.Archive[0] != &c2.EmbeddedPart.Imported.Archive[0] {
+		t.Fatal("expected separate documents sharing immutable data")
+	}
+	// Take the plain repeated instances out of the test. Pins, edits and
+	// patterns must pay the full archive size for every copy.
+	reopened.Components = reopened.Components[:2]
+	checkFull := func(n int) {
+		t.Helper()
+		var b archiveBudget
+		if !b.fits(reopened, 1) || b.bytes != size*n || b.count != n {
+			t.Fatal("incorrect discount", b)
+		}
+	}
+	c2.ConfigurationID = "pinned"
+	checkFull(2)
+	c2.ConfigurationID = ""
+	c2.EmbeddedPart.Features = []*Feature{{}}
+	checkFull(2)
+	c2.EmbeddedPart.Features = nil
+	reopened.Patterns = []*ComponentPattern{{ID: "inner", Kind: "linear", SourceIDs: []string{c2.ID}, Count1: 3, Count2: 1}}
+	checkFull(4)
+	reopened.Patterns = nil
+	c2.EmbeddedPart.Imported.Archive = bytes.Clone(body.Archive)
+	checkFull(2)
+	c2.EmbeddedPart.Imported.Archive = c1.EmbeddedPart.Imported.Archive
+	c2.EmbeddedPart.Imported.SHA256 = "damaged"
+	if new(archiveBudget).fits(reopened, 1) {
+		t.Fatal("trusted conflicting digest")
+	}
+	c1.EmbeddedPart.Imported.SHA256 = "damaged"
+	if new(archiveBudget).fits(reopened, 1) {
+		t.Fatal("trusted unverified digest")
+	}
+	if _, err := NewImportedAssembly("over", parts, append(nodes, nodes...)); err == nil {
+		t.Fatal("lost expanded cap")
+	}
+	for i := range nodes {
+		nodes[i].SolidWorks = nil
+	}
+	if _, err := NewImportedAssembly("other", parts, nodes); err == nil {
+		t.Fatal("changed budget on ordinary imports")
+	}
+}

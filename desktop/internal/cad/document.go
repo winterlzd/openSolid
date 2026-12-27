@@ -1244,8 +1244,7 @@ func (d *Document) throughDepth(res *BuildResult) float64 {
 
 // Marshal renders the document as the JSON this build reads.
 func (d *Document) Marshal() ([]byte, error) {
-	cp := d.forStorage()
-	return json.MarshalIndent(cp, "", "  ")
+	return json.MarshalIndent(partForDisk(d.forStorage()), "", "  ")
 }
 
 // Embedded parts use the same minimum readable version as a standalone part.
@@ -1464,12 +1463,14 @@ func OpenDocument(data []byte) (*Document, *BuildResult, error) {
 
 func unmarshalDocument(data []byte, initial *decodedImport) (*Document, error) {
 	var d Document
-	if err := json.Unmarshal(data, &d); err != nil {
+	file := storedPart{Document: &d}
+	if err := json.Unmarshal(data, &file); err != nil {
 		return nil, fmt.Errorf("文档格式无法识别: %w", err)
 	}
 	if err := d.validateWithArchives(nil, initial); err != nil {
 		return nil, err
 	}
+	file.Geometry.attach(d.Imported)
 	return &d, nil
 }
 

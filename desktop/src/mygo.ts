@@ -3365,6 +3365,9 @@ export interface ReferenceBinding {
 }
 
 export interface ReferenceList {
+  /** Immutable embedded archive bytes by storage allocation and by reference. */
+  archiveBytes?: number;
+  referencedBytes?: number;
   docId: string;
   revision: number;
   title: string;
@@ -3450,6 +3453,7 @@ export interface ReplaceComponentResult {
 }
 
 export interface Report {
+  revalidatedDefinitions?: number;
   massSource?: string;
   bodyIndices?: number[];
   frameId?: string;

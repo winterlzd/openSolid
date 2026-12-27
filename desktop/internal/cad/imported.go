@@ -95,12 +95,13 @@ type ImportedBody struct {
 	SHA256        string         `json:"sha256"`
 }
 
-// retainedSolid is a transient, immutable geometry packet produced by
-// the offline reader. It is never deserialized from an openSolid file,
-// copied to the UI or used in place of the validated OCCT base feature.
+// A fresh reader packet is private and immutable. The optional geometry
+// stored by a project is marked fromFile and requires an independent
+// round trip before use. Neither packet is exposed to the viewport.
 type retainedSolid struct {
-	brep   [sha256.Size]byte
-	packet string
+	fromFile bool
+	brep     [sha256.Size]byte
+	packet   string
 }
 
 // RetainSolidWorksGeometry binds an optional analytic representation to

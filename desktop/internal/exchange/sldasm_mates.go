@@ -503,11 +503,11 @@ func swMateRootAlias(b swRecord, root *swSourceFile, name string) string {
 	return alias
 }
 
-func recoverSWMates(doc *cad.AssemblyDoc, model *swAssemblyModel, report *SolidWorksAssemblyReport, records []swMateRecord, alias string, split map[*SolidWorksOccurrence]*swSplitPart) error {
+func recoverSWMates(doc *cad.AssemblyDoc, model *swAssemblyModel, report *SolidWorksAssemblyReport, records []swMateRecord, alias string, split map[*SolidWorksOccurrence]*swSplitPart, load *cad.AssemblyLoad) error {
 	if len(records) == 0 || report.Stale || report.Flexible || report.HasAssemblyFeatures || report.Missing+report.Unsupported > 0 || len(model.Refs) != len(doc.Components) {
 		return fmt.Errorf("缺少可核对的配合记录，或装配配置不完整、过期、包含柔性或加工。可普通打开保留固定姿态")
 	}
-	build := doc.Rebuild(nil)
+	build := load.Rebuild(doc, nil)
 	names := map[string]*cad.ResolvedComponent{}
 	display := map[*cad.ResolvedComponent]*swSplitPart{}
 	for i, r := range model.Refs {

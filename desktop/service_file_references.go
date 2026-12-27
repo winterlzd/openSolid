@@ -23,11 +23,14 @@ type FileReference struct {
 }
 
 type ReferenceList struct {
-	DocID     string          `json:"docId"`
-	Revision  int             `json:"revision"`
-	Title     string          `json:"title"`
-	Rows      []FileReference `json:"rows"`
-	Truncated bool            `json:"truncated,omitempty"`
+	// Immutable embedded archive bytes by storage allocation and by reference.
+	ArchiveBytes    int64           `json:"archiveBytes,omitempty"`
+	ReferencedBytes int64           `json:"referencedBytes,omitempty"`
+	DocID           string          `json:"docId"`
+	Revision        int             `json:"revision"`
+	Title           string          `json:"title"`
+	Rows            []FileReference `json:"rows"`
+	Truncated       bool            `json:"truncated,omitempty"`
 }
 
 // DocumentReferences snapshots references already known to the document.
@@ -57,6 +60,23 @@ func (w *WorkspaceManager) references(t *docTab) ReferenceList {
 		r.Index = len(report.Rows) + 1
 		report.Rows = append(report.Rows, r)
 		return true
+	}
+	type storage struct {
+		start  *byte
+		length int
+	}
+	seen := map[storage]bool{}
+	record := func(doc *cad.Document) {
+		if doc == nil || doc.Imported == nil || len(doc.Imported.Archive) == 0 {
+			return
+		}
+		data := doc.Imported.Archive
+		key := storage{&data[0], len(data)}
+		report.ReferencedBytes += int64(len(data))
+		if !seen[key] {
+			seen[key] = true
+			report.ArchiveBytes += int64(len(data))
+		}
 	}
 	link := func(name, id, path string, part *cad.Document, assembly *cad.AssemblyDoc) FileReference {
 		r := FileReference{Use: name, Status: "embedded"}
@@ -142,6 +162,7 @@ func (w *WorkspaceManager) references(t *docTab) ReferenceList {
 			if !add(row) {
 				return
 			}
+			record(c.EmbeddedPart)
 			tree(c.EmbeddedAssembly, depth+1, row.Suppressed, row.Hidden)
 			if report.Truncated {
 				return
@@ -170,6 +191,7 @@ func (w *WorkspaceManager) references(t *docTab) ReferenceList {
 				if !add(link(sh.Name+" / "+v.Name, v.SourceDocID, v.SourcePath, v.EmbeddedPart, v.EmbeddedAssembly)) {
 					return report
 				}
+				record(v.EmbeddedPart)
 				tree(v.EmbeddedAssembly, 1, false, false)
 				if report.Truncated {
 					return report

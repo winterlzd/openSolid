@@ -4246,6 +4246,13 @@ func (a *mcpAdapter) referencePage(args mcpWorkspaceArgs) *mcp.ToolResult {
 	report := a.svc.ws.references(t)
 	a.svc.mu.Unlock()
 	n := len(report.Rows)
+	if args.ReportOnly {
+		report.Rows = []FileReference{}
+		return mcp.JSONResult(struct {
+			ReferenceList
+			Count int `json:"count"`
+		}{report, n})
+	}
 	start := min(args.Offset, n)
 	limit := args.Limit
 	if limit == 0 {

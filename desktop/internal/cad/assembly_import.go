@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	// Instance-weighted budgets prevent repeated-instance OOM during rebuild
-	// and JSON serialization when importing untrusted STEP assemblies.
+	// Count triangles and displayed data on every occurrence. Only an
+	// unchanged, verified SOLIDWORKS solid can share the exact B-Rep.
 	maxImportedAssemblyArchiveBytes = 128 << 20
 	maxImportedAssemblyTriangles    = 1000000
 	minImportedQuatNorm             = 1e-12
@@ -50,6 +50,7 @@ func (load *AssemblyLoad) NewImportedAssembly(title string, parts []*ImportedBod
 	partUseCount := make([]int, len(parts))
 	var totalNodes int
 	var totalArchiveBytes int
+	var shared sharedArchiveUsage
 
 	var checkNodes func(nodes []ImportedNode, depth int) error
 	checkNodes = func(nodes []ImportedNode, depth int) error {
@@ -98,9 +99,12 @@ func (load *AssemblyLoad) NewImportedAssembly(title string, parts []*ImportedBod
 				if part == nil {
 					return fmt.Errorf("零件索引 %d 为空", node.Part)
 				}
-				archLen := len(part.Archive)
+				archLen, ok := shared.charge(part, 1, node.SolidWorks.sharesSolid() && !node.Suppressed)
+				if !ok {
+					return fmt.Errorf("节点 %q 的归档无效，或全部实例展开后的归档总大小超过上限 %d MiB", nodeName, maxExpandedArchiveBytes>>20)
+				}
 				if archLen > maxImportedAssemblyArchiveBytes-totalArchiveBytes {
-					return fmt.Errorf("导入装配体实例展开后的归档总大小超过上限 %d MiB", maxImportedAssemblyArchiveBytes>>20)
+					return fmt.Errorf("导入装配体的几何归档与显示缓存合计超过上限 %d MiB", maxImportedAssemblyArchiveBytes>>20)
 				}
 				totalArchiveBytes += archLen
 				partUseCount[node.Part]++

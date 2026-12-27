@@ -29,16 +29,17 @@ import (
 const fileLimit = 224 << 20
 
 type Report struct {
-	MassSource     string            `json:"massSource,omitempty"`
-	BodyIndices    []int             `json:"bodyIndices,omitempty"`
-	FrameID        string            `json:"frameId,omitempty"`
-	MassProperties *cad.ExactMass    `json:"massProperties,omitempty"`
-	Parts          int               `json:"parts,omitempty"`
-	Instances      int               `json:"instances,omitempty"`
-	Subassemblies  int               `json:"subassemblies,omitempty"`
-	Kernel         string            `json:"kernel"`
-	Model          cad.ExactMetrics  `json:"model,omitzero"`
-	Readback       *cad.ExactMetrics `json:"readback,omitempty"`
+	RevalidatedDefinitions int               `json:"revalidatedDefinitions,omitempty"`
+	MassSource             string            `json:"massSource,omitempty"`
+	BodyIndices            []int             `json:"bodyIndices,omitempty"`
+	FrameID                string            `json:"frameId,omitempty"`
+	MassProperties         *cad.ExactMass    `json:"massProperties,omitempty"`
+	Parts                  int               `json:"parts,omitempty"`
+	Instances              int               `json:"instances,omitempty"`
+	Subassemblies          int               `json:"subassemblies,omitempty"`
+	Kernel                 string            `json:"kernel"`
+	Model                  cad.ExactMetrics  `json:"model,omitzero"`
+	Readback               *cad.ExactMetrics `json:"readback,omitempty"`
 }
 
 func WorkerPath() (string, error) {

@@ -170,10 +170,16 @@ func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksA
 // ImportSolidWorksAssemblyWithCache re-resolves every source and configuration.
 // Only previously validated, byte-identical part definitions are reusable.
 func ImportSolidWorksAssemblyWithCache(ctx context.Context, file string, opts SolidWorksAssemblyOptions, cache *ImportCache) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
-	return importSWAssembly(ctx, file, opts, nil, cache)
+	return LoadSolidWorksAssembly(ctx, file, opts, cache, nil)
 }
 
-func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions, verified map[string]swVerifiedPart, cache *ImportCache) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
+// LoadSolidWorksAssembly transfers validated display meshes to the first rebuild.
+// Use a fresh load for each import, including when the import cache is shared.
+func LoadSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions, cache *ImportCache, load *cad.AssemblyLoad) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
+	return importSWAssembly(ctx, file, opts, nil, cache, load)
+}
+
+func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions, verified map[string]swVerifiedPart, cache *ImportCache, load *cad.AssemblyLoad) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
 	if opts.SkipInference && (!opts.UseCachedMeshes || opts.ReportOnly) {
 		return nil, nil, fmt.Errorf("skipInference 仅用于启用缓存网格的装配导入")
 	}
@@ -289,7 +295,7 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 		return nil, report, fmt.Errorf("装配中没有可用的活动零件，请检查配置和引用文件")
 	}
 	title := strings.TrimSuffix(report.File, filepath.Ext(file))
-	doc, err := cad.NewImportedAssembly(title, s.parts, nodes)
+	doc, err := load.NewImportedAssembly(title, s.parts, nodes)
 	if err == nil && !exploded.attach(doc, offsets) {
 		report.ExplodedComponents = 0
 	}
@@ -315,7 +321,7 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 			display, _ := swDisplayRecords(scene, report)
 			split = swSplitDisplay(scene, report, display)
 		}
-		if err := recoverSWMates(doc, m, report, records, alias, split); err != nil {
+		if err := recoverSWMates(doc, m, report, records, alias, split, load); err != nil {
 			return nil, report, err
 		}
 	}

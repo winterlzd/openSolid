@@ -38,8 +38,12 @@ type ExactPlan struct {
 // SolidWorksGeometry is available only while the base solid is unchanged.
 // Check the final plan as selections, coordinate frames and assembly cuts
 // can all be applied after initial history construction.
+func (p *ExactPlan) unchangedSolidWorksBase() bool {
+	return p != nil && p.retained != nil && len(p.Steps) == 0 && p.retained.brep == sha256.Sum256(p.BRep)
+}
+
 func (p *ExactPlan) SolidWorksGeometry() string {
-	if p != nil && p.retained != nil && len(p.Steps) == 0 && p.retained.brep == sha256.Sum256(p.BRep) {
+	if p.unchangedSolidWorksBase() && !p.retained.fromFile {
 		return p.retained.packet
 	}
 	return ""
