@@ -80,6 +80,9 @@ func newWorkspace() *nativeWorkspace {
 
 func (s *nativeWorkspace) publish(next workspaceState) {
 	previous := s.state.Peek()
+	if p := s.dialog.Peek(); p != nil && p.References != nil && p.References.DocID != next.DocID {
+		s.dialog.Set(nil)
+	}
 	if previous.DocID != next.DocID || len(previous.Tabs) != len(next.Tabs) {
 		for id := range s.studios {
 			if id != next.DocID && !slices.ContainsFunc(next.Tabs, func(d treeItem) bool { return d.ID == id }) {
@@ -214,6 +217,7 @@ type workspaceState struct {
 	CanUndo, CanRedo, Dirty                                                                                          bool
 }
 type prompt struct {
+	References         *ReferenceList `json:"-"`
 	ID                 int
 	Title, Text, Value string
 	Input              bool
@@ -289,6 +293,13 @@ func (svc *Solid) WorkspaceSync(ctx context.Context, channel, data string) error
 	case "toolbar":
 		target = &toolbar
 		update = func() { s.toolbar.Set(toolbar) }
+	case "references":
+		list := svc.DocumentReferences()
+		update = func() {
+			if list.DocID != "" && s.state.Peek().DocID == list.DocID {
+				s.dialog.Set(&prompt{References: &list})
+			}
+		}
 	case "dialog":
 		target = &p
 		update = func() { s.dialog.Set(&p) }

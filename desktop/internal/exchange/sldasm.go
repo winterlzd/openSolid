@@ -46,6 +46,7 @@ type SolidWorksOccurrence struct {
 }
 
 type SolidWorksAssemblyReport struct {
+	RenamedInstances    int                        `json:"renamedInstances,omitempty"`
 	ExplodedActive      bool                       `json:"explodedActive,omitempty"`
 	ExplodedView        string                     `json:"explodedView,omitempty"`
 	ExplodedComponents  int                        `json:"explodedComponents,omitempty"`
@@ -103,6 +104,7 @@ type swFileKey struct {
 
 type swPartKey struct {
 	swFileKey
+	renamed     swPartIdentity
 	id, created string
 }
 
@@ -279,7 +281,7 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 	if !opts.AllowPartial && report.Missing+report.Unsupported > report.RecoveredInstances() {
 		for _, item := range report.Instances {
 			if item.Issue != "" && !item.Source.MeshOnly && !item.Source.BodyPartition {
-				return nil, report, fmt.Errorf("装配缺少 %d 项引用，%d 项无法还原。%s，%s。请用 SOLIDWORKS「打包带走」收集零件和子装配后重新打开，或导出 STEP 装配体", report.Missing, report.Unsupported, item.Name, item.Issue)
+				return nil, report, fmt.Errorf("装配缺少 %d 项引用，%d 项无法还原。%s，%s。请指定引用搜索目录，或将原始零件和子装配放在装配体旁再试", report.Missing, report.Unsupported, item.Name, item.Issue)
 			}
 		}
 	}
@@ -412,7 +414,7 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 			m.Config != "" && !strings.EqualFold(src.Configuration, m.Config):
 			s.fail(item, false, fmt.Errorf("实例与模型的配置引用不一致"))
 		case target.Kind == "PART":
-			s.part(scene, target, item, node)
+			s.part(scene, target, m, item, node)
 		case target.Kind == "ASSEMBLY":
 			s.finishPart() // child load counts are scoped to its own branch
 			s.report.Subassemblies++
@@ -558,9 +560,18 @@ func swWrongSource(expected, actual string) bool {
 	return expected != "" && actual != "" && expected != "0" && actual != "0" && expected != actual
 }
 
-func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOccurrence, node *cad.ImportedNode) {
+func (s *swImport) part(scene *swScene, target *swSourceFile, model *swAssemblyModel, item *SolidWorksOccurrence, node *cad.ImportedNode) {
 	src := &item.Source
 	file, err := s.locate(scene, target, src, ".sldprt")
+	var renamed swPartIdentity
+	if err == errSWReferenceMissing && !src.Virtual && len(s.search.extra) > 0 {
+		renamed = swRecordedPart(target, model)
+		file.location, err = s.search.renamedPart(s.ctx, renamed)
+		if err == nil {
+			src.ResolvedFile = filepath.Base(file.location.rel)
+			s.report.RenamedInstances++
+		}
+	}
 	if err != nil {
 		s.fail(item, true, err)
 		return
@@ -569,7 +580,7 @@ func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOc
 	if s.options.ReportOnly {
 		return
 	}
-	key := swPartKey{file, src.ConfigurationID, target.Created}
+	key := swPartKey{swFileKey: file, id: src.ConfigurationID, created: target.Created, renamed: renamed}
 	if result, ok := s.partCache[key]; ok {
 		s.attachPart(item, node, result)
 		return
@@ -701,6 +712,9 @@ func (s *swImport) startPart(p *swPartRead, name string) error {
 		return fmt.Errorf("独立零件配置超过 256 个")
 	}
 	streams := swStreams(file, size)
+	if err := key.checkRenamed(streams); err != nil {
+		return err
+	}
 	if streams["Contents/Config-"+key.id+"-Partition"] == nil {
 		return fmt.Errorf("没有配置 %s 的已保存实体分区", key.id)
 	}

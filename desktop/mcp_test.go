@@ -11421,3 +11421,55 @@ func TestMCPSolidWorksDisplayedAssembly(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPSolidWorksRenamedReferences(t *testing.T) {
+	requireSLDPRT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	path, dir, _ := swRenamedFixture(t)
+	open := func(args obj) obj {
+		t.Helper()
+		return c.mustTool("workspace", obj{"action": "open", "path": path, "params": args})
+	}
+	before := s.State()
+	if c.mustTool("workspace", obj{"action": "status"})["solidWorksRenamedParts"] != true || !strings.Contains(fmt.Sprint(c.mustTool("inspect", obj{"what": "schema", "kind": "sldasm"})), "onlyRenamed") {
+		t.Fatal("missing discovery for renamed references")
+	}
+	roots := []string{dir}
+	if rep := open(obj{"reportOnly": true}); num(rep, "missing") != 2 || num(rep, "missingFileNames") != 1 || rep["renamedInstances"] != nil {
+		t.Fatal(rep)
+	}
+	report := open(obj{"reportOnly": true, "searchRoots": roots, "onlyRenamed": true, "limit": 1})
+	if num(report, "renamedInstances") != 2 || num(report, "matching") != 2 || report["more"] != true || num(report, "missing") != 0 || strings.Contains(fmt.Sprint(report), dir) {
+		t.Fatal(report)
+	}
+	row := report["instances"].([]any)[0].(obj)
+	if row["source"].(obj)["resolvedFile"] != "改名.sLdPrT" || row["source"].(obj)["file"] != "Part5.SLDPRT" || row["status"] != "available" {
+		t.Fatal(row)
+	}
+	if issues := open(obj{"reportOnly": true, "searchRoots": roots, "onlyIssues": true}); num(issues, "matching") != 0 || s.State().DocID != before.DocID {
+		t.Fatal(issues)
+	}
+	for _, params := range []obj{{"onlyRenamed": true, "searchRoots": roots}, {"onlyRenamed": true, "reportOnly": true}, {"onlyRenamed": true, "onlyIssues": true, "reportOnly": true, "searchRoots": roots}} {
+		resp := c.rpc("tools/call", obj{"name": "workspace", "arguments": obj{"action": "open", "path": path, "params": params}})
+		if resp.Error == nil || resp.Error.Code != mcp.ErrCodeInvalidParams {
+			t.Fatal("accepted incompatible reference filters", params)
+		}
+	}
+	imported := open(obj{"searchRoots": roots})
+	result := imported["import"].(obj)
+	refs := c.mustTool("workspace", obj{"action": "references", "docId": imported["docId"], "params": obj{"offset": 1, "limit": 1}})
+	if num(refs, "count") != 2 || refs["more"] != false || num(refs, "offset") != 1 {
+		t.Fatal(refs)
+	}
+	if r := refs["rows"].([]any)[0].(obj); r["file"] != "改名.sLdPrT" || r["original"] != "Part5.SLDPRT" || r["status"] != "renamed" || r["folder"] != nil {
+		t.Fatal(r)
+	}
+	if _, bad, _ := c.callTool("workspace", obj{"action": "references", "docId": before.DocID}); !bad {
+		t.Fatal("accepted stale document guard")
+	}
+	if num(result, "renamedInstances") != 2 || num(result, "loadedDefinitions") != 1 || num(result, "loadedInstances") != 2 || len(result["instances"].([]any)) != 2 || num(imported, "volume") != 2000 {
+		t.Fatal(imported)
+	}
+}

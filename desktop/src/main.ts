@@ -16,6 +16,7 @@ import { initWindowsUI, setWindowsWorkspaceTheme } from "./windows_ui";
 import { measurementFields, measurementRows, sameMeasureTarget, worldPoint, worldWitnesses, type MeasureChoice } from "./measurement";
 import { renderExactPanel } from "./ui_exact";
 import { showComponentProperties } from "./ui_component";
+import { showFileReferences } from "./ui_file_references";
 import { showReferenceRepair } from "./ui_reference_repair";
 import { showSketchRepair } from "./ui_sketch_repair";
 import { chooseSlicerFormat, isSketchDimension } from "./ui";
@@ -5793,6 +5794,16 @@ async function runCommand(id: string) {
         await showRecoveryDialog();
         break;
 
+      case "findReferences": {
+        if (!snap?.assembly && !snap?.drawing) return;
+        if (nativeCanvas) await syncNative("references");
+        else {
+          const report = await Solid.documentReferences();
+          if (report.docId === snap.docId) showFileReferences(report);
+        }
+        break;
+      }
+
       case "inferFeatures": {
         if (!snap?.assembly || !snap.exactAvailable || !snap.docId) throw Error(t("需要含缓存网格的装配体和 OCCT"));
         const {docId,revision}=snap;
@@ -5808,19 +5819,22 @@ async function runCommand(id: string) {
         try {await openingDocument} finally {openingDocument=null;guardOpenInput()}
         break;
       }
+      case "openAssemblyWithReferences":
       case "openStepAssembly":
       case "openSolidWorksHistory":
       case "open": {
         const reconstruct = id === "openSolidWorksHistory";
         const assembly = id === "openStepAssembly";
         if (id === "open" && !(await Solid.confirmDiscard())) return;
-        const path = await (assembly ? Solid.pickStepAssemblyPath() :
+        const refs = id === "openAssemblyWithReferences" ? await Solid.pickAssemblyReferences() : null;
+        const path = refs ? refs.path : await (assembly ? Solid.pickStepAssemblyPath() :
           reconstruct ? Solid.pickSolidWorksPath() : Solid.pickDocumentPath());
         if (!path || openingDocument || externalOpens) return;
         // Install the guard before the bridge can publish a change event.
         openingDocument = Promise.resolve().then(async () => {
           guardOpenInput();
-          const next = await (assembly ? Solid.openStepAssemblyPath(path) :
+          const next = await (refs ? Solid.openAssemblyWithReferences(path, refs.searchRoots) :
+            assembly ? Solid.openStepAssemblyPath(path) :
             reconstruct ? Solid.openSolidWorksHistory(path) : Solid.openPath(path));
           const sameTab = next.docId === snap?.docId;
           if (sameTab) resetTransientWorkspaceState();
@@ -10338,12 +10352,13 @@ async function sendNativeState(){
   add("part","part",displayTitle(snap.title),snap.assembly ? "assemblyDoc" : snap.drawing ? "drawingDoc" : "treeMgr");
   if(snap.assembly){
     const meshOwners = new Set(snap.assembly.leaves?.filter(c=>c.solidWorks?.meshOnly).map(c=>c.ownerId));
+    const renamedOwners = new Set(snap.assembly.leaves?.filter(c=>c.solidWorks?.resolvedFile).map(c=>c.ownerId));
     const inferredOwners = new Set(snap.assembly.leaves?.filter(c=>c.solidWorks?.inferred).map(c=>c.ownerId));
     if (!snap.exactAvailable || !(meshOwners.size || inferredOwners.size || snap.assembly.components.some(c=>c.solidWorks?.meshOnly || c.solidWorks?.inferred))) disabled.inferFeatures=t("需要含缓存网格的装配体和 OCCT");
     for(const a of snap.assembly.components??[]) {
       const mesh = a.solidWorks?.meshOnly || meshOwners.has(a.id);
       const inferred = a.solidWorks?.inferred || inferredOwners.has(a.id);
-      const labels=[mesh && t("缓存网格"),inferred && t("推断件"),a.solidWorks?.bodyPartition && t("内嵌实体")].filter(Boolean).join(" · ");
+      const labels=[(a.solidWorks?.resolvedFile || renamedOwners.has(a.id)) && t("已改名"),mesh && t("缓存网格"),inferred && t("推断件"),a.solidWorks?.bodyPartition && t("内嵌实体")].filter(Boolean).join(" · ");
       add("component",a.id,labels ? `[${labels}] ${a.name}` : a.name,a.rigid || a.flexible ? "assemblyDoc" : "logo");
     }
     for(const a of snap.assembly.mates??[])add("mate",a.id,a.name);
@@ -10382,7 +10397,8 @@ async function sendNativeState(){
     }
   }
   active["view:section"]=sectionCfg.enabled;
-  if (!snap.localSolidWorks) disabled.openSolidWorksHistory = "需要本地 SOLIDWORKS 读取器及 OCCT 组件";
+  if (!snap.assembly && !snap.drawing) disabled.findReferences = "仅适用于装配体和工程图";
+  if (!snap.localSolidWorks) disabled.openAssemblyWithReferences = disabled.openSolidWorksHistory = "需要本地 SOLIDWORKS 读取器及 OCCT 组件";
   if(!vp.canPreviousView())disabled["view:prev"]="没有上一视图";
   const sk=snap.sketch, corners=sk?.corners??[],generated=new Set(corners.flatMap(c=>c.dimensions));
   const dims=sk?constraintsOf(sk).filter(a=>isSketchDimension(a)&&!generated.has(a.id)):[];

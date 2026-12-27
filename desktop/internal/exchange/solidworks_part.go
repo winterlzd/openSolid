@@ -51,18 +51,27 @@ func swConfigID(id string) bool {
 	return err == nil && strconv.FormatUint(n, 10) == id
 }
 
-func swPartConfigurations(c swContainer) ([]SolidWorksPartConfiguration, error) {
-	var index struct {
-		XMLName xml.Name `xml:"Keywords"`
-		Items   []struct {
-			ID       string `xml:"id,attr"`
-			Name     string `xml:"Name,attr"`
-			Material string `xml:"Material,attr"`
-		} `xml:"Configuration"`
-	}
-	rows := map[string]SolidWorksPartConfiguration{}
+type swPartKeywordIndex struct {
+	XMLName xml.Name `xml:"Keywords"`
+	Created string   `xml:"id,attr"`
+	Name    string   `xml:"Name,attr"`
+	Items   []struct {
+		ID       string `xml:"id,attr"`
+		Name     string `xml:"Name,attr"`
+		Material string `xml:"Material,attr"`
+	} `xml:"Configuration"`
+}
+
+func swPartKeywords(c swContainer) (swPartKeywordIndex, bool) {
+	var index swPartKeywordIndex
 	data := c.read("swXmlContents/KeyWords", 2<<20)
-	if swReadMaterialXML(bytes.TrimPrefix(data, []byte{0x86}), &index) {
+	ok := swReadMaterialXML(bytes.TrimPrefix(data, []byte{0x86}), &index)
+	return index, ok
+}
+
+func swPartConfigurations(c swContainer) ([]SolidWorksPartConfiguration, error) {
+	rows := map[string]SolidWorksPartConfiguration{}
+	if index, ok := swPartKeywords(c); ok {
 		for _, k := range index.Items {
 			if !swConfigID(k.ID) || !validSWLabel(k.Name) {
 				continue

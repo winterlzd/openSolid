@@ -82,6 +82,46 @@ func (s *Solid) PickSolidWorksPath() (string, error) {
 	return paths[0], nil
 }
 
+// AssemblyReferences is the result of the two native open dialogs.
+// Canceling either dialog leaves the workspace and recent files unchanged.
+type AssemblyReferences struct {
+	Path        string   `json:"path"`
+	SearchRoots []string `json:"searchRoots"`
+}
+
+func (s *Solid) PickAssemblyReferences() (AssemblyReferences, error) {
+	if !s.gui {
+		return AssemblyReferences{}, fmt.Errorf("无头模式请使用 OpenAssemblyWithReferences")
+	}
+	parent := mygo.FocusedWindow()
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:  parent,
+		Title:   tr("选择 SOLIDWORKS 装配体"),
+		Filters: []mygo.FileFilter{{Name: tr("SOLIDWORKS 装配体"), Extensions: []string{"sldasm"}}},
+	})
+	if err != nil || len(paths) == 0 {
+		return AssemblyReferences{}, err
+	}
+	roots, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent: parent, Directory: true, Multiple: true, DefaultPath: filepath.Dir(paths[0]),
+		Title: tr("选择引用搜索目录（最多 8 个）"),
+	})
+	if err != nil || len(roots) == 0 {
+		return AssemblyReferences{}, err
+	}
+	return AssemblyReferences{Path: paths[0], SearchRoots: roots}, nil
+}
+
+// Require actual parts on this path. A failed search must leave the caller
+// free to choose another directory without installing a cached fallback.
+func (s *Solid) OpenAssemblyWithReferences(path string, roots []string) (Snapshot, error) {
+	if len(roots) == 0 || !strings.EqualFold(filepath.Ext(path), ".sldasm") {
+		return Snapshot{}, fmt.Errorf("请选择 SLDASM 装配体和引用搜索目录")
+	}
+	snap, _, err := s.openSolidWorksAssembly(context.Background(), path, exchange.SolidWorksAssemblyOptions{SearchRoots: roots})
+	return snap, err
+}
+
 // OpenSolidWorksHistory creates a new unsaved document after geometry or
 // mate verification. The source stays untouched.
 func (s *Solid) OpenSolidWorksHistory(path string) (Snapshot, error) {
@@ -653,6 +693,9 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 	t.last = fmt.Sprintf("已导入 %s · %d 个零件实例固定在原位 · %s · 缺少密度时按 7850 kg/m³ 估算", filepath.Base(path), count, mates)
 	if report != nil {
 		t.last += " · 配置 " + report.Configuration
+		if report.RenamedInstances > 0 {
+			t.last += fmt.Sprintf(" · 已找回 %d 个实例的改名零件，请核对", report.RenamedInstances)
+		}
 		if report.ExplodedComponents > 0 && report.ExplodedActive {
 			t.last += fmt.Sprintf(" · 爆炸视图 %s 已展开，%d 个组件可收拢", report.ExplodedView, report.ExplodedComponents)
 		} else if report.ExplodedComponents > 0 {

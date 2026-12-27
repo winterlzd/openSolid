@@ -172,7 +172,16 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 	for _, tc := range swValidationCases(t) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newSolid()
-			snap, err := s.OpenPath(tc.source)
+			var snap Snapshot
+			var err error
+			if roots := filepath.SplitList(os.Getenv("OPEN_SOLID_SW_VERIFY_ROOTS")); len(roots) != 0 && strings.EqualFold(filepath.Ext(tc.source), ".sldasm") {
+				snap, err = s.OpenAssemblyWithReferences(tc.source, roots)
+				if err == nil {
+					t.Log(snap.Message)
+				}
+			} else {
+				snap, err = s.OpenPath(tc.source)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

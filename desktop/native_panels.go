@@ -337,7 +337,10 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 							actions = commands("drw:modelView", "模型视图", "drw:standard3", "标准三视图")
 						}
 					case "文件":
-						actions = commands("newDialog", "新建", "open", "打开", "openSolidWorksHistory", "重建 SOLIDWORKS 特征或配合…", "save", "保存", "saveAs", "另存为")
+						actions = commands("newDialog", "新建", "open", "打开", "openAssemblyWithReferences", "打开装配体并定位引用…", "openSolidWorksHistory", "重建 SOLIDWORKS 特征或配合…", "save", "保存", "saveAs", "另存为")
+						if docType == "assembly" || docType == "drawing" {
+							actions = append(actions, commands("findReferences", "查找参考…")...)
+						}
 						if docType == "assembly" {
 							actions = append(actions, commands("inferFeatures", "从缓存网格推断特征…")...)
 						}
@@ -356,7 +359,7 @@ func (s *nativeWorkspace) tasks(docType, sidePlane string) {
 					for _, a := range actions {
 						b := ui.ButtonBase().Label(tr(a.Label)).Style(style.Height(30), style.Padding(0, 8), style.Justify(style.Start), style.Radius(5), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Background))
 						b.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
-						if a.ID == "openSolidWorksHistory" || a.ID == "evaluate:material" || a.ID == "inferFeatures" {
+						if a.ID == "openAssemblyWithReferences" || a.ID == "openSolidWorksHistory" || a.ID == "evaluate:material" || a.ID == "inferFeatures" {
 							b.Disabled(func() bool { return s.state.Get().Disabled[a.ID] != "" })
 						}
 						b.Children(func() {

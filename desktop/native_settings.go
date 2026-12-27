@@ -182,12 +182,17 @@ func (s *nativeWorkspace) modals() {
 	// Reply once for every closed prompt, including those dismissals.
 	var choice string
 	ui.Watch(s.dialog.Get, func(next, prev *prompt) {
-		if prev != nil {
+		if prev != nil && prev.References == nil {
 			s.send("reply", choice, prev)
 		}
 		choice = ""
 	})
 	ui.DialogFor(s.dialog, func(p *prompt, panel ui.Element) {
+		if p.References != nil {
+			panel.Style(style.MaxWidth(style.Fill), style.Padding(0))
+			referenceDialog(p.References, func() { s.dialog.Set(nil) })
+			return
+		}
 		value := ui.NewSignal(p.Value)
 		reply := func(id string) { choice = id; p.Value = value.Peek(); s.dialog.Set(nil) }
 		ui.ScrollView().Style(style.Width(420), style.MaxHeight(height), style.Gap(12), style.Padding(16)).Children(func() {

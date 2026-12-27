@@ -14,9 +14,12 @@ import (
 // Case folding lets a Windows assembly travel to a case-sensitive filesystem.
 // Collisions remain unresolved rather than selecting an arbitrary part.
 type swSearch struct {
-	roots   []*os.Root
-	dirs    map[swLocation]map[string]string
-	entries int
+	roots      []*os.Root
+	extra      map[*os.Root]bool
+	byIdentity map[swPartIdentity]swLocation
+	indexErr   error
+	dirs       map[swLocation]map[string]string
+	entries    int
 }
 
 type swLocation struct {
@@ -28,8 +31,8 @@ func newSWSearch(assembly string, extra []string) (*swSearch, error) {
 	if len(extra) > 8 {
 		return nil, fmt.Errorf("装配搜索目录最多 8 个")
 	}
-	s := &swSearch{dirs: map[swLocation]map[string]string{}}
-	seen := map[string]bool{}
+	s := &swSearch{extra: map[*os.Root]bool{}, dirs: map[swLocation]map[string]string{}}
+	seen := map[string]*os.Root{}
 	for i, base := range append([]string{filepath.Dir(assembly)}, extra...) {
 		if i != 0 && !filepath.IsAbs(base) {
 			s.close()
@@ -40,14 +43,18 @@ func newSWSearch(assembly string, extra []string) (*swSearch, error) {
 			s.close()
 			return nil, err
 		}
-		if seen[dir] {
+		if root := seen[dir]; root != nil {
+			s.extra[root] = true
 			continue
 		}
-		seen[dir] = true
 		root, err := os.OpenRoot(dir)
 		if err != nil {
 			s.close()
 			return nil, err
+		}
+		seen[dir] = root
+		if i > 0 {
+			s.extra[root] = true
 		}
 		s.roots = append(s.roots, root)
 	}
@@ -178,7 +185,7 @@ func (s *swSearch) resolve(source, recorded, ext string) (swLocation, error) {
 			return found, nil
 		}
 	}
-	return swLocation{}, fmt.Errorf("找不到引用文件")
+	return swLocation{}, errSWReferenceMissing
 }
 
 func (loc swLocation) open() (*os.File, int64, error) {

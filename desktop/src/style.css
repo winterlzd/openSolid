@@ -2065,6 +2065,18 @@ html, body {
   cursor: pointer;
 }
 .modal button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+.modal.file-refs { width: min(1000px, 92vw); max-height: 88vh; font-size: 12px; }
+.file-refs .row { align-items: center; gap: 12px; flex-wrap: wrap; }
+.file-refs label { display: inline-flex; align-items: center; gap: 4px; }
+.file-refs input[type="search"] { flex: 1; min-width: 140px; }
+.file-refs .refs-scroll { overflow: auto; height: min(440px, 55vh); border: 1px solid #bac3ce; }
+.file-refs table { border-collapse: separate; border-spacing: 0; width: 100%; text-align: left; }
+.file-refs th, .file-refs td { padding: 5px 8px; border-right: 1px solid #e1e6eb; border-bottom: 1px solid #e1e6eb; white-space: nowrap; }
+.file-refs th { position: sticky; top: 0; background: #eef1f4; font-weight: 600; }
+.file-refs tbody tr:hover { background: #def0ff; }
+.file-refs output { margin-right: auto; font-variant-numeric: tabular-nums; }
+
 .modal.modal-wide { width: 448px; max-width: calc(100vw - 32px); }
 .exact-warn-banner {
   background: #fff4e5;

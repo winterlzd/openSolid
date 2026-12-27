@@ -21,21 +21,16 @@ func (a *mcpAdapter) openSolidWorksAssembly(ctx context.Context, args mcpWorkspa
 	if args.Offset < 0 || args.Limit < 0 || args.Limit > 64 || !args.ReportOnly && (args.Offset != 0 || args.Limit != 0 || args.OnlyIssues) {
 		return nil, mcp.InvalidParamsError("pagination needs reportOnly, offset >= 0 and limit <= 64")
 	}
+	if args.OnlyRenamed && (!args.ReportOnly || len(args.SearchRoots) == 0 || args.OnlyIssues) {
+		return nil, mcp.InvalidParamsError("onlyRenamed requires reportOnly and searchRoots without onlyIssues")
+	}
 	state, report, err := a.svc.openSolidWorksAssembly(ctx, args.Path, args.SolidWorksAssemblyOptions)
 	if err != nil {
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	items := report.Instances
+	missingFiles := missingSWFileNames(report.Instances)
+	items := swReportRows(report.Instances, args)
 	report.Instances = nil
-	if !args.ReportOnly || args.OnlyIssues {
-		issues := make([]*exchange.SolidWorksOccurrence, 0)
-		for _, row := range items {
-			if row.Issue != "" {
-				issues = append(issues, row)
-			}
-		}
-		items = issues
-	}
 	if args.ReportOnly {
 		limit := args.Limit
 		if limit == 0 {
@@ -50,7 +45,7 @@ func (a *mcpAdapter) openSolidWorksAssembly(ctx context.Context, args mcpWorkspa
 			Offset           int  `json:"offset"`
 			Matching         int  `json:"matching"`
 			More             bool `json:"more"`
-		}{report, missingSWFileNames(items), start, len(items), end < len(items)}), nil
+		}{report, missingFiles, start, len(items), end < len(items)}), nil
 	}
 	report.Instances = items[:min(12, len(items))]
 	report.Configurations = nil
@@ -66,7 +61,7 @@ func (a *mcpAdapter) openSolidWorksAssembly(ctx context.Context, args mcpWorkspa
 }
 
 func (a *mcpAdapter) openSolidWorksDrawing(args mcpWorkspaceArgs) (*mcp.ToolResult, error) {
-	if args.DocKind != "" && !strings.EqualFold(args.DocKind, "drawing") || args.ConfigurationID != "" || args.Configuration != "" || args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || len(args.SearchRoots) > 0 || args.OnlyIssues || args.SketchMode != "" {
+	if args.DocKind != "" && !strings.EqualFold(args.DocKind, "drawing") || args.ConfigurationID != "" || args.Configuration != "" || args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || len(args.SearchRoots) > 0 || args.OnlyIssues || args.OnlyRenamed || args.SketchMode != "" {
 		return nil, mcp.InvalidParamsError("SLDDRW opens as a drawing with static previews or vectors")
 	}
 	if args.Offset < 0 || args.Limit < 0 || args.Limit > 64 || !args.ReportOnly && (args.Offset != 0 || args.Limit != 0) {

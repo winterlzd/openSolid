@@ -431,7 +431,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 | 工具名 | 作用 | 核心参数 |
 |---|---|---|
-| `workspace` | 系统设置查询、多文档标签、文件读写、单位、撤销/重做、配置、设计意图与重建 | `action` 支持 `status` \| `settings` \| `recent` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `cancel_rebuild` \| `set_kernel` \| `configure` \| `design_intent`。可选 `docKind` (`part`\|`assembly`\|`drawing`\|`driveTrain`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace`、`params`。保存装配或工程图可传 `params.relativeSources`。取消重建需 `docId` 和 `ifRevision` |
+| `workspace` | 系统设置查询、多文档标签、文件读写、单位、撤销/重做、配置、设计意图与重建 | `action` 支持 `status` \| `settings` \| `references` \| `recent` \| `new` \| `open` \| `save` \| `list_recovery` \| `recover` \| `switch` \| `close` \| `set_units` \| `undo` \| `redo` \| `rebuild` \| `force_rebuild` \| `cancel_rebuild` \| `set_kernel` \| `configure` \| `design_intent`。可选 `docKind` (`part`\|`assembly`\|`drawing`\|`driveTrain`)、`docId`、`title`、`path`、`units` (`mm`\|`cm`\|`m`\|`in`)、`replace`、`params`。保存装配或工程图可传 `params.relativeSources`。取消重建需 `docId` 和 `ifRevision` |
 | `inspect` | 只读查询几何、拓扑、设计验收与工程评估（零顶点数组） | `what`: `summary` \| `views` \| `section_view` \| `pick` \| `ray` \| `holes` \| `schema` \| `snapshot` \| `runtime` \| `dependencies` \| `references` \| `pmi` \| `surfaces` \| `design` \| `validate_part` \| `manufacturability` \| `profile` \| `flat` \| `wall` \| `cut_list` \| `exact` \| `faces` \| `edges` \| `features` \| `sketches` \| `sketches3d` \| `mass` \| `check` \| `measure` \| `section` \| `hole_standards` \| `compare`；可选过滤 `bodyIndex`、`planarOnly`、`normal`、`origin`、`direction`、`featureId`、`id`、`frameId`、`density`、`refs`、`standard`、`size`、`limit`（默认 50）；`compare` 支持 `params.undoSteps` |
 | `create_primitive` | 无草图 3D 基本体（凸台或切除） | `kind`: `box` \| `cylinder` \| `cone` \| `sphere` \| `torus` \| `prism` \| `tube`；`op`: `boss`(默认) \| `cut`；支撑 `plane` / `faceTopoId` / `offset` / `center`；尺寸 `width`/`height`/`depth`/`radius`/`diameter`/`radius1`/`radius2`/`majorRadius`/`outerRadius`/`innerRadius`/`wall`/`sides`/`inscribed`/`midplane`/`reverse`/`merge`/`name` |
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `plastic` \| `weldBead` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
@@ -1229,6 +1229,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 底图没有尺寸或模型关联，不可据此量测。另存 `.osdrw` 会保留可用图层及当前选择，`pdf`、`pdf-all` 和 `svg` 导出使用各页当前选择。不能从静态底图创建加工用 DXF。
 
+#### 查找参考引用
+
+导入后或重新打开 `.osa`、`.osdrw` 时，可用 `workspace` 按实例或工程视图查看当前文档记录的来源。
+
+```json
+{"action":"references","params":{"offset":0,"limit":24}}
+```
+
+支持 `docId` 和 `ifRevision` 核对活动文档。每页最多 64 行。`rows` 包括层级 `depth`、使用位置 `use`、文件名或内嵌名称 `file`、引用配置及状态。原文件名与找到的文件名不同时，`original` 给出旧名。`folder` 仅显示已知的外部链接或打开的文档位置，不会把 SOLIDWORKS 源路径当作可访问文件。`linked` 表示记录了链接，未检查文件是否存在。`static` 是静态视图记录，`mesh` 和 `inferred` 分别表示显示网格和推断件。`renamed`、`virtual` 和 `imported` 记录原始来源。已保存的来源不会因修改内嵌实例而变为实时链接。
+
+`count` 为清单行数，含重复实例。`more` 表示仍有下一页。若 `truncated` 为真，清单超过深度或数量上限，不能用于判断全部引用齐备。此查询不启动几何转换器，也不扫描文件夹。
+
 #### 离线打开 SLDASM
 
 返回的 `flexiblePlacements` 表示从柔性子装配中按实例恢复保存位置的零件数量，零值省略。仅使用与父级位置吻合、没有过期且记录完整的组。普通导入后实例位置固定，导出保留当前姿态。
@@ -1239,13 +1251,21 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"action":"open","path":"/models/Machine.SLDASM","params":{"reportOnly":true,"searchRoots":["/models/parts"],"offset":0,"limit":24}}
 ```
 
-可用 `onlyIssues:true` 过滤引用问题。`offset` 从零开始，`limit` 最多 64，根据 `matching`、`more` 翻页。选中 `configurations` 中的 `id` 后按编号打开，也可用 `configuration` 指定名称。
+`workspace(action="status")` 的 `solidWorksRenamedParts` 表示是否具备本地读取和导入改名零件的能力。可用 `searchRoots` 指定最多 8 个绝对目录。仅在按名称找不到零件时，检查这些目录顶层的 SLDPRT 文件，要求创建标识、修改标记、原名、配置编号和名称匹配且具有已保存的分区。多个候选会报缺件。可检查的文件最多 256 个、合计 256 MiB，不递归搜索改名文件。
+
+`renamedInstances` 统计按上述规则匹配的实例，零值省略。每个实例保留原始 `source.file`，另以 `source.resolvedFile` 给出实际文件名。两者都只含文件名。下例在报告中只列改名项，仍可通过 `missingFileNames` 查看整机缺件数量。
+
+```json
+{"action":"open","path":"/models/Machine.SLDASM","params":{"searchRoots":["/models/parts"],"reportOnly":true,"onlyRenamed":true}}
+```
+
+可用 `onlyIssues:true` 过滤引用问题，与 `onlyRenamed:true` 互斥。`offset` 从零开始，`limit` 最多 64，根据 `matching`、`more` 翻页。选中 `configurations` 中的 `id` 后按编号打开，也可用 `configuration` 指定名称。
 
 ```json
 {"action":"open","path":"/models/Machine.SLDASM","params":{"configurationId":"0","searchRoots":["/models/parts"]}}
 ```
 
-默认在活动引用缺失或不能转换时保持工作区不变。需要查看局部几何时显式传 `allowPartial:true`。检查 `import.missing`、`unsupported`、`needsUpdate`、`assemblyFeatures`、`flexible` 和最多 12 条失败记录。`assembly(action="inspect")` 返回来源和压缩状态。`assembly(action="mass",params={"requireExact":true})` 只统计已还原的有效零件。普通导入固定实例，不创建配合。使用 `workspace(action="save")` 另存到新的 `.osa` 路径。
+默认在活动引用缺失或不能转换时保持工作区不变。需要查看局部几何时显式传 `allowPartial:true`。检查 `import.missing`、`unsupported`、`needsUpdate`、`assemblyFeatures`、`flexible` 和 `renamedInstances`。导入结果的 `instances` 最多列出 12 条，优先列失败记录，其次列改名项。`assembly(action="inspect")` 返回来源和压缩状态。`assembly(action="mass",params={"requireExact":true})` 只统计已还原的有效零件。普通导入固定实例，不创建配合。使用 `workspace(action="save")` 另存到新的 `.osa` 路径。
 
 `reportOnly` 报告中的 `missing` 按实例计数，`missingFileNames` 按不区分大小写的非空文件名去重。`cachedInstances` 是有匹配显示缓存和有效位置的未压缩零件实例数，包含隐藏件，零值省略。这些计数不受分页影响。报告不返回网格。
 

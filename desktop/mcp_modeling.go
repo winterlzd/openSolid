@@ -4236,6 +4236,55 @@ func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.F
 	return edges, faces
 }
 
+func (a *mcpAdapter) referencePage(args mcpWorkspaceArgs) *mcp.ToolResult {
+	a.svc.mu.Lock()
+	t := a.svc.ws.activeTab()
+	if result := args.conflictLocked(t); result != nil {
+		a.svc.mu.Unlock()
+		return result
+	}
+	report := a.svc.ws.references(t)
+	a.svc.mu.Unlock()
+	n := len(report.Rows)
+	start := min(args.Offset, n)
+	limit := args.Limit
+	if limit == 0 {
+		limit = 24
+	}
+	end := min(start+limit, n)
+	report.Rows = report.Rows[start:end]
+	return mcp.JSONResult(struct {
+		ReferenceList
+		Offset int  `json:"offset"`
+		Count  int  `json:"count"`
+		More   bool `json:"more"`
+	}{report, start, n, end < n})
+}
+
+// Keep reports paged and in source order. Import summaries prioritize
+// unresolved rows and then show as many matched renames as fit.
+func swReportRows(rows []*exchange.SolidWorksOccurrence, args mcpWorkspaceArgs) []*exchange.SolidWorksOccurrence {
+	if args.ReportOnly && !args.OnlyIssues && !args.OnlyRenamed {
+		return rows
+	}
+	var out []*exchange.SolidWorksOccurrence
+	if !args.OnlyRenamed {
+		for _, row := range rows {
+			if row.Issue != "" {
+				out = append(out, row)
+			}
+		}
+	}
+	if !args.OnlyIssues {
+		for _, row := range rows {
+			if row.Source.ResolvedFile != "" && (args.OnlyRenamed || row.Issue == "") {
+				out = append(out, row)
+			}
+		}
+	}
+	return out
+}
+
 // Count distinct unresolved basenames across the whole occurrence tree, before
 // pagination. A reused part can account for hundreds of missing instances.
 func missingSWFileNames(items []*exchange.SolidWorksOccurrence) int {

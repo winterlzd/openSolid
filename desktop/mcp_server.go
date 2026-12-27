@@ -172,13 +172,13 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs. SOLIDWORKS reportOnly, SLDASM useCachedMeshes.",
+		Description: "Files/tabs, references. SOLIDWORKS reportOnly, SLDASM useCachedMeshes.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"status", "settings", "new", "open", "save", "recent", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure", "design_intent"}},
+				"action":     map[string]any{"enum": []string{"status", "settings", "references", "new", "open", "save", "recent", "list_recovery", "recover", "switch", "close", "set_units", "undo", "redo", "rebuild", "force_rebuild", "cancel_rebuild", "set_kernel", "configure", "design_intent"}},
 				"title":      strT,
 				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing", "driveTrain"}},
 				"docId":      strT,
@@ -732,6 +732,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"solidWorksSheetBodies":   localSW,
 		"solidWorksMixedAssembly": localSW,
 		"solidWorksExplodedView":  localSW,
+		"solidWorksRenamedParts":  localSW,
 		"spatialCornerSweep":      map[string]any{"path": "pathPoints3d", "maxSegments": 64, "maxPatches": 256},
 		"conicExtrusionProfiles":  []string{"conic", "parabola", "partial_ellipse", "centerpoint_arc_slot"},
 		"solidWorksSketchLayouts": map[string]string{"4700": "OLE lines + terminal inward shell", "15000..19000": "lines, circles, arcs in supported records", "19000": "also checked label anchors"},

@@ -19,7 +19,7 @@ func cmdSolidWorks(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	var opts exchange.SolidWorksAssemblyOptions
 	var roots stringSliceFlag
-	fs.Var(&roots, "search-root", "Additional absolute part directory (repeatable)")
+	fs.Var(&roots, "search-root", "Additional absolute part directory. Check unique saved identities for renamed parts (repeatable, up to 8)")
 	fs.StringVar(&opts.ConfigurationID, "config-id", "", "Saved numeric configuration ID")
 	fs.StringVar(&opts.Configuration, "config", "", "Saved assembly configuration name")
 	fs.BoolVar(&opts.AllowPartial, "partial", false, "Suppress missing or unsupported assembly references")

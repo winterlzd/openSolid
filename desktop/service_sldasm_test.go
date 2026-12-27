@@ -531,3 +531,61 @@ func TestSolidWorksAssemblyMatesAfterReopen(t *testing.T) {
 		t.Fatal(b.Solve, a.Components[1].Pose)
 	}
 }
+
+// Keep the part unchanged. Only the graph carries its former file name and
+// the metadata from the dependency's 10 mm reference cube.
+func swRenamedFixture(t *testing.T) (string, string, []byte) {
+	t.Helper()
+	data, err := os.ReadFile("node_modules/sldprt/samples/sw2022/C00_cube_10mm.SLDPRT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const tree = `<swSolidWorks swVersion="15000"><swHeader>
+<swFile id="3" swDocType="ASSEMBLY" swPath="fixture.SLDASM"/>
+<swFile id="6" swDocType="PART" swPath="Part5.SLDPRT" swCreationTime="1789965546"/></swHeader><swModelList>
+<swModel id="5" swName="Part5" swLastModifiedStamp="106" swConfigurationName="Default" swConfigurationId="0" swFileRef="6"/>
+<swModel id="2" swName="fixture" swConfigurationName="Default" swConfigurationId="0" swFileRef="3">
+<swReference swName="Part5" swReferenceNumber="1" swID="9" swModelRef="5" swTransform="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>
+<swReference swName="Part5" swReferenceNumber="2" swID="10" swModelRef="5" swTransform="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.014 1"/>
+</swModel></swModelList><swConfigurationList><swConfiguration swID="0" swName="Default" swModelRef="2"/></swConfigurationList></swSolidWorks>`
+	dir := t.TempDir()
+	path := swAssemblyFixture(t, t.TempDir(), map[string][]byte{"swXmlContents/COMPINSTANCETREE": []byte(tree), "Preview": make([]byte, 128)})
+	if err := os.WriteFile(filepath.Join(dir, "改名.sLdPrT"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path, dir, data
+}
+
+func TestAssemblyWithReferences(t *testing.T) {
+	requireSLDPRT(t)
+	path, dir, data := swRenamedFixture(t)
+	s := newSolid()
+	before := s.State()
+	for _, roots := range [][]string{nil, {"."}, {t.TempDir()}, {dir, dir, dir, dir, dir, dir, dir, dir, dir}} {
+		if _, err := s.OpenAssemblyWithReferences(path, roots); err == nil || s.State().DocID != before.DocID {
+			t.Fatal("opened with empty, relative, missing or excessive search roots", roots)
+		}
+	}
+	view, err := s.OpenAssemblyWithReferences(path, []string{dir, dir})
+	if err != nil || view.Assembly == nil || len(view.Assembly.Components) != 2 || math.Abs(view.Volume-2000) > 1e-6 || !strings.Contains(view.Message, "已找回 2 个实例") {
+		t.Fatal("failed to resolve renamed cube", err, view.Volume, view.Message)
+	}
+	for _, c := range view.Assembly.Components {
+		if c.SolidWorks == nil || c.SolidWorks.File != "Part5.SLDPRT" || c.SolidWorks.MeshOnly {
+			t.Fatal(c.SolidWorks)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "duplicate.SLDPRT"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenAssemblyWithReferences(path, []string{dir}); err == nil || !strings.Contains(err.Error(), "多个改名零件") || s.State().DocID != view.DocID {
+		t.Fatal("ambiguous rename replaced workspace or reused cached part", err)
+	}
+	// A valid direct match wins. A cached translation may then be reused.
+	if err := os.WriteFile(filepath.Join(dir, "Part5.SLDPRT"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if view, err = s.OpenAssemblyWithReferences(path, []string{dir}); err != nil || strings.Contains(view.Message, "已找回") {
+		t.Fatal("direct match not preferred", err, view.Message)
+	}
+}

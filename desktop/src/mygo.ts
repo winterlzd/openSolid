@@ -217,6 +217,15 @@ export interface AssemblyMassResult {
   components: ComponentMassItem[];
 }
 
+/**
+ * AssemblyReferences is the result of the two native open dialogs.
+ * Canceling either dialog leaves the workspace and recent files unchanged.
+ */
+export interface AssemblyReferences {
+  path: string;
+  searchRoots: string[];
+}
+
 /** AssemblySectionComponentView holds one sliced component's clipped bodies and cap geometry. */
 export interface AssemblySectionComponentView {
   componentId: string;
@@ -2249,6 +2258,23 @@ export interface FeatureSummary {
   children?: string[];
 }
 
+/**
+ * FileReference describes a saved occurrence or drawing view. A SOLIDWORKS
+ * basename documents provenance. It is never a live path to be followed.
+ */
+export interface FileReference {
+  index: number;
+  depth: number;
+  use: string;
+  file: string;
+  original?: string;
+  folder?: string;
+  configuration?: string;
+  status: string;
+  suppressed?: boolean;
+  hidden?: boolean;
+}
+
 export interface FlatCutout {
   segment: number;
   kind: string;
@@ -3338,6 +3364,14 @@ export interface ReferenceBinding {
   problem?: string;
 }
 
+export interface ReferenceList {
+  docId: string;
+  revision: number;
+  title: string;
+  rows: FileReference[];
+  truncated?: boolean;
+}
+
 export interface ReferenceTarget {
   /**
    * A historical vertex can be chosen even if a later cut has consumed
@@ -3951,6 +3985,8 @@ export interface Snapshot {
  * File holds a basename only. It is never used to resolve a document.
  */
 export interface SolidWorksInstance {
+  /** Imported basename only. Never used for path resolution. */
+  resolvedFile?: string;
   /** Resolved configuration has no child references. */
   emptyAssembly?: boolean;
   /** Saved Parasolid body after assembly machining. */
@@ -4904,6 +4940,11 @@ export const Solid = {
    * and caches the visual overlap result on the assembly snapshot until cleared.
    */
   detectInterference: bind<[boolean], InterferenceView>("Solid.DetectInterference", (includeCoincidence: boolean) => [includeCoincidence]),
+  /**
+   * DocumentReferences snapshots references already known to the document.
+   * No filesystem lookups, loading, or rebuilds are needed to open the list.
+   */
+  documentReferences: bind<[], ReferenceList>("Solid.DocumentReferences", () => []),
   /** DragCircleRadius resizes a free radius without changing a fixed or dimensioned one. */
   dragCircleRadius: bind<[string, number], Snapshot>("Solid.DragCircleRadius", (entity: string, radius: number) => [entity, radius]),
   /**
@@ -5089,6 +5130,11 @@ export const Solid = {
   /** Open loads a document or imports a CAD model into a new part. */
   open: bind<[], Snapshot>("Solid.Open", () => []),
   /**
+   * Require actual parts on this path. A failed search must leave the caller
+   * free to choose another directory without installing a cached fallback.
+   */
+  openAssemblyWithReferences: bind<[string, string[]], Snapshot>("Solid.OpenAssemblyWithReferences", (path: string, roots: string[]) => [path, roots]),
+  /**
    * OpenComponentPart opens or switches to the source Part tab of compID.
    * If the component only has an EmbeddedPart, it opens a new linked Part tab so edits propagate live back.
    */
@@ -5110,6 +5156,7 @@ export const Solid = {
   openStepAssemblyPath: bind<[string], Snapshot>("Solid.OpenStepAssemblyPath", (path: string) => [path]),
   /** ParseBendTable returns a draft after checking the entire CSV against its geometry. */
   parseBendTable: bind<[SheetSpec, string], unknown[]>("Solid.ParseBendTable", (spec: SheetSpec, data: string) => [spec, data]),
+  pickAssemblyReferences: bind<[], AssemblyReferences>("Solid.PickAssemblyReferences", () => []),
   /** PickDocumentPath lets the workspace show progress after the native picker closes. */
   pickDocumentPath: bind<[], string>("Solid.PickDocumentPath", () => []),
   /** PickSolidWorksPath selects a local part or assembly for reconstruction. */

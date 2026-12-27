@@ -22,6 +22,7 @@ type mcpWorkspaceArgs struct {
 	Offset          int    `json:"offset,omitempty"`
 	Limit           int    `json:"limit,omitempty"`
 	OnlyIssues      bool   `json:"onlyIssues,omitempty"`
+	OnlyRenamed     bool   `json:"onlyRenamed,omitempty"`
 	SketchMode      string `json:"sketchMode,omitempty"`
 	RequireExact    *bool  `json:"requireExact,omitempty"`
 	RelativeSources *bool  `json:"relativeSources,omitempty"`
@@ -54,13 +55,20 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 	if args.RelativeSources != nil && action != "save" {
 		return nil, mcp.InvalidParamsError("relativeSources requires action=save")
 	}
+	if action == "references" {
+		if args.Path != "" || args.DocKind != "" || args.Offset < 0 || args.Limit < 0 || args.Limit > 64 || args.OnlyIssues || args.OnlyRenamed ||
+			args.SketchMode != "" || args.ReportOnly || args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || args.Configuration != "" || args.ConfigurationID != "" || len(args.SearchRoots) > 0 {
+			return nil, mcp.InvalidParamsError("references accepts an offset >= 0, limit <= 64 and active document guards")
+		}
+		return a.referencePage(args), nil
+	}
 	if action == "open" && strings.HasSuffix(strings.ToLower(args.Path), ".slddrw") {
 		return a.openSolidWorksDrawing(args)
 	}
 	if action == "open" && strings.HasSuffix(strings.ToLower(args.Path), ".sldasm") {
 		return a.openSolidWorksAssembly(ctx, args)
 	}
-	if args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || args.Configuration != "" || len(args.SearchRoots) > 0 || args.Offset != 0 || args.Limit != 0 || args.OnlyIssues {
+	if args.AllowPartial || args.UseCachedMeshes || args.SkipInference || args.RecoverMates || args.Configuration != "" || len(args.SearchRoots) > 0 || args.Offset != 0 || args.Limit != 0 || args.OnlyIssues || args.OnlyRenamed {
 		return nil, mcp.InvalidParamsError("assembly import options require action=open and a .sldasm path")
 	}
 	if args.ReportOnly && (action != "open" || exchangeFormat(args.Path) != "sldprt" || args.SketchMode != "" || args.ConfigurationID != "" || args.DocKind != "" && args.DocKind != "part") {

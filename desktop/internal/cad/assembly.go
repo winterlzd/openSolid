@@ -214,6 +214,7 @@ func (p Pose) Perturb(dt, dw Vec3) Pose {
 // SolidWorksInstance is descriptive provenance from an offline assembly.
 // File holds a basename only. It is never used to resolve a document.
 type SolidWorksInstance struct {
+	ResolvedFile    string `json:"resolvedFile,omitempty"`  // Imported basename only. Never used for path resolution.
 	EmptyAssembly   bool   `json:"emptyAssembly,omitempty"` // Resolved configuration has no child references.
 	BodyPartition   bool   `json:"bodyPartition,omitempty"` // Saved Parasolid body after assembly machining.
 	Inferred        bool   `json:"inferred,omitempty"`      // New geometry fitted to a saved mesh, not original SOLIDWORKS history.
