@@ -259,7 +259,11 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 				if th <= 0 {
 					th = 2
 				}
-				opts.selected, err = buildThinExtrudeRegions(s, th, opts.Thickness2, opts.ThinType)
+				var profile *Sketch
+				opts.selected, profile, err = thinProfileRegions(s, th, opts.Thickness2, opts.ThinType)
+				if profile != nil {
+					opts.sampledSpans = profile.cornerSpans()
+				}
 			} else {
 				opts.selected, err = s.Region()
 			}

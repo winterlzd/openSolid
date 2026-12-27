@@ -4250,6 +4250,51 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     body.appendChild(opSeg);
   }
 
+  const renderRegions = () => {
+    const primary = snap.sketches.find(s => s.id === draft.sketchId);
+    if (primary && !draft.thin) {
+      const selected = selectedCells(primary, draft.contourIds);
+      const rows = [primary, ...snap.sketches.filter(s => s !== primary && coplanar(primary,s))]
+        .flatMap(s => (s.contours ?? []).map((c,i) => ({s,c,i})));
+      if (rows.length || draft.contourIds?.length) {
+        const visible = new Set(rows.map(({c}) => c.id));
+        const unlisted = selected.filter(id => !visible.has(id));
+        const labels = rows.map(({s,c,i},index) => {
+          const nested = s.contours?.some(r => r.depth > 0);
+          const name = c.depth ? "内部区域" : nested ? "外部区域" : "区域";
+          const area = (c.area * UNIT_SCALE_FROM_MM[units] ** 2).toLocaleString("zh-CN",{maximumSignificantDigits:5});
+          return `<label class="pm-check"><input type="checkbox" data-region="${index}" ${selected.includes(c.id) ? "checked" : ""}/>${escapeHTML(s.name)} · ${name} ${i+1}（${area} ${u}²）</label>`;
+        }).join("");
+        const group = makeGroupBox("f-regions", `所选轮廓（${selected.length}）`,
+          `<div class="pm-note">单击草图区域选择，按住 Control 或 ⌘ 可多选。也可勾选同平面草图。</div>${labels}`);
+        group.querySelectorAll<HTMLInputElement>("[data-region]").forEach(el => {
+          el.onchange = () => {
+            const id = rows[Number(el.dataset.region)]!.c.id;
+            handlers.update(regionPatch(snap.sketches, primary.id, el.checked ? [...selected,id] : selected.filter(v => v !== id)));
+          };
+        });
+        // Keep unmatched references visible until the user replaces or
+        // explicitly clears them. Do not assign a similar looking region.
+        if (unlisted.length) {
+          const note = document.createElement("div");
+          note.className = "pm-note";
+          note.textContent = `有 ${unlisted.length} 个历史轮廓不在当前列表中，请核对草图或重新选择。`;
+          group.appendChild(note);
+        }
+        if (draft.contourIds) {
+          const reset = document.createElement("button");
+          reset.type = "button";
+          reset.id = "f-regions-auto";
+          reset.textContent = t("按草图自动填充");
+          reset.onclick = () => handlers.update({ contourIds: undefined, profileSketchIds: [] });
+          group.appendChild(reset);
+        }
+        body.appendChild(group);
+      }
+    }
+    return primary;
+  };
+
   // port-part-adv: delegate advanced & extended feature fields to exclusive ui_part_adv module
   const renderedAdv = renderPartAdvFeatureFields(body, snap, draft, (patch,keepForm) => handlers.update(patch,keepForm), u, units);
   if (renderedAdv) {
@@ -4283,29 +4328,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <label class="pm-check"><input type="checkbox" id="f-merge" ${draft.merge ? "checked" : ""}/>${t("合并结果")}</label>
     `));
 
-    const primary = snap.sketches.find(s => s.id === draft.sketchId);
-    if (primary && !draft.thin) {
-      const selected = selectedCells(primary, draft.contourIds);
-      const rows = [primary, ...snap.sketches.filter(s => s !== primary && coplanar(primary,s))]
-        .flatMap(s => (s.contours ?? []).map((c,i) => ({s,c,i})));
-      if (rows.length) {
-        const labels = rows.map(({s,c,i},index) => {
-          const nested = s.contours?.some(r => r.depth > 0);
-          const name = c.depth ? "内部区域" : nested ? "外部区域" : "区域";
-          const area = (c.area * UNIT_SCALE_FROM_MM[units] ** 2).toLocaleString("zh-CN",{maximumSignificantDigits:5});
-          return `<label class="pm-check"><input type="checkbox" data-region="${index}" ${selected.includes(c.id) ? "checked" : ""}/>${escapeHTML(s.name)} · ${name} ${i+1}（${area} ${u}²）</label>`;
-        }).join("");
-        const group = makeGroupBox("f-regions", `所选轮廓（${selected.length}）`,
-          `<div class="pm-note">单击草图区域选择，按住 Control 或 ⌘ 可多选。也可勾选同平面草图。</div>${labels}`);
-        group.querySelectorAll<HTMLInputElement>("[data-region]").forEach(el => {
-          el.onchange = () => {
-            const id = rows[Number(el.dataset.region)]!.c.id;
-            handlers.update(regionPatch(snap.sketches, primary.id, el.checked ? [...selected,id] : selected.filter(v => v !== id)));
-          };
-        });
-        body.appendChild(group);
-      }
-    }
+    const primary = renderRegions();
 
     const d2Val = toUserUnit(draft.depth2 ?? 10, units);
     body.appendChild(makeGroupBox("f-dir2", "方向 2", `
@@ -4350,6 +4373,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       <label class="pm-check"><input type="checkbox" id="f-merge" ${draft.merge ? "checked" : ""}/>${t("合并结果")}</label>
       <label class="pm-check"><input type="checkbox" id="f-thin-en" ${draft.thin ? "checked" : ""}/>${t("薄壁特征")}</label>
     `));
+    renderRegions();
   } else if (draft.kind === "hole") {
     const holeType = draft.holeType ?? (draft.counterbore > 0 ? "counterbore" : draft.countersink > 0 ? "countersink" : "straight");
     const normHoleType = normalizeHoleLookupType(holeType);

@@ -25,22 +25,23 @@ const (
 // Entity is one sketch entity. Every entity is defined by its points so that
 // the constraint solver can move point coordinates and analytic parameters.
 type Entity struct {
-	Projection   *ProjectionRef `json:"projection,omitempty"`
-	ID           string         `json:"id"`
-	Kind         EntityKind     `json:"kind"`
-	Pts          []Vec2         `json:"pts"`
-	Radius       float64        `json:"radius,omitempty"`
-	Rx           float64        `json:"rx,omitempty"`
-	Ry           float64        `json:"ry,omitempty"`
-	Rotation     float64        `json:"rotation,omitempty"`
-	StartAngle   float64        `json:"startAngle,omitempty"`
-	EndAngle     float64        `json:"endAngle,omitempty"`
-	CW           bool           `json:"cw,omitempty"`
-	Closed       bool           `json:"closed,omitempty"`
-	Construction bool           `json:"construction,omitempty"`
-	Text         string         `json:"text,omitempty"`
-	TextHeight   float64        `json:"textHeight,omitempty"`
-	Font         string         `json:"font,omitempty"`
+	profileArcMin int            // only set on temporary profile supports
+	Projection    *ProjectionRef `json:"projection,omitempty"`
+	ID            string         `json:"id"`
+	Kind          EntityKind     `json:"kind"`
+	Pts           []Vec2         `json:"pts"`
+	Radius        float64        `json:"radius,omitempty"`
+	Rx            float64        `json:"rx,omitempty"`
+	Ry            float64        `json:"ry,omitempty"`
+	Rotation      float64        `json:"rotation,omitempty"`
+	StartAngle    float64        `json:"startAngle,omitempty"`
+	EndAngle      float64        `json:"endAngle,omitempty"`
+	CW            bool           `json:"cw,omitempty"`
+	Closed        bool           `json:"closed,omitempty"`
+	Construction  bool           `json:"construction,omitempty"`
+	Text          string         `json:"text,omitempty"`
+	TextHeight    float64        `json:"textHeight,omitempty"`
+	Font          string         `json:"font,omitempty"`
 	// port-sketch3d: Advanced 2D entity, text styling & block membership fields
 	Rho             float64 `json:"rho,omitempty"`
 	Width           float64 `json:"width,omitempty"`
@@ -126,6 +127,9 @@ func (e *Entity) Polyline() []Vec2 {
 // Match the sketch display's minimum on editable arcs. Keep the previous
 // sampling of older parts, whose downstream side IDs depend on grouping.
 func (s *Sketch) profilePolyline(e *Entity) []Vec2 {
+	if e.Kind == EntityArc && e.profileArcMin > 0 {
+		return e.polyline(e.profileArcMin)
+	}
 	if len(s.Corners) > 0 && e.Kind == EntityArc {
 		return e.polyline(32)
 	}

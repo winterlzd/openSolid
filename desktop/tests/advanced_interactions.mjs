@@ -65,6 +65,32 @@ const line = async (plane,a,b) => {
 };
 
 try {
+  // The same non-construction line can split a disk and define the
+  // revolution axis. Commit must keep the original axis and the picked half.
+  {
+    await reset();
+    const {sketchId} = await rpc("BeginSketch", "Front");
+    await rpc("AddEntity", {kind:"circle", pts:[{x:3,y:7}], radius:5});
+    await rpc("AddEntity", {kind:"line", pts:[{x:-13,y:-5},{x:19,y:19}]});
+    await rpc("FinishSketch");
+    const sk = (await rpc("State")).sketches.find(s=>s.id===sketchId);
+    const axis = sk.entities.find(e=>e.kind==="line").id;
+    assert.equal(sk.contours.length,2);
+    await open();
+    await command("feature:revolve");
+    await page.selectOption("#f-axis-line",axis);
+    const choices = page.locator("[data-region]");
+    assert.equal(await choices.count(),2);
+    await choices.first().uncheck();
+    await page.click("#f-regions-auto");
+    assert.equal(await page.locator("[data-region]:checked").count(),2);
+    await choices.last().uncheck();
+    const feature = await commit("revolve");
+    assert.deepEqual(feature.params.contourIds,[sk.contours[0].id]);
+    assert.equal(feature.params.axisEntityId,axis);
+    const volume = (await rpc("State")).volume;
+    assert.ok(Math.abs(volume - 4*Math.PI*125/3) < 14, "unexpected spherical volume "+volume);
+  }
   // A manual world point must pass unchanged through preview, commit and
   // editing. Its projection onto the point sketch skips the first instance.
   {

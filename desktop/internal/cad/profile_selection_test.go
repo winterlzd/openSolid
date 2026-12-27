@@ -91,8 +91,20 @@ func TestSelectedWholeArcAndTrimmedCrossing(t *testing.T) {
 		t.Fatal("missing partition")
 	}
 	f.ContourIDs = []string{cells[1].ID}
-	if _, err := selectedExactSketch(f, s); err == nil {
-		t.Fatal("partial chord trace became a whole arc")
+	selected, err = selectedExactSketch(f, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info := selected.ExactProfile(); !info.Eligible || info.Lines != 2 || info.Arcs != 1 || math.Abs(info.Area-16*math.Pi) > 1e-7 {
+		t.Fatalf("trimmed quarter arc: %+v", info)
+	}
+	f.ContourIDs = []string{cells[1].ID, cells[2].ID}
+	selected, err = selectedExactSketch(f, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info := selected.ExactProfile(); !info.Eligible || info.Lines != 1 || info.Arcs != 1 || math.Abs(info.Area-32*math.Pi) > 1e-7 || selected.Entity("arc") == nil {
+		t.Fatalf("shared partition was not dissolved: %+v", info)
 	}
 	f.ContourIDs = []string{cells[0].ID, cells[0].ID}
 	if _, err := selectedExactSketch(f, s); err == nil {

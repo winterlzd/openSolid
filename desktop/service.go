@@ -3461,6 +3461,9 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		}
 	}
 	applyPartAdvFeatureInput(f, in) // port-part-adv
+	if f.Thin && len(f.ContourIDs) > 0 {
+		return nil, fmt.Errorf("薄壁特征不能选择封闭区域")
+	}
 	if f.Kind == cad.FeatPattern || f.Kind == cad.FeatCircular || f.Kind == cad.FeatSketchPattern || f.Kind == cad.FeatCurvePattern {
 		prior := t.partDoc.Feature(existingID)
 		f.IndividualBodies = prior == nil || prior.IndividualBodies
@@ -3542,9 +3545,6 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		f = &cad.Feature{ID: id, Kind: cad.FeatSheet, Op: "boss", Sheet: in.Sheet.Copy()}
 		f.Sheet.NormalizeBendRules()
 	case cad.FeatExtrude:
-		if f.Thin && len(f.ContourIDs) > 0 {
-			return nil, fmt.Errorf("薄壁特征不能选择封闭区域")
-		}
 		if in.SketchID == "" {
 			return nil, fmt.Errorf("请选择草图")
 		}

@@ -64,7 +64,7 @@ func (d *Document) thickenProfile(f *Feature, b *BuildResult) (*Feature, *Sketch
 		return nil, nil, fmt.Errorf("源曲面已被消耗、失效或位于加厚之后")
 	}
 	if src.ApproxInput {
-		return nil, nil, fmt.Errorf("加厚需要直线、圆和相切圆弧组成的解析截面")
+		return nil, nil, fmt.Errorf("加厚需要直线、圆和圆弧组成的解析截面")
 	}
 	var cuts []SurfaceBody
 	for src != nil {
@@ -146,6 +146,36 @@ func wallSketch(id string, plane Plane, loops [][]exactSeg) *Sketch {
 	return s
 }
 
+// Use corresponding arc samples on both sides of each wall. Independently
+// rounding the two segment counts can make the display chords cross even
+// when the analytic wires are well separated. offsetWall returns either one
+// capped ribbon or a sequence of outer/inner pairs with opposite traversal.
+func offsetWallSketch(id string, plane Plane, loops [][]exactSeg) *Sketch {
+	sk := wallSketch(id, plane, loops)
+	match := func(left, right []exactSeg, start, end int) {
+		for i, a := range left {
+			if a.kind == 1 {
+				n := pairedArcSegments([]exactSeg{a, right[len(right)-1-i]})
+				sk.Entities[start+i].profileArcMin = n
+				sk.Entities[end-i].profileArcMin = n
+			}
+		}
+	}
+	if len(loops) == 1 {
+		loop := loops[0]
+		n := len(loop)/2 - 1
+		match(loop[:n], loop[n+1:len(loop)-1], 0, len(loop)-2)
+	} else {
+		start := 0
+		for i := 0; i < len(loops); i += 2 {
+			end := start + len(loops[i]) + len(loops[i+1])
+			match(loops[i], loops[i+1], start, end-1)
+			start = end
+		}
+	}
+	return sk
+}
+
 // For planar cuts parallel to the sketch we can shorten the prism directly.
 // A longitudinally split cylinder needs a partial revolution instead.
 func (loft *surfaceLoft) thickenPrism(f *Feature, cuts []SurfaceBody) (*Feature, *Sketch, error) {
@@ -175,7 +205,7 @@ func (loft *surfaceLoft) thickenPrism(f *Feature, cuts []SurfaceBody) (*Feature,
 	if err != nil {
 		return nil, nil, err
 	}
-	return &Feature{Kind: FeatExtrude, Op: "boss", Depth: hi - lo}, wallSketch(f.ID, pl, loops), nil
+	return &Feature{Kind: FeatExtrude, Op: "boss", Depth: hi - lo}, offsetWallSketch(f.ID, pl, loops), nil
 }
 
 // The radial-axial profile is offset in the meridian plane, so thickness is

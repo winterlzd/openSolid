@@ -46,7 +46,15 @@ func extrusionRegions(sk *Sketch, info *ExactProfileInfo, regions *[]profileRegi
 	if count+3*slots > exactMaxProfileSegs {
 		return nil, fmt.Errorf("精确轮廓最多支持 %d 段", exactMaxProfileSegs)
 	}
-	expanded := &Sketch{}
+	expanded, err := expandArcSlots(sk)
+	if err != nil {
+		return nil, err
+	}
+	return collectExactRegions(expanded, info, nil, regions)
+}
+
+func expandArcSlots(sk *Sketch) (*Sketch, error) {
+	expanded := &Sketch{ID: sk.ID, Plane: sk.Plane}
 	for _, e := range sk.Entities {
 		if e == nil || e.Construction || e.Kind != EntityCenterpointArcSlot {
 			expanded.Entities = append(expanded.Entities, e)
@@ -65,7 +73,7 @@ func extrusionRegions(sk *Sketch, info *ExactProfileInfo, regions *[]profileRegi
 		}
 		expanded.Entities = append(expanded.Entities, arcs...)
 	}
-	return collectExactRegions(expanded, info, nil, regions)
+	return expanded, nil
 }
 
 type quadraticSpan struct {

@@ -11972,3 +11972,196 @@ func TestMCPExactDisjointRegions(t *testing.T) {
 		t.Fatalf("region summary %v", profile)
 	}
 }
+
+func TestMCPProfilePoints(t *testing.T) {
+	sk := &cad.Sketch{ID: "s", Plane: cad.PlaneXY(), Entities: []*cad.Entity{
+		{ID: "circle", Kind: cad.EntityCircle, Pts: []cad.Vec2{{}}, Radius: 10},
+		{ID: "divider", Kind: cad.EntityLine, Pts: []cad.Vec2{{X: -15}, {X: 15}}},
+	}}
+	for _, tc := range []struct {
+		input string
+		good  bool
+	}{
+		{"[[0,5]]", true}, {"[[1,1],[0,-5]]", true}, {"[]", false}, {"[[0]]", false}, {"[[0,2,3]]", false},
+		{"[[null,4]]", false}, {"[[0,1],[1,1]]", false}, {"[[0,0]]", false}, {"[[10,0]]", false}, {"[[0,20]]", false},
+	} {
+		var pts [][]*float64
+		if err := json.Unmarshal([]byte(tc.input), &pts); err != nil {
+			t.Fatal(err)
+		}
+		ids, err := mcpResolveProfilePoints(sk, pts)
+		if tc.good != (err == nil) {
+			t.Fatalf("%s returned %v, %v", tc.input, ids, err)
+		}
+		if tc.good {
+			if len(ids) != len(pts) {
+				t.Fatal(ids)
+			}
+			f := &cad.Feature{ID: "boss", Kind: cad.FeatExtrude, Op: "boss", Depth: 6, SketchID: sk.ID, ContourIDs: ids}
+			d := cad.NewDocument()
+			d.Sketches = []*cad.Sketch{sk}
+			d.Features = []*cad.Feature{f}
+			b := d.Rebuild()
+			if _, err := d.ExactHistory(b); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestMCPTrimmedProfileRebuild(t *testing.T) {
+	type obj = map[string]any
+	svc := newSolid()
+	c := referenceClient(t, svc)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{
+		{"kind": "circle", "pts": []obj{{"x": 0, "y": 0}}, "radius": 10},
+		{"kind": "line", "pts": []obj{{"x": -15, "y": 2}, {"x": 15, "y": 2}}},
+	}})
+	id := svc.State().Sketch.ID
+	c.mustTool("sketch", obj{"action": "finish"})
+	sk := c.mustTool("inspect", obj{"what": "sketches", "sketchId": id})["sketches"].([]any)[0].(obj)
+	cells := sk["contours"].([]any)
+	if len(cells) != 2 {
+		t.Fatalf("expected two arc sectors: %v", sk)
+	}
+	area := 100*math.Acos(.2) - 2*math.Sqrt(96)
+	var capID string
+	for _, raw := range cells {
+		cell := raw.(obj)
+		if len(cell["sourceIds"].([]any)) != 2 || cell["outer"] != nil {
+			t.Fatal("expected support IDs only", cell)
+		}
+		if math.Abs(num(cell, "area")-area) < 1e-4 {
+			capID = str(cell, "id")
+		}
+	}
+	if capID == "" {
+		t.Fatal("no exact area for circular cap", cells)
+	}
+	p := obj{"kind": "extrude", "depth": 5, "sketchId": id, "requireExact": exchange.Available()}
+	for _, v := range []any{[][]float64{{0, 2}}, [][]float64{{0, 4}, {0, 5}}, [][]float64{{12, 2}}} {
+		p["contourPoints"] = v
+		if _, bad, _ := c.callTool("create_feature", p); !bad {
+			t.Fatalf("accepted ambiguous selection %v", v)
+		}
+	}
+	p["contourPoints"] = [][]float64{{0, 4}}
+	p["contourIds"] = []string{capID}
+	if _, bad, _ := c.callTool("create_feature", p); !bad {
+		t.Fatal("accepted two conflicting selections")
+	}
+	delete(p, "contourIds")
+	c.mustTool("create_feature", p)
+	features := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)
+	if len(features) != 1 {
+		t.Fatal("invalid picks mutated the document", features)
+	}
+	f, err := svc.GetFeature(str(features[0].(obj), "id"))
+	if err != nil || !slices.Equal(f.ContourIDs, []string{capID}) {
+		t.Fatal("did not persist selection by ID", err, f.ContourIDs)
+	}
+	if exchange.Available() {
+		r := c.mustTool("inspect", obj{"what": "rebuild"})
+		if r["brepVerified"] != true {
+			t.Fatal("no B-Rep", r)
+		}
+		metrics := r["kernel"].(obj)["metrics"].(obj)
+		if math.Abs(num(metrics, "volume")-5*area) > 1e-4 || num(metrics, "cylinders") != 1 {
+			t.Fatal("wrong circular segment", metrics)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "trimmed.osd")
+	if err := svc.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	restored := newSolid()
+	if _, err := restored.OpenPath(path); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := restored.GetFeature(str(features[0].(obj), "id"))
+	if err != nil || !slices.Equal(saved.ContourIDs, []string{capID}) {
+		t.Fatal("lost selection on reopen", err, saved.ContourIDs)
+	}
+}
+
+func TestMCPInlineProfilePoints(t *testing.T) {
+	type obj = map[string]any
+	c := referenceClient(t, newSolid())
+	disk := func(x float64) obj { return obj{"kind": "circle", "center": []float64{x, 0}, "radius": 5} }
+	params := obj{"kind": "extrude", "plane": "front", "depth": 3, "profile": disk(0), "holes": []obj{disk(6)}, "contourPoints": [][]float64{{3, 0}}}
+	batch := obj{"newPart": true, "ops": []obj{{"type": "feature", "params": params}}, "requireExact": exchange.Available()}
+	result := c.mustTool("build_part", batch)
+	volume := num(result["summary"].(obj), "volume")
+	want := 3 * (50*math.Acos(.6) - 24)
+	if math.Abs(volume-want) > .1*want || exchange.Available() && math.Abs(volume-want) > 1e-4 {
+		t.Fatalf("lens %g want %g", volume, want)
+	}
+	params["contourPoints"] = [][]float64{{11, 0}}
+	if _, bad, _ := c.callTool("build_part", batch); !bad {
+		t.Fatal("accepted boundary point")
+	}
+	delete(params, "contourPoints")
+	for _, hole := range []obj{disk(6), disk(12), {"kind": "circle", "radius": 8}} {
+		params["holes"] = []obj{hole}
+		if _, bad, _ := c.callTool("build_part", batch); !bad {
+			t.Fatal("unselected inline hole changed material ownership", hole)
+		}
+	}
+	if got := num(c.mustTool("inspect", obj{"what": "summary"}), "volume"); math.Abs(got-volume) > 1e-4 {
+		t.Fatal("invalid atomic pick mutated part")
+	}
+}
+
+func TestMCPTrimmedRevolveAxis(t *testing.T) {
+	type obj = map[string]any
+	svc := newSolid()
+	c := referenceClient(t, svc)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{
+		{"kind": "circle", "pts": []obj{{"x": 3, "y": 7}}, "radius": 5},
+		{"kind": "line", "pts": []obj{{"x": -13, "y": -5}, {"x": 19, "y": 19}}},
+	}})
+	s := svc.State().Sketch
+	c.mustTool("sketch", obj{"action": "finish"})
+	p := obj{"kind": "revolve", "sketchId": s.ID, "axis": "entity", "axisEntityId": s.Entities[1].ID, "angle": 180, "contourPoints": [][]float64{{3, 8}}}
+	batch := obj{"ops": []obj{{"type": "feature", "params": p}}, "requireExact": exchange.Available()}
+	result := c.mustTool("build_part", batch)
+	volume := num(result["summary"].(obj), "volume")
+	want := 2 * math.Pi * 125 / 3
+	if math.Abs(volume-want) > .04*want || exchange.Available() && math.Abs(volume-want) > 1e-4 {
+		t.Fatalf("half sphere %g want %g", volume, want)
+	}
+	feature := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj)
+	f, err := svc.GetFeature(str(feature, "id"))
+	if err != nil || len(f.ContourIDs) != 1 || f.AxisEntityID != s.Entities[1].ID {
+		t.Fatalf("lost axis or selection: %+v %v", f, err)
+	}
+	pat := obj{"kind": "sketchPattern", "plane": "front", "points": [][]float64{{25, 10}, {50, 10}}, "sourceFeature": str(feature, "id")}
+	batch["ops"] = []obj{{"type": "feature", "params": pat}}
+	result = c.mustTool("build_part", batch)
+	if got := num(result["summary"].(obj), "volume"); math.Abs(got-3*volume) > .01*volume {
+		t.Fatal("pattern volume", got, volume)
+	}
+	row := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[1].(obj)
+	if num(row, "reservedSiteCount") != 2 || row["patternOrigin"] != nil {
+		t.Fatal(row)
+	}
+}
+
+func TestMCPCurvedLabel(t *testing.T) {
+	type obj = map[string]any
+	svc := newSolid()
+	c := referenceClient(t, svc)
+	sk := c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	add := c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{{"kind": "circle", "pts": []obj{{"x": 0, "y": 0}}, "radius": 50, "construction": true}}})
+	curveID := add["createdIds"].([]any)[0].(string)
+	c.mustTool("sketch", obj{"action": "add_text", "params": obj{"text": obj{"text": "I I", "height": 10, "spacing": 100, "curveId": curveID}}})
+	c.mustTool("sketch", obj{"action": "finish"})
+	params := obj{"kind": "extrude", "sketchId": str(sk, "createdId"), "depth": 3}
+	out := c.mustTool("build_part", obj{"requireExact": exchange.Available(), "ops": []obj{{"type": "feature", "params": params}}})
+	// Both rectangular letters are rigid in their own tangent frames.
+	if volume := num(out["summary"].(obj), "volume"); math.Abs(volume-96) > 1e-4 {
+		t.Fatal("letter volume", volume)
+	}
+}

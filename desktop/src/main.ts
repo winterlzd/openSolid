@@ -832,7 +832,7 @@ const vp = new Viewport(canvas, overlay, {
       return;
     }
 
-    if (draft?.kind === "extrude" && !draft.thin && ev.button === 0 && draft.endCondition !== "upToSurface") {
+    if ((draft?.kind === "extrude" || draft?.kind === "revolve") && !draft.thin && ev.button === 0 && draft.endCondition !== "upToSurface") {
       const profiles = pickableProfiles(snap.sketches, draft.sketchId, draft.profileSketchIds);
       const primary = profiles[0];
       const hit = primary && vp.rayOnWorldPlane(ev.x, ev.y, sketchPlane(primary));
@@ -4175,9 +4175,9 @@ function renderProps() {
       units,
       holeStandards: holeStandardsCache ?? [],
       update(patch, keepForm) {
-        const resetRegions = draft?.kind === "extrude" &&
+        const resetRegions = (draft?.kind === "extrude" || draft?.kind === "revolve") &&
           ((patch.sketchId !== undefined && patch.sketchId !== draft.sketchId) ||
-           (patch.op !== undefined && patch.op !== draft.op));
+           (draft.kind === "extrude" && patch.op !== undefined && patch.op !== draft.op));
         if (draft?.kind === "shell" && patch.activeSlot && patch.activeSlot !== draft.activeSlot) {
           // Face picks from the previous slot must never become removal faces.
           vpSelection = [];
@@ -4189,8 +4189,8 @@ function renderProps() {
         if (draft.sheetForm && (patch.sheetPeers || patch.sheetForm && !keepForm)) showSheetSelection(draft);
         if (resetRegions) {
           draft.profileSketchIds = [];
-          draft.contourIds = draft.op === "cut" ? defaultCut(snap?.sketches.find(s => s.id === draft?.sketchId)?.contours ?? []) : undefined;
-          draft.reverse = draft.op === "cut" && shouldReverseCutForSketch(draft.sketchId);
+          draft.contourIds = draft.kind === "extrude" && draft.op === "cut" ? defaultCut(snap?.sketches.find(s => s.id === draft?.sketchId)?.contours ?? []) : undefined;
+          if (draft.kind === "extrude") draft.reverse = draft.op === "cut" && shouldReverseCutForSketch(draft.sketchId);
         }
         if (!keepForm && draft.surfaceInvalid && patch.previewVisible === undefined) draft.surfaceInvalid = false;
         syncSelectionFilterToDraft(draft);
@@ -4221,7 +4221,7 @@ function renderProps() {
     };
     const scroll = panel?.querySelector("#pm-f-body")?.scrollTop;
     bindProperties(renderFeaturePanel,panel, snap, draft, handlers);
-    if ((draft.kind === "extrude" || draft.kind==="sheet") && scroll) panel.querySelector("#pm-f-body")?.scrollTo(0, scroll);
+    if ((draft.kind === "extrude" || draft.kind === "revolve" || draft.kind==="sheet") && scroll) panel.querySelector("#pm-f-body")?.scrollTo(0, scroll);
     return;
   }
 
@@ -4883,7 +4883,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     targetFaces: d.targetFaces,
     pathSketchId: d.pathSketchId,
     secondSketchId: d.secondSketchId,
-    profileSketchIds: d.kind === "extrude" && d.thin ? undefined : d.profileSketchIds,
+    profileSketchIds: (d.kind === "extrude" || d.kind === "revolve") && d.thin ? undefined : d.profileSketchIds,
     ruled: d.ruled,
     guideSketchIds: d.guideSketchIds,
     twistDeg: d.twistDeg,
@@ -4935,7 +4935,7 @@ function buildHandleForDraft(d: FeatureDraft) {
 }
 
 function missingRegion(d: FeatureDraft) {
-  return d.kind === "extrude" && !d.thin && d.contourIds?.length === 0;
+  return (d.kind === "extrude" || d.kind === "revolve") && !d.thin && d.contourIds?.length === 0;
 }
 
 async function resolvedFeatureInput(current:FeatureDraft) {
@@ -5096,7 +5096,7 @@ async function runLivePreview() {
         detailId: replaced ? (editFeatureId || current.editId || current.editingFeatureId || "preview") : undefined,
         bodies: prev.bodies,
         blendBoundaries:prev.blendBoundaries, blendSources:prev.blendSources,
-        contourSketches: current.kind === "extrude" && !current.thin && snap
+        contourSketches: (current.kind === "extrude" || current.kind === "revolve") && !current.thin && snap
           ? pickableProfiles(snap.sketches, current.sketchId, current.profileSketchIds) : undefined,
         handle: current.sheetForm ? sheetLengthHandle(current.sheetForm,prev.bodies)
           : current.plastic ? plasticHandle(prev.plasticFrame,current.plastic) : buildHandleForDraft(current),
@@ -6687,7 +6687,7 @@ async function openSketchBasedFeaturePM(rawKind: string) {
   if (kind === "sweep" && draft.sketchId === draft.pathSketchId) {
     draft.pathSketchId = snap.sketches.find(s => s.id !== draft?.sketchId)?.id ?? "";
   }
-  if (kind === "extrude") {
+  if (kind === "extrude" || kind === "revolve") {
     const closed = [...snap.sketches].reverse().filter(s => s.contours?.length);
     draft.sketchId = editingSketch || pickedSketchId || closed.find(s => !s.consumed)?.id || closed[0]?.id || draft.sketchId;
   }

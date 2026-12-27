@@ -443,7 +443,10 @@ func TestThickenFailureBoundaries(t *testing.T) {
 		{"discrete_spline", splineSec, 2, false, false},
 		{"discrete_ellipse", ellipseSec, 2, false, false},
 		{"near_180_foldback", foldbackSec, 1, false, false},
-		{"non_tangent_arc", nonTangentArcSec, 1, false, false},
+		// The shifted line y=-d and arc of radius 5-d are tangent at
+		// d=2.5, then disjoint even while the arc still has positive radius.
+		{"arc_miter_tangent", nonTangentArcSec, 2.5, false, false},
+		{"arc_miter_disjoint", nonTangentArcSec, 3, false, false},
 		{"circle_exact_collapse", circleSec, 5, true, false},
 		{"circle_over_collapse", circleSec, 6, true, false},
 		{"circle_too_thin_inner_radius", circleSec, 4.99995, true, false},

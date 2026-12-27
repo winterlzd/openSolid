@@ -37,7 +37,7 @@ func buildRib(s *Sketch, f *Feature, b *BuildResult) (*Mesh, error) {
 		return tool, nil
 	}
 	if f.Op == "cut" || f.Through || f.Both || f.Midplane || f.Draft2 != 0 || math.Abs(f.Draft) >= 45 || len(s.Corners) > 0 {
-		return nil, fmt.Errorf("筋需要单向加料、已定义的直线或相切圆弧，拔模角绝对值小于 45°")
+		return nil, fmt.Errorf("筋需要单向加料、已定义的直线或圆弧，拔模角绝对值小于 45°")
 	}
 	sec, err := makeSurfaceSection(s)
 	if err != nil {
@@ -55,7 +55,7 @@ func buildRib(s *Sketch, f *Feature, b *BuildResult) (*Mesh, error) {
 		if err != nil {
 			return nil, fmt.Errorf("筋轮廓偏移失败，%w", err)
 		}
-		sk = wallSketch(f.ID, s.Plane, rings)
+		sk = offsetWallSketch(f.ID, s.Plane, rings)
 		switch f.EndCondition {
 		case "upToNext", "upToSurface", "offsetFromSurface":
 			tool, err = resolveExtrudeToSurface(sk, op, b.Bodies, nil, b)

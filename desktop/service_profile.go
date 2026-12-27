@@ -71,7 +71,7 @@ func (s *Solid) CheckSketchProfile(id string) (cad.ProfileReport, error) {
 	}
 	s.mu.Unlock()
 	report := copy.CheckProfile()
-	exact := copy.ExactProfile()
+	exact := copy.DefaultExactProfile()
 	report.Exact = &exact
 	return report, nil
 }

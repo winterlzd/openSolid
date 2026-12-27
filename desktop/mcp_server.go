@@ -180,7 +180,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files, tabs, references.",
+		Description: "Files, tabs, refs.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -202,7 +202,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Geometry and schemas.",
+		Description: "Geometry/schema.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -230,7 +230,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Place a solid or cut.",
+		Description: "Solid or cut.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -259,7 +259,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Create a feature.",
+		Description: "Add feature.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -269,6 +269,7 @@ func (a *mcpAdapter) registerTools() {
 				"op":               map[string]any{"enum": []string{"boss", "cut", "surface"}},
 				"sketchId":         strT,
 				"contourIds":       strArr,
+				"contourPoints":    map[string]any{"type": "array", "items": vecT},
 				"regions":          objArr,
 				"profileSketchIds": strArr,
 				"plane":            strT,
@@ -294,7 +295,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Preview/apply a batch.",
+		Description: "Preview/apply batch.",
 		Annotations: dest, // A batch may delete an existing feature or datum.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -315,7 +316,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "Edit history or repair links.",
+		Description: "Edit or repair history.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

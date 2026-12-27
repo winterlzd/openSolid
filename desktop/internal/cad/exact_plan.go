@@ -397,6 +397,9 @@ func solidProfileSteps(f *Feature, s *Sketch, forceRuled bool) ([]ExactStep, err
 	}
 	steps := make([]ExactStep, len(regions))
 	for i, r := range regions {
+		if f.Kind == FeatRevolve && f.crossesRevolveAxis(r) {
+			return nil, fmt.Errorf("旋转轮廓不能穿过旋转轴")
+		}
 		if ruled {
 			if _, err = checkDraftRings(r); err == nil {
 				steps[i], err = exactDraftRings(f, s, r)
@@ -470,15 +473,6 @@ func encodeSolidSweep(f *Feature, s *Sketch, p []float64) (ExactStep, error) {
 		p[0] = 1
 		if f.AxisEntityID == "" && f.Axis != "x" {
 			p[13] = 1
-		}
-		if isSpline {
-			index := 5
-			if p[13] == 1 {
-				index = 4
-			}
-			if p[index] < -1e-7 && p[index+2] > 1e-7 {
-				return ExactStep{}, fmt.Errorf("样条轮廓不能穿过旋转轴")
-			}
 		}
 		p[14] = f.Angle
 		if p[14] == 0 {

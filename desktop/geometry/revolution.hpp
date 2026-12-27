@@ -18,6 +18,7 @@
 #include <gp_Elips.hxx>
 #include <gp_Pln.hxx>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -34,6 +35,7 @@ inline void validateMeridian(const TopoDS_Face &face, const gp_Ax1 &axis) {
     const double tol = Precision::Confusion();
     int side = 0;
     const auto observe = [&](double r) {
+        if (!std::isfinite(r)) throw std::invalid_argument("旋转轮廓与轴线的间距无效");
         if (std::abs(r) <= tol) return;
         const int sign = r > 0 ? 1 : -1;
         if (side && side != sign) throw std::invalid_argument("旋转轮廓不能穿过旋转轴");
@@ -89,12 +91,40 @@ inline void validateMeridian(const TopoDS_Face &face, const gp_Ax1 &axis) {
             }
             case GeomAbs_BezierCurve: {
                 const auto c = curve.Bezier();
-                if (c->IsRational() || c->Degree() != 3) throw std::invalid_argument("旋转样条需要三次多项式曲线段");
-                // Bernstein differences give r'(t)/3 = A t² + B t + C.
-                const double d0 = project(c->Pole(2))-project(c->Pole(1));
-                const double d1 = project(c->Pole(3))-project(c->Pole(2));
-                const double d2 = project(c->Pole(4))-project(c->Pole(3));
-                const double A = d0-2*d1+d2, B = 2*(d1-d0), C = d0;
+                // Both derivatives have a quadratic numerator. Project
+                // differences directly to retain precision far from the axis.
+                auto delta = [&](int i, int j) {
+                    return gp_Vec(c->Pole(i), c->Pole(j)).Dot(gp_Vec(radial));
+                };
+                double A, B, C;
+                if (c->Degree() == 2) {
+                    // For positive weights, D(t)^2 r'(t) / 2 equals
+                    // d01 (1-t)^2 + d02 t (1-t) + d12 t^2.
+                    const double w0 = c->Weight(1), w1 = c->Weight(2), w2 = c->Weight(3);
+                    if (!(w0 > 0 && w1 > 0 && w2 > 0))
+                        throw std::invalid_argument("二次曲线旋转需要正权重");
+                    const double d01 = w0*w1*delta(1,2);
+                    const double d02 = w0*w2*delta(1,3);
+                    const double d12 = w1*w2*delta(2,3);
+                    A = d01-d02+d12;
+                    B = d02-2*d01;
+                    C = d01;
+                } else if (c->Degree() == 3 && !c->IsRational()) {
+                    // Bernstein differences give r'(t)/3 = A t² + B t + C.
+                    const double d0 = delta(1,2), d1 = delta(2,3), d2 = delta(3,4);
+                    A = d0-2*d1+d2;
+                    B = 2*(d1-d0);
+                    C = d0;
+                } else {
+                    throw std::invalid_argument("旋转样条需要二次有理或三次多项式曲线段");
+                }
+                if (!std::isfinite(A) || !std::isfinite(B) || !std::isfinite(C))
+                    throw std::invalid_argument("旋转轮廓极值参数无效");
+                const double scale = std::max({std::abs(A), std::abs(B), std::abs(C)});
+                if (scale == 0) break;
+                A /= scale;
+                B /= scale;
+                C /= scale;
                 const double det = B*B-4*A*C;
                 if (A == 0) {
                     if (B != 0) extremum(-C/B);

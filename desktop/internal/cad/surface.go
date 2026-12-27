@@ -171,8 +171,8 @@ func (f *Feature) validateFeatureOptions() error {
 	if f.Kind != FeatSurfaceBlend && (f.Continuity != "" || len(f.BlendEnds) > 0 && !f.controlledLoft() || f.Kind != FeatSurfaceKnit && len(f.SurfaceIDs) > 0) {
 		return fmt.Errorf("源曲面列表用于缝合或混接，连续性仅用于混接曲面")
 	}
-	if len(f.ContourIDs) > 0 && (f.Kind != FeatExtrude || f.Thin) {
-		return fmt.Errorf("封闭区域选择仅适用于非薄壁拉伸或切除")
+	if len(f.ContourIDs) > 0 && (f.Kind != FeatExtrude && f.Kind != FeatRevolve || f.Thin) {
+		return fmt.Errorf("封闭区域选择仅适用于非薄壁拉伸和旋转")
 	}
 	if f.Kind == FeatPipe {
 		return f.validatePipe()

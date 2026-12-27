@@ -57,9 +57,11 @@ TopoDS_Wire ellipseWire(const gp_Pnt &c, const gp_Vec &u, const gp_Vec &v) {
     return wire.Wire();
 }
 
+enum class ProfileUse { Planar, Extrude, Revolve };
+
 // Mixed-loop format 9. One exact edge per line, arc, cubic or rational quadratic.
 // The same vertex object closes adjacent spans, including the loop seam.
-TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial, bool extrude) {
+TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial, ProfileUse use) {
     BRepBuilderAPI_MakeWire wire;
     const gp_Pnt start(data[1], data[2], 0);
     const TopoDS_Vertex first = BRepBuilderAPI_MakeVertex(start);
@@ -89,16 +91,16 @@ TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial, bool extrud
             // adjacent Bezier extrusions. A single clamped B-spline span
             // has the same four poles, degree and [0,1] parameterization.
             // Keep Bezier edges for the revolution axis extrema check.
-            if (extrude) curve = GeomConvert::CurveToBSplineCurve(curve);
+            if (use == ProfileUse::Extrude) curve = GeomConvert::CurveToBSplineCurve(curve);
             edge.Init(curve, previous, next, 0, 1);
             hasSpecial = true;
         } else if (data[0] == 4) {
             // Start/end, the tangent intersection and its positive weight.
-            // Preserve the exact conic as one clamped rational span. The
-            // revolution axis checker only handles polynomial Beziers.
-            check(extrude && std::isfinite(data[5]) && std::isfinite(data[6]) &&
+            // Preserve Bezier parameters for exact meridian extrema. Keep
+            // the existing clamped B-spline representation for prisms.
+            check(use != ProfileUse::Planar && std::isfinite(data[5]) && std::isfinite(data[6]) &&
                   data[7] >= .01 && data[7] <= 100 && data[8] == 0,
-                  "二次曲线拉伸参数无效");
+                  "二次曲线截面参数无效");
             TColgp_Array1OfPnt poles(1, 3);
             poles(1) = from;
             poles(2) = gp_Pnt(data[5], data[6], 0);
@@ -107,7 +109,8 @@ TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial, bool extrud
             weights(1) = weights(3) = 1;
             weights(2) = data[7];
             Handle(Geom_Curve) conic = new Geom_BezierCurve(poles, weights);
-            edge.Init(GeomConvert::CurveToBSplineCurve(conic), previous, next, 0, 1);
+            if (use == ProfileUse::Extrude) conic = GeomConvert::CurveToBSplineCurve(conic);
+            edge.Init(conic, previous, next, 0, 1);
             hasSpecial = true;
         } else if (data[0] == 1) {
             const double radius = data[5], sweep = data[6];
@@ -134,7 +137,7 @@ TopoDS_Wire loopWire(const double *data, size_t n, bool &hasSpecial, bool extrud
     return wire.Wire();
 }
 
-TopoDS_Face profile(const std::vector<double> &p, bool requireSpecial, bool extrude = false) {
+TopoDS_Face profile(const std::vector<double> &p, ProfileUse use) {
     const size_t loops = count(p[33]);
     size_t at = 34, total = 0;
     BRepBuilderAPI_MakeFace face;
@@ -152,14 +155,14 @@ TopoDS_Face profile(const std::vector<double> &p, bool requireSpecial, bool extr
             if (i>0) wire.Reverse();
             hasSpecial=true;
         } else {
-            wire=loopWire(p.data()+at,n,hasSpecial,extrude);
+            wire=loopWire(p.data()+at,n,hasSpecial,use);
         }
         if (!i) face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), wire, Standard_True);
         else face.Add(wire);
         check(face.IsDone(), "样条轮廓构面失败");
         at += 9*n;
     }
-    check(at == p.size() && (!requireSpecial || hasSpecial), "解析轮廓数据不匹配");
+    check(at == p.size() && (use == ProfileUse::Planar || hasSpecial), "解析轮廓数据不匹配");
     check(BRepCheck_Analyzer(face.Face(), Standard_True).IsValid(), "解析轮廓或内环拓扑无效");
     return face.Face();
 }
@@ -210,7 +213,7 @@ TopoDS_Face planarProfileFace(const std::vector<double> &p) {
     check(p.size() > 34 && p[20] == 1 && (p[2] == 9 || p[2] == 7),
           "平面填充的轮廓或坐标系无效");
     const auto placement = profilePlacement(p);
-    const auto face = p[2] == 7 ? ellipseFace(p) : profile(p, false);
+    const auto face = p[2] == 7 ? ellipseFace(p) : profile(p, ProfileUse::Planar);
     return TopoDS::Face(face.Moved(TopLoc_Location(placement)));
 }
 
@@ -222,7 +225,7 @@ TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &p)
     const gp_Pnt origin(p[21], p[22], p[23]);
     const auto placement = profilePlacement(p);
     const gp_Vec normal(p[30], p[31], p[32]);
-    const auto face = profile(p, true, p[0] == 0);
+    const auto face = profile(p, p[0] == 0 ? ProfileUse::Extrude : ProfileUse::Revolve);
     const double sign = p[11] == 0 ? 1 : -1;
     TopoDS_Shape result;
     gp_Trsf shift;

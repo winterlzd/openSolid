@@ -51,6 +51,7 @@ func (d *Document) StageFeatureContext(ctx context.Context, f *Feature, edit boo
 		}
 		f.Name, f.Suppressed, f.Hidden = old.Name, old.Suppressed, old.Hidden
 		f.ProfileNames, f.ReorderedProfile = old.ProfileNames, old.ReorderedProfile
+		f.PatternSites = old.PatternSites
 		f.BodyRefs, f.ConsumeRefs = nil, nil
 		if slices.Equal(f.BodyIndices, old.BodyIndices) {
 			f.BodyRefs = old.BodyRefs

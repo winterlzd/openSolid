@@ -248,6 +248,7 @@ type mcpFeatureArgs struct {
 	TargetFaceTopoID string                `json:"targetFaceTopoId,omitempty"`
 	ThinType         string                `json:"thinType,omitempty"`
 	ContourIDs       []string              `json:"contourIds,omitempty"`
+	ContourPoints    [][]*float64          `json:"contourPoints,omitempty"`
 	ThinThickness    float64               `json:"thinThickness,omitempty"`
 	Draft            float64               `json:"draft,omitempty"`
 	Draft2           float64               `json:"draft2,omitempty"`
@@ -1623,7 +1624,7 @@ func createHiddenSketch(doc *cad.Document, name, support string, supRef *cad.Sup
 }
 
 func populateProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) error {
-	return populateSketchProfile(doc, sk, p, false)
+	return populateSketchProfile(doc, sk, p, sketchWires)
 }
 
 // Inline closed curves create ordinary editable sketch entities. The
@@ -1695,8 +1696,16 @@ func addExtrusionCurve(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec) erro
 	return nil
 }
 
-func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, fill bool) error {
-	if fill {
+type inlineProfileMode int
+
+const (
+	sketchWires inlineProfileMode = iota
+	ownedHoles
+	boundedRegion
+)
+
+func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, mode inlineProfileMode) error {
+	if mode == boundedRegion {
 		if len(p.Holes) > 64 {
 			return fmt.Errorf("填充曲面最多支持 64 个内孔")
 		}
@@ -1950,7 +1959,7 @@ func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, 
 		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain)", p.Kind)
 	}
 
-	checkLoop := (fill || kind == "ellipse") && len(p.Holes) > 0 || kind == "chain" || (kind == "spline" && p.Closed != nil && *p.Closed)
+	checkLoop := (mode != sketchWires || kind == "ellipse") && len(p.Holes) > 0 || kind == "chain" || (kind == "spline" && p.Closed != nil && *p.Closed)
 	// Inline holes have declared ownership. A surrounding "hole" must
 	// never silently swap places with the intended outside contour.
 	for _, h := range p.Holes {
@@ -2679,9 +2688,28 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 	return json.Unmarshal(raw, cur)
 }
 
+// Keep null coordinates distinct from zero. Resolve picks only at creation,
+// then persist the same contour IDs used by the interactive feature editor.
+func mcpResolveProfilePoints(sk *cad.Sketch, coords [][]*float64) ([]string, error) {
+	if sk == nil || len(coords) == 0 || len(coords) > 2048 {
+		return nil, fmt.Errorf("contourPoints 需要有效草图和 1 至 2048 组局部坐标")
+	}
+	points := make([]cad.Vec2, len(coords))
+	for i, p := range coords {
+		if len(p) != 2 || p[0] == nil || p[1] == nil {
+			return nil, fmt.Errorf("contourPoints[%d] 需要 [x,y]", i)
+		}
+		points[i] = cad.V2(*p[0], *p[1])
+	}
+	return sk.PickProfileCells(points)
+}
+
 func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, error) {
 	doc := t.partDoc
 	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
+	if args.ContourPoints != nil && (kind != cad.FeatExtrude && kind != cad.FeatRevolve || args.Thin || args.ContourIDs != nil || len(args.ProfileSketchIDs) > 0 || args.Regions != nil) {
+		return "", fmt.Errorf("contourPoints 仅适用于单草图非薄壁拉伸或旋转，不能与 contourIds 或 regions 合用")
+	}
 	if args.Plastic != nil && kind != cad.FeatPlastic {
 		return "", fmt.Errorf("plastic 参数只适用于塑料件特征")
 	}
@@ -2804,7 +2832,7 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		if len(args.Regions) > 0 {
 			for i, r := range args.Regions {
 				first := len(sk.Entities)
-				if err := populateSketchProfile(doc, sk, r, true); err != nil {
+				if err := populateSketchProfile(doc, sk, r, boundedRegion); err != nil {
 					return "", fmt.Errorf("regions[%d] %w", i, err)
 				}
 				single := cad.Sketch{Entities: sk.Entities[first:]}
@@ -2831,7 +2859,15 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			return sk.ID, nil
 		}
-		if err := populateSketchProfile(doc, sk, cp, kind == cad.FeatSurfaceFill); err != nil {
+		// An ordinary inline hole has an owner. Only an explicit pick can
+		// reinterpret the submitted wires as a sketch with internal cuts.
+		mode := sketchWires
+		if kind == cad.FeatSurfaceFill {
+			mode = boundedRegion
+		} else if (kind == cad.FeatExtrude || kind == cad.FeatRevolve) && !args.Thin && args.ContourIDs == nil && args.ContourPoints == nil {
+			mode = ownedHoles
+		}
+		if err := populateSketchProfile(doc, sk, cp, mode); err != nil {
 			return "", err
 		}
 		if (kind == cad.FeatExtrude || kind == cad.FeatRevolve) && !args.Thin {
@@ -3099,11 +3135,11 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 			in.Sheet = next
 		}
-	case cad.FeatExtrude, cad.FeatSurfaceExtrude:
+	case cad.FeatExtrude, cad.FeatSurfaceExtrude, cad.FeatRevolve:
 		if kind == cad.FeatSurfaceExtrude && in.Depth2 != 0 {
 			in.Both = true
 		}
-		if in.EndCondition == "" {
+		if kind != cad.FeatRevolve && in.EndCondition == "" {
 			if in.Through {
 				in.EndCondition = "through"
 			} else if in.Midplane {
@@ -3117,9 +3153,19 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			return "", err
 		}
 		in.SketchID = skID
+		if doc.Sketch(skID) == nil {
+			return "", fmt.Errorf("找不到草图 %s", skID)
+		}
+		if args.ContourPoints != nil {
+			picks, err := mcpResolveProfilePoints(doc.Sketch(skID), args.ContourPoints)
+			if err != nil {
+				return "", err
+			}
+			in.ContourIDs = picks
+		}
 		if args.ContourIDs != nil {
-			if kind != cad.FeatExtrude || len(args.ContourIDs) == 0 {
-				return "", fmt.Errorf("请选择拉伸区域")
+			if kind == cad.FeatSurfaceExtrude || len(args.ContourIDs) == 0 {
+				return "", fmt.Errorf("请选择拉伸或旋转区域")
 			}
 			in.ContourIDs = nil
 			for _, id := range args.ContourIDs {
@@ -3140,18 +3186,11 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			}
 		}
 		// Also infer inward cut direction when using an existing sketch mounted on a solid face.
-		if args.Reverse == nil && op == "cut" && !in.Midplane && !in.Reverse {
+		if kind != cad.FeatRevolve && args.Reverse == nil && op == "cut" && !in.Midplane && !in.Reverse {
 			if sk := doc.Sketch(skID); sk != nil && sk.SupportRef != nil && sk.SupportRef.Kind == "face" {
 				in.Reverse = true
 			}
 		}
-
-	case cad.FeatRevolve:
-		skID, err := ensureSketch(args.Profile, args.Holes, planeSpec)
-		if err != nil {
-			return "", err
-		}
-		in.SketchID = skID
 
 	case cad.FeatRib:
 		if len(args.Holes) > 0 {

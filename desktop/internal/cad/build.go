@@ -45,6 +45,7 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 	drafted := opts.Draft != 0 || opts.Draft2 != 0
 
 	var regions []LoopSet
+	var thinProfile *Sketch
 	if opts.selected != nil {
 		regions = opts.selected
 	} else if opts.Thin {
@@ -53,7 +54,7 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 			th = 2.0
 		}
 		var err error
-		regions, err = buildThinExtrudeRegions(s, th, opts.Thickness2, opts.ThinType)
+		regions, thinProfile, err = thinProfileRegions(s, th, opts.Thickness2, opts.ThinType)
 		if err != nil {
 			return nil, err
 		}
@@ -79,17 +80,14 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		},
 	}
 
-	var spans spanIndex
-	if !opts.Thin {
-		spans = opts.sampledSpans
-		if spans == nil {
-			spans = s.cornerSpans()
-		}
-	} else if profile, err := analyticThin(s, opts.Thickness, opts.Thickness2, opts.ThinType); err == nil {
-		spans = profile.cornerSpans()
+	spans := opts.sampledSpans
+	if thinProfile != nil {
+		spans = thinProfile.cornerSpans()
+	} else if !opts.Thin && spans == nil {
+		spans = s.cornerSpans()
 	}
 	byEntity := !opts.Thin && !drafted && (opts.sampledSpans != nil || len(s.Corners) > 0 || s.hasProfileEntity(EntitySpline))
-	traceArcs := !opts.Thin && !drafted && s.hasProfileEntity(EntityArc)
+	traceArcs := !drafted && s.hasProfileEntity(EntityArc)
 	for ri, reg := range regions {
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		loops0, err := draftLoopsAt(loops, spans, stations[0].offset)
@@ -329,9 +327,27 @@ func thinDistances(th, th2 float64, thinType string) (float64, float64) {
 }
 
 func buildThinExtrudeRegions(s *Sketch, th, th2 float64, thinType string) ([]LoopSet, error) {
-	if profile, err := analyticThin(s, th, th2, thinType); err == nil {
-		return profile.Region()
+	regions, _, err := thinProfileRegions(s, th, th2, thinType)
+	return regions, err
+}
+
+// Reuse the generated analytic wire for both tessellation and face provenance.
+func thinProfileRegions(s *Sketch, th, th2 float64, thinType string) ([]LoopSet, *Sketch, error) {
+	profile, err := analyticThin(s, th, th2, thinType)
+	if err == nil {
+		regions, err := profile.Region()
+		return regions, profile, err
 	}
+	// An impossible analytic offset must not reappear as a separate
+	// ribbon per display entity. Only unsupported inputs use the old path.
+	if err != errUnsupportedThin {
+		return nil, nil, err
+	}
+	regions, err := legacyThinRegions(s, th, th2, thinType)
+	return regions, nil, err
+}
+
+func legacyThinRegions(s *Sketch, th, th2 float64, thinType string) ([]LoopSet, error) {
 	dIn, dOut := thinDistances(th, th2, thinType)
 	// Prefer closed contours if any exist; otherwise thicken open chains.
 	if regions, err := s.Region(); err == nil && len(regions) > 0 {
@@ -453,6 +469,7 @@ func offsetLoop(loop []Vec2, d float64) []Vec2 {
 
 // RevolveOptions are a revolved boss or cut's parameters.
 type RevolveOptions struct {
+	selected     []LoopSet
 	AngleDeg     float64 `json:"angle"`
 	Angle2Deg    float64 `json:"angle2,omitempty"`
 	Axis         string  `json:"axis"` // "x" (horizontal), "y" (vertical), or "entity"
@@ -488,19 +505,54 @@ func revolveLine(s *Sketch, id string) (Vec2, Vec2, error) {
 	return o, d.Unit(), nil
 }
 
+func (opts RevolveOptions) angles() (float64, float64, error) {
+	angle := opts.AngleDeg
+	if angle == 0 {
+		angle = 360
+	}
+	if !isFinite(angle) || angle < 0.01 || angle > 360 {
+		return 0, 0, fmt.Errorf("旋转角度需在 0.01° 到 360° 之间")
+	}
+	if opts.Both && (!isFinite(opts.Angle2Deg) || opts.Angle2Deg < 0.01 || opts.Midplane || angle+opts.Angle2Deg > 360+1e-10) {
+		return 0, 0, fmt.Errorf("双向旋转的方向 2 至少为 0.01°，合计不超过 360°，且不能同时启用中面")
+	}
+
+	// Determine start/end angle sweep.
+	var aStart, aEnd float64
+	switch {
+	case opts.Midplane:
+		aStart, aEnd = -angle/2, angle/2
+	case opts.Both && opts.Angle2Deg > 0:
+		a2 := math.Min(opts.Angle2Deg, 360-angle)
+		if opts.Reverse {
+			aStart, aEnd = -angle, a2
+		} else {
+			aStart, aEnd = -a2, angle
+		}
+	case opts.Reverse:
+		aStart, aEnd = -angle, 0
+	default:
+		aStart, aEnd = 0, angle
+	}
+	return aStart, aEnd, nil
+}
+
 // RevolveSketchTagged builds a revolved solid with deterministic B-Rep FaceIDs.
 func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mesh, error) {
 	if s == nil {
 		return nil, fmt.Errorf("缺少草图")
 	}
 	var regions []LoopSet
-	if opts.Thin {
+	var thinProfile *Sketch
+	if opts.selected != nil {
+		regions = opts.selected
+	} else if opts.Thin {
 		th := opts.Thickness
 		if th <= 0 {
 			th = 2.0
 		}
 		var err error
-		regions, err = buildThinExtrudeRegions(s, th, 0, opts.ThinType)
+		regions, thinProfile, err = thinProfileRegions(s, th, 0, opts.ThinType)
 		if err != nil {
 			return nil, err
 		}
@@ -512,15 +564,9 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 		}
 	}
 
-	angle := opts.AngleDeg
-	if angle == 0 {
-		angle = 360
-	}
-	if !isFinite(angle) || angle < 0.01 || angle > 360 {
-		return nil, fmt.Errorf("旋转角度需在 0.01° 到 360° 之间")
-	}
-	if opts.Both && (!isFinite(opts.Angle2Deg) || opts.Angle2Deg < 0.01 || opts.Midplane || angle+opts.Angle2Deg > 360+1e-10) {
-		return nil, fmt.Errorf("双向旋转的方向 2 至少为 0.01°，合计不超过 360°，且不能同时启用中面")
+	aStart, aEnd, err := opts.angles()
+	if err != nil {
+		return nil, err
 	}
 
 	// Determine 2D axis origin and unit direction in sketch coordinates.
@@ -540,7 +586,11 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	if axDir.Len() < 0.5 {
 		return nil, fmt.Errorf("旋转轴方向无效")
 	}
-	if err := checkSplineRevolve(s, axOrigin, axDir); err != nil {
+	profile := s
+	if thinProfile != nil {
+		profile = thinProfile
+	}
+	if err := checkRevolveCurves(profile, axOrigin, axDir); err != nil {
 		return nil, err
 	}
 	axPerp := axDir.Perp()
@@ -549,23 +599,6 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	axWorldPerp := s.Plane.XDir.Scale(axPerp.X).Add(s.Plane.YDir.Scale(axPerp.Y)).Unit()
 	axWorldNormal := axWorldDir.Cross(axWorldPerp).Unit()
 
-	// Determine start/end angle sweep.
-	var aStart, aEnd float64
-	switch {
-	case opts.Midplane:
-		aStart, aEnd = -angle/2, angle/2
-	case opts.Both && opts.Angle2Deg > 0:
-		a2 := math.Min(opts.Angle2Deg, 360-angle)
-		if opts.Reverse {
-			aStart, aEnd = -angle, a2
-		} else {
-			aStart, aEnd = -a2, angle
-		}
-	case opts.Reverse:
-		aStart, aEnd = -angle, 0
-	default:
-		aStart, aEnd = 0, angle
-	}
 	totalDeg := aEnd - aStart
 	if totalDeg > 360 {
 		totalDeg = 360
@@ -613,10 +646,10 @@ func RevolveSketchTagged(s *Sketch, opts RevolveOptions, featureID string) (*Mes
 	var spans, sideSources spanIndex
 	if !opts.Thin {
 		spans = s.cornerSpans()
-	} else if profile, err := analyticThin(s, opts.Thickness, 0, opts.ThinType); err == nil {
-		spans = profile.cornerSpans()
+	} else if thinProfile != nil {
+		spans = thinProfile.cornerSpans()
 	}
-	if s.hasProfileEntity(EntitySpline) && !opts.Thin {
+	if opts.selected != nil || !opts.Thin && s.hasProfileEntity(EntitySpline) || thinProfile != nil && s.hasProfileEntity(EntityArc) {
 		sideSources = spans
 	}
 	for ri, reg := range regions {
@@ -807,4 +840,11 @@ func TriangulateRegion(s *Sketch) [][3]Vec2 {
 		out = append(out, triangulateLoops(append([][]Vec2{reg.Outer}, reg.Holes...))...)
 	}
 	return out
+}
+
+func (f *Feature) revolveOptions() RevolveOptions {
+	return RevolveOptions{AngleDeg: f.Angle, Angle2Deg: f.Angle2, Axis: f.Axis, AxisEntityID: f.AxisEntityID,
+		Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both, Thin: f.Thin, Thickness: f.ThinThickness,
+		ThinType: f.ThinType,
+	}
 }

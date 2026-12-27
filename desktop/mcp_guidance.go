@@ -706,13 +706,14 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"kind", "sketchId|profile|regions", "depth | through:true | endCondition"},
 		Optional: map[string]any{"regions": "1–128 disjoint profiles, each with optional holes",
 			"op": "boss|cut", "plane": "top|front|right|left", "attach": "top|front|...", "faceTopoId": "string",
-			"contourIds": "region IDs from inspect sketches, or inner/outer (depth 1/0)", "profileSketchIds": "additional coplanar sketch IDs",
+			"contourPoints": "local [[x,y],...] inside line/arc/circle cells, stored as IDs. One non-thin sketch, omit contourIds and regions",
+			"contourIds":    "region IDs from inspect sketches, or inner/outer (depth 1/0)", "profileSketchIds": "additional coplanar sketch IDs",
 			"offset": "number", "midplane": "bool", "both": "bool", "depth2": "number", "through": "bool",
 			"targetFaceTopoId": "upToSurface or offsetFromSurface end plane, independent of sketch support. Alternatively use faceFilter",
 			"endCondition":     "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption",
-			"reverse":          "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "thinType": "one|reverse|midplane|two. Circle: one offsets outward, reverse inward", "holes": "profile[]", "merge": "bool", "strict": "bool",
+			"reverse":          "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "thinType": "one|reverse|midplane|two. For circles one offsets outward, reverse inward. Line/arc corners use exact miters", "holes": "profile[]", "merge": "bool", "strict": "bool",
 		},
-		Notes:   "Profiles include rect, circle, polygon, slot, ellipse, polyline, spline, chain. For straight extrusions also conic, parabola, partial_ellipse, centerpoint_arc_slot. attach auto-flips op=cut inward.",
+		Notes:   "Profiles include rect, circle, polygon, slot, ellipse, polyline, spline, chain. For straight extrusions also conic, parabola, partial_ellipse, centerpoint_arc_slot. Use contourPoints for intersecting straight or circular supports. Without picks holes must be inside the outer wire. attach auto-flips op=cut inward.",
 		Example: `{"kind":"extrude","op":"cut","attach":"top","profile":{"kind":"slot","width":12,"length":36},"through":true}`,
 	},
 	"revolve": {
@@ -720,8 +721,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Kind:     "revolve",
 		Summary:  "Revolve closed 2D profile around sketch axis (x|y) or centerline.",
 		Required: []string{"kind", "sketchId|profile|regions"},
-		Optional: map[string]any{"regions": "1–128 disjoint profiles, each with optional holes", "op": "boss|cut", "plane": "front|right|left|top", "axis": "x|y", "angle": "deg (default 360)", "axisEntityId": "string", "merge": "bool"},
-		Notes:    "Profile must lie on one side of axis (e.g. x>=0 when axis=\"y\").",
+		Optional: map[string]any{"regions": "1–128 disjoint profiles, each with optional holes", "contourIds": "region IDs or inner/outer", "contourPoints": "local [[x,y],...] in non-thin line/arc/circle cells, omit contourIds and regions", "profileSketchIds": "extra coplanar sketches for contourIds, axis in primary sketch", "op": "boss|cut", "plane": "front|right|left|top", "axis": "x|y", "angle": "deg (default 360)", "axisEntityId": "string", "merge": "bool"},
+		Notes:    "Each selected region must lie on one side of its axis. A line cutting a disk may serve as the axis of the selected half.",
 		Example:  `{"kind":"revolve","plane":"front","axis":"y","angle":360,"profile":{"kind":"polyline","points":[[5,0],[20,0],[20,10],[12,10],[12,25],[5,25]],"closed":true}}`,
 	},
 	"hole": {
@@ -1057,9 +1058,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	},
 	"sketchPattern": {
 		Tool: "create_feature", Kind: "sketchPattern",
-		Summary:  "Place an extrusion or hole at points relative to its projected center. The seed stays in place.",
+		Summary:  "Copies use point IDs, retaining reserved slots on deletion. Extrusions, revolutions and holes can use the projected material or site center. The seed stays in place.",
 		Required: []string{"kind", "sketchId|points"},
-		Optional: map[string]any{"sourceFeature": "seed feature ID", "patternOrigin": "world {x,y,z} reference projected onto point sketch. Required for sweep, loft, boundary, pipe or revolve seeds in exact mode", "points": "[[u,v],...]", "plane": "top|front|right", "offset": "mm"},
+		Optional: map[string]any{"sourceFeature": "seed feature ID", "patternOrigin": "world {x,y,z} reference projected onto point sketch. Required for sweep, loft, boundary, pipe and other seeds without a resolved center in exact mode", "points": "[[u,v],...]", "plane": "top|front|right", "offset": "mm"},
 		Example:  `{"kind":"sketchPattern","sourceFeature":"f2","plane":"front","points":[[20,0],[20,15],[0,15]]}`,
 	},
 	"curvePattern": {
@@ -1217,6 +1218,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Required: []string{"action"},
 		Optional: map[string]any{"plane": "top|front|right|left", "attach": "top|...", "faceTopoId": "string", "sketchId": "string", "entities": "object[]",
 			"action":         mcpSketchActions,
+			"add_text":       "params.text accepts text, height, pos and curveId. Use the ID of a construction line, arc, circle, ellipse, elliptic arc or spline as the baseline.",
 			"convert":        "Project a model edge or face, including off-plane sources. Use the full edgeTopoId from inspect edges (including any branch suffix), optional edgeEndpoint:start|end for one vertex, or faceTopoId for a face boundary. Works in build_part.",
 			"add_dimension":  "dimension.modelRefs accepts up to two {id,edge:{topoId,endpoint?}} aliases referenced by dimension.refs or dimension.a/b. New sources become linked construction geometry in the same edit. Set dimension.reference:true for fixed sources.",
 			"modelEdge":      "For a sketch anchor or inferred contact, supply {topoId,endpoint?} instead of a sketch target. For add_relation, set relation.modelEdge and use relation.modelEntity as the alias in refs or point operands. A new linked construction source and its relation are committed together.",
@@ -1385,6 +1387,8 @@ func sketchActionExample(action string) string {
 		return mcpSchemaRegistry[action].Example
 	case "add_entities":
 		return `{"action":"add_entities","entities":[{"kind":"rect","width":60,"height":40}]}`
+	case "add_text":
+		return `{"action":"add_text","params":{"text":{"text":"I I","height":5,"curveId":"e1"}}}`
 	case "add_relation":
 		return `{"action":"add_relation","relation":{"kind":"horizontal","refs":["e1"]}}`
 	case "add_dimension":
@@ -1730,7 +1734,7 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"op":           map[string]any{"type": "string", "enum": []string{"boss", "cut"}, "description": "cut points into attached face"},
 				"plane":        strDesc("top|front|right|left"),
 				"attach":       map[string]any{"description": `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face","featureId"}`},
-				"faceTopoId":   strDesc("Planar face"),
+				"faceTopoId":   map[string]any{"type": "string"},
 				"offset":       numDesc("Normal offset (mm)"),
 				"center":       vecDesc("2D [u,v]"),
 				"worldCenter":  vecDesc("box/sphere/torus XYZ"),
@@ -1769,16 +1773,17 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"plane":            strDesc("top|front|right|left"),
 				"attach":           map[string]any{"description": `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face","featureId"}`},
 				"faceTopoId":       map[string]any{"type": "string"},
-				"offset":           numDesc("Plane offset"),
+				"offset":           map[string]any{"type": "number"},
 				"sketchId":         map[string]any{"type": "string"},
-				"contourIds":       map[string]any{"type": "array", "items": strDesc("Region ID or inner/outer")},
-				"regions":          map[string]any{"type": "array", "minItems": 1, "maxItems": 128, "items": objDesc("Extrude/revolve profile, optionally with holes")},
+				"contourIds":       map[string]any{"type": "array", "items": strDesc("ID or inner/outer")},
+				"contourPoints":    map[string]any{"type": "array", "minItems": 1, "maxItems": 2048, "items": map[string]any{"type": "array", "minItems": 2, "maxItems": 2, "items": map[string]any{"type": "number"}}},
+				"regions":          map[string]any{"type": "array", "minItems": 1, "maxItems": 128, "items": objDesc("Profile with optional holes")},
 				"profileSketchIds": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"profile":          objDesc("2D profile; inspect schema"),
+				"profile":          objDesc("2D profile"),
 				"profiles":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "Loft sections"},
-				"depth":            numDesc("Extrude/hole depth"),
+				"depth":            map[string]any{"type": "number"},
 				"through":          boolDesc("Through-all cut/hole"),
-				"diameter":         numDesc("Hole diameter"),
+				"diameter":         map[string]any{"type": "number"},
 				"standard":         strDesc("ISO|ANSI"),
 				"size":             strDesc("Hole size e.g. M6"),
 				"holeType":         map[string]any{"type": "string", "enum": []string{"hole", "counterbore", "countersink", "tap"}},
@@ -1786,8 +1791,8 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"points":           map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "number"}}, "description": "2D [[u,v],...]"},
 				"boltCircle":       objDesc("{center,diameter,count,startAngleDeg}"),
 				"rectGrid":         objDesc("{center,dx,dy,nx,ny}"),
-				"radius":           numDesc("Fillet/pipe R"),
-				"distance":         numDesc("Chamfer dist"),
+				"radius":           map[string]any{"type": "number"},
+				"distance":         map[string]any{"type": "number"},
 				"thickness":        numDesc("Shell/rib wall"),
 				"edgeFilter":       map[string]any{"type": "string", "enum": []string{"all", "convex", "concave", "top", "bottom", "front", "back", "left", "right", "vertical"}},
 				"faceFilter":       map[string]any{"type": "string", "enum": []string{"top", "bottom", "front", "back", "left", "right", "side"}},
@@ -1799,7 +1804,7 @@ func enrichToolForPartProfile(t mcp.Tool) mcp.Tool {
 				"strict":           boolDesc("Check volume"),
 				"requireExact":     map[string]any{"type": "boolean"},
 				"name":             map[string]any{"type": "string"},
-				"params":           objDesc("Extra options via inspect schema"),
+				"params":           objDesc("Extra options"),
 			},
 		}
 	case "ref_geom":

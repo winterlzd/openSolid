@@ -115,8 +115,7 @@ func validateSectionForThicken(sec surfaceSection) (float64, error) {
 		}
 	}
 
-	// Validate all corners upfront so foldbacks and unsupported non-tangent arc
-	// corners are rejected consistently regardless of side direction.
+	// A near foldback has an unbounded miter on either side of the chain.
 	cornerCount := n - 1
 	if sec.closed {
 		cornerCount = n
@@ -132,11 +131,6 @@ func validateSectionForThicken(sec surfaceSection) (float64, error) {
 		}
 		if dot <= thickenFoldbackCos {
 			return 0, fmt.Errorf("截面存在近180°反折拐角，无法加厚")
-		}
-		if sec.segs[i].kind == 1 || sec.segs[j].kind == 1 {
-			if dot <= 0 || math.Abs(cross) > thickenTangentSinTol {
-				return 0, fmt.Errorf("圆弧拐角需保持相切连续，暂不支持非相切圆弧偏移")
-			}
 		}
 	}
 
@@ -199,8 +193,37 @@ func rightNormal(t Vec2) Vec2 {
 	return Vec2{X: t.Y, Y: -t.X}
 }
 
+// Of the two intersections of the offset supports, only one keeps the
+// original corner's turn. For a line and an oriented arc, cross(line,
+// arcTangent) has the sign of the root along the line times the sense of
+// the arc. For two arcs use the signed height above the line of centers.
+// Choosing the nearer root can jump to the other side of a circle on edit.
+func offsetArcCorner(a, b exactSeg, u, v Vec2) (Vec2, bool) {
+	turn := u.Cross(v)
+	if turn == 0 {
+		return Vec2{}, false
+	}
+	if a.kind == 1 && b.kind == 1 {
+		mid, h, ok := circleCircleRoots(a.center, a.radius, b.center, b.radius)
+		if !ok || h == 0 {
+			return Vec2{}, false
+		}
+		normal := b.center.Sub(a.center).Unit().Perp()
+		return mid.Add(normal.Scale(math.Copysign(h, turn*a.sweep*b.sweep))), true
+	}
+	point, dir, arc := a.p1, u, b
+	if a.kind == 1 {
+		point, dir, arc, turn = b.p0, v, a, -turn
+	}
+	foot, h, ok := lineCircleRoots(point, dir, arc.center, arc.radius)
+	if !ok || h == 0 {
+		return Vec2{}, false
+	}
+	return foot.Add(dir.Scale(math.Copysign(h, turn*arc.sweep))), true
+}
+
 // offsetExactChain shifts each segment by signed distance d along its right-hand
-// normal (d > 0 right, d < 0 left) and resolves line-line miters and G1 joins.
+// normal (d > 0 right, d < 0 left), then trims or extends its analytic support.
 func offsetExactChain(segs []exactSeg, closed bool, d float64) ([]exactSeg, error) {
 	out := make([]exactSeg, len(segs))
 	for i, s := range segs {
@@ -227,24 +250,36 @@ func offsetExactChain(segs []exactSeg, closed bool, d float64) ([]exactSeg, erro
 	for i := 0; i < corners; i++ {
 		j := (i + 1) % n
 		a, b := &out[i], &out[j]
-		// Do not move a circular endpoint off its exact radius. At a tangent
-		// line-to-arc join the adjacent straight edge absorbs roundoff.
-		if a.kind == 1 || b.kind == 1 {
-			if a.p1.Dist(b.p0) > surfaceJoinTol {
-				return nil, fmt.Errorf("圆弧偏移后拐角未相切衔接")
-			}
-			if a.kind == 0 {
-				a.p1 = b.p0
-			} else if b.kind == 0 {
-				b.p0 = a.p1
-			}
-			continue
-		}
-		// Use the original directions for the two shifted infinite lines.
-		// Previous miters may already have moved one end of either segment.
+		// Use the original tangents. A previous miter can already have moved
+		// the other end of either segment.
 		_, u := exactSegTangents(segs[i])
 		v, _ := exactSegTangents(segs[j])
 		cross := u.Cross(v)
+		if a.kind == 1 || b.kind == 1 {
+			// Tangent supports (including the two halves of a circle) need
+			// no trimming. Preserve the exact radial points at their seam.
+			if (d == 0 || math.Abs(cross) <= thickenTangentSinTol) && a.p1.Dist(b.p0) <= surfaceJoinTol {
+				if a.kind == 0 {
+					a.p1 = b.p0
+				} else if b.kind == 0 {
+					b.p0 = a.p1
+				}
+				continue
+			}
+			p, ok := offsetArcCorner(*a, *b, u, v)
+			if !ok || !isFiniteVec2(p) {
+				return nil, fmt.Errorf("偏移后第 %d、%d 段的延伸曲线没有唯一连续交点", i+1, j+1)
+			}
+			// Bound the travel by the maximum allowed miter multiplier
+			// 1/cos(turn/2), and reject a new cusp at the computed point.
+			a.p1, b.p0 = p, p
+			_, ta := exactSegTangents(*a)
+			tb, _ := exactSegTangents(*b)
+			if ta.Dot(tb) <= thickenFoldbackCos || p.Dist(segs[i].p1) > math.Abs(d)/math.Sqrt((1+thickenFoldbackCos)/2)+surfaceJoinTol {
+				return nil, fmt.Errorf("偏移后第 %d、%d 段的拐角反折或延伸过长", i+1, j+1)
+			}
+			continue
+		}
 		var p Vec2
 		if math.Abs(cross) <= 1e-10 {
 			if a.p1.Dist(b.p0) > surfaceJoinTol {
@@ -256,11 +291,23 @@ func offsetExactChain(segs []exactSeg, closed bool, d float64) ([]exactSeg, erro
 		}
 		a.p1, b.p0 = p, p
 	}
-	for i, s := range out {
-		if s.kind == 0 && s.p1.Sub(s.p0).Dot(segs[i].p1.Sub(segs[i].p0).Unit()) <= thickenMinSegLen {
+	for i := range out {
+		s := &out[i]
+		if s.kind == 1 {
+			// Add signed endpoint corrections to the original sweep. A fresh
+			// modulo-2π sweep would turn a collapsed arc into a major arc.
+			correction := func(before, after Vec2) float64 {
+				u, v := before.Sub(s.center), after.Sub(s.center)
+				return math.Atan2(u.Cross(v), u.Dot(v))
+			}
+			s.sweep += correction(segs[i].p1, s.p1) - correction(segs[i].p0, s.p0)
+			if s.sweep*segs[i].sweep <= 0 {
+				return nil, fmt.Errorf("偏移导致第 %d 段圆弧塌陷或反向", i+1)
+			}
+		} else if s.p1.Sub(s.p0).Dot(segs[i].p1.Sub(segs[i].p0).Unit()) <= thickenMinSegLen {
 			return nil, fmt.Errorf("偏移导致第 %d 段直线塌陷或反向", i+1)
 		}
-		if err := validateExactSegForThicken(s, thickenMinSegLen); err != nil {
+		if err := validateExactSegForThicken(*s, thickenMinSegLen); err != nil {
 			return nil, fmt.Errorf("偏移后第 %d 段无效，%w", i+1, err)
 		}
 	}

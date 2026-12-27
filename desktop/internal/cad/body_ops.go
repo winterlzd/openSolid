@@ -1481,16 +1481,21 @@ func (d *Document) buildDrivenPattern(f *Feature, res *BuildResult, curve bool) 
 		return nil, fmt.Errorf("驱动阵列缺少源特征或实体")
 	}
 	var items []patternPlacement
+	var sites []PatternSite
 	var err error
 	if curve {
 		items, err = d.curvePlacements(f, true)
 	} else {
-		items, err = d.sketchPlacements(f, src)
+		items, sites, err = d.sketchPlacements(f, src)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return res.patternCopies(f, src, items)
+	out, err := res.patternCopies(f, src, items)
+	if err == nil && !curve {
+		f.PatternSites = sites
+	}
+	return out, err
 }
 
 func (res *BuildResult) patternCopies(f *Feature, src *Mesh, items []patternPlacement) (*Mesh, error) {

@@ -997,7 +997,11 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			}
 			var cells []map[string]any
 			for _, c := range sk.ProfileCells() {
-				cells = append(cells, map[string]any{"id": c.ID, "depth": c.Depth, "area": round4(c.Area)})
+				cell := map[string]any{"id": c.ID, "depth": c.Depth, "area": round4(c.Area)}
+				if sources := c.TrimmedSources(); len(sources) > 0 {
+					cell["sourceIds"] = sources
+				}
+				cells = append(cells, cell)
 			}
 			if len(cells) > 0 {
 				info["contours"] = cells
@@ -1757,6 +1761,12 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		if h, err := f.HoleSection(); err == nil {
 			item["diameter"] = round4(h.Diameter)
 			item["hole"] = h
+		}
+	}
+	if f.Kind == cad.FeatSketchPattern {
+		item["reservedSiteCount"] = len(f.PatternSites)
+		if f.PatternOrigin != nil {
+			item["patternOrigin"] = f.PatternOrigin
 		}
 	}
 	if len(f.ContourIDs) > 0 {

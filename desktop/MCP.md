@@ -1526,7 +1526,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 [引导过渡块](testdata/advanced/guided-boundary.json) 提供完整 `build_part` 输入。`boundary` 通过 `profiles` 或 `profileSketchIds` 定义封闭截面，`op:"cut"` 用于切除。新建无引导线特征默认使用 `loftContinuity:"natural"`，也可以选 `ruled:true`。三维拟合点 `guidePoints3d` 以世界 XYZ 毫米为单位，自动创建可编辑的隐藏 3D 草图。已有二维或三维引导草图请传 `guideSketchIds` 并显式设置 `loftContinuity:"natural"`。每条引导线的控制位置必须对齐各截面对应分段点，允许反向输入。用 `inspect` 的 `surfaces` 对自然三次边界实体查询封盖和布尔运算前的侧壁微分。
 
-`pattern`、`circularPattern`、`curvePattern` 和 `sketchPattern` 的 `sourceFeature` 也可引用解析扫描、管路、放样和边界。`mirror` 指定 `sourceFeature` 可只镜像一次切除。新阵列的各凸台副本可分别用 `bodyIndex` 测量或导出。对无法从拉伸或孔求得精确中心的种子，请在点阵列中指定世界坐标 `patternOrigin`，系统将其投影到定位草图。以下操作可追加在双弯型材示例之后。
+`pattern`、`circularPattern`、`curvePattern` 和 `sketchPattern` 的 `sourceFeature` 也可引用解析扫描、管路、放样和边界。`mirror` 指定 `sourceFeature` 可只镜像一次切除。新阵列的各凸台副本可分别用 `bodyIndex` 测量或导出。草图驱动阵列会将拉伸和旋转的材料重心或孔位中心投影到点位草图。计算重心时仅计入选中区域，扣除内孔，并按实际旋转角度积分。无法解析中心的种子需要指定世界坐标 `patternOrigin`。同一草图点改位置或重排后会保留实例编号，删除点后用新点补位会使原有引用失效。`inspect` 的 `what="features"` 返回 `reservedSiteCount`，包括已删除点和与种子重合的点，显式指定基准时还返回 `patternOrigin`。以下操作可追加在双弯型材示例之后。
 
 ```json
 {"type":"feature","kind":"sketchPattern","sourceFeature":"$op1","plane":"front","patternOrigin":{"x":0,"y":0,"z":0},"points":[[0,0],[0,120],[0,240]]}
@@ -2150,14 +2150,35 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
    - 在 `desktop/mcp_test.go`（以及协议变更时在 `desktop/internal/mcp/server_test.go`）补充对应自动化测试，确保 `go test -race ./...` 全部通过。
    - 同步更新本文件（`desktop/MCP.md`）中的工具参考与能力说明。
 
-### 拉伸选区
+### 拉伸和旋转选区
 
-`inspect({"what":"sketches"})` 的每个草图可含 `contours`，只列出区域的 `id`、嵌套层级 `depth` 和净面积 `area`（mm²）。`create_feature` 和 `build_part` 内的 feature 操作都接受非薄壁 extrude 的 `contourIds`。可传多个区域 ID，跨草图时将其他同平面草图的 ID 放入 `profileSketchIds`，只支持互不接触的独立选区。省略选区时沿用原填充规则，保留内联 profile 的 holes 语义。
+`inspect({"what":"sketches"})` 的 `contours` 列出区域的 `id`、嵌套层级 `depth` 和净面积 `area`（mm²）。由直线、圆弧、圆交点分出的区域还可返回 `sourceIds`。用区域 ID 引用完整边界，源图元 ID 仅用于核对。
+
+`create_feature` 和 `build_part` 的非薄壁 `extrude` 与 `revolve` 都支持以下两种选择方法。
+
+- `contourIds` 可传多个区域 ID。同一草图的相邻选区合并后去除公共边。跨草图时把其他同平面草图的 ID 放入 `profileSketchIds`，各草图的材料区域不得相交或相切。旋转轴 `axisEntityId` 来自主草图，选取局部直线后仍使用原轴的完整方向。
+- `contourPoints` 接受 1 至 2048 对草图局部坐标 `[[x,y],...]`，单位为 mm。选择包含该点的最内层解析区域。点落在边界、轮廓之外或重复命中同一区域时会拒绝操作。仅限单草图，可使用内联 `profile`，不得同时指定 `contourIds`、额外截面草图或 `regions`。创建时会将点解析为持久标识，后续重建跟随标识。`inspect` 的 `what="features"` 返回保存的 `contourIds`。
+
+省略选区时，普通草图按包含层级自动填充，同一层的相邻分区共用一圈外边界。独立的闭合椭圆和样条可用作外环或孔，暂不按交点剪裁。对于内联截面，未指定选区时 `holes` 应为外轮廓中的独立闭环。显式选区时可以用它提供参与分区的其他轮廓。下例选中两个半径 5 mm 的圆的交集，拉伸 3 mm。体积应为 `3 × (50 × acos(0.6) − 24)` mm³。
+
+```json
+{"newPart":true,"requireExact":true,"ops":[{"type":"feature","params":{"kind":"extrude","plane":"front","depth":3,"profile":{"kind":"circle","center":[0,0],"radius":5},"holes":[{"kind":"circle","center":[6,0],"radius":5}],"contourPoints":[[3,0]]}}]}
+```
 
 无草图调用可用 `inner` 选主草图第 1 层区域，用 `outer` 选第 0 层区域。以下参数在已有实体上切除中心圆，改为 `["outer"]` 可切除外环。
 
 ```json
 {"kind":"extrude","op":"cut","attach":"top","depth":5,"profile":{"kind":"circle","radius":10},"holes":[{"kind":"circle","radius":4}],"contourIds":["inner"]}
+```
+
+### 薄壁与沿曲线文字
+
+`extrude` 与 `revolve` 设置 `thin:true`、`thinThickness` 和 `thinType` 后可以使用独立的开放直线、圆弧链和闭合轮廓。转角按偏移直线与圆弧的交点连接。偏移导致轮廓消失、自交或没有可用交点时应减小厚度或调整源草图。非相切圆弧转角暂不支持拔模。
+
+对活动草图调用 `sketch` 的 `add_text` 时，`params.text.curveId` 可指向直线、中心线、圆、圆弧、椭圆、椭圆弧或样条。建议先以 `construction:true` 添加基线，将返回的图元 ID 填到下例的 `e1` 处。结束草图后可用 `sketchId` 拉伸或旋转内置字形。非圆曲线按弧长积分定位，精确重建会拒绝无稳定切向的基线。
+
+```json
+{"action":"add_text","params":{"text":{"text":"I I","height":10,"spacing":100,"curveId":"e1"}}}
 ```
 
 ### 草图点、尺寸和拖动试算

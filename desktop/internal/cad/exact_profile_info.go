@@ -96,10 +96,33 @@ func joinSplineLoop(edges []exactSeg, info *ExactProfileInfo) error {
 // Even when all twelve display chords are clear of the axis, the curve can
 // pass through it. Check the extrema of each span in axis-local coordinates.
 // A sketch can contain independent regions on opposite sides of the axis.
-func checkSplineRevolve(s *Sketch, origin, axis Vec2) error {
+func checkRevolveCurves(s *Sketch, origin, axis Vec2) error {
 	for _, e := range s.Entities {
 		if e == nil || e.Construction {
 			continue
+		}
+		if e.Kind == EntityCircle && len(e.Pts) > 0 && math.Abs(e.Pts[0].Sub(origin).Dot(axis.Perp())) < e.Radius-1e-7 {
+			return fmt.Errorf("圆形轮廓不能穿过旋转轴")
+		}
+		if e.Kind == EntityArc {
+			seg, err := arcEntityToExactSeg(e)
+			if err != nil {
+				return err
+			}
+			n := axis.Perp()
+			lo, hi := seg.p0.Sub(origin).Dot(n), seg.p1.Sub(origin).Dot(n)
+			if lo > hi {
+				lo, hi = hi, lo
+			}
+			if angleOnArc(n.Angle(), seg.startAngle(), seg.sweep, 1e-12) {
+				hi = seg.center.Sub(origin).Dot(n) + seg.radius
+			}
+			if angleOnArc(n.Angle()+math.Pi, seg.startAngle(), seg.sweep, 1e-12) {
+				lo = seg.center.Sub(origin).Dot(n) - seg.radius
+			}
+			if lo < -1e-7 && hi > 1e-7 {
+				return fmt.Errorf("圆弧轮廓不能穿过旋转轴")
+			}
 		}
 		if e.Kind == EntityEllipse && e.IsClosed() && len(e.Pts) > 0 {
 			normal := axis.Perp().Rotate(-e.Rotation)

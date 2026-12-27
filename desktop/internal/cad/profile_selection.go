@@ -11,14 +11,16 @@ import (
 // ProfileCell occupies a loop minus its direct children, including odd-depth
 // islands that would normally be holes. Outer stays in local sketch coordinates.
 type ProfileCell struct {
-	ID      string  `json:"id"`
-	Depth   int     `json:"depth"`
-	Area    float64 `json:"area"`
-	Outer   []Vec2  `json:"outer"`
-	parent  int
-	entity  string
-	legacy  string
-	members []string
+	ID        string  `json:"id"`
+	Depth     int     `json:"depth"`
+	Area      float64 `json:"area"`
+	Outer     []Vec2  `json:"outer"`
+	parent    int
+	entity    string
+	legacy    string
+	members   []string
+	loop      []exactSeg
+	intervals []profileInterval
 }
 
 func loopHierarchy(loops [][]Vec2) ([]int, []int) {
@@ -54,6 +56,12 @@ func loopHierarchy(loops [][]Vec2) ([]int, []int) {
 func (s *Sketch) DisplayContours() ([]ProfileCell, []ContourRegion) {
 	cells := s.ProfileCells()
 	var sets []LoopSet
+	if sk, regions := s.automaticProfile(cells); sk != nil {
+		for _, region := range regions {
+			sets = append(sets, sk.displayProfileRegion(region))
+		}
+		return cells, s.triangulatedContours(sets)
+	}
 	for i, c := range cells {
 		if c.Depth%2 != 0 {
 			continue
@@ -70,18 +78,40 @@ func (s *Sketch) DisplayContours() ([]ProfileCell, []ContourRegion) {
 }
 
 func (s *Sketch) ProfileCells() []ProfileCell {
+	cells := s.cellsForSelection()
+	for i := range cells {
+		cells[i].Outer = s.sampleCell(cells[i])
+	}
+	return cells
+}
+
+func (s *Sketch) cellsForSelection() []ProfileCell {
+	if cells, ok := s.analyticProfileCells(); ok {
+		return cells
+	}
+	if cells, ok := s.separatedProfileCells(); ok {
+		return cells
+	}
+	return s.legacyProfileCells()
+}
+
+func (s *Sketch) profileLoopKey() uint64 {
+	h := fnv.New64a()
+	for _, e := range s.Entities {
+		if e != nil && !e.Construction && (!e.IsClosed() || e.Kind == EntityText) && e.Kind != EntityPoint && e.Kind != EntityCenterline {
+			fmt.Fprintf(h, "%s/%s;", e.Kind, e.ID)
+		}
+	}
+	return h.Sum64()
+}
+
+func (s *Sketch) legacyProfileCells() []ProfileCell {
 	loops, keys := s.profileLoops()
 	parents, depths := loopHierarchy(loops)
 	var sourceKey uint64
 	var spans spanIndex
 	if len(loops) > len(keys) {
-		h := fnv.New64a()
-		for _, e := range s.Entities {
-			if e != nil && !e.Construction && (!e.IsClosed() || e.Kind == EntityText) && e.Kind != EntityPoint && e.Kind != EntityCenterline {
-				fmt.Fprintf(h, "%s/%s;", e.Kind, e.ID)
-			}
-		}
-		sourceKey = h.Sum64()
+		sourceKey = s.profileLoopKey()
 		spans = s.cornerSpans()
 	}
 	cells := make([]ProfileCell, len(loops))
@@ -125,7 +155,21 @@ func (s *Sketch) ProfileCells() []ProfileCell {
 // A boundary survives exactly when its two adjacent cells differ. This
 // removes internal walls when e.g. both the disk and annulus are selected.
 func (s *Sketch) selectedBoundaries(ids map[string]bool) ([]ProfileCell, int) {
-	cells := s.ProfileCells()
+	cells := s.cellsForSelection()
+	// A pre-arrangement pick captured the old polygon boundary. Never map that
+	// ID to a new curved face by ordinal, nearest point or approximate area.
+	available := make(map[string]bool, len(cells))
+	for _, c := range cells {
+		available[c.ID] = true
+	}
+	for id := range ids {
+		// Older versions kept circles separate even where they crossed wires.
+		legacy := strings.HasPrefix(id, s.ID+"/entity/") || strings.HasPrefix(id, s.ID+"/wire/") || strings.HasPrefix(id, s.ID+"/cell/")
+		if legacy && !available[id] {
+			cells = s.legacyProfileCells()
+			break
+		}
+	}
 	var out []ProfileCell
 	count := 0
 	for _, c := range cells {
@@ -140,18 +184,107 @@ func (s *Sketch) selectedBoundaries(ids map[string]bool) ([]ProfileCell, int) {
 	return out, count
 }
 
-func (d *Document) extrudeSelection(f *Feature, base *Sketch) ([]LoopSet, error) {
-	if len(f.ContourIDs) == 0 {
-		if len(f.ProfileSketchIDs) > 0 {
-			return nil, fmt.Errorf("多草图拉伸需要选择封闭区域")
+// Material of two coplanar sketches must not overlap or touch. Use true
+// boundaries (including hole walls) before any display chord is generated.
+func overlapProfileRegions(a, b profileRegion) bool {
+	inside := func(p Vec2, r profileRegion) bool {
+		if !pointInExactLoopCCW(p, r[0]) {
+			return false
 		}
-		return nil, nil
+		for _, hole := range r[1:] {
+			if n, on := cellWinding(p, hole); n != 0 || on {
+				return false
+			}
+		}
+		return true
 	}
-	ids := map[string]bool{}
+	if inside(a[0][0].p0, b) || inside(b[0][0].p0, a) {
+		return true
+	}
+	for _, l := range a {
+		for _, r := range b {
+			if loopsIntersectOrTouch(l, r) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// The CAD display must sample the very same spans as cornerSpans. This
+// gives every side wall a unique source even on a partial circular support.
+func (s *Sketch) displayProfileRegion(r profileRegion) LoopSet {
+	sample := func(ring []exactSeg) []Vec2 {
+		var points []Vec2
+		segments := pairedArcSegments(ring)
+		for _, edge := range ring {
+			source := s.Entity(edge.sourceID)
+			if source.Kind == EntityArc {
+				source.profileArcMin = segments
+			}
+			pts := s.profilePolyline(source)
+			if source.IsClosed() {
+				return normalized(pts, exactLoopSignedArea(ring) > 0)
+			}
+			if edge.p0.Dist(pts[0]) > edge.p0.Dist(pts[len(pts)-1]) {
+				slices.Reverse(pts)
+			}
+			points = append(points, pts[:len(pts)-1]...)
+		}
+		return points
+	}
+	set := LoopSet{Outer: sample(r[0])}
+	for _, hole := range r[1:] {
+		set.Holes = append(set.Holes, sample(hole))
+	}
+	return set
+}
+
+type profileSelection struct {
+	sketch      *Sketch
+	sets        []LoopSet
+	unsupported error
+}
+
+func (d *Document) extrudeSelection(f *Feature, base *Sketch) ([]LoopSet, error) {
+	selection, err := d.resolveProfileSelection(f, base)
+	return selection.sets, err
+}
+
+func (d *Document) resolveProfileSelection(f *Feature, base *Sketch) (profileSelection, error) {
+	return d.profileInputs(f, base, true)
+}
+
+// Resolve both paths from the same supports. A cold exact replay need not
+// create polylines or recover containment from a display triangulation.
+func (d *Document) profileInputs(f *Feature, base *Sketch, display bool) (profileSelection, error) {
+	result := profileSelection{sketch: base}
+	multi := len(f.ProfileSketchIDs) > 0
+	if len(f.ContourIDs) == 0 {
+		if multi {
+			return result, fmt.Errorf("多草图特征需要选择封闭区域")
+		}
+		if !f.Thin {
+			if sk, regions := base.automaticProfile(nil); sk != nil {
+				result.sketch = sk
+				if display {
+					for _, r := range regions {
+						result.sets = append(result.sets, sk.displayProfileRegion(r))
+					}
+				}
+				return result, retainProfileAxis(f, base, sk)
+			}
+		}
+		return result, nil
+	}
+	ids := make(map[string]bool)
 	for _, id := range f.ContourIDs {
 		ids[id] = true
 	}
-	var sets []LoopSet
+	if multi {
+		result.sketch = &Sketch{ID: base.ID, Plane: base.Plane}
+	}
+	var previous []profileRegion
 	count := 0
 	seen := map[string]bool{}
 	for _, id := range append([]string{base.ID}, f.ProfileSketchIDs...) {
@@ -161,35 +294,103 @@ func (d *Document) extrudeSelection(f *Feature, base *Sketch) ([]LoopSet, error)
 		seen[id] = true
 		s := d.Sketch(id)
 		if s == nil || math.Abs(s.Plane.Normal().Dot(base.Plane.Normal())) < 1-1e-9 || math.Abs(s.Plane.Origin.Sub(base.Plane.Origin).Dot(base.Plane.Normal())) > 1e-6 {
-			return nil, fmt.Errorf("请选择同一平面上的草图")
+			return result, fmt.Errorf("请选择同一平面上的草图")
 		}
 		bounds, n := s.selectedBoundaries(ids)
 		count += n
-		var loops [][]Vec2
-		for _, c := range bounds {
-			l := c.Outer
-			if s != base {
-				l = slices.Clone(l)
-				for i, v := range l {
-					l[i] = base.Plane.ToLocal(s.Plane.ToWorld(v))
+		if n == 0 {
+			continue
+		}
+		selected, err := s.boundarySketch(bounds)
+		if err != nil {
+			if !display {
+				return result, err
+			}
+			result.unsupported = err
+		} else if multi {
+			selected.inProfilePlane(base.Plane)
+			result.sketch.Entities = append(result.sketch.Entities, selected.Entities...)
+		} else {
+			result.sketch = selected
+		}
+		var next []LoopSet
+		var regions []profileRegion
+		if selected != nil && len(bounds) > 0 && (!display || !slices.ContainsFunc(bounds, func(c ProfileCell) bool { return len(c.loop) == 0 })) {
+			regions, err = selected.profileRegions()
+			if err != nil {
+				return result, err
+			}
+			if display {
+				for _, a := range regions {
+					next = append(next, selected.displayProfileRegion(a))
 				}
 			}
-			loops = append(loops, l)
+		} else {
+			// Display-only legacy boundaries, including unresolved glyph and spline
+			// intersections. Do not promote these polygons to analytic supports.
+			var loops [][]Vec2
+			for _, c := range bounds {
+				l := s.sampleCell(c)
+				if s != base {
+					l = slices.Clone(l)
+					for i, v := range l {
+						l[i] = base.Plane.ToLocal(s.Plane.ToWorld(v))
+					}
+				}
+				loops = append(loops, l)
+			}
+			next = nestLoops(loops)
 		}
-		next := nestLoops(loops)
-		for _, a := range next {
-			for _, b := range sets {
-				if regionsOverlap(a, b) {
-					return nil, fmt.Errorf("不同草图的选区不能重叠或相接")
+		if len(regions) == 0 {
+			regions = make([]profileRegion, len(next))
+		}
+		for i, a := range regions {
+			for j, b := range previous {
+				var overlap bool
+				if a != nil && b != nil {
+					overlap = overlapProfileRegions(a, b)
+				} else {
+					// Only the display path accepts a legacy sampled region.
+					overlap = regionsOverlap(next[i], result.sets[j])
+				}
+				if overlap {
+					return result, fmt.Errorf("不同草图的选区不能重叠或相接")
 				}
 			}
 		}
-		sets = append(sets, next...)
+		result.sets = append(result.sets, next...)
+		previous = append(previous, regions...)
 	}
-	if count != len(f.ContourIDs) || len(sets) == 0 {
-		return nil, fmt.Errorf("所选封闭区域已失效或重复，请重新选择")
+	if count != len(f.ContourIDs) || len(previous) == 0 {
+		return result, fmt.Errorf("所选封闭区域已失效或重复，请重新选择")
 	}
-	return sets, nil
+	if result.unsupported != nil {
+		result.sketch = base
+	}
+	return result, retainProfileAxis(f, base, result.sketch)
+}
+
+// A centerline need not be part of the selected region. Even when the axis
+// splits a circle and the diameter is trimmed, revolve about the original
+// directed line from the primary sketch. Keep it out of the material wires.
+func retainProfileAxis(f *Feature, base, profile *Sketch) error {
+	if f.Kind != FeatRevolve || f.AxisEntityID == "" || base == profile {
+		return nil
+	}
+	if _, _, err := revolveLine(base, f.AxisEntityID); err != nil {
+		return err
+	}
+	axis := base.Entity(f.AxisEntityID)
+	if kept := profile.Entity(axis.ID); kept != nil {
+		if kept.Kind != axis.Kind || !slices.Equal(kept.Pts, axis.Pts) {
+			return fmt.Errorf("旋转轴的图元标识冲突")
+		}
+		return nil
+	}
+	copyAxis := axis.Clone()
+	copyAxis.Construction = true
+	profile.Entities = append(profile.Entities, copyAxis)
+	return nil
 }
 
 func regionsOverlap(a, b LoopSet) bool {
@@ -234,16 +435,6 @@ func selectedExactSketch(f *Feature, s *Sketch) (*Sketch, error) {
 	if s == nil || len(f.ProfileSketchIDs) > 0 {
 		return nil, unsupported
 	}
-	seen := map[string]bool{}
-	for _, e := range s.Entities {
-		if e == nil || e.Construction || e.Kind == EntityPoint || e.Kind == EntityCenterline {
-			continue
-		}
-		if e.ID == "" || seen[e.ID] {
-			return nil, fmt.Errorf("选区的草图图元标识缺失或重复")
-		}
-		seen[e.ID] = true
-	}
 	ids := map[string]bool{}
 	for _, id := range f.ContourIDs {
 		ids[id] = true
@@ -252,23 +443,11 @@ func selectedExactSketch(f *Feature, s *Sketch) (*Sketch, error) {
 	if n != len(f.ContourIDs) || n == 0 {
 		return nil, unsupported
 	}
-	keep := map[string]bool{}
-	for _, b := range bounds {
-		if b.entity != "" {
-			keep[b.entity] = true
-			continue
-		}
-		if len(b.members) == 0 {
-			return nil, unsupported
-		}
-		for _, id := range b.members {
-			// Adjacent selected cells may share an entire internal edge.
-			keep[id] = !keep[id]
-		}
+	profile, err := s.boundarySketch(bounds)
+	if err != nil {
+		return nil, err
 	}
-	cp := s.Clone()
-	cp.Entities = slices.DeleteFunc(cp.Entities, func(e *Entity) bool { return e == nil || e.Construction || !keep[e.ID] })
-	return cp, nil
+	return profile, retainProfileAxis(f, s, profile)
 }
 
 // Resolve legacy ordinal selections against the saved sketches once, before
@@ -288,7 +467,7 @@ func (d *Document) upgradeContourIDs() {
 				if names == nil {
 					names = map[string]string{}
 					if sk := d.Sketch(id); sk != nil {
-						for _, cell := range sk.ProfileCells() {
+						for _, cell := range sk.legacyProfileCells() {
 							if cell.legacy != "" {
 								names[cell.legacy] = cell.ID
 							}

@@ -11,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 51
+const DocumentVersion = 52
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -110,6 +110,9 @@ type Feature struct {
 	// A v18 reader is required only once historical names differ from traversal order.
 	ProfileNames     map[string]TopoID `json:"profileNames,omitempty"`
 	ReorderedProfile bool              `json:"reorderedProfile,omitempty"`
+
+	// Indices in this append-only list are the historical sp_N identifiers.
+	PatternSites []PatternSite `json:"patternSites,omitempty"`
 
 	// v21 preserves the chosen curve correspondence on reload. Older
 	// files retain their original sampled/arc-length parameterization.
@@ -909,11 +912,12 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if s == nil {
 			return nil, fmt.Errorf("缺少草图")
 		}
+		selection, err := d.resolveProfileSelection(f, s)
+		if err != nil {
+			return nil, err
+		}
+		s, selected := selection.sketch, selection.sets
 		if f.Kind == FeatExtrude {
-			selected, err := d.extrudeSelection(f, s)
-			if err != nil {
-				return nil, err
-			}
 			if f.EndCondition == "upToNext" || f.EndCondition == "upToSurface" || f.EndCondition == "upToVertex" || f.EndCondition == "offsetFromSurface" {
 				return resolveExtrudeToSurface(s, f, res.Bodies, selected, res)
 			}
@@ -927,11 +931,9 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 				Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward,
 			}, f.ID)
 		}
-		return RevolveSketchTagged(s, RevolveOptions{
-			AngleDeg: f.Angle, Angle2Deg: f.Angle2, Axis: f.Axis, AxisEntityID: f.AxisEntityID,
-			Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both, Thin: f.Thin, Thickness: f.ThinThickness,
-			ThinType: f.ThinType,
-		}, f.ID)
+		opts := f.revolveOptions()
+		opts.selected = selected
+		return RevolveSketchTagged(s, opts, f.ID)
 	case FeatHole:
 		s := d.Sketch(f.SketchID)
 		if s == nil {
@@ -1399,6 +1401,9 @@ func (d *Document) forStorage() *Document {
 		if f.KnitSolid() {
 			cp.Version = max(cp.Version, 20)
 		}
+		if len(f.PatternSites) != 0 {
+			cp.Version = max(cp.Version, 52)
+		}
 		if f.ReorderedProfile {
 			cp.Version = max(cp.Version, 18)
 		}
@@ -1699,6 +1704,14 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		if f.ReorderedProfile && (d.Version < 18 || len(f.ProfileNames) == 0) {
 			return fmt.Errorf("重排后的轮廓需要 v18 面标识")
 		}
+		if len(f.PatternSites) != 0 {
+			if d.Version < 52 {
+				return fmt.Errorf("持久草图阵列点位需要版本 52 或更高的文档")
+			}
+			if _, err := f.patternSiteIndex(); err != nil {
+				return err
+			}
+		}
 		if err := f.validateProfileNames(); err != nil {
 			return err
 		}
@@ -1935,7 +1948,8 @@ func (d *Document) patternPlacements(f *Feature) ([]patternPlacement, error) {
 	case FeatCurvePattern:
 		return d.curvePlacements(f, false)
 	case FeatSketchPattern:
-		return d.sketchPlacements(f, nil)
+		items, _, err := d.sketchPlacements(f, nil)
+		return items, err
 	}
 	var out []patternPlacement
 	count := f.Count

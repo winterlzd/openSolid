@@ -1965,6 +1965,8 @@ export interface Feature {
   /** A v18 reader is required only once historical names differ from traversal order. */
   profileNames?: Record<string, TopoID>;
   reorderedProfile?: boolean;
+  /** Indices in this append-only list are the historical sp_N identifiers. */
+  patternSites?: PatternSite[];
   /**
    * v21 preserves the chosen curve correspondence on reload. Older
    * files retain their original sampled/arc-length parameterization.
@@ -2998,6 +3000,15 @@ export interface ParasolidInfo {
   configuration?: string;
   fitted: number;
   deviationMM: number;
+}
+
+/**
+ * PatternSite tracks the original point even if a replacement has the
+ * same coordinates. The sketch ID also distinguishes a different driver.
+ */
+export interface PatternSite {
+  sketchId: string;
+  pointId: string;
 }
 
 /**

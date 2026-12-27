@@ -99,6 +99,7 @@ func bomDocumentFingerprint(doc *Document) string {
 	}
 	cp.Features = bomRecords(doc.Features, func(f *Feature) {
 		f.ProfileNames, f.ReorderedProfile = nil, false
+		f.PatternSites = nil
 		f.Name, f.Error, f.Hidden = "", "", false
 		f.Sheet = f.Sheet.forStorage()
 	})

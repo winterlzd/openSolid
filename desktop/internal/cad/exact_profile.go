@@ -256,13 +256,18 @@ func collectExactRegions(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 		loops[i].area = area
 	}
 
-	// 精确自交与环间相交/相切检测。
+	// Reject by analytic bounds before testing pairs of wires. Perforated
+	// plates usually have hundreds of mutually disjoint circular holes.
+	boxes := make([]profileBox, len(loops))
+	for i, loop := range loops {
+		boxes[i] = boundsOfRing(loop.segs)
+	}
 	for i := range loops {
 		if err := validateLoopNoSelfIntersection(loops[i].segs); err != nil {
 			return nil, err
 		}
 		for j := i + 1; j < len(loops); j++ {
-			if loopsIntersectOrTouch(loops[i].segs, loops[j].segs) {
+			if !boxes[i].separate(boxes[j]) && loopsIntersectOrTouch(loops[i].segs, loops[j].segs) {
 				return nil, fmt.Errorf("草图轮廓存在相交或相切，不支持重叠轮廓")
 			}
 		}
@@ -278,7 +283,7 @@ func collectExactRegions(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 			if i == j || loops[j].area <= loops[i].area+exactAreaTol {
 				continue
 			}
-			if pointInExactLoopCCW(probe, loops[j].segs) {
+			if boxes[j].encloses(boxes[i]) && pointInExactLoopCCW(probe, loops[j].segs) {
 				depths[i]++
 				if parents[i] < 0 || loops[j].area < loops[parents[i]].area {
 					parents[i] = j
@@ -504,6 +509,23 @@ func encodeSplineLoops(loops [][]exactSeg) []float64 {
 		}
 	}
 	return p
+}
+
+// These conservative predicates can only rule a pair out. Containment
+// and intersection still require the actual line, conic or cubic tests.
+type profileBox struct{ x0, y0, x1, y1 float64 }
+
+func boundsOfRing(ring []exactSeg) profileBox {
+	a, b, c, d := exactLoopBounds(ring)
+	return profileBox{a, b, c, d}
+}
+
+func (a profileBox) separate(b profileBox) bool {
+	return a.x1+exactEndpointTol < b.x0 || b.x1+exactEndpointTol < a.x0 || a.y1+exactEndpointTol < b.y0 || b.y1+exactEndpointTol < a.y0
+}
+
+func (a profileBox) encloses(b profileBox) bool {
+	return b.x0 >= a.x0-exactEndpointTol && b.y0 >= a.y0-exactEndpointTol && b.x1 <= a.x1+exactEndpointTol && b.y1 <= a.y1+exactEndpointTol
 }
 
 func exactLoopBounds(segs []exactSeg) (minX, minY, maxX, maxY float64) {

@@ -286,8 +286,22 @@ func BuildCenterpointArcSlot(newID func(string) string, center Vec2, radius, sta
 // TextLoopsInSketch generates closed 2D outline loops for EntityText with full
 // SolidWorks Sketch Text options: height, spacing, bold, italic, rotation, and optional curve alignment.
 func TextLoopsInSketch(s *Sketch, e *Entity) [][]Vec2 {
+	loops, _ := sketchTextLoops(s, e, nil)
+	return loops
+}
+
+// A non-nil budget is shared across all labels in one exact profile. Bound
+// glyph generation before allocating the world-space outlines.
+func sketchTextLoops(s *Sketch, e *Entity, remaining *int) ([][]Vec2, error) {
 	if e == nil || e.Text == "" || len(e.Pts) == 0 {
-		return nil
+		return nil, fmt.Errorf("文字没有可用轮廓")
+	}
+	if !isFiniteVec2(e.Pts[0]) || !isFinite(e.TextHeight) || !isFinite(e.TextSpacing) || !isFinite(e.Rotation) {
+		return nil, fmt.Errorf("文字放置参数无效")
+	}
+	frame, err := textBaseline(s, e.TextCurveID, remaining != nil)
+	if err != nil {
+		return nil, err
 	}
 	height := e.TextHeight
 	if height <= 0 {
@@ -299,54 +313,6 @@ func TextLoopsInSketch(s *Sketch, e *Entity) [][]Vec2 {
 	} else if spacing > 5.0 {
 		// Accept percentage values (e.g., 120 -> 1.2) seamlessly.
 		spacing = spacing / 100.0
-	}
-
-	// Optional curve alignment when TextCurveID points to a curve in s.
-	var curvePts []Vec2
-	var curveCum []float64
-	if e.TextCurveID != "" && s != nil {
-		if ce := s.Entity(e.TextCurveID); ce != nil && ce.ID != e.ID {
-			pl := ce.Polyline()
-			if len(pl) >= 2 {
-				if ce.IsClosed() {
-					pl = append(append([]Vec2{}, pl...), pl[0])
-				}
-				curvePts = pl
-				curveCum = make([]float64, len(pl))
-				for i := 1; i < len(pl); i++ {
-					curveCum[i] = curveCum[i-1] + pl[i].Dist(pl[i-1])
-				}
-			}
-		}
-	}
-
-	sampleCurve2D := func(dist float64) (pos Vec2, tangent Vec2) {
-		n := len(curvePts)
-		total := curveCum[n-1]
-		if total < 1e-9 {
-			return curvePts[0], V2(1, 0)
-		}
-		if dist <= 0 {
-			t := curvePts[1].Sub(curvePts[0]).Unit()
-			return curvePts[0].Add(t.Scale(dist)), t
-		}
-		if dist >= total {
-			t := curvePts[n-1].Sub(curvePts[n-2]).Unit()
-			return curvePts[n-1].Add(t.Scale(dist - total)), t
-		}
-		for i := 0; i+1 < n; i++ {
-			if dist >= curveCum[i] && dist <= curveCum[i+1] {
-				seg := curveCum[i+1] - curveCum[i]
-				u := 0.0
-				if seg > 1e-12 {
-					u = (dist - curveCum[i]) / seg
-				}
-				t := curvePts[i+1].Sub(curvePts[i]).Unit()
-				return curvePts[i].Add(curvePts[i+1].Sub(curvePts[i]).Scale(u)), t
-			}
-		}
-		t := curvePts[n-1].Sub(curvePts[n-2]).Unit()
-		return curvePts[n-1], t
 	}
 
 	origin := e.Pts[0]
@@ -370,7 +336,24 @@ func TextLoopsInSketch(s *Sketch, e *Entity) [][]Vec2 {
 			// Widen glyph horizontally slightly and thicken outer outline cleanly.
 			glyphWidth *= 1.08
 		}
+		var cPos, cTan, cNorm Vec2
+		if !isFinite(cursorX + .5*glyphWidth) {
+			return nil, fmt.Errorf("文字排版长度无效")
+		}
+		if frame != nil {
+			cPos, cTan, err = frame(cursorX + 0.5*glyphWidth)
+			if err != nil {
+				return nil, err
+			}
+			cNorm = cTan.Perp()
+		}
 		for li, lp := range loops {
+			if remaining != nil {
+				if len(lp) > *remaining {
+					return nil, fmt.Errorf("文字轮廓超过精确轮廓的 %d 段限制", exactMaxProfileSegs)
+				}
+				*remaining -= len(lp)
+			}
 			src := lp
 			if e.TextBold {
 				// Scale slightly around glyph center for crisp bold weight without self-intersection.
@@ -392,10 +375,7 @@ func TextLoopsInSketch(s *Sketch, e *Entity) [][]Vec2 {
 				src = boldPts
 			}
 			world := make([]Vec2, len(src))
-			if len(curvePts) >= 2 {
-				glyphCenterS := cursorX + 0.5*glyphWidth
-				cPos, cTan := sampleCurve2D(glyphCenterS)
-				cNorm := cTan.Perp()
+			if frame != nil {
 				for i, p := range src {
 					lx := (p.X*scale - 0.5*glyphWidth)
 					ly := p.Y * scale
@@ -422,7 +402,7 @@ func TextLoopsInSketch(s *Sketch, e *Entity) [][]Vec2 {
 		}
 		cursorX += glyphWidth * spacing
 	}
-	return all
+	return all, nil
 }
 
 // ---- Split Entities --------------------------------------------------------
