@@ -35,6 +35,9 @@ func (id TopoID) SupportFaces() []TopoID {
 }
 
 func (b *BuildResult) liveEdge(id TopoID) (TopoID, error) {
+	if b != nil && (b.Retained || b.HistoryLimited) {
+		return "", fmt.Errorf("无法验证边线 %s 的重建历史", id)
+	}
 	a, c, ok := edgeSupports(id)
 	if b == nil || !ok {
 		return id, nil
@@ -219,6 +222,25 @@ func (b *BuildResult) liveVertex(id TopoID) (TopoID, error) {
 	return TopoID("vertex:" + strings.Join(faces, "|")), nil
 }
 
+// A named extrusion limit has no owner edge. Two sorted incident planes
+// supply a canonical edge, then the third plane must identify one endpoint.
+func (b *BuildResult) resolveVertex(set topologySet, id TopoID) (Vec3, TopoID, error) {
+	live, err := b.liveVertex(id)
+	if err != nil {
+		return Vec3{}, "", err
+	}
+	faces := live.SupportFaces()
+	if len(faces) != 3 {
+		return Vec3{}, "", fmt.Errorf("顶点 %s 的来源面无效", id)
+	}
+	e, i, err := set.edge(makeEdgeID(faces[0], faces[1], 0))
+	if err != nil {
+		return Vec3{}, "", err
+	}
+	point, err := (*BuildResult)(nil).vertexOn(set[i], e, live)
+	return point, live, err
+}
+
 func (b *BuildResult) vertexOn(t *Tessellation, e EdgeGroup, id TopoID) (Vec3, error) {
 	want, err := b.liveVertex(id)
 	if err != nil {
@@ -244,48 +266,98 @@ type FaceMerge struct {
 }
 
 func (b *BuildResult) recordMerges(before *BuildResult) {
-	if before == nil || before.Retained || before.HistoryLimited || b.HistoryLimited || b.Error != "" {
+	if before == nil || before.Retained || before.HistoryLimited || b.Retained || b.HistoryLimited || b.Error != "" {
 		return
 	}
-	var old, now map[TopoID]*FaceGroup
-	for _, step := range before.FaceHistory {
+	// Prove complete sibling sets from the leaves up. A missing child is
+	// acceptable only if another, independently verified split replaced it.
+	var old map[TopoID]*FaceGroup
+	collapsed := faceSet{}
+	var joins []FaceMerge
+	for i := len(before.FaceHistory) - 1; i >= 0; i-- {
+		step := before.FaceHistory[i]
 		for _, change := range step.Modified {
-			if !change.WasSplit || len(change.NewTopoIDs) < 2 {
+			if !change.WasSplit || change.WasMerged || len(change.NewTopoIDs) < 2 {
 				continue
 			}
 			if old == nil {
 				old = indexRepairs(before.BodyTess).faces
-				now = indexRepairs(b.BodyTess).faces
 			}
 			id := change.OldTopoID
-			if now[id] == nil || !now[id].Planar || old[id] != nil {
-				continue
-			}
-			if live, err := b.liveFace(id); err != nil || live != id {
+			if _, present := old[id]; present {
 				continue
 			}
 			valid := true
 			for _, child := range change.NewTopoIDs {
 				f := old[child]
-				if _, present := now[child]; present || f == nil || f.ParentID != id || f.SplitBy != step.FeatureID {
+				if !collapsed[child] && (f == nil || f.ParentID != id || f.SplitBy != step.FeatureID) {
 					valid = false
 					break
 				}
 			}
 			if valid {
-				b.FaceMerges = append(b.FaceMerges, FaceMerge{step.FeatureID, slices.Clone(change.NewTopoIDs), id})
+				collapsed[id] = true
+				joins = append(joins, FaceMerge{step.FeatureID, change.NewTopoIDs, id})
 			}
 		}
+	}
+	if len(joins)+len(before.FaceMerges) == 0 {
+		return
+	}
+	// Validate parents before children. Keep a prior proof across cached
+	// rebuilds, but discard it if a branch returns or the support is lost.
+	slices.Reverse(joins)
+	now := indexRepairs(b.BodyTess).faces
+	aliases := faceAliases(b.FaceHistory)
+	verified := faceSet{}
+	count := 0
+	for _, merge := range append(joins, before.FaceMerges...) {
+		parent := merge.Parent
+		if live, ok := aliases[parent]; ok {
+			parent = live
+		}
+		if !verified[merge.Parent] && (parent == "" || now[parent] == nil || !now[parent].Planar) {
+			continue
+		}
+		valid := true
+		for _, child := range merge.Children {
+			_, present := now[child]
+			_, changed := aliases[child]
+			if present || changed || verified[child] {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		count += len(merge.Children)
+		if count > 65536 {
+			break
+		}
+		for _, child := range merge.Children {
+			verified[child] = true
+		}
+		merge.Children = slices.Clone(merge.Children)
+		b.FaceMerges = append(b.FaceMerges, merge)
 	}
 }
 
 func (b *BuildResult) faceLineage(id TopoID) TopoRefOutcome {
 	out := b.FaceDescendants(id)
 	if out.Status == TopoRefMissing && b != nil && !b.Retained && !b.HistoryLimited {
-		for _, m := range b.FaceMerges {
-			if slices.Contains(m.Children, id) {
-				out.Status, out.Candidates = TopoRefMerged, []TopoID{m.Parent}
-				break
+		// Verified joins are stored parent-first. Walk back to the sole
+		// surviving ancestor, including subsequent one-to-one replacements.
+		parent := id
+		for i := len(b.FaceMerges) - 1; i >= 0; i-- {
+			m := b.FaceMerges[i]
+			if slices.Contains(m.Children, parent) {
+				parent = m.Parent
+			}
+		}
+		if parent != id {
+			if live, err := b.liveFace(parent); err == nil {
+				out.Status, out.Candidates = TopoRefMerged, []TopoID{live}
 			}
 		}
 	}
@@ -335,8 +407,12 @@ func (b *BuildResult) boundaryCandidates(out TopoRefOutcome, names ...TopoID) To
 			if vertex == "" {
 				continue
 			}
-			for _, f := range strings.Split(strings.TrimPrefix(string(vertex), "vertex:"), "|") {
-				if groups[2][TopoID(f)] {
+			// Each supporting face must explain a different incident plane.
+			// Two old supports may have merged into the same survivor.
+			faces := vertex.SupportFaces()
+			for i, f := range faces {
+				p, q := faces[(i+1)%3], faces[(i+2)%3]
+				if groups[2][f] && (groups[0][p] && groups[1][q] || groups[0][q] && groups[1][p]) {
 					out.Candidates = append(out.Candidates, vertex)
 					break
 				}
@@ -359,25 +435,16 @@ func (b *BuildResult) Descendants(id TopoID) TopoRefOutcome {
 		if b == nil || b.Retained || b.HistoryLimited {
 			return out
 		}
-		live, err := b.liveVertex(id)
+		_, live, err := b.resolveVertex(b.BodyTess, id)
 		if err != nil {
 			if names := id.SupportFaces(); len(names) == 3 {
 				return b.boundaryCandidates(out, names...)
 			}
 			return out
 		}
-		names := strings.Split(strings.TrimPrefix(string(live), "vertex:"), "|")
-		e, i, err := topologySet(b.BodyTess).edge(makeEdgeID(TopoID(names[0]), TopoID(names[1]), 0))
-		if err == nil {
-			if _, err = b.vertexOn(b.BodyTess[i], e, id); err == nil {
-				out.Status, out.NewTopoID = TopoRefUnchanged, live
-				if live != id {
-					out.Status = TopoRefRemapped
-				}
-			}
-		}
-		if out.Status == TopoRefMissing && len(b.FaceMerges) > 0 {
-			return b.boundaryCandidates(out, TopoID(names[0]), TopoID(names[1]), TopoID(names[2]))
+		out.Status, out.NewTopoID = TopoRefUnchanged, live
+		if live != id {
+			out.Status = TopoRefRemapped
 		}
 		return out
 	}

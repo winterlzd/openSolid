@@ -52,6 +52,7 @@ export interface PartAdvDraftFields {
   keepBodies?: boolean;
   equalSpacing?: boolean;
   tangentAlign?: boolean;
+  patternOrigin?: Vec3;
 }
 
 export type EvalShadingMode = "none" | "zebra" | "curvature";
@@ -109,6 +110,10 @@ export function resizeRadiusStations(values: number[], count: number): number[] 
 }
 
 export function applyPartAdvDraftToInput(d: FeatureDraft & PartAdvDraftFields, out: FeatureInput): FeatureInput {
+  const origin = d.kind === "sketchPattern" ? d.patternOrigin : undefined;
+  if (origin && ![origin.x, origin.y, origin.z].every(Number.isFinite)) {
+    throw new Error("请输入有效的阵列定位点坐标");
+  }
   const variable = d.kind === "fillet" && d.filletType === "variable";
   const stations = variable && d.radiusStations?.length ? d.radiusStations : undefined;
   const legacy = variable && !stations;
@@ -152,6 +157,7 @@ export function applyPartAdvDraftToInput(d: FeatureDraft & PartAdvDraftFields, o
     keepBodies: d.keepBodies,
     equalSpacing: d.equalSpacing,
     tangentAlign: d.tangentAlign,
+    patternOrigin: origin && { ...origin },
   };
 }
 
@@ -731,13 +737,36 @@ export function renderPartAdvFeatureFields(
 
   // 15. Sketch-Driven Pattern
   if (draft.kind === "sketchPattern") {
+    const axes = ["x", "y", "z"] as const;
+    let origin = draft.patternOrigin ?? {x: 0, y: 0, z: 0};
     body.appendChild(makeAdvGroup("草图驱动的阵列", `
       <div class="pm-row"><label>参考点草图</label><select id="adv-sketch">${sketchOpts(draft.sketchId)}</select></div>
       <div class="pm-row"><label>要阵列特征</label><select id="adv-src">${featOpts(draft.sourceFeature)}</select></div>
-      <div class="pm-note">将在所选草图的每个点实体位置放置阵列实例。</div>
+      <label class="pm-check"><input type="checkbox" id="adv-custom-origin" ${draft.patternOrigin ? "checked" : ""}/>指定源特征定位点</label>
+      ${draft.patternOrigin ? axes.map(axis => `
+        <div class="pm-row">
+          <label for="adv-origin-${axis}">世界坐标 ${axis.toUpperCase()}</label>
+          <input type="number" required step="any" id="adv-origin-${axis}" value="${Number.isFinite(origin[axis]) ? toUserUnit(origin[axis], units) : ""}"/>
+          <span class="unit">${unitStr}</span>
+        </div>`).join("") : ""}
+      <div class="pm-note">${draft.patternOrigin
+        ? "定位点会投影到草图平面，再与各草图点对齐。与投影重合的点会跳过。"
+        : "拉伸和孔可自动定位。其他源特征建议指定定位点，以支持精确阵列。"}</div>
     `));
     body.querySelector<HTMLSelectElement>("#adv-sketch")?.addEventListener("change", (e) => update({ sketchId: (e.target as HTMLSelectElement).value }));
     body.querySelector<HTMLSelectElement>("#adv-src")?.addEventListener("change", (e) => update({ sourceFeature: (e.target as HTMLSelectElement).value }));
+    body.querySelector<HTMLInputElement>("#adv-custom-origin")?.addEventListener("change", e => {
+      update({patternOrigin: (e.target as HTMLInputElement).checked ? {x: 0, y: 0, z: 0} : undefined});
+    });
+    for (const axis of axes) {
+      const field = body.querySelector<HTMLInputElement>(`#adv-origin-${axis}`);
+      field?.addEventListener("input", () => {
+        // Preserve full precision on untouched axes while the form keeps
+        // focus across preview updates. Never modify a submitted draft.
+        origin = {...origin, [axis]: fromUserUnit(field.valueAsNumber, units)};
+        update({patternOrigin: origin}, true);
+      });
+    }
     return true;
   }
 

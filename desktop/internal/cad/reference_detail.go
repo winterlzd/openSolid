@@ -8,8 +8,30 @@ import (
 
 // Each ID must identify exactly one live source. Only pre-topology files
 // (no ID) may fall back to the original coordinate-based match.
-func resolvePickedFaces(bodies []*Mesh, refs []FaceRef, planar bool) ([][]FaceRef, []FaceRef, error) {
-	return resolveFacesOn(bodies, refs, planar, nil, nil)
+func (b *BuildResult) resolvePickedFaces(bodies []*Mesh, refs []FaceRef, planar bool) ([][]FaceRef, []FaceRef, error) {
+	var aliases map[TopoID]TopoID
+	if b != nil && len(refs) != 0 {
+		if b.HistoryLimited || b.Retained {
+			for _, ref := range refs {
+				if ref.TopoID != "" {
+					return nil, nil, fmt.Errorf("无法验证面 %s 的重建历史", ref.TopoID)
+				}
+			}
+		}
+		aliases = faceAliases(b.FaceHistory)
+	}
+	return resolveFacesOn(bodies, refs, planar, nil, aliases)
+}
+
+func (b *BuildResult) resolvePlanarFace(bodies []*Mesh, id TopoID) (FaceSurface, error) {
+	if b != nil {
+		live, err := b.liveFace(id)
+		if err != nil {
+			return FaceSurface{}, err
+		}
+		id = live
+	}
+	return ResolvePlanarFace(bodies, id)
 }
 
 // Openings and custom wall selectors must see the same input topology. Do not
@@ -278,6 +300,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return effect, e
 	}
 	picks := make([]detailPick, len(hits))
+	ends := detailEndSupports(res.Bodies, hits)
 	rolls := make(map[int]rootRoll)
 	for i := range hits {
 		if !fillet {
@@ -296,6 +319,8 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 					pick.kind, pick.normal = "cylinderPlane", c.flat.Normal.Unit()
 					pick.radius, pick.center, pick.axis = c.wall.Radius, c.wall.Origin, c.wall.Normal.Unit()
 				}
+			} else {
+				pick.repeat = detailSupportPlanes(res.Bodies[hit.body].Faces, ends[hit.body], hit.straight, refs[i].TopoID)
 			}
 		}
 		picks[i] = pick

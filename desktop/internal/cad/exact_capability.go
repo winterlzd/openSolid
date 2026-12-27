@@ -88,12 +88,12 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Supports OCCT exact B-Rep surface thicken"
 	case FeatPattern:
 		return ExactSupportExact,
-			"拉伸、旋转、切除和孔的线性阵列支持 OCCT 精确导出；修饰阵列仅支持网格",
-			"Linear pattern of extrudes, revolutions and holes supports OCCT exact export"
+			"支持解析特征、平面直边修饰和嵌套实例的线性阵列",
+			"Supports linear patterns of analytic features, planar edge details and nested instances"
 	case FeatCircular:
 		return ExactSupportExact,
-			"拉伸、旋转、切除和孔的圆周阵列支持 OCCT 精确导出；修饰阵列仅支持网格",
-			"Circular pattern of extrudes, revolutions and holes supports OCCT exact export"
+			"支持解析特征、平面直边修饰和嵌套实例的圆周阵列",
+			"Supports circular patterns of analytic features, planar edge details and nested instances"
 	case FeatSurfaceNurbs, FeatSurfaceBoundary, FeatSurfaceBlend:
 		return ExactSupportMeshOnly,
 			"精确曲面需要有效的控制网或可解析截面",
@@ -108,12 +108,12 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"Analytic open surfaces support OCCT exact export (assemblies require closed solids)"
 	case FeatSweep:
 		return ExactSupportMeshOnly,
-			"带引导线扫描使用网格，相切解析路径支持扭转和变截面",
-			"Guide scaling uses the mesh. Tangent analytic paths support twist and taper."
+			"需校验解析扫描路径、引导线与截面",
+			"Validate the analytic path, guide and section."
 	case FeatBoundary:
 		return ExactSupportMeshOnly,
-			"旧版边界插值使用显示网格，直纹和自然三次边界支持 OCCT",
-			"Legacy boundary blending is mesh-only. Use ruled or natural cubic boundary solids for OCCT"
+			"需校验边界截面与插值条件",
+			"Validate boundary sections and interpolation conditions"
 	case FeatDome:
 		return ExactSupportMeshOnly,
 			"精确圆顶需要无孔的完整平面圆盘",
@@ -123,7 +123,7 @@ func ClassifyFeatureKind(kind FeatureKind) (ExactSupportTier, string, string) {
 			"精确包覆需要平面或圆柱上的解析轮廓",
 			"Exact wrapping requires a bounded planar or cylindrical profile"
 	case FeatMirror:
-		return ExactSupportExact, "支持 整体镜像", "Supports full-body mirror"
+		return ExactSupportExact, "支持实体和解析特征镜像", "Supports whole-body and analytic feature mirrors"
 	case FeatScale:
 		return ExactSupportExact, "支持以各实体质心为中心的等比或分轴缩放", "Supports uniform and axis-specific scaling about each solid centroid"
 	case FeatRib:
@@ -182,53 +182,6 @@ func ClassifyAssemblyFeatureKind(kind AssemblyFeatureKind) (ExactSupportTier, st
 	}
 }
 
-func classifySweepSketch(sk *Sketch, extrude bool) (ExactSupportTier, string, string, bool) {
-	if sk == nil {
-		return "", "", "", false
-	}
-	ellipses := 0
-	others := 0
-	for _, e := range sk.Entities {
-		if e == nil || e.Construction || e.Kind == EntityCenterline || e.Kind == EntityPoint {
-			continue
-		}
-		switch e.Kind {
-		case EntityText:
-			return ExactSupportMeshOnly,
-				"草图包含文字轮廓，当前仅支持网格建模，暂不支持 OCCT 精确导出",
-				"Sketch contains text entities, which are currently mesh-only for OCCT exact export",
-				true
-		case EntityParabola, EntityConic, EntityPartialEllipse, EntityCenterpointArcSlot:
-			if extrude {
-				if _, err := extrusionProfile(sk, nil); err != nil {
-					return ExactSupportMeshOnly, err.Error(), "Check arc slots or close a single conic with its chord", true
-				}
-				return "", "", "", false
-			}
-			return ExactSupportMeshOnly,
-				fmt.Sprintf("草图包含高级曲线图元（%s），当前暂不支持 OCCT 精确导出", e.Kind),
-				fmt.Sprintf("Sketch contains unsupported curve entity (%s) for OCCT exact export", e.Kind),
-				true
-		case EntityEllipse:
-			if !e.IsClosed() {
-				return ExactSupportMeshOnly,
-					"草图包含未闭合椭圆弧，当前暂不支持 OCCT 精确导出",
-					"Sketch contains partial ellipse arc, which is currently mesh-only for OCCT exact export",
-					true
-			}
-			ellipses++
-		default:
-			others++
-		}
-	}
-	if ellipses > 0 && (ellipses > 1 || others > 0) {
-		if info := sk.ExactProfile(); !info.Eligible {
-			return ExactSupportMeshOnly, info.Error, "Mixed ellipses require one closed outer loop and disjoint holes", true
-		}
-	}
-	return "", "", "", false
-}
-
 // ClassifyFeature evaluates the exact B-Rep capability of a single part Feature
 // in context of its Document and BuildResult.
 func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEligible, hasPriorSolid bool) ExactFeatureCapability {
@@ -242,56 +195,33 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	tier, zh, en := ClassifyFeatureKind(f.Kind)
 	switch f.Kind {
 	case FeatExtrude, FeatRevolve:
-		if f.Kind == FeatExtrude && f.EndCondition == "upToNext" {
-			if d == nil {
-				tier, zh, en = ExactSupportMeshOnly, "需要先解析下一平面", "Resolve the next plane before export"
-			} else if _, err := exactNext(f, d.Sketch(f.SketchID), build); err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Up to next requires an analytic planar limit"
-			} else {
-				tier, zh, en = ExactSupportExact, "OCCT 校验整个终止端面和扫掠区间", "OCCT checks the entire stopping cap and swept volume"
-			}
-			break
-		}
-		if d != nil && f.needsRuledExtrusion(d.Sketch(f.SketchID)) {
-			if _, err := exactSweep(f, d.Sketch(f.SketchID)); err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Drafts and inclined limits require a finite extrusion of supported analytic contours"
-			} else {
+		if d != nil {
+			if steps, err := d.exactSolidSweeps(f, build); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Check the analytic section, selected regions and end conditions"
+			} else if len(steps) > 1 {
+				zh, en = "支持 OCCT 独立区域、嵌套岛及内孔", "Supports multiple OCCT regions, nested islands and holes"
+			} else if f.EndCondition == "upToNext" {
+				zh, en = "OCCT 校验整个终止端面和扫掠区间", "OCCT checks the entire stopping cap and swept volume"
+			} else if f.needsRuledExtrusion(d.Sketch(f.SketchID)) {
 				zh, en = "支持 OCCT 解析截面拔模及平面终止", "Supports exact tapered extrusions and planar limits"
 			}
-			break
-		} else if f.Kind == FeatExtrude {
-			switch f.EndCondition {
-			case "", "blind", "twoDir", "midplane", "through":
-			case "upToSurface", "offsetFromSurface", "upToVertex":
-				if d != nil {
-					if _, err := targetDepth(d.Sketch(f.SketchID), f); err != nil {
-						tier, zh, en = ExactSupportMeshOnly, err.Error(), "An exact extrusion needs a resolved parallel plane or vertex"
-					}
-				}
-			default:
-				tier = ExactSupportMeshOnly
-				zh = fmt.Sprintf("终止条件 %q 当前仅支持网格建模，暂不支持 OCCT 精确导出", f.EndCondition)
-				en = fmt.Sprintf("End condition %q is currently mesh-only and not supported by OCCT exact export", f.EndCondition)
-			}
-			if tier == ExactSupportExact && (f.Through || f.EndCondition == "through") && (f.Op != "cut" || f.Midplane || f.Both) {
-				tier = ExactSupportMeshOnly
-				zh = "完全贯穿仅支持单向拉伸切除的 OCCT 精确导出"
-				en = "Through-all exact export only supports single-direction cut extrudes"
+		}
+	case FeatHole:
+		if d != nil && build != nil {
+			if _, err := exactHoles(f, d.Sketch(f.SketchID)); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Check the hole section and placement points"
 			}
 		}
-		if tier == ExactSupportExact && d != nil {
-			sk, err := selectedExactSketch(f, d.Sketch(f.SketchID))
-			if err == nil && f.Thin {
-				if len(f.ContourIDs) > 0 {
-					err = fmt.Errorf("薄壁选区暂不支持精确交换")
-				} else {
-					sk, err = analyticThin(sk, f.ThinThickness, 0, f.ThinType)
-				}
+	case FeatThicken:
+		if d != nil && build != nil && !f.Suppressed && !build.RolledBack[f.ID] {
+			if _, err := d.exactThickening(f, build); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Check the surface and analytic offset"
 			}
-			if err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Selected contours require mesh modeling"
-			} else if st, szh, sen, overridden := classifySweepSketch(sk, f.Kind == FeatExtrude); overridden {
-				tier, zh, en = st, szh, sen
+		}
+	case FeatPipe:
+		if d != nil && build != nil {
+			if _, err := d.exactPipe(f); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Check the pipe path, section and bend radius"
 			}
 		}
 	case FeatStructuralMember, FeatWeldmentTrim, FeatEndCap, FeatGusset, FeatWeldBead:
@@ -354,7 +284,7 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 		if build != nil && d != nil {
 			if _, err := d.exactBodies(f, build); err != nil {
 				if f.Kind == FeatMirror && exactSourceEligible && build.bodyInputs[f.ID] > 0 {
-					zh, en = "支持单个解析特征镜像", "Supports reflection of one analytic feature"
+					zh, en = "支持解析特征及实例镜像", "Supports reflection of analytic features and their instances"
 				} else {
 					tier, zh, en = ExactSupportMeshOnly, err.Error(), "Body operation needs identifiable input bodies"
 				}
@@ -363,13 +293,13 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	case FeatSweep:
 		if d != nil {
 			if _, err := d.exactProfileSweep(f); err != nil {
-				zh, en = err.Error(), "Use a tangent path, rounded polyline or cylindrical helix with adequate clearance, without guides"
+				zh, en = err.Error(), "Use a tangent path, rounded polyline or cylindrical helix with adequate clearance and compatible guides"
 			} else {
 				tier, zh, en = ExactSupportExact, "支持 OCCT 截面扫描、沿弧长扭转和变截面", "Supports OCCT sweeps with twist and taper along the spine"
 			}
 		}
 	case FeatBoundary:
-		if d != nil && (f.Ruled || f.naturalLoft() || f.controlledLoft()) {
+		if d != nil {
 			if _, err := d.exactLoft(f); err != nil {
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Invalid analytic boundary sections or guides"
 			} else {
@@ -377,34 +307,45 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 			}
 		}
 	case FeatLoft:
+		if d == nil {
+			break
+		}
 		if f.naturalLoft() {
 			if _, err := d.exactLoft(f); err != nil {
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Invalid natural cubic loft sections"
 			} else {
 				zh, en = "支持 OCCT 精确自然三次放样", "Supports exact OCCT natural cubic lofts"
 			}
+		} else if f.Ruled && build != nil {
+			if _, err := d.exactLoft(f); err != nil {
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Check the ruled loft sections"
+			}
 		} else if !f.Ruled {
 			if _, err := d.exactLoft(f); err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Controlled lofts require two closed single contours without guides"
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Check the loft sections, guides and continuity constraints"
 			} else {
-				tier, zh, en = ExactSupportExact, "支持 OCCT 双截面独立端部控制放样", "Supports OCCT lofts with independent end conditions"
+				tier, zh, en = ExactSupportExact, "支持 OCCT 平滑截面插值放样", "Supports OCCT loft interpolation"
 			}
 		}
 	case FeatPattern, FeatCircular, FeatCurvePattern, FeatSketchPattern:
-		if d != nil && f.Kind == FeatCurvePattern && f.SourceFeature == "" && build != nil && build.bodyInputs[f.ID] == 1 {
+		if f.SourceFeature == "" && f.Op != "" && f.Op != "boss" {
+			tier, zh, en = ExactSupportMeshOnly, "切除或合并阵列需要明确的源特征", "Cut or merged patterns need an explicit source feature"
+			break
+		}
+		if d != nil && d.wholeBodyPattern(f, build) {
 			if _, err := d.exactBodyPattern(f); err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "A single-body curve pattern needs an analytic path and at most 500 copies"
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "A single-body pattern needs analytic placements and at most 500 copies"
 			}
 			break
 		}
 		if !exactSourceEligible {
 			tier = ExactSupportMeshOnly
-			zh = "精确阵列需要可精确重建的拉伸、旋转、扫描、管路、放样、边界或孔"
-			en = "Exact patterns require a supported extrusion, revolution, sweep, pipe, loft, boundary or hole"
-		} else if d != nil && (f.Kind == FeatCurvePattern || f.Kind == FeatSketchPattern) {
+			zh = "精确阵列需要可精确重建的源特征或实例"
+			en = "Exact patterns require a repeatable analytic source feature or instance"
+		} else if d != nil {
 			items, err := d.patternPlacements(f)
 			if err != nil {
-				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Driven patterns require analytic seed positions or a supported path"
+				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Check the requested pattern, analytic positions and path"
 			} else if len(items) > 2047 {
 				tier, zh, en = ExactSupportMeshOnly, "阵列超出精确交换容量", "Too many copies for exact exchange"
 			}
@@ -531,7 +472,7 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 		}
 		active := !f.Suppressed && (build == nil || !build.RolledBack[f.ID])
 		seedID := f.SourceFeature
-		if seedID == "" && (f.Kind == FeatCurvePattern || f.Kind == FeatSketchPattern) {
+		if seedID == "" && (f.Kind == FeatCurvePattern || f.Kind == FeatSketchPattern || f.Kind == FeatMirror) {
 			if seed := d.patternSeed(f); seed != nil {
 				seedID = seed.ID
 			}
@@ -555,7 +496,7 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 			if !f.IsOpenSurface() {
 				hasPriorSolid = true
 			}
-			if canPatternExactly(f.Kind) {
+			if d.repeatableFeature(f, build, exactSources[seedID]) {
 				exactSources[f.ID] = true
 			}
 		}
@@ -587,6 +528,15 @@ func (d *Document) ExactReadiness(build *BuildResult) (ExactReadinessSummary, []
 		MeshOnlyFeatures:    meshOnly,
 	}
 	populateReadinessMessages(&summary, false, hasModel, hasBuildErr || hasFeatureError)
+	if ready && build != nil && build.Kernel.Source == "mesh" {
+		// Static eligibility does not turn a failed worker evaluation into a
+		// usable solid. A subsequent exact request may retry the same plan.
+		summary.Ready = false
+		summary.Summary = "仅网格预览 · 尚无已验证的 B-Rep"
+		summary.SummaryEN = "Mesh preview only · no verified B-Rep"
+		summary.Warning = build.Kernel.Reason
+		summary.WarningEN = "OCCT verification failed or is unavailable"
+	}
 	if ready && build != nil && build.Kernel.Source == "archive" {
 		// The original B-Rep is available for an exact request. No worker has
 		// validated it in this session, so do not advertise an OCCT checkpoint.

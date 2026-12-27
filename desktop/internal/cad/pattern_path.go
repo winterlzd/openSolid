@@ -171,10 +171,23 @@ func (d *Document) curvePlacements(f *Feature, allowDisplay bool) ([]patternPlac
 	return out, nil
 }
 
-// An implicit curve pattern of a single body may include prior bores,
+// An implicit sketch pattern can copy a whole body with a supplied anchor.
+// Keep using analytic input frames when the original seed is still available.
+func (d *Document) wholeBodyPattern(f *Feature, build *BuildResult) bool {
+	if f.SourceFeature != "" || build == nil || build.bodyInputs[f.ID] != 1 {
+		return false
+	}
+	if f.Kind == FeatSketchPattern {
+		seed := d.patternSeed(f)
+		return seed == nil || !canPatternExactly(seed.Kind)
+	}
+	return f.Kind == FeatCurvePattern
+}
+
+// An implicit pattern of a single body may include prior bores,
 // dress-ups or an imported solid. Preserve that complete B-Rep in each copy.
 func (d *Document) exactBodyPattern(f *Feature) (ExactStep, error) {
-	items, err := d.curvePlacements(f, false)
+	items, err := d.patternPlacements(f)
 	if err != nil {
 		return ExactStep{}, err
 	}

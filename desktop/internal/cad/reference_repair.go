@@ -83,7 +83,14 @@ func (d *Document) repairSlots(owner string, b *BuildResult) []repairSlot {
 		for _, id := range f.thicknessFaceIDs() {
 			face(f.ID, "自定义壁厚", &FaceRef{TopoID: TopoID(id)}, false, nil)
 		}
-		faces(f.ID, "目标面", f.TargetFaces)
+		if f.EndCondition == "upToVertex" && len(f.TargetFaces) == 1 {
+			ref := &f.TargetFaces[0]
+			if slot := add(f.ID, "终止顶点", "vertex", ref.TopoID, "vertex"); slot != nil {
+				slot.face = ref
+			}
+		} else {
+			faces(f.ID, "目标面", f.TargetFaces)
+		}
 		face(f.ID, "参考平面", f.MirrorPlaneFace, true, nil)
 		edge(f.ID, "参考轴", f.AxisRef)
 		if w := f.Weldment; w != nil {
@@ -304,7 +311,14 @@ type endpointChoice struct {
 // edge at the point's original history position. Changing the source to an
 // unrelated edge remains a separate explicit edge repair.
 func endpointChoices(set, current *BuildResult, p *RefPoint) map[TopoID]endpointChoice {
-	line := repairLineage(set, current, p.EdgeID)
+	return repairSlot{point: p, ReferenceBinding: ReferenceBinding{From: p.VertexID}}.vertexChoices(set, current)
+}
+
+func (s repairSlot) vertexChoices(set, current *BuildResult) map[TopoID]endpointChoice {
+	var line TopoRefOutcome
+	if s.point != nil {
+		line = repairLineage(set, current, s.point.EdgeID)
+	}
 	wanted := faceSet{}
 	if line.NewTopoID != "" {
 		wanted[line.NewTopoID] = true
@@ -322,7 +336,7 @@ func endpointChoices(set, current *BuildResult, p *RefPoint) map[TopoID]endpoint
 		var points []Vec3
 		for i := range body.EdgeGroups {
 			e := &body.EdgeGroups[i]
-			if wanted[e.ID] && ix.edges[e.ID] == e && e.CurveKind == "line" {
+			if (s.point == nil || wanted[e.ID]) && ix.edges[e.ID] == e && e.CurveKind == "line" {
 				edges = append(edges, e)
 				points = append(points, e.Start, e.End)
 			}
@@ -330,8 +344,16 @@ func endpointChoices(set, current *BuildResult, p *RefPoint) map[TopoID]endpoint
 		vertices := body.VertexIDs(points)
 		for i, point := range points {
 			id := vertices[point]
-			if id == "" || id == p.VertexID {
+			if id == "" || id == s.From {
 				continue
+			}
+			// An extrusion may select any verified corner. Count it once,
+			// on the same canonical edge used by resolveVertex.
+			if s.point == nil {
+				faces := id.SupportFaces()
+				if len(faces) != 3 || edges[i/2].ID != makeEdgeID(faces[0], faces[1], 0) {
+					continue
+				}
 			}
 			if _, dup := out[id]; dup {
 				out[id] = endpointChoice{}
@@ -383,7 +405,7 @@ func (d *Document) ReferenceTargets(owner string, from TopoID, b *BuildResult) (
 			out = append(out, c)
 		}
 		if s.Kind == "vertex" {
-			for _, c := range endpointChoices(set, b, s.point) {
+			for _, c := range s.vertexChoices(set, b) {
 				add(c.ReferenceTarget)
 			}
 		} else {
@@ -443,15 +465,19 @@ func (d *Document) TrialReferenceRepair(owner string, replacements map[string]st
 		from := string(s.From)
 		if to, ok := replacements[from]; ok {
 			if s.Kind == "vertex" {
-				if len(replacements) != 1 {
+				if s.point != nil && len(replacements) != 1 {
 					return nil, nil, fmt.Errorf("请分别重选参考点的边线和端点")
 				}
-				c, ok := endpointChoices(set, before, s.point)[TopoID(to)]
+				c, ok := s.vertexChoices(set, before)[TopoID(to)]
 				if !ok {
 					return nil, nil, fmt.Errorf("顶点不在可验证的来源边上，请重新选择")
 				}
-				forward := c.edge.End.Sub(c.edge.Start).Unit()
-				s.point.EdgeID, s.point.VertexID, s.point.Forward, s.point.Fraction = c.edge.ID, c.ID, &forward, c.fraction
+				if s.point != nil {
+					forward := c.edge.End.Sub(c.edge.Start).Unit()
+					s.point.EdgeID, s.point.VertexID, s.point.Forward, s.point.Fraction = c.edge.ID, c.ID, &forward, c.fraction
+				} else {
+					*s.face = FaceRef{TopoID: c.ID, Point: c.Point}
+				}
 				used[from] = true
 				continue
 			}

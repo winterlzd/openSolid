@@ -68,33 +68,14 @@ func faceAliases(history []FaceStep) map[TopoID]TopoID {
 		// All replacements in a feature are simultaneous. Only follow
 		// descendants from later features, never another sibling rename.
 		nextStep := map[TopoID]TopoID{}
-		parents := map[TopoID]TopoID{}
-		for _, m := range step.Modified {
-			for _, child := range m.NewTopoIDs {
-				if old, ok := parents[child]; ok && old != m.OldTopoID {
-					parents[child] = ""
-				} else {
-					parents[child] = m.OldTopoID
-				}
+		for old, m := range step.changes() {
+			target := m.uniqueTarget()
+			if successor, ok := aliases[target]; ok {
+				target = successor
 			}
-		}
-		for _, m := range step.Modified {
-			var target TopoID
-			if !m.WasSplit && len(m.NewTopoIDs) == 1 && parents[m.NewTopoIDs[0]] == m.OldTopoID {
-				target = m.NewTopoIDs[0]
-				if successor, ok := aliases[target]; ok {
-					target = successor
-				}
-			}
-			if prev, ok := nextStep[m.OldTopoID]; ok && prev != target {
-				target = ""
-			}
-			nextStep[m.OldTopoID] = target
+			nextStep[old] = target
 		}
 		maps.Copy(aliases, nextStep)
-		for _, old := range step.Deleted {
-			aliases[old] = ""
-		}
 	}
 	return aliases
 }
@@ -108,7 +89,7 @@ func (r *faceRecorder) capture(b *BuildResult, feature string) {
 	}
 	live := faceSet{}
 	children := map[TopoID][]TopoID{}
-	var replaced TopoID
+	replaced := faceSet{}
 	var step FaceStep
 	step.FeatureID = feature
 	for _, m := range b.Bodies {
@@ -125,8 +106,8 @@ func (r *faceRecorder) capture(b *BuildResult, feature string) {
 			}
 			sf := m.Faces[id]
 			if sf.replaces != "" && sf.FeatureID == feature && r.active[sf.replaces] {
-				replaced = sf.replaces
-				children[replaced] = append(children[replaced], id)
+				replaced[sf.replaces] = true
+				children[sf.replaces] = append(children[sf.replaces], id)
 			} else if sf.ParentID != "" && sf.SplitBy == feature && r.active[sf.ParentID] {
 				children[sf.ParentID] = append(children[sf.ParentID], id)
 			} else {
@@ -145,7 +126,7 @@ func (r *faceRecorder) capture(b *BuildResult, feature string) {
 			ids = append(ids, id)
 		}
 		slices.Sort(ids)
-		step.Modified = append(step.Modified, TopoModifiedEntry{OldTopoID: id, NewTopoIDs: ids, WasSplit: id != replaced || len(ids) > 1})
+		step.Modified = append(step.Modified, TopoModifiedEntry{OldTopoID: id, NewTopoIDs: ids, WasSplit: !replaced[id] || len(ids) > 1})
 		r.count += len(ids)
 	}
 	r.active = live
@@ -176,17 +157,17 @@ func (b *BuildResult) FaceDescendants(id TopoID) TopoRefOutcome {
 			continue
 		}
 		next := faceSet{}
+		changes := step.changes()
 		for old := range ids {
-			result := step.resolveExisting(old)
-			switch result.Status {
-			case TopoRefSplit, TopoRefMerged:
-				split = split || result.Status == TopoRefSplit
-				merged = merged || result.Status == TopoRefMerged
-				for _, child := range result.Candidates {
-					next[child] = true
-				}
-			case TopoRefRemapped, TopoRefUnchanged:
-				next[result.NewTopoID] = true
+			change, ok := changes[old]
+			if !ok {
+				next[old] = true
+				continue
+			}
+			split = split || change.WasSplit
+			merged = merged || change.WasMerged
+			for _, child := range change.NewTopoIDs {
+				next[child] = true
 			}
 		}
 		ids = next

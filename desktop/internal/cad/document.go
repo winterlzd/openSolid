@@ -1832,6 +1832,7 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 			return err
 		}
 	}
+	d.upgradeContourIDs()
 	return nil
 }
 

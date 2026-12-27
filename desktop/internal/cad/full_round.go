@@ -118,7 +118,7 @@ func (d *Document) BuildFullRoundFillet(f *Feature, res *BuildResult) (*Mesh, er
 	if len(refs) != 3 {
 		return nil, fmt.Errorf("完整圆角应按侧面、中心面、另一侧面选择 3 个相邻面")
 	}
-	selected, updated, err := resolvePickedFaces(res.Bodies, refs, true)
+	selected, updated, err := res.resolvePickedFaces(res.Bodies, refs, true)
 	if err != nil {
 		return nil, err
 	}

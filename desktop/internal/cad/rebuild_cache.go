@@ -116,6 +116,11 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 
 func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult) {
 	size := int64(360+len(res.detailPicks[f.ID])*192+len(res.wallPicks[f.ID])*88) + meshBytes(res.Effects[f.ID])
+	for _, pick := range res.detailPicks[f.ID] {
+		if pick.repeat != nil {
+			size += 128
+		} // analytic supports and edge name
+	}
 	for _, m := range res.Bodies {
 		size += meshBytes(m)
 	}

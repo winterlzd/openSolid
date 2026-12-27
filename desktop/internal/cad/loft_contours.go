@@ -25,6 +25,12 @@ func loftProfileRings(s *Sketch, anchors []string) ([]*Sketch, []string, error) 
 		}
 		return nil, nil, err
 	}
+	return splitLoftProfileRings(s, anchors, rings)
+}
+
+// Separate the validated rings from the optional legacy fallback above.
+// Exact sweeps must reject an invalid profile even when it can be drawn.
+func splitLoftProfileRings(s *Sketch, anchors []string, rings [][]exactSeg) ([]*Sketch, []string, error) {
 	if len(anchors) == 0 && len(rings) < 2 {
 		return nil, nil, nil
 	}
@@ -233,7 +239,12 @@ func (d *Document) exactHollowLoft(f *Feature) (ExactStep, error) {
 	if err != nil {
 		return ExactStep{}, err
 	}
-	values := []float64{loftContoursOp, float64(len(lofts)), 0, f.solidMode()}
+	return encodeLoftSkins(lofts, f.solidMode())
+}
+
+func encodeLoftSkins(lofts []*surfaceLoft, mode float64) (ExactStep, error) {
+	var err error
+	values := []float64{loftContoursOp, float64(len(lofts)), 0, mode}
 	for _, l := range lofts {
 		var skin []float64
 		if l.interpolation != nil {

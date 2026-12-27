@@ -11,7 +11,8 @@ import (
 type ExactProfileInfo struct {
 	Eligible   bool    `json:"eligible"`
 	Error      string  `json:"error,omitempty"`
-	Area       float64 `json:"area,omitempty"` // net mm²
+	Area       float64 `json:"area,omitempty"`    // net mm²
+	Regions    int     `json:"regions,omitempty"` // material regions, excluding holes
 	Loops      int     `json:"loops,omitempty"`
 	Lines      int     `json:"lines,omitempty"`
 	Arcs       int     `json:"arcs,omitempty"`
@@ -24,12 +25,18 @@ type ExactProfileInfo struct {
 // ExactProfile checks the section for an ordinary, untapered extrusion.
 func (s *Sketch) ExactProfile() ExactProfileInfo {
 	var info ExactProfileInfo
-	if _, err := extrusionProfile(s, &info); err != nil {
+	var regions []profileRegion
+	sk, err := expandProfileText(s)
+	if err == nil {
+		_, err = extrusionRegions(sk, &info, &regions)
+	}
+	if err != nil {
 		return ExactProfileInfo{Error: err.Error()}
 	}
 	if !isFinite(info.Area) || info.Area <= 0 {
 		return ExactProfileInfo{Error: "精确截面面积无效"}
 	}
+	info.Regions = max(1, len(regions))
 	info.Eligible = true
 	return info
 }

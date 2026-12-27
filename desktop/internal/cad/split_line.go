@@ -89,7 +89,7 @@ func splitLine(bodies []*Mesh, sk *Sketch, targets []FaceRef, id string, res *Bu
 	if len(bodies) == 0 || sk == nil {
 		return nil, nil, fmt.Errorf("分割线需要已有实体和投影草图")
 	}
-	chosen, resolved, err := resolvePickedFaces(bodies, targets, false)
+	chosen, resolved, err := res.resolvePickedFaces(bodies, targets, false)
 	if err != nil {
 		return nil, nil, err
 	}

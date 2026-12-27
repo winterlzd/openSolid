@@ -70,16 +70,8 @@ func (d *Document) straightSweepSections(f *Feature) (*surfaceLoft, error) {
 	section.parameterize(true)
 	last := section
 	last.plane.Origin = end
-	if scale != 1 {
-		last.segs = slices.Clone(section.segs)
-		for i := range last.segs {
-			s := &last.segs[i]
-			s.p0, s.p1 = s.p0.Scale(scale), s.p1.Scale(scale)
-			s.center, s.radius = s.center.Scale(scale), s.radius*scale
-			if !isFiniteVec2(s.p0) || !isFiniteVec2(s.p1) || s.p0.Dist(s.p1) <= surfaceJoinTol {
-				return nil, fmt.Errorf("扫描末端缩放后的截面边退化")
-			}
-		}
+	if err := last.scaleSweepProfile(scale); err != nil {
+		return nil, err
 	}
 	// Correspondence is inherited, not independently fitted or seam-aligned.
 	return &surfaceLoft{sections: []surfaceSection{section, last}, breaks: section.knots, closed: true}, nil
@@ -98,4 +90,23 @@ func (d *Document) exactStraightSweep(f *Feature) (ExactStep, error) {
 	}
 	values, err := sweep.exactSections(mode, f.solidMode())
 	return ExactStep{Kind: exactRuledSolid, Values: values}, err
+}
+
+// Keep the station plane orthonormal. Scale local controls about the
+// profile origin, including off-axis arc centres and spline handles.
+func (s *surfaceSection) scaleSweepProfile(scale float64) error {
+	if scale == 1 {
+		return nil
+	}
+	s.segs = slices.Clone(s.segs)
+	for i := range s.segs {
+		e := &s.segs[i]
+		e.p0, e.p1 = e.p0.Scale(scale), e.p1.Scale(scale)
+		e.center, e.radius = e.center.Scale(scale), e.radius*scale
+		e.ctrl1, e.ctrl2 = e.ctrl1.Scale(scale), e.ctrl2.Scale(scale)
+		if !isFiniteVec2(e.p0) || !isFiniteVec2(e.p1) || e.p0.Dist(e.p1) <= surfaceJoinTol {
+			return fmt.Errorf("扫描缩放后的截面边退化")
+		}
+	}
+	return nil
 }

@@ -11,6 +11,10 @@ import (
 // meets that chord only at its endpoints. Do not route other mixes through
 // this shortcut, or advertise support for draft, offset or revolution.
 func extrusionProfile(sk *Sketch, info *ExactProfileInfo) ([]float64, error) {
+	return extrusionRegions(sk, info, nil)
+}
+
+func extrusionRegions(sk *Sketch, info *ExactProfileInfo, regions *[]profileRegion) ([]float64, error) {
 	if sk == nil {
 		return nil, fmt.Errorf("草图为空")
 	}
@@ -37,7 +41,7 @@ func extrusionProfile(sk *Sketch, info *ExactProfileInfo) ([]float64, error) {
 		return chordProfile(conic, chord, info)
 	}
 	if slots == 0 {
-		return prepareExactProfile(sk, info)
+		return collectExactRegions(sk, info, nil, regions)
 	}
 	if count+3*slots > exactMaxProfileSegs {
 		return nil, fmt.Errorf("精确轮廓最多支持 %d 段", exactMaxProfileSegs)
@@ -61,7 +65,7 @@ func extrusionProfile(sk *Sketch, info *ExactProfileInfo) ([]float64, error) {
 		}
 		expanded.Entities = append(expanded.Entities, arcs...)
 	}
-	return prepareExactProfile(expanded, info)
+	return collectExactRegions(expanded, info, nil, regions)
 }
 
 type quadraticSpan struct {

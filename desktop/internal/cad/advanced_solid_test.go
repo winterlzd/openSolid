@@ -342,7 +342,11 @@ func TestControlledLoftExactScope(t *testing.T) {
 	b.Plane.Origin.X = 0
 	f.LoftContinuity = ""
 	if cap := ClassifyFeature(d, nil, f, false, false); cap.Tier != ExactSupportMeshOnly {
-		t.Fatal("ordinary smooth loft was promoted to a controlled profile")
+		t.Fatal("legacy circular seams must not be silently realigned")
+	}
+	b.Plane = p
+	if cap := ClassifyFeature(d, nil, f, false, false); cap.Tier != ExactSupportExact {
+		t.Fatalf("aligned legacy loft missing: %+v", cap)
 	}
 	f.LoftContinuity = "normal"
 	f.GuideSketchIDs = []string{"guide"}

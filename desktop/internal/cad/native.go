@@ -162,6 +162,7 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 			}
 		}
 	}
+	var rejected *nativeCheckpoint
 	fail := func(err error) error {
 		b.Kernel.Source = "mesh"
 		b.Kernel.Reason = err.Error()
@@ -172,6 +173,9 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 		if d.RequireExact {
 			return err
 		}
+		// A transient unsupported edit must not evict unrelated, verified
+		// prefixes. Keep them as candidates only, never as the current result.
+		b.rememberNative(previous, rejected)
 		return nil
 	}
 	if len(b.Bodies) == 0 && len(b.Surfaces) == 0 && b.Error == "" {
@@ -190,7 +194,7 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 	b.Kernel.Steps = len(plan.Steps)
 	digest, resume := previous.matchNative(plan)
 	request := plan
-	var match, rejected *nativeCheckpoint
+	var match *nativeCheckpoint
 	if resume != nil {
 		b.Kernel.ReusedSteps = resume.count
 		if resume.count == len(plan.Steps) {
@@ -344,12 +348,23 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 			}
 		}
 	}
-	if cp.metrics.Solids == 0 || int(cp.metrics.Solids) != len(b.Bodies) {
+	// One logical feature body may contain several disjoint OCCT
+	// solids. Keep their native tessellations and mass together. Never
+	// infer a grouping when there are multiple logical candidates.
+	aggregate := len(b.Bodies) == 1 && cp.metrics.Solids > 1 && cp.metrics.SurfaceFaces == 0
+	if cp.metrics.Solids == 0 || !aggregate && int(cp.metrics.Solids) != len(b.Bodies) {
 		return false
 	}
 	_, parts, sheet, _, areas, err := cp.body.decodeParts(true)
-	if err != nil || len(parts) != len(b.Bodies) {
+	if err != nil || len(parts) != int(cp.metrics.Solids) {
 		return false
+	}
+	if aggregate {
+		joined := &Mesh{}
+		for _, part := range parts {
+			joined.Append(part.mesh)
+		}
+		parts = []displayPart{{mesh: joined, metrics: cp.metrics}}
 	}
 	if active >= 0 && sheet != nil && len(sheet.Faces) == 1 {
 		for id := range sheet.Faces {

@@ -10,7 +10,7 @@ import (
 // whereas a mesh repeats each ID for every triangle and can retain stale
 // surfaces. A duplicate or disconnected face cannot identify an owner.
 func materialOwners(build *BuildResult) map[TopoID]string {
-	if build.HistoryLimited {
+	if build.HistoryLimited || build.Retained {
 		return nil
 	}
 	owners := make(map[TopoID]string)
@@ -26,8 +26,12 @@ func materialOwners(build *BuildResult) map[TopoID]string {
 			}
 		}
 	}
-	for anchor, live := range faceAliases(build.FaceHistory) {
-		owners[anchor] = owners[live]
+	// Simultaneous A→B and B→C must read both original owners.
+	if aliases := faceAliases(build.FaceHistory); len(aliases) > 0 {
+		current := maps.Clone(owners)
+		for anchor, live := range aliases {
+			owners[anchor] = current[live]
+		}
 	}
 	return owners
 }

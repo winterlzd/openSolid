@@ -114,11 +114,12 @@ func (d *Document) patternSeed(f *Feature) *Feature {
 	if f.SourceFeature != "" {
 		return d.Feature(f.SourceFeature)
 	}
-	if d.Imported != nil || (f.Kind != FeatCurvePattern && f.Kind != FeatSketchPattern) {
+	if d.Imported != nil || (f.Kind != FeatCurvePattern && f.Kind != FeatSketchPattern && f.Kind != FeatMirror) {
 		return nil
 	}
-	// Without an explicit feature the display code copies the first body.
-	// It represents a single feature only if nothing has subsequently edited it.
+	// Without an explicit source a driven array copies the first body,
+	// and a mirror copies all bodies. Both are replayable as a feature
+	// only for one original unmodified seed.
 	var source *Feature
 	for _, candidate := range d.Features {
 		if candidate == nil {

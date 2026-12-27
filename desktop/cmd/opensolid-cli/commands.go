@@ -1060,18 +1060,20 @@ func exportPartSingle(doc *cad.Document, build *cad.BuildResult, format, outPath
 			return "", 0, err
 		}
 	case "step", "stp":
-		summary, _ := doc.ExactReadiness(build)
-		if summary.Ready && exchange.Available() {
-			if plan, err := doc.ExactHistory(build); err == nil {
-				mode = "exact"
-				if err := writeFileAtomic(outPath, func(f *os.File) error {
-					_, e := exchange.Evaluate(plan, "step", f)
-					return e
-				}); err != nil {
-					return "", 0, err
-				}
-				break
+		// A failed OCCT operation must never silently become a faceted STEP.
+		if exchange.Available() || doc.RequireExact {
+			plan, err := doc.ExactHistory(build)
+			if err != nil {
+				return "", 0, err
 			}
+			mode = "exact"
+			if err := writeFileAtomic(outPath, func(f *os.File) error {
+				_, err := exchange.Evaluate(plan, "step", f)
+				return err
+			}); err != nil {
+				return "", 0, err
+			}
+			break
 		}
 		if err := doc.CheckModel(build); err != nil {
 			return "", 0, err
@@ -1158,18 +1160,20 @@ func exportAssemblySingle(asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, 
 			return "", 0, err
 		}
 	case "step", "stp":
-		summary, _ := asm.ExactReadiness(build)
-		if summary.Ready && exchange.Available() {
-			if plan, err := asm.ExactAssembly(build); err == nil {
-				mode = "exact"
-				if err := writeFileAtomic(outPath, func(f *os.File) error {
-					_, e := exchange.EvaluateAssembly(plan, "step", f)
-					return e
-				}); err != nil {
-					return "", 0, err
-				}
-				break
+		// A failed OCCT operation must never silently become a faceted STEP.
+		if exchange.Available() {
+			plan, err := asm.ExactAssembly(build)
+			if err != nil {
+				return "", 0, err
 			}
+			mode = "exact"
+			if err := writeFileAtomic(outPath, func(f *os.File) error {
+				_, err := exchange.EvaluateAssembly(plan, "step", f)
+				return err
+			}); err != nil {
+				return "", 0, err
+			}
+			break
 		}
 		if err := writeFileAtomic(outPath, func(f *os.File) error { return cad.WriteAssemblySTEP(f, asm, build, false) }); err != nil {
 			return "", 0, err

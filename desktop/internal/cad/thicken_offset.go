@@ -27,11 +27,6 @@ func thickenedSection(sec surfaceSection, thickness float64, reverse, midplane b
 	if !isFinite(thickness) || thickness < thickenMinThickness || thickness > thickenMaxThickness {
 		return nil, fmt.Errorf("加厚厚度无效：需在 [%g, %g] mm 范围内", thickenMinThickness, thickenMaxThickness)
 	}
-	origArea, err := validateSectionForThicken(sec)
-	if err != nil {
-		return nil, err
-	}
-
 	var dA, dB float64
 	switch {
 	case midplane:
@@ -42,6 +37,14 @@ func thickenedSection(sec surfaceSection, thickness float64, reverse, midplane b
 		dA, dB = 0, thickness
 	}
 
+	return offsetWall(sec, dA, dB)
+}
+
+func offsetWall(sec surfaceSection, dA, dB float64) ([][]exactSeg, error) {
+	origArea, err := validateSectionForThicken(sec)
+	if err != nil {
+		return nil, err
+	}
 	chainA, err := offsetExactChain(sec.segs, sec.closed, dA)
 	if err != nil {
 		return nil, err

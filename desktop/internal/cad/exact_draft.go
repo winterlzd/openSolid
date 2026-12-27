@@ -70,6 +70,10 @@ func extrusionRings(s *Sketch) ([][]exactSeg, error) {
 	if _, err := collectExactProfile(s, nil, &rings); err != nil {
 		return nil, err
 	}
+	return checkDraftRings(rings)
+}
+
+func checkDraftRings(rings [][]exactSeg) ([][]exactSeg, error) {
 	if len(rings) == 0 || len(rings) > 257 {
 		return nil, fmt.Errorf("拔模或倾斜终止需要直线、圆及圆弧轮廓，最多 256 个内孔")
 	}
@@ -173,13 +177,18 @@ func toPlaneDepth(pl Plane, rings [][]exactSeg, reverse bool, slope float64, tar
 }
 
 func exactDraftExtrusion(f *Feature, s *Sketch) (ExactStep, error) {
-	var empty ExactStep
-	if f.Kind != FeatExtrude || f.Through || f.EndCondition == "through" {
-		return empty, fmt.Errorf("拔模精确重建需要有限深度拉伸")
-	}
 	rings, err := extrusionRings(s)
 	if err != nil {
-		return empty, err
+		return ExactStep{}, err
+	}
+	return exactDraftRings(f, s, rings)
+}
+
+func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, error) {
+	var empty ExactStep
+	var err error
+	if f.Kind != FeatExtrude || f.Through || f.EndCondition == "through" {
+		return empty, fmt.Errorf("拔模精确重建需要有限深度拉伸")
 	}
 	opts := ExtrudeOptions{Depth: f.Depth, Depth2: f.Depth2, Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both, EndCondition: f.EndCondition, Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward}
 	var clip []float64

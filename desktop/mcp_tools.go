@@ -567,6 +567,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		result := map[string]any{
 			"docId": t.id, "revision": t.rev, "rollbackAfter": t.partDoc.RollbackAfter,
 			"rebuild": b.Stats, "kernel": b.Kernel, "issueCount": len(b.Issues), "issues": limitedIssues(b.Issues),
+			"brepVerified": b.Kernel.Source == "occt" && b.Kernel.Metrics != nil && !b.Retained && b.Error == "",
 		}
 		if running && job.rev == t.rev {
 			result["runningRevision"] = job.rev

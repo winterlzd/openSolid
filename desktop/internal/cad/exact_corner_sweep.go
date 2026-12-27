@@ -5,51 +5,116 @@ import (
 	"math"
 )
 
-// A sharp 3D sweep interpolates corresponding points on the profile at
-// each path vertex. It is not a round elbow or two intersecting prisms.
-// Keep the same frames as the display mesh and preserve the exact curves
-// between their sample points using degree-one rational lofts.
-func (d *Document) exactCornerSweep(f *Feature, path *Sketch3D) (ExactStep, error) {
+// A sharp sweep interpolates corresponding points on the profile at
+// each path vertex. Use the transported bisector frame and preserve each
+// analytic contour, including the inner walls, as a rational ruled skin.
+func (d *Document) exactCornerSweep(f *Feature, points []Vec3) (ExactStep, error) {
 	profile, err := d.sweepSection(f)
 	if err != nil {
 		return ExactStep{}, err
 	}
-	rings, err := extrusionRings(profile)
-	if err != nil || len(rings) != 1 {
-		return ExactStep{}, fmt.Errorf("空间折角扫描需要一个无孔封闭截面")
+	end := f.EndScale
+	if end == 0 {
+		end = 1
 	}
-	section, err := makeSurfaceSection(profile)
-	if err != nil || !section.closed || section.approx {
-		return ExactStep{}, fmt.Errorf("空间折角扫描需要直线、圆弧或圆组成的解析轮廓")
+	if !isFinite(end) || end < .01 || end > 100 {
+		return ExactStep{}, fmt.Errorf("精确扫描末端比例需在 0.01 至 100 范围内")
 	}
-	points, err := cornerPath(path)
+	var contours [][]exactSeg
+	if _, err := collectExactProfile(profile, nil, &contours); err != nil {
+		return ExactStep{}, err
+	}
+	rings, _, err := splitLoftProfileRings(profile, nil, contours)
 	if err != nil {
 		return ExactStep{}, err
+	}
+	if len(rings) == 0 {
+		rings = []*Sketch{profile}
 	}
 	stations, err := sweepStations(profile.Plane, points, false, SweepOptions{})
 	if err != nil {
 		return ExactStep{}, err
 	}
-	if err := checkCornerClearance(points, stations, profileReach(rings[0])); err != nil {
+	if len(contours) == 0 {
+		return ExactStep{}, fmt.Errorf("扫描需要闭合截面")
+	}
+	if err := checkCornerClearance(points, stations, profileReach(contours[0])*math.Max(1, end)); err != nil {
 		return ExactStep{}, err
 	}
-
-	section.parameterize(true)
-	loft := &surfaceLoft{sections: make([]surfaceSection, len(points)), closed: true}
-	for i, p := range points {
-		frame := stations.frames[i]
-		loft.sections[i] = section
-		loft.sections[i].plane = Plane{Origin: p, XDir: frame[0], YDir: frame[1]}
+	lofts := make([]*surfaceLoft, len(rings))
+	for k, ring := range rings {
+		section, err := makePatchSection(ring, true)
+		if err != nil || !section.closed || section.approx {
+			return ExactStep{}, fmt.Errorf("折角扫描第 %d 个环需要解析闭合轮廓", k+1)
+		}
+		section.parameterize(true)
+		loft := &surfaceLoft{sections: make([]surfaceSection, len(points)), closed: true}
+		for i, p := range points {
+			basis := stations.frames[i]
+			st := section
+			st.plane = Plane{Origin: p, XDir: basis[0], YDir: basis[1]}
+			scale := 1 + (end-1)*stations.cumulative[i]/stations.length
+			if err := st.scaleSweepProfile(scale); err != nil {
+				return ExactStep{}, err
+			}
+			loft.sections[i] = st
+		}
+		if err := loft.linearPatches(false); err != nil {
+			return ExactStep{}, err
+		}
+		lofts[k] = loft
 	}
-	if err := loft.linearPatches(false); err != nil {
-		return ExactStep{}, err
+	if len(lofts) > 1 {
+		return encodeLoftSkins(lofts, f.solidMode())
 	}
-	values, err := loft.exactSections(2, f.solidMode())
+	values, err := lofts[0].exactSections(2, f.solidMode())
 	return ExactStep{Kind: exactRuledSolid, Values: values}, err
 }
 
+// Preserve the path orientation chosen by the sketch chain builder. A
+// polyline returned by an arc or spline never qualifies as straight legs.
+func (d *Document) sweepLineChain(id string, minLegs int) ([]Vec3, error) {
+	if path := d.Sketch3D(id); path != nil {
+		return spatialSweepLines(path, minLegs)
+	}
+	path := d.Sketch(id)
+	if path == nil {
+		return nil, fmt.Errorf("未找到扫描路径草图")
+	}
+	section, err := makeSurfaceSection(path)
+	if err != nil || section.closed || section.approx {
+		return nil, fmt.Errorf("扫描路径需要开放直线链")
+	}
+	var lines [][2]Vec3
+	for _, e := range path.Entities {
+		if e == nil {
+			return nil, fmt.Errorf("扫描路径有空图元")
+		}
+		if e.Construction || e.Kind == EntityPoint {
+			continue
+		}
+		if e.Kind != EntityLine || len(e.Pts) != 2 {
+			return nil, fmt.Errorf("折角路径仅支持直线")
+		}
+		lines = append(lines, [2]Vec3{path.Plane.ToWorld(e.Pts[0]), path.Plane.ToWorld(e.Pts[1])})
+	}
+	local, err := path.PathPolyline()
+	if err != nil {
+		return nil, err
+	}
+	points := make([]Vec3, len(local))
+	for i, p := range local {
+		points[i] = path.Plane.ToWorld(p)
+	}
+	return matchSweepLines(points, lines, minLegs)
+}
+
 func cornerPath(path *Sketch3D) ([]Vec3, error) {
-	var lines []*Entity3D
+	return spatialSweepLines(path, 2)
+}
+
+func spatialSweepLines(path *Sketch3D, minLegs int) ([]Vec3, error) {
+	var lines [][2]Vec3
 	for _, e := range path.Entities {
 		if e == nil || e.Construction || e.Kind == Entity3DPoint || e.Kind == Entity3DCenterline {
 			continue
@@ -58,27 +123,31 @@ func cornerPath(path *Sketch3D) ([]Vec3, error) {
 			e.Pts[0].Dist(e.Pts[1]) <= surfaceJoinTol {
 			return nil, fmt.Errorf("精确空间折角路径仅支持非退化的直线")
 		}
-		lines = append(lines, e)
-	}
-	if len(lines) < 2 || len(lines) > 64 {
-		return nil, fmt.Errorf("精确空间折角扫描支持 2 至 64 段直线")
+		lines = append(lines, [2]Vec3{e.Pts[0], e.Pts[1]})
 	}
 	points, err := path.PathPolyline3D()
 	if err != nil {
 		return nil, err
 	}
-	if len(points) != len(lines)+1 || points[0].Dist(points[len(points)-1]) <= surfaceJoinTol {
+	return matchSweepLines(points, lines, minLegs)
+}
+
+func matchSweepLines(points []Vec3, lines [][2]Vec3, minLegs int) ([]Vec3, error) {
+	if len(lines) < minLegs || len(lines) > 64 {
+		return nil, fmt.Errorf("精确扫描路径需要 %d 至 64 段直线", minLegs)
+	}
+	if len(points) != len(lines)+1 || points[0].Dist(points[len(points)-1]) <= 1e-4 {
 		return nil, fmt.Errorf("空间折角扫描需要开放直线链")
 	}
-	// PathPolyline3D orders and reverses segments using the preview's
+	// The chain builder orders and reverses segments using the preview's
 	// snapping tolerance. Require every input leg to match once at the
 	// tighter exact tolerance, including legs added at the beginning.
 	for i, p := range points[1:] {
 		found := false
 		for j, e := range lines {
-			a, b := e.Pts[0], e.Pts[1]
-			if points[i].Dist(a) <= exactEndpointTol && p.Dist(b) <= exactEndpointTol ||
-				points[i].Dist(b) <= exactEndpointTol && p.Dist(a) <= exactEndpointTol {
+			a, b := e[0], e[1]
+			if points[i].Dist(a) <= surfaceJoinTol && p.Dist(b) <= surfaceJoinTol ||
+				points[i].Dist(b) <= surfaceJoinTol && p.Dist(a) <= surfaceJoinTol {
 				lines[j] = lines[len(lines)-1]
 				lines = lines[:len(lines)-1]
 				found = true
@@ -99,8 +168,9 @@ func checkCornerClearance(points []Vec3, stations *sweepStationData, reach float
 		if i > 0 && stations.segments[i-1].Add(stations.segments[i]).Len() < 1e-6 {
 			return fmt.Errorf("空间折角路径第 %d 个拐点折返", i)
 		}
-		// A ruling has direction delta+(frame1-frame0)*x, |x|<=reach.
-		// Bound its projection onto both section normals from below.
+		// A ruling has direction delta+(s1*frame1-s0*frame0)*x.
+		// On projection onto a station normal its own frame vanishes.
+		// The reach supplied here already bounds both scaled profiles.
 		// Parallel transport rotates around one common in-plane axis,
 		// so each intermediate normal is a positive combination of these
 		// two normals. All sections progress strictly in their slab.

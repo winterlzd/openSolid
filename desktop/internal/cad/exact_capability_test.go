@@ -78,8 +78,8 @@ func TestDocumentExactReadinessScenarios(t *testing.T) {
 		if summary.Ready {
 			t.Fatalf("expected readiness false when mesh_only features exist: %+v", summary)
 		}
-		if summary.MeshOnlyCount != 5 || summary.ExactCount != 1 {
-			t.Fatalf("got meshOnly=%d exact=%d, want 5 and 1: %+v", summary.MeshOnlyCount, summary.ExactCount, summary)
+		if summary.MeshOnlyCount != 4 || summary.ExactCount != 2 || caps[5].Tier != ExactSupportExact {
+			t.Fatalf("got meshOnly=%d exact=%d, want 4 and 2 including text: %+v", summary.MeshOnlyCount, summary.ExactCount, summary)
 		}
 		if !strings.Contains(summary.Warning, "边界凸台1") || !strings.Contains(summary.Warning, "平滑放样1") {
 			t.Fatalf("warning missing mesh-only feature names: %q", summary.Warning)

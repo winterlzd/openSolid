@@ -126,7 +126,7 @@ func parallelWeb(sec surfaceSection, f *Feature, b *BuildResult) ([]exactSeg, er
 				return nil, fmt.Errorf("平行筋需要一个有拓扑标识的支撑面")
 			}
 			target = &f.TargetFaces[0]
-			sf, err := ResolvePlanarFace(b.Bodies, target.TopoID)
+			sf, err := b.resolvePlanarFace(b.Bodies, target.TopoID)
 			if err != nil {
 				return nil, err
 			}

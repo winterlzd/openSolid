@@ -66,6 +66,19 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		return nil, err
 	}
 	plan := &ExactPlan{}
+	// Apply the worker request limits to the *expanded* history, including
+	// region tools, mirror frame changes and nested pattern copies.
+	remaining := 1 << 20
+	emit := func(steps ...ExactStep) error {
+		for _, step := range steps {
+			if len(plan.Steps) >= 2048 || len(step.Values) > remaining {
+				return &KernelError{FeatureID: step.Owner, Reason: "展开后的精确历史超过 2048 步或 1048576 个参数"}
+			}
+			remaining -= len(step.Values)
+			plan.Steps = append(plan.Steps, step)
+		}
+		return nil
+	}
 	if d.Imported != nil {
 		_, _, _, raw, err := d.Imported.decode(false)
 		if err != nil {
@@ -74,7 +87,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		plan.BRep = raw
 	}
 	hasBase := len(plan.BRep) > 0 && build.ImportedMetrics != nil && build.ImportedMetrics.Solids > 0
-	sources := map[string]ExactStep{}
+	sources := map[string][]ExactStep{}
 	for _, f := range d.Features {
 		if build.RolledBack[f.ID] || f.Suppressed {
 			continue
@@ -116,42 +129,62 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		case FeatLoft, FeatBoundary:
 			step, err = d.exactLoft(f)
 		case FeatThicken:
-			if d.ExactNormalWall(f) {
-				step, err = d.exactNormalWall(f, build)
-				break
-			}
-			if fill, _, e := d.trimmedFill(f, build); e != nil {
+			step, err = d.exactThickening(f, build)
+		case FeatExtrude, FeatRevolve:
+			steps, e := d.exactSolidSweeps(f, build)
+			if e != nil {
 				err = e
 				break
-			} else if fill != nil {
-				step, err = d.exactPlanarWall(f, build, fill)
-				break
 			}
-			var sweep *Feature
-			var profile *Sketch
-			sweep, profile, err = d.thickenProfile(f, build)
-			if err == nil {
-				step, err = exactSweep(sweep, profile)
+			for i := range steps {
+				tool := &steps[i]
+				if !f.Merge && (hasBase || len(plan.Steps) > 0) {
+					tool.independentBoss()
+				}
+				tool.Owner = f.ID
+				if len(steps) == 1 {
+					tool.ID = stepID(f.ID)
+				}
+				applied := *tool
+				if f.Kind == FeatExtrude && f.EndCondition == "upToNext" {
+					applied = checkedNextStep(f, build, applied)
+				}
+				if err := emit(applied); err != nil {
+					return nil, err
+				}
 			}
-		case FeatExtrude, FeatRevolve:
-			if f.Kind == FeatExtrude && f.EndCondition == "upToNext" {
-				step, err = exactNext(f, d.Sketch(f.SketchID), build)
-			} else {
-				step, err = exactSweep(f, d.Sketch(f.SketchID))
-			}
+			sources[f.ID] = steps
+			continue
 		case FeatHole:
 			step, err = exactHoles(f, d.Sketch(f.SketchID))
 		case FeatScale, FeatMirror, FeatMoveCopyBody, FeatCombine, FeatSplitBody, FeatDeleteKeepBody:
 			step, err = d.exactBodies(f, build)
-			if err != nil && f.Kind == FeatMirror && f.SourceFeature != "" && build.bodyInputs[f.ID] > 0 {
-				if src, ok := sources[f.SourceFeature]; ok && canPatternExactly(d.Feature(f.SourceFeature).Kind) {
-					var reflected []ExactStep
-					reflected, err = d.exactReflectedFeature(f, src)
-					if err == nil {
-						plan.Steps = append(plan.Steps, reflected...)
-						continue
-					}
+			if f.Kind != FeatMirror || build.bodyInputs[f.ID] == 0 {
+				break
+			}
+			source := d.patternSeed(f)
+			if source == nil {
+				break
+			}
+			src := d.instanceTools(f, build, sources[source.ID])
+			if len(src) == 0 {
+				break
+			}
+			reflected, e := d.exactReflectedFeature(f, src)
+			if e == nil {
+				// A direct whole-body mirror is cheaper. Keep the tool
+				// sequence for a later instance of only this effect.
+				sources[f.ID] = reflected
+			}
+			if err != nil {
+				if e != nil {
+					err = e
+					break
 				}
+				if err := emit(reflected...); err != nil {
+					return nil, err
+				}
+				continue
 			}
 		case FeatPlastic, FeatReplaceFace, FeatMoveFace, FeatDeleteFace, FeatDraft, FeatDome, FeatRib, FeatWrap, FeatSplitLine, FeatThread:
 			step, err = build.bodyEdits[f.ID].step()
@@ -166,25 +199,36 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		case FeatPattern, FeatCircular, FeatCurvePattern, FeatSketchPattern:
 			// The native array operator duplicates a complete part. Desktop arrays
 			// repeat only the original feature, so copy its analytic input frame.
+			if f.SourceFeature == "" && f.Op != "" && f.Op != "boss" {
+				return nil, &KernelError{FeatureID: f.ID, Reason: "切除或合并阵列需要明确的源特征"}
+			}
 			source := d.patternSeed(f)
-			if f.Kind == FeatCurvePattern && f.SourceFeature == "" && build.bodyInputs[f.ID] == 1 {
+			if d.wholeBodyPattern(f, build) {
 				step, err = d.exactBodyPattern(f)
+				if err == nil && source != nil && len(sources[source.ID]) != 0 {
+					// A later array needs only the generated copies, not
+					// the prior part duplicated by the fast body operator.
+					if copies, e := d.exactPattern(f, sources[source.ID], false); e == nil {
+						sources[f.ID] = copies
+					}
+				}
 				break
 			}
 			if source == nil {
 				return nil, &KernelError{FeatureID: f.ID, Reason: f.Name + " 需要可识别的阵列源"}
 			}
-			src, ok := sources[source.ID]
-			if !ok || !canPatternExactly(source.Kind) {
-				return nil, &KernelError{FeatureID: f.ID, Reason: f.Name + " 需要可精确重建的拉伸、旋转、扫描、管路、放样、边界或孔特征"}
+			src := d.instanceTools(f, build, sources[source.ID])
+			if len(src) == 0 {
+				return nil, &KernelError{FeatureID: f.ID, Reason: f.Name + " 需要可精确重建的源特征或实例"}
 			}
-			// Boss instances remain independent even if the original merged.
-			src = instanceMode(src, false)
-			copies, e := d.exactPattern(f, src)
+			copies, e := d.exactPattern(f, src, build.Ops[source.ID] == "merge")
 			if e != nil {
 				return nil, &KernelError{FeatureID: f.ID, Reason: fmt.Sprintf("%s，%v", f.Name, e)}
 			}
-			plan.Steps = append(plan.Steps, copies...)
+			sources[f.ID] = copies
+			if err := emit(copies...); err != nil {
+				return nil, err
+			}
 			continue
 		default:
 			return nil, &KernelError{FeatureID: f.ID, Reason: fmt.Sprintf("%s（%s）尚不支持精确交换，请使用网格导出", f.Name, f.Kind)}
@@ -195,24 +239,22 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 		// Preserve independent bodies even when their faces are coincident.
 		// Only extrusion and revolution bosses use shared kinds 0 and 1.
 		if !f.Merge && (hasBase || len(plan.Steps) > 0) {
-			switch step.Kind {
-			case 0:
-				step.Kind = exactNewExtrude
-			case 1:
-				step.Kind = exactNewRevolve
-			}
+			step.independentBoss()
 		}
 		step.ID = stepID(f.ID)
 		step.Owner = f.ID
 		for i := range cuts {
 			cuts[i].Owner = f.ID
 		}
-		sources[f.ID] = step
-		if f.Kind == FeatExtrude && f.EndCondition == "upToNext" {
-			step = checkedNextStep(f, build, step)
+		if canPatternExactly(f.Kind) || f.KnitSolid() {
+			sources[f.ID] = []ExactStep{step}
 		}
-		plan.Steps = append(plan.Steps, step)
-		plan.Steps = append(plan.Steps, cuts...)
+		if err := emit(step); err != nil {
+			return nil, err
+		}
+		if err := emit(cuts...); err != nil {
+			return nil, err
+		}
 	}
 	for _, info := range build.Surfaces {
 		if info.ConsumedBy != "" || info.ID == "import" {
@@ -230,7 +272,9 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			return nil, &KernelError{FeatureID: info.ID, Reason: fmt.Sprintf("曲面 %s，%v", info.ID, err)}
 		}
 		step.Owner = info.ID
-		plan.Steps = append(plan.Steps, step)
+		if err := emit(step); err != nil {
+			return nil, err
+		}
 	}
 	if d.Imported != nil && d.Imported.Parasolid != nil && len(plan.Steps) == 0 {
 		plan.HiddenSolids = slices.Clone(d.Imported.Parasolid.HiddenSolids)
@@ -240,6 +284,24 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 	return plan, nil
 }
 
+func (d *Document) exactThickening(f *Feature, b *BuildResult) (ExactStep, error) {
+	if d.ExactNormalWall(f) {
+		return d.exactNormalWall(f, b)
+	}
+	fill, _, err := d.trimmedFill(f, b)
+	if err != nil {
+		return ExactStep{}, err
+	}
+	if fill != nil {
+		return d.exactPlanarWall(f, b, fill)
+	}
+	sweep, profile, err := d.thickenProfile(f, b)
+	if err != nil {
+		return ExactStep{}, err
+	}
+	return exactSweep(sweep, profile)
+}
+
 func setExactFrame(p []float64, pl Plane) {
 	p[20] = 1
 	for i, v := range []Vec3{pl.Origin, pl.XDir, pl.YDir, pl.Normal()} {
@@ -247,17 +309,44 @@ func setExactFrame(p []float64, pl Plane) {
 	}
 }
 
+func (step *ExactStep) independentBoss() {
+	switch step.Kind {
+	case 0:
+		step.Kind = exactNewExtrude
+	case 1:
+		step.Kind = exactNewRevolve
+	}
+}
+
 func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
-	var step ExactStep
+	steps, err := solidProfileSteps(f, s, false)
+	if err != nil {
+		return ExactStep{}, err
+	}
+	if len(steps) != 1 {
+		return ExactStep{}, fmt.Errorf("该操作需要单一连通截面")
+	}
+	return steps[0], nil
+}
+
+func prepareSolidProfile(f *Feature, s *Sketch) (*Sketch, error) {
 	if s == nil {
-		return step, fmt.Errorf("缺少草图")
+		return nil, fmt.Errorf("缺少草图")
+	}
+	s, err := selectedExactSketch(f, s)
+	if err != nil {
+		return nil, err
+	}
+	s, err = expandProfileText(s)
+	if err != nil {
+		return nil, err
 	}
 	if f.Kind == FeatRevolve && (f.AxisEntityID != "" || f.Axis == "entity") {
 		// Express any sketch axis as the local +X axis. Transform the analytically
 		// defined entities, keeping the underlying document in its original frame.
 		origin, u, err := revolveLine(s, f.AxisEntityID)
 		if err != nil {
-			return step, err
+			return nil, err
 		}
 		pl := s.Plane
 		s = s.Clone()
@@ -274,31 +363,64 @@ func exactSweep(f *Feature, s *Sketch) (ExactStep, error) {
 			}
 		}
 	}
-	s, err := selectedExactSketch(f, s)
-	if err != nil {
-		return step, err
-	}
 	if f.Thin {
 		if len(f.ContourIDs) > 0 {
-			return step, fmt.Errorf("薄壁选区暂不支持精确交换")
+			return nil, fmt.Errorf("薄壁选区暂不支持精确交换")
 		}
 		s, err = analyticThin(s, f.ThinThickness, 0, f.ThinType)
 		if err != nil {
-			return step, err
+			return nil, err
 		}
 	}
-	if f.needsRuledExtrusion(s) {
-		return exactDraftExtrusion(f, s)
+	return s, nil
+}
+
+func solidProfileSteps(f *Feature, s *Sketch, forceRuled bool) ([]ExactStep, error) {
+	s, err := prepareSolidProfile(f, s)
+	if err != nil {
+		return nil, err
 	}
 	var p []float64
-	if f.Kind == FeatExtrude {
-		p, err = extrusionProfile(s, nil)
+	var rings [][]exactSeg
+	var regions []profileRegion
+	ruled := forceRuled || f.needsRuledExtrusion(s)
+	if ruled || f.Kind != FeatExtrude {
+		p, err = collectExactRegions(s, nil, &rings, &regions)
 	} else {
-		p, err = exactProfileParams(s)
+		p, err = extrusionRegions(s, nil, &regions)
 	}
 	if err != nil {
-		return step, err
+		return nil, err
 	}
+	if len(regions) == 0 {
+		regions = []profileRegion{rings}
+	}
+	steps := make([]ExactStep, len(regions))
+	for i, r := range regions {
+		if ruled {
+			if _, err = checkDraftRings(r); err == nil {
+				steps[i], err = exactDraftRings(f, s, r)
+			}
+		} else {
+			params := p
+			if params == nil {
+				params = r.encode()
+			}
+			steps[i], err = encodeSolidSweep(f, s, params)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(regions) > 1 {
+			steps[i].ID = r.toolID(f.ID, i)
+		}
+	}
+	return steps, nil
+}
+
+func encodeSolidSweep(f *Feature, s *Sketch, p []float64) (ExactStep, error) {
+	var step ExactStep
+	var err error
 	isSpline := p[2] == osProfileSplineLoop
 	setExactFrame(p, s.Plane)
 	if f.Reverse {
@@ -416,36 +538,4 @@ func exactHoles(f *Feature, s *Sketch) (ExactStep, error) {
 		step.Values = append(step.Values, hp...)
 	}
 	return step, nil
-}
-
-func (d *Document) exactPattern(f *Feature, src ExactStep) ([]ExactStep, error) {
-	items, err := d.patternPlacements(f)
-	if err != nil {
-		return nil, err
-	}
-	if len(items) == 0 || len(items) > 2047 || len(src.Values) > 1<<20/len(items) {
-		return nil, fmt.Errorf("阵列超出精确交换容量")
-	}
-	var steps []ExactStep
-	stride := len(src.Values)
-	if src.Kind == 4 {
-		stride = 37
-	}
-	for _, item := range items {
-		p := append([]float64(nil), src.Values...)
-		switch src.Kind {
-		case exactRuledSolid, exactCircularLoft, exactPipeBody:
-			if err := placeProfileTool(src.Kind, p, item.mat); err != nil {
-				return nil, err
-			}
-		default:
-			for i := 0; i < len(p); i += stride {
-				frame := p[i : i+stride]
-				v := func(j int) Vec3 { return V3(frame[j], frame[j+1], frame[j+2]) }
-				setExactFrame(frame, Plane{Origin: item.mat.Transform(v(21)), XDir: item.mat.TransformDir(v(24)), YDir: item.mat.TransformDir(v(27))})
-			}
-		}
-		steps = append(steps, ExactStep{Owner: f.ID, ID: stepID(f.ID + "/" + item.key), Kind: src.Kind, Values: p})
-	}
-	return steps, nil
 }

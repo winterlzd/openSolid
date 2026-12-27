@@ -4452,7 +4452,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
         <span class="unit">${u}</span>
         <button type="button" class="pm-selbox-clear" data-unset="${i}" title="恢复默认壁厚" aria-label="保留面 ${i+1} 恢复默认壁厚">×</button>
       </div>`).join("")}
-      ${overrides.length ? '<div class="pm-note">多厚度抽壳使用网格，无法导出精确 STEP 或 IGES。</div>' : ""}
+      ${overrides.length ? '<div class="pm-note">多厚度抽壳需使用可识别的平面或圆柱面，开口需为平面。</div>' : ""}
     `);
     body.appendChild(perFace);
     perFace.querySelectorAll<HTMLInputElement>("[data-wall]").forEach((field,i) => {
@@ -6213,7 +6213,7 @@ export function showExactReadinessDialog(snap: SnapshotEx, onExportMeshStep?: ()
   const hasIssues = r.meshOnlyCount > 0 || (snap.docType === "assembly" && !!r.hasOpenSurface);
   back.innerHTML = `
     <div class="modal modal-wide" role="dialog" aria-modal="true">
-      <h3>OCCT 精确 B-Rep / 网格双轨状态</h3>
+      <h3>OCCT 精确建模状态</h3>
       <div class="${hasIssues ? "exact-warn-banner" : "pm-msg-box info"}">${escapeHTML(readinessText(r, true))}</div>
       <div class="pm-dims">
         <span>精确特征数</span><span>${r.exactCount}</span>

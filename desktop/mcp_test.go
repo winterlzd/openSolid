@@ -2950,8 +2950,12 @@ func TestMCPRuledLoftWorkflow(t *testing.T) {
 		t.Fatal("failed to restore smooth loft")
 	}
 	if exchange.Available() {
-		if _, fail, _ := c.callTool("inspect", obj{"what": "exact"}); !fail {
-			t.Fatal("mesh-only loft reported exact")
+		// The two symmetric Catmull–Rom spans have r(t) = 15 - 3.5t
+		// - 14t² + 10.5t³ and |z'(t)| = 12 + 48t - 36t² on the first
+		// half. Integrate π(r²-3²)|z'| to include the downstream bore.
+		smooth := c.mustTool("inspect", obj{"what": "exact"})["model"].(obj)
+		if num(smooth, "solids") != 1 || math.Abs(num(smooth, "volume")-math.Pi*27291/5) > .01 {
+			t.Fatalf("smooth loft with bore: %v", smooth)
 		}
 	}
 	c.mustTool("workspace", obj{"action": "undo"})
@@ -4600,7 +4604,7 @@ func TestMCPConicExtrusionProfiles(t *testing.T) {
 			tc.profile["kind"] = tc.id
 			c.mustTool("build_part", obj{"ops": []obj{{"type": "feature", "params": obj{"kind": "extrude", "depth": 12, "profile": tc.profile}}}})
 			snap := s.State()
-			if len(snap.Bodies) != 1 || len(snap.Sketches) != 1 || !snap.ExactReadiness.Ready {
+			if len(snap.Bodies) != 1 || len(snap.Sketches) != 1 || snap.ExactReadiness.ExactCount != 1 || snap.ExactReadiness.Ready != exchange.Available() {
 				t.Fatal(snap.Warnings, snap.ExactReadiness)
 			}
 			id := snap.Sketches[0].ID
@@ -11456,7 +11460,7 @@ func TestMCPSpatialCornerSweep(t *testing.T) {
 		"pathPoints3d": [][]int{{0, 0, 0}, {40, 0, 0}, {40, 30, 20}}}
 	c.mustTool("build_part", obj{"ops": []obj{{"type": "feature", "params": params}}})
 	state := s.State()
-	if len(state.Features) != 1 || len(state.Bodies) != 1 || !state.ExactReadiness.Ready {
+	if len(state.Features) != 1 || len(state.Bodies) != 1 || state.ExactReadiness.ExactCount != 1 || state.ExactReadiness.Ready != exchange.Available() {
 		t.Fatal(state.ExactReadiness, state.Warnings)
 	}
 	f := c.mustTool("inspect", obj{"what": "features", "featureId": state.Features[0].ID})["features"].([]any)[0].(obj)
@@ -11928,5 +11932,43 @@ func TestMCPBoardAndRobot(t *testing.T) {
 		if info, e := os.Stat(dst); e != nil || info.Size() == 0 {
 			t.Fatal(e)
 		}
+	}
+}
+
+func TestMCPExactDisjointRegions(t *testing.T) {
+	type obj = map[string]any
+	t.Setenv("OPEN_SOLID_MCP_ADDR", "127.0.0.1:0")
+	svc := newSolid()
+	srv, stop := startMCPServer(svc)
+	defer stop()
+	c := newMCPTestClient(t, srv.Addr())
+	params := obj{"kind": "extrude", "plane": "front", "depth": 4, "merge": false}
+	args := obj{"newPart": true, "ops": []obj{{"type": "feature", "params": params}}}
+	disk := func(x, r float64) obj { return obj{"kind": "circle", "center": []float64{x, 0}, "radius": r} }
+	ring := disk(0, 10)
+	ring["holes"] = []obj{disk(0, 5)}
+	params["regions"] = []obj{ring, disk(8, 2)}
+	if _, bad, _ := c.callTool("build_part", args); !bad {
+		t.Fatal("accepted a region overlapping the annulus")
+	}
+	params["regions"] = []obj{ring, disk(0, 2), disk(18, 3)}
+	args["requireExact"] = exchange.Available()
+	result := c.mustTool("build_part", args)
+	rebuild := c.mustTool("inspect", obj{"what": "rebuild"})
+	if rebuild["brepVerified"] != exchange.Available() {
+		t.Fatalf("wrong verification status: %v", rebuild)
+	}
+	if exchange.Available() {
+		metrics := rebuild["kernel"].(obj)["metrics"].(obj)
+		if num(metrics, "solids") != 3 || math.Abs(num(metrics, "volume")-4*88*math.Pi) > 1e-5 {
+			t.Fatalf("native metrics %v / %v", metrics, result)
+		}
+	}
+	svc.mu.Lock()
+	skID := svc.ws.activeTab().partDoc.Sketches[0].ID
+	svc.mu.Unlock()
+	profile := c.mustTool("inspect", obj{"what": "profile", "sketchId": skID})["exact"].(obj)
+	if num(profile, "regions") != 3 || num(profile, "loops") != 4 || math.Abs(num(profile, "area")-88*math.Pi) > 1e-6 {
+		t.Fatalf("region summary %v", profile)
 	}
 }

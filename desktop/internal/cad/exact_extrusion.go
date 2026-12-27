@@ -7,7 +7,7 @@ import (
 
 func canPatternExactly(k FeatureKind) bool {
 	switch k {
-	case FeatHole, FeatExtrude, FeatRevolve, FeatSweep, FeatPipe, FeatLoft, FeatBoundary:
+	case FeatHole, FeatExtrude, FeatRevolve, FeatSweep, FeatPipe, FeatLoft, FeatBoundary, FeatThicken:
 		return true
 	default:
 		return false
@@ -40,11 +40,11 @@ func targetDepth(sk *Sketch, f *Feature) (float64, error) {
 	return depth, nil
 }
 
-// Offset only geometry with an analytic representation. A circle stays a pair
-// of circles; a straight open segment or convex closed polygon yields lines.
+// Preserve established names on the original line, circle and polygon cases.
+// General chains reuse the same analytic offset engine as surface thickening.
 func analyticThin(sk *Sketch, th, th2 float64, kind string) (*Sketch, error) {
-	unsupported := fmt.Errorf("精确薄壁需要一个圆、一条直线或一个可偏移的凸多边形")
-	if sk == nil || len(sk.Corners) > 0 {
+	unsupported := fmt.Errorf("精确薄壁需要可偏移的直线、圆或相切圆弧轮廓")
+	if sk == nil {
 		return nil, unsupported
 	}
 	if th <= 0 {
@@ -57,7 +57,7 @@ func analyticThin(sk *Sketch, th, th2 float64, kind string) (*Sketch, error) {
 		if e == nil || e.Construction || e.Kind == EntityPoint || e.Kind == EntityCenterline {
 			continue
 		}
-		if !(e.Kind == EntityLine && len(e.Pts) == 2 || e.Kind == EntityCircle && len(e.Pts) > 0) {
+		if !(e.Kind == EntityLine && len(e.Pts) == 2 || e.Kind == EntityCircle && len(e.Pts) > 0 || e.Kind == EntityArc) {
 			return nil, unsupported
 		}
 		src = append(src, e)
@@ -69,6 +69,9 @@ func analyticThin(sk *Sketch, th, th2 float64, kind string) (*Sketch, error) {
 		for i, p := range pts {
 			profile.Entities = append(profile.Entities, &Entity{ID: ids[i], Kind: EntityLine, Pts: []Vec2{p, pts[(i+1)%len(pts)]}})
 		}
+	}
+	if sk.hasProfileEntity(EntityArc) {
+		return thinChain(sk, in, out)
 	}
 	if len(src) == 1 {
 		e := src[0]
@@ -87,13 +90,13 @@ func analyticThin(sk *Sketch, th, th2 float64, kind string) (*Sketch, error) {
 	var segs []exactSeg
 	for _, e := range src {
 		if e.Kind != EntityLine {
-			return nil, unsupported
+			return thinChain(sk, in, out)
 		}
 		segs = append(segs, exactSeg{p0: e.Pts[0], p1: e.Pts[1]})
 	}
 	loops, err := chainExactLoops(segs)
 	if err != nil || len(loops) != 1 {
-		return nil, unsupported
+		return thinChain(sk, in, out)
 	}
 	var pts []Vec2
 	for _, s := range loops[0].segs {
@@ -103,7 +106,7 @@ func analyticThin(sk *Sketch, th, th2 float64, kind string) (*Sketch, error) {
 	for i, p := range pts {
 		a, b := p.Sub(pts[(i+len(pts)-1)%len(pts)]).Unit(), pts[(i+1)%len(pts)].Sub(p).Unit()
 		if a.Cross(b) <= 1e-10 || a.Dot(b) < -0.875 {
-			return nil, unsupported
+			return thinChain(sk, in, out)
 		}
 	}
 	original := sk.cornerSpans()
@@ -125,4 +128,85 @@ func analyticThin(sk *Sketch, th, th2 float64, kind string) (*Sketch, error) {
 		push(offset, ids)
 	}
 	return profile, nil
+}
+
+// On an open sketch the positive side is left. Closed wires are oriented
+// with material on the left and expand to the right, including at holes.
+func thinChain(sk *Sketch, in, out float64) (*Sketch, error) {
+	sec, err := makeSurfaceSection(sk)
+	if err == nil && !sec.closed {
+		// The graph walk can start at either endpoint after a sketch edit.
+		// Anchor the positive side to one persistent entity's drawn direction.
+		anchor := sec.segs[0]
+		for _, seg := range sec.segs[1:] {
+			if seg.sourceID < anchor.sourceID {
+				anchor = seg
+			}
+		}
+		if source := sk.Entity(anchor.sourceID); source != nil && anchor.sourceID != "" {
+			start := source.Pts[0]
+			if source.Kind == EntityArc {
+				start = source.Pts[1]
+			}
+			if anchor.p1.Dist(start) < anchor.p0.Dist(start) {
+				sec.segs = reverseExactLoop(sec.segs)
+			}
+		}
+		loops, err := offsetWall(sec, -out, in)
+		if err != nil {
+			return nil, err
+		}
+		return wallSketch(sk.ID, sk.Plane, loops), nil
+	}
+	var rings [][]exactSeg
+	var groups []profileRegion
+	if _, err := collectExactRegions(sk, nil, &rings, &groups); err != nil {
+		return nil, err
+	}
+	if len(groups) == 0 {
+		groups = []profileRegion{rings}
+	}
+	var walls [][]exactSeg
+	for _, region := range groups {
+		for _, ring := range region {
+			sec := surfaceSection{plane: sk.Plane, segs: ring, closed: true}
+			loops, err := offsetWall(sec, -in, out)
+			if err != nil {
+				return nil, err
+			}
+			walls = append(walls, loops...)
+		}
+	}
+	result := wallSketch(sk.ID, sk.Plane, walls)
+	// Identify each wall by its source entities and side, even when loops
+	// are reordered. An entire circle contributes two semicircular edges.
+	sourceWall := map[string]int{}
+	ordinal := 0
+	for i, loop := range walls {
+		counts := map[string]int{}
+		for _, seg := range loop {
+			entity := result.Entities[ordinal]
+			if seg.sourceID != "" {
+				entity.ID = fmt.Sprintf("%d:%d:%s", i%2, counts[seg.sourceID], seg.sourceID)
+				counts[seg.sourceID]++
+			}
+			sourceWall[entity.ID] = i / 2
+			ordinal++
+		}
+	}
+	// Crossing concentric offsets can silently exchange their inner wires
+	// without an intersection or a change in the number of regions.
+	var checked []profileRegion
+	if _, err := collectExactRegions(result, nil, nil, &checked); err != nil {
+		return nil, err
+	}
+	for _, region := range checked {
+		if len(region) != 2 || sourceWall[region[0][0].sourceID] != sourceWall[region[1][0].sourceID] {
+			return nil, fmt.Errorf("薄壁偏移后内外轮廓不再对应")
+		}
+	}
+	if max(1, len(checked)) != len(walls)/2 {
+		return nil, fmt.Errorf("薄壁偏移后相互重叠")
+	}
+	return result, nil
 }

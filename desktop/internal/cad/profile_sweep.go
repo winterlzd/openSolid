@@ -18,6 +18,7 @@ type spineMotion struct {
 type profileSpine struct {
 	start, tangent Vec3
 	closed         bool
+	spatialArcs    bool // preserve legacy 3D sweep face IDs
 	moves          []spineMotion
 	rings          [][]exactSeg
 }
@@ -32,8 +33,15 @@ func profileReach(ring []exactSeg) float64 {
 	reach := 0.
 	for _, e := range ring {
 		reach = math.Max(reach, math.Max(e.p0.Len(), e.p1.Len()))
-		if e.kind == 1 && angleOnArc(e.center.Angle(), e.startAngle(), e.sweep, 1e-9) {
-			reach = math.Max(reach, e.center.Len()+e.radius)
+		switch e.kind {
+		case 1:
+			if angleOnArc(e.center.Angle(), e.startAngle(), e.sweep, 1e-9) {
+				reach = math.Max(reach, e.center.Len()+e.radius)
+			}
+		case exactEllipse:
+			reach = math.Max(reach, e.center.Len()+max(e.ctrl1.Len(), e.ctrl2.Len()))
+		case 2:
+			reach = math.Max(reach, math.Max(e.ctrl1.Len(), e.ctrl2.Len()))
 		}
 	}
 	return reach
@@ -137,9 +145,13 @@ func (d *Document) traceSweep(f *Feature, reach float64) (*profileSpine, error) 
 // bends consuming the same leg. No global sketch plane is assumed.
 func (s *profileSpine) spatialPath(sk *Sketch3D, bend, reach float64) error {
 	for _, e := range sk.Entities {
-		if e != nil && !e.Construction && e.Kind != Entity3DPoint && e.Kind != Entity3DCenterline && e.Kind != Entity3DLine {
-			return fmt.Errorf("精确空间扫描需要直线链和弯曲半径")
+		if e == nil || e.Construction || e.Kind == Entity3DPoint || e.Kind == Entity3DCenterline || e.Kind == Entity3DLine {
+			continue
 		}
+		if e.Kind == Entity3DArc && bend == 0 {
+			return s.spatialArcPath(sk, reach)
+		}
+		return fmt.Errorf("精确空间扫描需要直线链或相切的直线与三点圆弧，圆弧路径不可另设弯曲半径")
 	}
 	points, err := sk.PathPolyline3D()
 	if err != nil {
@@ -210,10 +222,25 @@ func (s *profileSpine) display(profile *Sketch, opts SweepOptions) (*Mesh, error
 		points = points[:len(points)-1]
 		opts.spineTangents = opts.spineTangents[:len(points)]
 	}
-	return sweepProfileAlongPath(profile, points, s.closed, opts, "sw")
+	prefix := "sw"
+	if s.spatialArcs {
+		prefix = "sw3d"
+	}
+	return sweepProfileAlongPath(profile, points, s.closed, opts, prefix)
 }
 
 func (d *Document) exactProfileSweep(f *Feature) (ExactStep, error) {
+	if len(f.GuideSketchIDs) > 0 {
+		return d.exactGuidedSweep(f)
+	}
+	corner := func(cause error) (ExactStep, error) {
+		if f.PathCurveID == "" && f.TwistDeg == 0 && f.BendRadius == 0 && !f.Thin {
+			if points, err := d.sweepLineChain(f.PathSketchID, 2); err == nil {
+				return d.exactCornerSweep(f, points)
+			}
+		}
+		return ExactStep{}, cause
+	}
 	if f.BendRadius == 0 {
 		if step, err := d.exactStraightSweep(f); err == nil {
 			return step, nil
@@ -222,16 +249,13 @@ func (d *Document) exactProfileSweep(f *Feature) (ExactStep, error) {
 	if d.useFrameSweep(f) {
 		s, err := d.frameSweep(f)
 		if err != nil {
-			return ExactStep{}, err
+			return corner(err)
 		}
 		return s.exact(f.solidMode())
 	}
 	s, err := d.profileSpine(f)
 	if err != nil {
-		if path := d.Sketch3D(f.PathSketchID); path != nil && f.BendRadius == 0 && !f.Thin {
-			return d.exactCornerSweep(f, path)
-		}
-		return ExactStep{}, err
+		return corner(err)
 	}
 	frame, err := sweepStartFrame(d.Sketch(f.SketchID).Plane, s.tangent)
 	if err != nil {

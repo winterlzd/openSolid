@@ -216,6 +216,7 @@ type mcpFeatureArgs struct {
 	Normal           []float64             `json:"normal,omitempty"`
 	Profile          *mcpProfileSpec       `json:"profile,omitempty"`
 	Holes            []mcpProfileSpec      `json:"holes,omitempty"`
+	Regions          []mcpProfileSpec      `json:"regions,omitempty"`
 	Profiles         []mcpLoftSectionSpec  `json:"profiles,omitempty"`
 	Ruled            bool                  `json:"ruled,omitempty"`
 	SurfaceIDs       []string              `json:"surfaceIds,omitempty"`
@@ -1981,7 +1982,7 @@ func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, 
 	}
 	if checkLoop && len(p.Holes) > 0 {
 		section := cad.Sketch{Entities: sk.Entities[first:]}
-		if info := section.ExactProfile(); !info.Eligible || info.Loops != 1+len(p.Holes) {
+		if info := section.ExactProfile(); !info.Eligible || info.Regions != 1 || info.Loops != 1+len(p.Holes) {
 			return fmt.Errorf("%s 内孔需要各自闭合且互不相交 %s", kind, info.Error)
 		}
 	}
@@ -2781,12 +2782,18 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		args.Profile = &cp
 	}
 
+	if args.Regions != nil {
+		if kind != cad.FeatExtrude && kind != cad.FeatRevolve || len(args.Regions) < 1 || len(args.Regions) > 128 ||
+			args.SketchID != "" || args.Profile != nil || args.Thin || len(args.Profiles)+len(args.ProfileSketchIDs)+len(args.Holes)+len(args.ContourIDs) != 0 {
+			return "", fmt.Errorf("regions 需要 1–128 个独立拉伸或旋转截面，请在区域内指定 holes，勿与其他截面或薄壁混用")
+		}
+	}
 	// Helper: build inline sketch when sketchId is omitted and profile is provided.
 	ensureSketch := func(prof *mcpProfileSpec, extraHoles []mcpProfileSpec, spec mcpPlaneSpec) (string, error) {
 		if args.SketchID != "" {
 			return args.SketchID, nil
 		}
-		if prof == nil {
+		if prof == nil && len(args.Regions) == 0 {
 			return "", fmt.Errorf("%s requires sketchId or inline profile", kind)
 		}
 		pl, supName, supRef, err := a.resolvePlaneLocked(t, spec)
@@ -2794,6 +2801,22 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 			return "", err
 		}
 		sk := createHiddenSketch(doc, "", supName, supRef, pl)
+		if len(args.Regions) > 0 {
+			for i, r := range args.Regions {
+				first := len(sk.Entities)
+				if err := populateSketchProfile(doc, sk, r, true); err != nil {
+					return "", fmt.Errorf("regions[%d] %w", i, err)
+				}
+				single := cad.Sketch{Entities: sk.Entities[first:]}
+				if info := single.ExactProfile(); !info.Eligible || info.Regions != 1 || info.Loops != len(r.Holes)+1 {
+					return "", fmt.Errorf("regions[%d] 需要一个有效外轮廓及其内孔 %s", i, info.Error)
+				}
+			}
+			if info := sk.ExactProfile(); !info.Eligible || info.Regions != len(args.Regions) {
+				return "", fmt.Errorf("材料区域相交、相切或嵌套不正确 %s", info.Error)
+			}
+			return sk.ID, nil
+		}
 		cp := *prof
 		if len(extraHoles) > 0 {
 			cp.Holes = append(append([]mcpProfileSpec{}, cp.Holes...), extraHoles...)

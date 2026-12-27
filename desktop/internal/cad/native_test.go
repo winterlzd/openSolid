@@ -36,6 +36,7 @@ func TestNativeCheckpointIdentityAndValidation(t *testing.T) {
 	if err = b.ActivateNative(d, base, eval); err != nil || count != 1 || b.Kernel.ReusedSteps != 1 {
 		t.Fatal("cache miss", err)
 	}
+	originalDepth := d.Features[0].Depth
 	d.Features[0].Depth = 40
 	updated := d.RebuildFrom(b)
 	p, err := d.ExactHistory(updated)
@@ -55,6 +56,15 @@ func TestNativeCheckpointIdentityAndValidation(t *testing.T) {
 	if err = updated.ActivateNative(d, b, failed); err != nil || updated.Kernel.Source != "mesh" || updated.Kernel.Reason == "" {
 		t.Fatal("silent fallback", err)
 	}
+	if summary, _ := d.ExactReadiness(updated); summary.Ready || summary.Warning == "" || updated.HasNativeSolid() || updated.ExportPlan(input) != input {
+		t.Fatalf("fallback advertised a stale solid: %+v", summary)
+	}
+	d.Features[0].Depth = originalDepth
+	restored := d.RebuildFrom(updated)
+	if err := restored.ActivateNative(d, updated, eval); err != nil || count != 1 || restored.Kernel.ReusedSteps != 1 {
+		t.Fatalf("could not recover verified prefix: %+v %v", restored.Kernel, err)
+	}
+	d.Features[0].Depth = 40
 	d.RequireExact = true
 	if err = updated.ActivateNative(d, nil, func(*ExactPlan) (*ImportedBody, *ExactMetrics, error) { return nil, base.Kernel.Metrics, nil }); err == nil {
 		t.Fatal("legacy inspection accepted as exact checkpoint")

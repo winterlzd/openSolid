@@ -8,15 +8,15 @@ const url = process.argv[2];
 assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
 const browser = await chromium.launch({
   executablePath:process.env.OPEN_SOLID_CHROME,
-  args:["--use-angle=swiftshader","--enable-unsafe-swiftshader"],
+  args:["--use-angle=swiftshader","--enable-unsafe-swiftshader","--disable-dev-shm-usage"],
 });
 const page = await browser.newPage({viewport:{width:1140,height:760}});
 const errors = [];
 page.on("pageerror", e=>errors.push(e.message));
-page.setDefaultTimeout(18000);
+page.setDefaultTimeout(Number(process.env.OPEN_SOLID_E2E_TIMEOUT_MS || 18000));
 await page.addInitScript(()=>{
   const events = {};
-  window.trigger = name => (events.command ?? []).forEach(fn=>fn(name));
+  window.trigger = name => Promise.all((events.command ?? []).map(fn=>fn(name)));
   window.mygo = {
     platform:"darwin", locale:"zh-CN",
     on(name, fn) { (events[name] ??= []).push(fn); return () => {}; },
@@ -36,7 +36,7 @@ const rpc = async (method,...args) => {
 const reset = () => fetch(url+"/__e2e/reset",{method:"POST"});
 const open = async () => {
   await page.goto(url,{waitUntil:"domcontentloaded"});
-  await page.waitForSelector("html[data-boot=ready] #canvas[data-renderer=webgl2]");
+  await page.waitForSelector("html[data-boot=ready] #canvas[data-renderer=webgl2]:not([data-camera-transition])");
 };
 const command = async id => {
   await page.evaluate(id=>window.trigger(id),id);
@@ -65,6 +65,42 @@ const line = async (plane,a,b) => {
 };
 
 try {
+  // A manual world point must pass unchanged through preview, commit and
+  // editing. Its projection onto the point sketch skips the first instance.
+  {
+    await reset();
+    const base = await rectangle(-4,4);
+    const stock = await rpc("AddFeature",{kind:"extrude",op:"boss",sketchId:base,depth:8});
+    const {sketchId} = await rpc("BeginSketch","Front");
+    for (const p of [{x:3,y:-5},{x:25,y:8}]) {
+      await rpc("AddEntity",{kind:"point",pts:[p]});
+    }
+    await rpc("FinishSketch");
+    await open();
+    await command("feature:sketchPattern");
+    await page.selectOption("#adv-sketch",sketchId);
+    await page.selectOption("#adv-src",stock.features[0].id);
+    await page.check("#adv-custom-origin");
+    await page.fill("#adv-origin-x","");
+    await page.locator("#pm-error").filter({hasText:"定位点"}).waitFor();
+    await page.fill("#adv-origin-x","3");
+    await page.fill("#adv-origin-y","-5");
+    const pending = page.waitForRequest(r => r.url().endsWith("/rpc/Solid.PreviewFeature") &&
+      r.postDataJSON()[0].patternOrigin?.z === 7);
+    await page.fill("#adv-origin-z","7");
+    const origin = {x:3,y:-5,z:7};
+    assert.deepEqual((await pending).postDataJSON()[0].patternOrigin,origin);
+    const result = await commit("sketchPattern");
+    assert.deepEqual(result.params.patternOrigin,origin);
+    assert.equal((await rpc("State")).bodies.length,2);
+    await page.locator('[data-key="feature:'+result.id+'"]').first().dispatchEvent("dblclick");
+    await page.locator("#adv-origin-y").waitFor();
+    assert.equal(await page.inputValue("#adv-origin-y"),"-5");
+    await page.uncheck("#adv-custom-origin");
+    assert.equal((await commit("sketchPattern")).params.patternOrigin,undefined);
+    assert.equal((await rpc("State")).bodies.length,3);
+  }
+
   await reset();
   const a = await rectangle(-4,0);
   const b = await rectangle(0,4);
@@ -216,7 +252,9 @@ try {
   assert.equal(sweep.params.twistDeg,180);
   assert.ok(Math.abs((await rpc("State")).volume-1120)<1);
   if (process.env.OPEN_SOLID_OCCT_WORKER) {
-    assert.equal((await rpc("State")).kernel?.source,"mesh","twisted sweep must stay mesh-only");
+    const twist = await rpc("State");
+    assert.equal(twist.kernel?.source,"occt",twist.kernel?.reason);
+    assert.ok(Math.abs(twist.kernel.metrics.volume-1120)<1e-4);
     await rpc("Undo");
     await open();
     await command("feature:sweep");
@@ -238,8 +276,9 @@ try {
   const frontView = async () => {
     await open();
     await page.evaluate(()=>window.trigger("view:front"));
+    await page.waitForSelector("#canvas:not([data-camera-transition])");
     await page.evaluate(()=>window.trigger("view:fit"));
-    await page.waitForTimeout(550);
+    await page.waitForSelector("#canvas:not([data-camera-transition])");
     const bb = await page.locator("#canvas").boundingBox();
     return {x:bb.x+bb.width/2,y:bb.y+bb.height/2,scale:Math.min(bb.width/40,bb.height/30)/1.28};
   };
@@ -275,7 +314,7 @@ try {
   assert.equal(await page.locator('[data-slot="faces"] .pm-chip').count(),1);
   await page.click('[data-slot="walls"]');
   await page.evaluate(()=>window.trigger("view:back"));
-  await page.waitForTimeout(500);
+  await page.waitForSelector("#canvas:not([data-camera-transition])");
   await page.mouse.click(x+25,y-20);
   await page.waitForTimeout(450);
   await page.fill("#wall-0","4");
@@ -291,7 +330,8 @@ try {
   }
   assert.deepEqual(errors,[]);
 } catch (error) {
-  console.error(errors,await page.locator("#panel-props,#toast").allTextContents());
+  console.error(errors,await page.locator("#panel-props,#toast").allTextContents(),
+    await page.evaluate(()=>({boot:document.documentElement.dataset.boot,renderer:document.querySelector("#canvas")?.dataset.renderer})));
   throw error;
 } finally {
   await browser.close();

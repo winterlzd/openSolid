@@ -816,3 +816,20 @@ func TestCLIExactMixedBodyMassIsNotUniform(t *testing.T) {
 		t.Fatal("override ignored")
 	}
 }
+
+func TestStrictSTEPDoesNotReplaceWithMesh(t *testing.T) {
+	d := cad.NewPresetPart("block")
+	d.RequireExact = true
+	dir := t.TempDir()
+	path := filepath.Join(dir, "result.step")
+	if err := os.WriteFile(path, []byte("preserve"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPEN_SOLID_OCCT_WORKER", filepath.Join(dir, "missing-worker"))
+	if _, _, err := exportPartSingle(d, nil, "step", path, ""); err == nil {
+		t.Fatal("silently exported a mesh despite requireExact")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "preserve" {
+		t.Fatal("a failed exact export overwrote the destination", err)
+	}
+}

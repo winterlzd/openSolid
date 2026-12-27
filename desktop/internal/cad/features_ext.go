@@ -62,7 +62,7 @@ func BuildDraft(bodies []*Mesh, neutralPlane Plane, targetFaces []FaceRef, angle
 
 // Older coordinate-only references and non-orthogonal walls retain their
 // original displacement approximation and are excluded from exact export.
-func legacyDraft(bodies []*Mesh, neutralPlane Plane, targetFaces []FaceRef, angleDeg float64) ([]*Mesh, *Mesh, error) {
+func legacyDraft(bodies []*Mesh, neutralPlane Plane, targetFaces []FaceRef, angleDeg float64, res *BuildResult) ([]*Mesh, *Mesh, error) {
 	if len(bodies) == 0 {
 		return nil, nil, fmt.Errorf("拔模需要已有实体")
 	}
@@ -73,7 +73,7 @@ func legacyDraft(bodies []*Mesh, neutralPlane Plane, targetFaces []FaceRef, angl
 		return nil, nil, fmt.Errorf("请选择需要拔模的面")
 	}
 
-	selectedByBody, resolved, err := resolvePickedFaces(bodies, targetFaces, true)
+	selectedByBody, resolved, err := res.resolvePickedFaces(bodies, targetFaces, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -210,7 +210,7 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 		}
 		// Coordinates alone are authoritative only in legacy files with no ID.
 		if tf.TopoID != "" {
-			sf, err := ResolvePlanarFace(bodies, tf.TopoID)
+			sf, err := result.resolvePlanarFace(bodies, tf.TopoID)
 			if err != nil {
 				return nil, err
 			}
@@ -239,7 +239,15 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 		if len(f.TargetFaces) != 1 {
 			return nil, fmt.Errorf("到顶点终止需要选择一个顶点")
 		}
-		opts.Depth = f.TargetFaces[0].Point.Sub(s.Plane.Origin).Dot(sn)
+		target := &f.TargetFaces[0]
+		if target.TopoID != "" {
+			point, _, err := result.resolveVertex(sourceTopology(bodies), target.TopoID)
+			if err != nil {
+				return nil, err
+			}
+			target.Point = point
+		}
+		opts.Depth = target.Point.Sub(s.Plane.Origin).Dot(sn)
 		if opts.Depth < 1e-4 {
 			return nil, fmt.Errorf("顶点不在拉伸方向前方或距离过小")
 		}

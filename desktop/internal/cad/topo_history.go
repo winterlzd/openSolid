@@ -10,6 +10,7 @@ import (
 type TopoModifiedEntry struct {
 	OldTopoID  TopoID   `json:"oldTopoId"`
 	WasSplit   bool     `json:"wasSplit,omitempty"`
+	WasMerged  bool     `json:"wasMerged,omitempty"`
 	NewTopoIDs []TopoID `json:"newTopoIds"`
 }
 
@@ -70,7 +71,7 @@ func (d *TopoHistoryDelta) ResolveTopoID(oldID TopoID, liveIDs map[TopoID]bool) 
 		return out
 	}
 	var ids []TopoID
-	split, modified := false, false
+	split, merged, modified := false, false, false
 	if d != nil {
 		if slices.Contains(d.Deleted, oldID) {
 			return out
@@ -79,6 +80,7 @@ func (d *TopoHistoryDelta) ResolveTopoID(oldID TopoID, liveIDs map[TopoID]bool) 
 			if m.OldTopoID == oldID {
 				ids = append(ids, m.NewTopoIDs...)
 				split = split || m.WasSplit
+				merged = merged || m.WasMerged
 				modified = true
 			}
 		}
@@ -98,7 +100,7 @@ func (d *TopoHistoryDelta) ResolveTopoID(oldID TopoID, liveIDs map[TopoID]bool) 
 	case len(ids) == 0:
 	case split:
 		out.Status, out.Candidates = TopoRefSplit, ids
-	case modified && d.hasOtherParent(oldID, ids[0]):
+	case merged || modified && d.hasOtherParent(oldID, ids[0]):
 		out.Status, out.Candidates = TopoRefMerged, ids
 	case ids[0] == oldID:
 		out.Status, out.NewTopoID = TopoRefUnchanged, oldID
@@ -121,6 +123,53 @@ func (d *TopoHistoryDelta) hasOtherParent(old, child TopoID) bool {
 	return false
 }
 
+// changes folds all reports for a source in a single operation. A deletion
+// takes precedence over stale modification records. Preserve ambiguous ancestry
+// even when the other parent was generated part way through a longer history.
+func (d *TopoHistoryDelta) changes() map[TopoID]TopoModifiedEntry {
+	changes := make(map[TopoID]TopoModifiedEntry, len(d.Modified)+len(d.Deleted))
+	for _, m := range d.Modified {
+		if m.OldTopoID == "" {
+			continue
+		}
+		entry := changes[m.OldTopoID]
+		entry.OldTopoID = m.OldTopoID
+		entry.NewTopoIDs = append(entry.NewTopoIDs, m.NewTopoIDs...)
+		entry.WasSplit = entry.WasSplit || m.WasSplit
+		entry.WasMerged = entry.WasMerged || m.WasMerged
+		changes[m.OldTopoID] = entry
+	}
+	for _, id := range d.Deleted {
+		if id != "" {
+			changes[id] = TopoModifiedEntry{OldTopoID: id}
+		}
+	}
+	parents := make(map[TopoID]TopoID, len(d.Modified))
+	for id, m := range changes {
+		m.NewTopoIDs = dedupeTopoIDs(m.NewTopoIDs)
+		m.WasSplit = m.WasSplit || len(m.NewTopoIDs) > 1
+		for _, child := range m.NewTopoIDs {
+			if parent, ok := parents[child]; ok {
+				prior := changes[parent]
+				prior.WasMerged = true
+				changes[parent] = prior
+				m.WasMerged = true
+			} else {
+				parents[child] = id
+			}
+		}
+		changes[id] = m
+	}
+	return changes
+}
+
+func (m TopoModifiedEntry) uniqueTarget() TopoID {
+	if m.WasSplit || m.WasMerged || len(m.NewTopoIDs) != 1 {
+		return ""
+	}
+	return m.NewTopoIDs[0]
+}
+
 // ComposeDeltas tracks the original roots separately from generated entities.
 // Remember an intermediate split even when a later cut removes all but one
 // fragment. Neither a deletion nor a reused ID can resurrect a retired root.
@@ -132,32 +181,22 @@ func ComposeDeltas(deltas ...*TopoHistoryDelta) *TopoHistoryDelta {
 		if step.IsEmpty() {
 			continue
 		}
-		mods := map[TopoID][]TopoID{}
-		splits := map[TopoID]bool{}
-		var touched []TopoID
+		mods := step.changes()
+		touched := make([]TopoID, 0, len(step.Modified)+len(step.Deleted))
 		for _, m := range step.Modified {
-			id := m.OldTopoID
-			touched = append(touched, id)
-			mods[id] = append(mods[id], m.NewTopoIDs...)
-			splits[id] = splits[id] || m.WasSplit
+			touched = append(touched, m.OldTopoID)
 		}
-		for _, id := range step.Deleted {
-			mods[id] = nil
-			touched = append(touched, id)
-		}
-		for id, list := range mods {
-			mods[id] = dedupeTopoIDs(list)
-			splits[id] = splits[id] || len(mods[id]) > 1
-		}
+		touched = append(touched, step.Deleted...)
 		known := map[TopoID]bool{}
-		advance := func(ids []TopoID, split *bool) []TopoID {
+		advance := func(ids []TopoID, root *TopoModifiedEntry) []TopoID {
 			var next []TopoID
 			for _, id := range ids {
 				known[id] = true
-				if children, ok := mods[id]; ok {
-					next = append(next, children...)
-					if split != nil && splits[id] {
-						*split = true
+				if change, ok := mods[id]; ok {
+					next = append(next, change.NewTopoIDs...)
+					if root != nil {
+						root.WasSplit = root.WasSplit || change.WasSplit
+						root.WasMerged = root.WasMerged || change.WasMerged
 					}
 				} else {
 					next = append(next, id)
@@ -166,14 +205,15 @@ func ComposeDeltas(deltas ...*TopoHistoryDelta) *TopoHistoryDelta {
 			return dedupeTopoIDs(next)
 		}
 		for _, root := range roots {
-			root.NewTopoIDs = advance(root.NewTopoIDs, &root.WasSplit)
+			root.NewTopoIDs = advance(root.NewTopoIDs, root)
 		}
 		out.Generated = dedupeTopoIDs(append(advance(out.Generated, nil), step.Generated...))
 		for _, id := range touched {
 			if known[id] || id == "" || roots[id] != nil {
 				continue
 			}
-			roots[id] = &TopoModifiedEntry{OldTopoID: id, NewTopoIDs: mods[id], WasSplit: splits[id]}
+			m := mods[id]
+			roots[id] = &m
 			order = append(order, id)
 		}
 	}

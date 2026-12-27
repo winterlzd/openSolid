@@ -162,8 +162,8 @@ func (d *Document) exactLoft(f *Feature) (ExactStep, error) {
 			return step, nil
 		}
 	}
-	if f.Kind == FeatBoundary && !f.Ruled && !f.naturalLoft() && !f.controlledLoft() {
-		return ExactStep{}, fmt.Errorf("旧版边界实体请指定直纹或自然三次方式")
+	if !f.Ruled && f.LoftContinuity == "" && len(f.BlendEnds) == 0 {
+		return d.exactLegacyLoft(f)
 	}
 	if f.naturalLoft() || f.controlledLoft() {
 		loft, err := d.surfaceSections(f)

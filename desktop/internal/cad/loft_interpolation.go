@@ -81,6 +81,10 @@ func weightedLoftPoint(points []Vec3, coefficients []float64) Vec3 {
 // profiles the mean of equally spaced boundary parameters avoids depending
 // on the arbitrary position of the sketch's local origin.
 func (s *surfaceLoft) interpolate() error {
+	return s.interpolateWithBasis(loftCardinals)
+}
+
+func (s *surfaceLoft) interpolateWithBasis(basis func([]float64) [][4][]float64) error {
 	n := len(s.sections)
 	if s.approx || n < 2 || n > maxSurfaceProfiles {
 		return fmt.Errorf("自然三次放样需要 2–16 个精确截面，支持直线、圆弧、圆、完整椭圆和三次样条")
@@ -124,7 +128,7 @@ func (s *surfaceLoft) interpolate() error {
 			break
 		}
 	}
-	data.basis = loftCardinals(data.spacing)
+	data.basis = basis(data.spacing)
 	data.patches = make([]splinePatch, cols*(n-1))
 	for col := range cols {
 		curves := make([][]surfacePole, n)

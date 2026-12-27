@@ -46,7 +46,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "3.5.0"`
+- **服务标识**：`name: "openSolid"`，`version: "3.5.1"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -1847,7 +1847,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
   - 文档处于未保存脏状态且存在活跃 SSE 流时发送 `SIGTERM`，应用干净退出（退出码 `0`，约 `1.08s`）并立即释放 `1206` 端口。
 - **无草图端到端建模验证**：通过 HTTP MCP 对 `127.0.0.1:1206` 零草图构建机械法兰盘（底板 `box` + 圆柱凸台 `cylinder` + 贴面 `through` 通孔切除 + 4× ISO 沉头孔 `hole` + 顶边倒角 `chamfer`），几何检查 `watertight: true`、`openEdges: 0`、`volume: 118341.05 mm³`、包围盒 `[-50,-40,0]..[50,40,36]`；同步验证了 `build_part` 原子回滚（含 `newPart: true` 失败不残留空标签）、撤销/重做、`.osd`/STEP/STL 导出、装配体与工程图 SVG 导出。
 - **Token 效率实测（零原始网格泄漏）**：
-  - `TestMCPTokenEfficiencyAndBudgets` 实测 `tools/list` 共 11 个工具，占 8486 字节，上限为 8500 字节。加上 `initialize` 合计 9859 字节。`build_part` 可删除既有内容，`export` 可替换目标文件，两者沿用 MCP 默认的 `destructiveHint=true`。
+  - `TestMCPTokenEfficiencyAndBudgets` 实测 `tools/list` 共 11 个工具，占 8435 字节，上限为 8500 字节。加上 `initialize` 合计 9843 字节。`build_part` 可删除既有内容，`export` 可替换目标文件，两者沿用 MCP 默认的 `destructiveHint=true`。
   - 创建一个长方体的 `create_primitive` 响应占 381 字节，约 95 个 token。
   - `inspect(check)` 响应：`256 bytes`（约 `64 tokens`）
   - `inspect(mass)` 响应：`322 bytes`（约 `80 tokens`）
@@ -2210,3 +2210,17 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 ```json
 {"format":"mjcf","path":"/path/to/robot.xml","params":{"drives":{"joint_1":{"damping":0.05,"friction":0.01}}}}
 ```
+
+### 3.5.1 多区域和精确重建
+
+`create_feature` 以及 `build_part` 的 feature 操作支持 `regions`。拉伸和旋转可在同一草图中指定 1 至 128 个独立截面，每个截面单独声明 `holes`。区域不可相交或相切，岛可放在另一截面的孔内。不要与 `profile`、`sketchId`、`contourIds`、薄壁或顶层 `holes` 混用。
+
+下面的 `build_part` 示例创建高度 4 mm 的圆环、内岛与独立圆柱。OCCT 应返回 3 个实体，体积为 352π mm³。
+
+```json
+{"newPart":true,"requireExact":true,"ops":[{"type":"feature","params":{"kind":"extrude","plane":"front","depth":4,"merge":false,"regions":[{"kind":"circle","radius":10,"holes":[{"kind":"circle","radius":5}]},{"kind":"circle","radius":2},{"kind":"circle","center":[18,0],"radius":3}]}}]}
+```
+
+- `inspect` 的 `what="profile"` 返回 `exact.regions`、`exact.loops`、`exact.area`。示例分别为 3、4、88π mm²。截面有效性只说明能编码该截面。
+- `inspect` 的 `what="rebuild"` 用 `brepVerified` 表示当前已提交重建是否持有经 OCCT 验证的 B-Rep。检查 `kernel.source`、`kernel.metrics.solids`、`kernel.reusedSteps`，失败时读取 `kernel.featureId` 和 `kernel.reason`。自动模式可能保留预览。使用 `requireExact:true` 可在整批操作失败时回滚。
+- 选择已有轮廓时使用 `inspect` 的 `what="sketches"` 返回的区域 ID。完整闭环跟随组成它的源图元。闭环破损、引用分叉或合并后不能唯一定位时应检查并重新选择。不要根据显示顺序构造 ID。对编辑过的实体做草图阵列，可显式传入 `patternOrigin:{"x":3,"y":-5,"z":7}`，坐标单位为 mm。

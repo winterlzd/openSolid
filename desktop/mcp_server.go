@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "3.5.0"
+	mcpServerVersion = "3.5.1"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -180,7 +180,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files, tabs, references. SLDASM useCachedMeshes.",
+		Description: "Files, tabs, references.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -191,7 +191,7 @@ func (a *mcpAdapter) registerTools() {
 				"docKind":    map[string]any{"enum": []string{"part", "assembly", "drawing", "driveTrain"}},
 				"docId":      strT,
 				"ifRevision": intT,
-				"path":       map[string]any{"type": "string", "description": "Required on first save. Check status before retry."},
+				"path":       map[string]any{"type": "string", "description": "Required on first save."},
 				"units":      map[string]any{"enum": []string{"mm", "cm", "m", "in"}},
 				"recoveryId": strT,
 				"replace":    boolT,
@@ -202,7 +202,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Geometry and kind schemas.",
+		Description: "Geometry and schemas.",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -259,7 +259,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Feature. See inspect schema",
+		Description: "Create a feature.",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -269,6 +269,7 @@ func (a *mcpAdapter) registerTools() {
 				"op":               map[string]any{"enum": []string{"boss", "cut", "surface"}},
 				"sketchId":         strT,
 				"contourIds":       strArr,
+				"regions":          objArr,
 				"profileSketchIds": strArr,
 				"plane":            strT,
 				"attach":           map[string]any{},

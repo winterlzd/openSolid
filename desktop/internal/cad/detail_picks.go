@@ -17,6 +17,7 @@ type detailPick struct {
 	inside       Vec3 // arc witness, or first flank normal for a full round
 	normal       Vec3 // chamfer support or second flank normal for a full round
 	d1, d2       float64
+	repeat       *detailPlanes // verified planar supports for analytic tool reuse
 }
 
 func (f *Feature) detailDimensions(hit detailEdge) (detailPick, error) {

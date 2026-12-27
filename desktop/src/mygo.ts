@@ -1810,6 +1810,8 @@ export interface ExactProfileInfo {
   error?: string;
   /** net mm² */
   area?: number;
+  /** material regions, excluding holes */
+  regions?: number;
   loops?: number;
   lines?: number;
   arcs?: number;

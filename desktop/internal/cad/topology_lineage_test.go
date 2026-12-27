@@ -3,6 +3,7 @@ package cad
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -214,11 +215,20 @@ func TestRepairOffersBranchesAndTracksMerge(t *testing.T) {
 	if len(b.FaceMerges) != 1 || b.Descendants(options[0].ID).Status != "merged" || b.Descendants(base).Status != TopoRefUnchanged {
 		t.Fatal(b.FaceMerges, b.FaceHistory)
 	}
+	b = d.RebuildFrom(b)
+	if len(b.FaceMerges) != 1 || b.Descendants(options[0].ID).Status != TopoRefMerged {
+		t.Fatalf("lost repair candidates after a cached rebuild: %v", b.FaceMerges)
+	}
 	for parent, child := range children {
 		choice := b.Descendants(child)
 		if choice.Status != TopoRefMerged || choice.NewTopoID != "" || !slices.Equal(choice.Candidates, []TopoID{parent}) {
 			t.Fatalf("unsafe merge resolution %+v", choice)
 		}
+	}
+	f.Suppressed = false
+	b = d.RebuildFrom(b)
+	if len(b.FaceMerges) != 0 || b.Descendants(options[0].ID).Status != TopoRefUnchanged {
+		t.Fatal(b.FaceMerges, b.FaceHistory)
 	}
 }
 
@@ -265,5 +275,142 @@ func TestCornerNamingRejectsBranchAndInvalidPersistence(t *testing.T) {
 	e.Ambiguous = true
 	if x := b.Descendants(e.ID); x.Status != TopoRefMissing || len(x.Candidates) > 0 {
 		t.Fatal(x)
+	}
+}
+
+func TestSplitLineFollowsRepeatedReplacementsAcrossRebuild(t *testing.T) {
+	d := NewPresetPart("block")
+	b := d.RebuildFrom(nil)
+	var base TopoID
+	for _, f := range b.BodyTess[0].FaceGroups {
+		if f.Normal.Z < -.99 {
+			base = f.ID
+		}
+	}
+	first := &Feature{ID: "first", Kind: FeatReplaceFace, TargetFaces: []FaceRef{{TopoID: base}}, MirrorPlane: "Front", Distance: 2}
+	second := &Feature{ID: "second", Kind: FeatReplaceFace, TargetFaces: []FaceRef{{TopoID: base}}, MirrorPlane: "Front", Distance: 5}
+	line := &Sketch{ID: "divider", Plane: PlaneXY(), Entities: []*Entity{{ID: "l", Kind: EntityLine, Pts: []Vec2{V2(-24, 0), V2(24, 0)}}}}
+	divide := &Feature{ID: "divide", Kind: FeatSplitLine, SketchID: line.ID, TargetFaces: []FaceRef{{TopoID: base}}}
+	d.Sketches = append(d.Sketches, line)
+	d.Features = append(d.Features, first, second, divide)
+	for _, state := range []struct {
+		skipFirst, skipSecond bool
+		height                float64
+	}{{false, false, -5}, {true, false, -5}, {false, true, -2}, {true, true, 0}, {false, false, -5}} {
+		first.Suppressed, second.Suppressed = state.skipFirst, state.skipSecond
+		b = d.RebuildFrom(b)
+		out := b.Descendants(base)
+		if len(b.Issues) != 0 || out.Status != TopoRefSplit || len(out.Candidates) != 2 {
+			t.Fatalf("state %+v, result %+v, issues %v, history %v", state, out, b.Issues, b.FaceHistory)
+		}
+		if ref := divide.TargetFaces[0]; ref.TopoID != base || math.Abs(ref.Point.Z-state.height) > 1e-8 {
+			t.Fatal(state, ref)
+		}
+		if _, err := d.ExactHistory(b); err != nil {
+			t.Fatal(state, err)
+		}
+	}
+	raw, err := d.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, fresh, err := OpenDocument(raw)
+	if err != nil || len(fresh.Issues) != 0 || !slices.Equal(fresh.Descendants(base).Candidates, b.Descendants(base).Candidates) || loaded.Features[len(loaded.Features)-1].TargetFaces[0].TopoID != base {
+		t.Fatal(err, fresh)
+	}
+}
+
+func TestNestedMergeOffersOnlyValidatedLiveAncestor(t *testing.T) {
+	prior := &BuildResult{
+		FaceHistory: []FaceStep{
+			{FeatureID: "outer", TopoHistoryDelta: TopoHistoryDelta{Modified: []TopoModifiedEntry{{OldTopoID: "a", WasSplit: true, NewTopoIDs: []TopoID{"b", "c"}}}}},
+			{FeatureID: "inner", TopoHistoryDelta: TopoHistoryDelta{Modified: []TopoModifiedEntry{{OldTopoID: "b", WasSplit: true, NewTopoIDs: []TopoID{"d", "e"}}}}},
+		},
+		BodyTess: []*Tessellation{{FaceGroups: []FaceGroup{
+			{ID: "c", ParentID: "a", SplitBy: "outer"},
+			{ID: "d", ParentID: "b", SplitBy: "inner"},
+			{ID: "e", ParentID: "b", SplitBy: "inner"},
+		}}},
+	}
+	joined := &BuildResult{BodyTess: []*Tessellation{{FaceGroups: []FaceGroup{{ID: "a", Planar: true}}}}}
+	joined.recordMerges(prior)
+	if r := joined.Descendants("d"); r.Status != TopoRefMerged || !slices.Equal(r.Candidates, []TopoID{"a"}) || r.NewTopoID != "" {
+		t.Fatal(r, joined.FaceMerges)
+	}
+	later := &BuildResult{FaceHistory: []FaceStep{{TopoHistoryDelta: TopoHistoryDelta{Modified: []TopoModifiedEntry{{OldTopoID: "a", NewTopoIDs: []TopoID{"new"}}}}}}, BodyTess: []*Tessellation{{FaceGroups: []FaceGroup{{ID: "new", Planar: true}}}}}
+	later.recordMerges(joined)
+	if r := later.Descendants("e"); r.Status != TopoRefMerged || !slices.Equal(r.Candidates, []TopoID{"new"}) {
+		t.Fatal(r, later.FaceMerges)
+	}
+	// An incomplete sibling set cannot prove either merge.
+	prior.BodyTess[0].FaceGroups = prior.BodyTess[0].FaceGroups[:2]
+	joined.FaceMerges = nil
+	joined.recordMerges(prior)
+	if len(joined.FaceMerges) != 0 {
+		t.Fatal(joined.FaceMerges)
+	}
+}
+
+func TestExtrusionLimitFollowsPlanarAndVertexNames(t *testing.T) {
+	for _, end := range []string{"upToSurface", "upToVertex"} {
+		t.Run(end, func(t *testing.T) {
+			d := NewDocument()
+			offset := PlaneXY()
+			offset.Origin.X = 30
+			d.Sketches = []*Sketch{{ID: "base", Plane: PlaneXY(), Entities: rect(20, 20)}, {ID: "post", Plane: offset, Entities: rect(3, 3)}}
+			d.Features = []*Feature{{ID: "block", Kind: FeatExtrude, SketchID: "base", Op: "boss", Depth: 10}}
+			b := d.RebuildFrom(nil)
+			const capID TopoID = "block:cap_top"
+			id := capID
+			if end == "upToVertex" {
+				id = b.BodyTess[0].VertexID(V3(20, 20, 10))
+				if id == "" {
+					t.Fatal("missing corner")
+				}
+			}
+			shift := &Feature{ID: "shift", Kind: FeatReplaceFace, TargetFaces: []FaceRef{{TopoID: capID}}, MirrorPlane: "Front", Distance: 18}
+			post := &Feature{ID: "boss", Kind: FeatExtrude, SketchID: "post", Op: "boss", EndCondition: end, TargetFaces: []FaceRef{{TopoID: id, Point: V3(0, 0, 99)}}}
+			d.Features = append(d.Features, shift, post)
+			for _, h := range []float64{18, 10, 21} {
+				shift.Suppressed, shift.Distance = h == 10, h
+				b = d.RebuildFrom(b)
+				if len(b.Issues) != 0 || b.Effects[post.ID] == nil || post.TargetFaces[0].TopoID != id || math.Abs(post.TargetFaces[0].Point.Z-h) > 1e-8 {
+					t.Fatal(h, b.Issues, post.TargetFaces, b.FaceHistory)
+				}
+				_, hi := b.Effects[post.ID].Bounds()
+				if math.Abs(hi.Z-h) > 1e-8 {
+					t.Fatal(h, hi)
+				}
+				if _, err := d.ExactHistory(b); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if end != "upToVertex" {
+				return
+			}
+			const lost TopoID = "vertex:gone|lost|missing"
+			post.TargetFaces[0].TopoID = lost
+			b = d.RebuildFrom(b)
+			if post.Error == "" || b.Effects[post.ID] != nil {
+				t.Fatal("stale coordinates used for missing limit")
+			}
+			options, err := d.ReferenceTargets(post.ID, lost, b)
+			if err != nil || len(options) != 8 {
+				t.Fatal(err, options, b.Issues)
+			}
+			var target TopoID
+			for _, c := range options {
+				if c.Geometry != "vertex" {
+					t.Fatal(c)
+				}
+				if math.Abs(c.Point.Z-21) < 1e-8 {
+					target = c.ID
+				}
+			}
+			fixed, result, err := d.TrialReferenceRepair(post.ID, map[string]string{string(lost): string(target)}, b)
+			if err != nil || len(result.Issues) != 0 || fixed.Feature(post.ID).TargetFaces[0].TopoID != target || post.TargetFaces[0].TopoID != lost {
+				t.Fatal(err, result)
+			}
+		})
 	}
 }

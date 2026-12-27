@@ -152,3 +152,18 @@ test("strict mode enables a direct NURBS wall and excludes trimmed or approximat
   expect(input.reverse).toBeFalse();
   expect(input.sourceFeature).toBe("x");
 });
+
+test("point pattern anchors survive preview and editing without leaking to other features", () => {
+  const d = defaultDraft("sketchPattern", null, snap);
+  const automatic = applyPartAdvDraftToInput(d, d as FeatureInput);
+  expect(automatic.patternOrigin).toBeUndefined();
+  const origin = {x:0, y:-3.125, z:6.75};
+  const preview = applyPartAdvDraftToInput({...d, patternOrigin:origin}, automatic);
+  expect(preview.patternOrigin).toEqual(origin);
+  expect(preview.patternOrigin).not.toBe(origin);
+  const edited = {...d, ...preview, editingFeatureId:"pattern"} as FeatureDraft;
+  expect(applyPartAdvDraftToInput(edited, preview).patternOrigin).toEqual(origin);
+  expect(applyPartAdvDraftToInput({...edited, patternOrigin:undefined}, preview).patternOrigin).toBeUndefined();
+  expect(applyPartAdvDraftToInput({...edited, kind:"curvePattern"}, preview).patternOrigin).toBeUndefined();
+  expect(()=>applyPartAdvDraftToInput({...edited, patternOrigin:{...origin,x:NaN}},preview)).toThrow("定位点");
+});

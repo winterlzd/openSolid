@@ -78,8 +78,9 @@ func (s *frameSweep) section(sk *Sketch) (float64, error) {
 	if len(rings) > 257 {
 		return 0, fmt.Errorf("精确扫描最多支持 256 个内孔")
 	}
-	reach := profileReach(rings[0])
+	reach := 0.
 	for _, edges := range rings {
+		reach = math.Max(reach, profileReach(edges))
 		area, moment := ringMoments(edges)
 		s.area += area
 		s.moment = s.moment.Add(moment)
@@ -91,10 +92,8 @@ func (s *frameSweep) section(sk *Sketch) (float64, error) {
 			case 1:
 				ring = append(ring, conicSpans(e.center, V2(e.radius, 0), V2(0, e.radius), e.startAngle(), e.sweep)...)
 			case exactEllipse:
-				reach = math.Max(reach, e.center.Len()+max(e.ctrl1.Len(), e.ctrl2.Len()))
 				ring = append(ring, conicSpans(e.center, e.ctrl1, e.ctrl2, 0, e.sweep)...)
 			case 2:
-				reach = math.Max(reach, math.Max(e.ctrl1.Len(), e.ctrl2.Len()))
 				ring = append(ring, sectionSpan{[]Vec2{e.p0, e.ctrl1, e.ctrl2, e.p1}, 1})
 			}
 		}
@@ -175,6 +174,9 @@ func (d *Document) frameSweep(f *Feature) (*frameSweep, error) {
 		}
 		start, tangent = path.start, path.tangent
 		s.followSpine(path)
+		if path.spatialArcs {
+			s.prefix = "sw3d"
+		}
 	}
 	frame, err := sweepStartFrame(profile.Plane, tangent)
 	if err != nil {

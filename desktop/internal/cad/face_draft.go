@@ -46,7 +46,7 @@ func draftFaces(bodies []*Mesh, neutral Plane, targets []FaceRef, degrees float6
 	if axis.Len() < .99 || !isFiniteVec3(axis) || !isFiniteVec3(neutral.Origin) {
 		return nil, nil, fmt.Errorf("拔模中性面无效")
 	}
-	selected, refs, err := resolvePickedFaces(bodies, targets, false)
+	selected, refs, err := res.resolvePickedFaces(bodies, targets, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -54,7 +54,7 @@ func draftFaces(bodies []*Mesh, neutral Plane, targets []FaceRef, degrees float6
 		if res != nil {
 			res.rememberEdit(id, &bodyEdit{problem: why})
 		}
-		return legacyDraft(bodies, neutral, targets, degrees)
+		return legacyDraft(bodies, neutral, targets, degrees, res)
 	}
 	for _, ref := range refs {
 		if ref.TopoID == "" {

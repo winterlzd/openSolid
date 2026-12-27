@@ -21,7 +21,7 @@ func instanceMode(src ExactStep, merge bool) ExactStep {
 		}
 	case exactRuledSolid:
 		slot = 3
-	case exactPipeBody, exactCircularLoft:
+	case exactPipeBody, exactCircularLoft, exactNormalWall:
 		slot = 0
 	case exactSplineBody:
 		slot = 1
@@ -33,22 +33,158 @@ func instanceMode(src ExactStep, merge bool) ExactStep {
 	return src
 }
 
-// Conjugate a single analytic operation by a reflection M. Since M²=I,
+// Instance sources are the analytic tools emitted by a feature, never the
+// resulting body with all earlier effects. This also keeps nested arrays
+// from replaying the original seed at every level of the tree.
+func (d *Document) instanceTools(f *Feature, build *BuildResult, registered []ExactStep) []ExactStep {
+	if len(registered) != 0 || build == nil || f.SourceFeature == "" {
+		return registered
+	}
+	src := d.Feature(f.SourceFeature)
+	if !repeatableDetail(src, build) {
+		return nil
+	}
+	// Preserve the historical operation: patterns of a detail remove
+	// its tool, while a direct mirror of the detail adds its tool.
+	op := "cut"
+	if f.Kind == FeatMirror {
+		op = "boss"
+	}
+	picks := build.detailPicks[src.ID]
+	tools := make([]ExactStep, len(picks))
+	for i, p := range picks {
+		step, err := p.instanceTool(src, op)
+		if err != nil {
+			return nil
+		}
+		tools[i] = step
+	}
+	return tools
+}
+
+// Preserve the historic ID of a single tool. In an expanded source, key by
+// the original step identity so a count edit cannot renumber other rows.
+func instanceStepID(key string, src []ExactStep, i int) [16]byte {
+	if len(src) > 1 || src[i].ID != stepID(src[i].Owner) {
+		key += fmt.Sprintf("/%x", src[i].ID)
+	}
+	return stepID(key)
+}
+
+// Conjugate the complete analytic operation by a reflection M. Since M²=I,
 // M(op(M(base),tool)) is op(base,M(tool)). The entire prior part is
 // restored, not duplicated. This also works for through-all cuts and
 // counterbores whose direction depends on the handedness of their frame.
-func (d *Document) exactReflectedFeature(f *Feature, src ExactStep) ([]ExactStep, error) {
+func (d *Document) exactReflectedFeature(f *Feature, src []ExactStep) ([]ExactStep, error) {
 	pl := d.resolveMirrorPlane(f)
 	n := pl.Normal()
 	if n.Len() < .99 {
 		return nil, fmt.Errorf("缺少有效的镜像平面")
 	}
+	if len(src) == 0 || len(src) > 2045 {
+		return nil, fmt.Errorf("镜像超出精确交换容量")
+	}
 	before := ExactStep{Kind: exactMirrorAll, Owner: f.ID, ID: stepID(f.ID + "/in"), Values: []float64{2, pl.Origin.X, pl.Origin.Y, pl.Origin.Z, n.X, n.Y, n.Z}}
 	after := before
 	after.ID = stepID(f.ID)
-	tool := instanceMode(src, f.Merge)
-	tool.ID, tool.Owner = stepID(f.ID+"/tool"), f.ID
-	return []ExactStep{before, tool, after}, nil
+	steps := make([]ExactStep, 0, len(src)+2)
+	steps = append(steps, before)
+	for i, s := range src {
+		if s.Kind == exactKnitSolid && f.Merge {
+			return nil, fmt.Errorf("缝合实体的特征镜像需保留独立实体")
+		}
+		tool := instanceMode(s, f.Merge)
+		tool.ID, tool.Owner = instanceStepID(f.ID+"/tool", src, i), f.ID
+		steps = append(steps, tool)
+	}
+	return append(steps, after), nil
+}
+
+func (d *Document) exactPattern(f *Feature, src []ExactStep, merge bool) ([]ExactStep, error) {
+	items, err := d.patternPlacements(f)
+	if err != nil {
+		return nil, err
+	}
+	// Normal-wall and knit recipes contain heterogeneous surface trees.
+	// Move the B-Rep into each tool's frame and back instead of altering
+	// buried control points, trimming references or thickness parameters.
+	move := false
+	width, params := len(src), 0
+	for _, s := range src {
+		if s.Kind == exactNormalWall || s.Kind == exactKnitSolid {
+			move = true
+		}
+		params += len(s.Values)
+	}
+	if move {
+		width += 2
+		params += 26
+	}
+	if len(items) == 0 || len(src) == 0 || width > 2047/len(items) || params > (1<<20)/len(items) {
+		return nil, fmt.Errorf("阵列超出精确交换容量")
+	}
+	steps := make([]ExactStep, 0, len(items)*width)
+	for _, item := range items {
+		key := f.ID + "/" + item.key
+		if move {
+			steps = append(steps, instanceFrame(f.ID, key+"/in", item.mat, true))
+		}
+		for i, s := range src {
+			// Boss instances remain independent even if the original merged,
+			// unless the source is itself an explicit union (merged mirror).
+			tool := instanceMode(s, merge)
+			tool.ID, tool.Owner = instanceStepID(key, src, i), f.ID
+			if !move {
+				tool.Values = append([]float64(nil), tool.Values...)
+				if err := placeInstanceTool(tool.Kind, tool.Values, item.mat); err != nil {
+					return nil, err
+				}
+			}
+			steps = append(steps, tool)
+		}
+		if move {
+			steps = append(steps, instanceFrame(f.ID, key+"/out", item.mat, false))
+		}
+	}
+	return steps, nil
+}
+
+// Rigid placements have inverse (Rᵀ,-Rᵀt). Mode zero replaces the prior
+// shape, never appending unrelated material to the new instance.
+func instanceFrame(owner, key string, placement Mat4, inverse bool) ExactStep {
+	m := placement.M
+	v := []float64{0}
+	for r := range 3 {
+		if inverse {
+			x, y, z := m[4*r], m[4*r+1], m[4*r+2]
+			v = append(v, x, y, z, -x*m[12]-y*m[13]-z*m[14])
+		} else {
+			v = append(v, m[r], m[4+r], m[8+r], m[12+r])
+		}
+	}
+	return ExactStep{Owner: owner, ID: stepID(key), Kind: exactMoveCopyAll, Values: v}
+}
+
+func placeInstanceTool(kind int32, p []float64, m Mat4) error {
+	switch kind {
+	case exactRuledSolid, exactCircularLoft, exactPipeBody, exactMirrorAll:
+		return placeProfileTool(kind, p, m)
+	case 0, 1, 2, 3, 4, exactBlindHoles, exactNewExtrude, exactNewRevolve, exactSplineBody:
+		stride := len(p)
+		if kind == 4 {
+			stride = 37
+		}
+		if len(p) == 0 || stride < osBaseParamCount || len(p)%stride != 0 {
+			return fmt.Errorf("阵列源特征坐标系无效")
+		}
+		for i := 0; i < len(p); i += stride {
+			frame := p[i : i+stride]
+			v := func(j int) Vec3 { return V3(frame[j], frame[j+1], frame[j+2]) }
+			setExactFrame(frame, Plane{Origin: m.Transform(v(21)), XDir: m.TransformDir(v(24)), YDir: m.TransformDir(v(27))})
+		}
+		return nil
+	}
+	return fmt.Errorf("无法变换阵列源特征")
 }
 
 // Placement matrices are proper rigid transforms. Transform a direction
@@ -69,6 +205,15 @@ func placeProfileTool(kind int32, p []float64, m Mat4) error {
 		q[0], q[1], q[2] = v.X, v.Y, v.Z
 	}
 	switch kind {
+	case exactMirrorAll:
+		// The conjugating mirrors move with their enclosed tools. Modes 0
+		// and 1 would duplicate unrelated solids in the current history.
+		if len(p) != 7 || p[0] != 2 {
+			return invalid
+		}
+		transform(p[1:], false)
+		transform(p[4:], true)
+		return nil
 	case exactCircularLoft:
 		if len(p) != 10 {
 			return invalid
@@ -222,4 +367,17 @@ func placeProfileTool(kind int32, p []float64, m Mat4) error {
 		return invalid
 	}
 	return nil
+}
+
+func (d *Document) repeatableFeature(f *Feature, build *BuildResult, eligibleSource bool) bool {
+	switch f.Kind {
+	case FeatMirror, FeatPattern, FeatCircular, FeatCurvePattern, FeatSketchPattern:
+		return eligibleSource
+	case FeatSurfaceKnit:
+		return f.KnitSolid()
+	case FeatFillet, FeatChamfer:
+		return repeatableDetail(f, build)
+	default:
+		return canPatternExactly(f.Kind)
+	}
 }

@@ -75,6 +75,14 @@ func prepareExactProfile(sk *Sketch, info *ExactProfileInfo) ([]float64, error) 
 // Consumers that need actual curve supports receive the same ordered,
 // validated outer ring and oppositely oriented holes as the ABI encoder.
 func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg) ([]float64, error) {
+	return collectExactRegions(sk, info, rings, nil)
+}
+
+// A material region is one CCW outer wire and its immediate CW holes.
+// Single-section consumers (loft, sweep, etc.) must not discard extra islands.
+type profileRegion [][]exactSeg
+
+func collectExactRegions(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg, regions *[]profileRegion) ([]float64, error) {
 	if sk == nil {
 		return nil, fmt.Errorf("草图为空")
 	}
@@ -260,9 +268,11 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 		}
 	}
 
-	// 基于精确绕数判定嵌套深度：仅允许 1 个外环（depth=0）和若干直接内孔（depth=1）。
+	// Group holes by the smallest enclosing wire, independent of entity order.
 	depths := make([]int, len(loops))
+	parents := make([]int, len(loops))
 	for i := range loops {
+		parents[i] = -1
 		probe := loops[i].segs[0].p0
 		for j := range loops {
 			if i == j || loops[j].area <= loops[i].area+exactAreaTol {
@@ -270,66 +280,77 @@ func collectExactProfile(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 			}
 			if pointInExactLoopCCW(probe, loops[j].segs) {
 				depths[i]++
-			}
-		}
-	}
-
-	outerIdx := -1
-	var holeIndices []int
-	for i, d := range depths {
-		switch d {
-		case 0:
-			if outerIdx >= 0 {
-				return nil, fmt.Errorf("当前精确轮廓仅支持单个外环，不支持多个外环")
-			}
-			outerIdx = i
-		case 1:
-			holeIndices = append(holeIndices, i)
-		default:
-			return nil, fmt.Errorf("当前精确轮廓不支持多层嵌套轮廓")
-		}
-	}
-	if outerIdx < 0 {
-		return nil, fmt.Errorf("草图中没有有效外轮廓")
-	}
-
-	netArea := loops[outerIdx].area
-	for _, hi := range holeIndices {
-		netArea -= loops[hi].area
-	}
-	if netArea <= exactAreaTol {
-		return nil, fmt.Errorf("草图轮廓有效面积无效")
-	}
-
-	ordered := make([][]exactSeg, 0, 1+len(holeIndices))
-	ordered = append(ordered, loops[outerIdx].segs) // 外环保持 CCW
-	for _, hi := range holeIndices {
-		ordered = append(ordered, reverseExactLoop(loops[hi].segs)) // 内孔统一为 CW
-	}
-	if info != nil {
-		info.Loops, info.Area = len(loops), netArea
-		for _, loop := range ordered {
-			for _, edge := range loop {
-				switch edge.kind {
-				case 0:
-					info.Lines++
-				case 1:
-					info.Arcs++
-				case 2:
-					info.Cubics++
-				case exactEllipse:
-					info.Ellipses++
+				if parents[i] < 0 || loops[j].area < loops[parents[i]].area {
+					parents[i] = j
 				}
 			}
 		}
 	}
+
+	var groups []profileRegion
+	for i, depth := range depths {
+		if depth%2 != 0 {
+			continue
+		}
+		if regions == nil && depth > 0 {
+			return nil, fmt.Errorf("当前精确轮廓不支持多层嵌套轮廓")
+		}
+		if regions == nil && len(groups) > 0 {
+			return nil, fmt.Errorf("当前精确轮廓仅支持单个外环，不支持多个外环")
+		}
+		ordered := profileRegion{loops[i].segs}
+		area := loops[i].area
+		for j, parent := range parents {
+			if parent == i {
+				area -= loops[j].area
+				ordered = append(ordered, reverseExactLoop(loops[j].segs))
+			}
+		}
+		if area <= exactAreaTol {
+			return nil, fmt.Errorf("草图轮廓有效面积无效")
+		}
+		groups = append(groups, ordered)
+		if info != nil {
+			info.Loops += len(ordered)
+			info.Area += area
+			for _, loop := range ordered {
+				for _, edge := range loop {
+					switch edge.kind {
+					case 0:
+						info.Lines++
+					case 1:
+						info.Arcs++
+					case 2:
+						info.Cubics++
+					case exactEllipse:
+						info.Ellipses++
+					}
+				}
+			}
+		}
+	}
+	if len(groups) == 0 {
+		return nil, fmt.Errorf("草图中没有有效外轮廓")
+	}
+	if len(groups) > 1 {
+		*regions = groups
+		return nil, nil
+	}
 	if rings != nil {
-		*rings = ordered
+		*rings = groups[0]
 	}
-	if hasCubic || len(ellipses) > 0 {
-		return encodeSplineLoops(ordered), nil
+	return groups[0].encode(), nil
+}
+
+func (r profileRegion) encode() []float64 {
+	for _, ring := range r {
+		for _, edge := range ring {
+			if edge.kind > 1 {
+				return encodeSplineLoops(r)
+			}
+		}
 	}
-	return encodeCompositeLoops(ordered), nil
+	return encodeCompositeLoops(r)
 }
 
 func isFinite(v float64) bool {

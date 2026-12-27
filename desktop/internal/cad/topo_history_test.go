@@ -297,3 +297,53 @@ func TestSimultaneousFaceChanges(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestComposeDeltasPreservesMergeWithGeneratedParent(t *testing.T) {
+	start := &TopoHistoryDelta{Generated: []TopoID{"temp"}, Modified: []TopoModifiedEntry{{OldTopoID: "root", NewTopoIDs: []TopoID{"renamed"}}}}
+	join := &TopoHistoryDelta{Modified: []TopoModifiedEntry{
+		{OldTopoID: "renamed", NewTopoIDs: []TopoID{"joint"}},
+		{OldTopoID: "temp", NewTopoIDs: []TopoID{"joint"}},
+	}}
+	finish := &TopoHistoryDelta{Modified: []TopoModifiedEntry{{OldTopoID: "joint", NewTopoIDs: []TopoID{"final"}}}}
+	for _, delta := range []*TopoHistoryDelta{ComposeDeltas(start, join, finish), ComposeDeltas(ComposeDeltas(start, join), finish)} {
+		r := delta.ResolveTopoID("root", nil)
+		if r.Status != TopoRefMerged || r.NewTopoID != "" || !slices.Equal(r.Candidates, []TopoID{"final"}) {
+			t.Fatal(delta, r)
+		}
+		b := &BuildResult{FaceHistory: []FaceStep{{TopoHistoryDelta: *delta}}, BodyTess: []*Tessellation{{FaceGroups: []FaceGroup{{ID: "final"}}}}}
+		if _, err := b.liveFace("root"); err == nil || faceAliases(b.FaceHistory)["root"] != "" || b.FaceDescendants("root").Status != TopoRefMerged {
+			t.Fatalf("merged face became an automatic replacement: %+v", delta)
+		}
+	}
+	// A deleted parent is no longer evidence of a join. Duplicate reports
+	// for an unchanged child must not turn a replacement into a split.
+	join.Deleted = []TopoID{"temp"}
+	join.Modified = append(join.Modified, join.Modified[0])
+	if r := join.ResolveTopoID("renamed", nil); r.NewTopoID != "joint" || faceAliases([]FaceStep{{TopoHistoryDelta: *join}})["renamed"] != "joint" {
+		t.Fatal(r)
+	}
+}
+
+func TestMultipleReplacementsInOneFeature(t *testing.T) {
+	b := &BuildResult{Bodies: []*Mesh{{FaceIDs: []TopoID{"right2", "left2"}, Faces: map[TopoID]FaceSurface{
+		"right2": {FeatureID: "op", replaces: "right"},
+		"left2":  {FeatureID: "op", replaces: "left"},
+	}}}}
+	r := faceRecorder{active: faceSet{"left": true, "right": true}}
+	r.capture(b, "op")
+	for _, id := range []TopoID{"left", "right"} {
+		if live, err := b.liveFace(id); err != nil || live != id+"2" {
+			t.Fatal(id, live, err, b.FaceHistory)
+		}
+	}
+	// A and B can be renamed together. Ownership must use the input map
+	// throughout even if B's own alias is visited first.
+	b.FaceHistory = []FaceStep{{TopoHistoryDelta: TopoHistoryDelta{Modified: []TopoModifiedEntry{
+		{OldTopoID: "a", NewTopoIDs: []TopoID{"b"}},
+		{OldTopoID: "b", NewTopoIDs: []TopoID{"c"}},
+	}}}}
+	b.BodyTess = []*Tessellation{{BodyID: "one", FaceGroups: []FaceGroup{{ID: "b"}}}, {BodyID: "two", FaceGroups: []FaceGroup{{ID: "c"}}}}
+	if m := materialOwners(b); m["a"] != "one" || m["b"] != "two" {
+		t.Fatal(m)
+	}
+}

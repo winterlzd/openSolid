@@ -126,9 +126,9 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 	changes := map[TopoID]replacement{}
 	if !build.HistoryLimited && !build.Retained {
 		for _, step := range build.FaceHistory {
-			for _, m := range step.Modified {
-				if !m.WasSplit && len(m.NewTopoIDs) == 1 {
-					changes[m.OldTopoID] = replacement{step.FeatureID, m.NewTopoIDs[0]}
+			for old, m := range step.changes() {
+				if target := m.uniqueTarget(); target != "" {
+					changes[old] = replacement{step.FeatureID, target}
 				}
 			}
 		}

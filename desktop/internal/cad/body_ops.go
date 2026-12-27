@@ -429,7 +429,7 @@ func buildDome(bodies []*Mesh, f *Feature, res *BuildResult) ([]*Mesh, *Mesh, er
 		return nil, nil, fmt.Errorf("请选择圆顶基准面")
 	}
 
-	selectedByBody, resolved, err := resolvePickedFaces(bodies, f.TargetFaces, false)
+	selectedByBody, resolved, err := res.resolvePickedFaces(bodies, f.TargetFaces, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -807,7 +807,7 @@ func buildWrap(bodies []*Mesh, sk *Sketch, f *Feature, res *BuildResult) ([]*Mes
 	}
 
 	// Resolve target face.
-	selectedByBody, resolved, err := resolvePickedFaces(bodies, f.TargetFaces, false)
+	selectedByBody, resolved, err := res.resolvePickedFaces(bodies, f.TargetFaces, false)
 	if err != nil {
 		return nil, nil, err
 	}
