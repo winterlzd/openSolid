@@ -164,6 +164,7 @@ jobs:
           retention-days: 7
 
       - name: 在 Chrome 中验证 OCCT 选区、撤销重做和复杂特征重建
+        id: profile_checks
         if: runner.os == 'Linux'
         env:
           OPEN_SOLID_E2E_BROWSER: "1"
@@ -173,16 +174,8 @@ jobs:
           set -o pipefail
           export OPEN_SOLID_OCCT_WORKER="$PWD/resources/linux-amd64/occt/opensolid-occt"
           test -x "$OPEN_SOLID_OCCT_WORKER"
-          report=$(mktemp)
-          trap 'rm -f "$report"' EXIT
           cases='^Test(BrowserInteractions$|NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap)'
-          if ! go test -count=1 -timeout=600s -v -run "$cases" ./internal/exchange . 2>&1 | tee "$report"; then
-            # Surface the specific failing feature in the check summary.
-            awk '/--- FAIL:|_test[.]go:[0-9]+:|AssertionError|Error:|advanced_interactions[.]mjs:[0-9]+/ && n++ < 20 {
-              gsub(/%/, "%25"); gsub(/\r/, ""); print "::error title=OCCT::" substr($0,1,600)
-            }' "$report"
-            exit 1
-          fi
+          go test -count=1 -timeout=600s -v -run "$cases" ./internal/exchange . 2>&1 | tee "$RUNNER_TEMP/desktop-tests.log"
 
       - name: 验证 SLDPRT 两种导入模式、特征树和 Python 几何比较
         if: runner.os == 'Linux'
@@ -248,15 +241,40 @@ jobs:
         run: go test -count=1 -timeout=150s -v -run '^TestPackagedDesktopSmoke$' .
 
       - name: 验证精确交换、求解器和 MCP
-        run: go test -count=1 -timeout=20m ./...
+        id: go_checks
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -count=1 -timeout=20m ./... 2>&1 | tee "$RUNNER_TEMP/desktop-tests.log"
 
       - name: 竞态检查
+        id: race_checks
+        shell: bash
         if: runner.os == 'Linux' || runner.os == 'macOS'
         env:
           CGO_ENABLED: "1"
         # This is a per-package timeout. The full desktop race suite can
         # take over ten minutes on macOS, even when individual tests pass.
-        run: go test -race -count=1 -timeout=25m ./...
+        run: |
+          set -o pipefail
+          go test -race -count=1 -timeout=25m ./... 2>&1 | tee "$RUNNER_TEMP/desktop-tests.log"
+
+      - name: 在检查摘要中显示失败用例和断言
+        if: failure() && (steps.profile_checks.outcome == 'failure' || steps.go_checks.outcome == 'failure' || steps.race_checks.outcome == 'failure')
+        shell: bash
+        run: |
+          # Keep failure details available with the checks after log expiry.
+          report="$RUNNER_TEMP/desktop-tests.log"
+          [[ -s "$report" ]] || exit 0
+          awk '
+            function report(line) {
+              gsub(/\r/, "", line)
+              gsub(/%/, "%25", line)
+              print "::error title=Go tests::" substr(line, 1, 700)
+            }
+            /--- FAIL:|^FAIL[[:space:]]|^panic:|^fatal error:|WARNING: DATA RACE/ && failures++ < 8 { report($0) }
+            /[.]go:[0-9]+:|AssertionError|Error:|advanced_interactions[.]mjs:[0-9]+/ && details++ < 10 { report($0) }
+          ' "$report"
 
       - name: Go 静态检查
         run: go vet ./...
