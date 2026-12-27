@@ -217,6 +217,7 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (o
 type exportTarget struct {
 	allowAssemblySheets bool
 	displayAssembly     bool
+	displayPart         bool
 	skipReadback        bool
 	flat                bool
 	stock               *cad.WeldmentStockOptions
@@ -333,19 +334,10 @@ func (s *Solid) exactPlan(target exportTarget) (exactJob, error) {
 	}
 	j.part, err = t.partDoc.ExactHistory(t.partBuild)
 	if err == nil {
-		j.part = t.partBuild.ExportPlan(j.part)
-		// Imported solids keep their file order. After editing a model,
-		// logical body IDs need not follow the kernel's enumeration.
-		if t.partDoc.Imported != nil && len(t.partDoc.Features) == 0 && len(j.part.Steps) == 0 {
-			j.part.HiddenSolids = nil
-			if len(t.hiddenIDs) > 0 {
-				for i := range t.partBuild.Bodies {
-					if t.hiddenIDs[fmt.Sprintf("body:body%d", i+1)] {
-						j.part.HiddenSolids = append(j.part.HiddenSolids, uint32(i+1))
-					}
-				}
-			}
+		if target.displayPart {
+			err = j.part.SetSolidWorksVisibility(t.partBuild, t.hiddenSolidOrdinals())
 		}
+		j.part = t.partBuild.ExportPlan(j.part)
 	}
 	if err == nil && target.bodyIndices != nil {
 		j.part, err = t.partBuild.SelectExactBodies(j.part, target.bodyIndices)
@@ -473,6 +465,7 @@ func (s *Solid) stageExact(parent context.Context, progress *progressJob, format
 		format = strings.TrimPrefix(format, "flat-")
 	}
 	target.displayAssembly = format == "sldasm"
+	target.displayPart = format == "sldprt"
 	j, err := s.exactPlan(target)
 	if err != nil {
 		return report, err

@@ -129,13 +129,58 @@ func TestExactOpenKnitCircleAndClosedRefusal(t *testing.T) {
 	if after := workspace.State(); after.DocID != s.DocID || after.Revision != s.Revision || len(after.Bodies) != 0 {
 		t.Fatal("rejected closure changed the exact open workspace")
 	}
+}
 
-	approx := newSolid()
-	original, err := approx.OpenPath(filepath.Join("testdata", "advanced", "knit.osd"))
-	if err != nil || original.Kernel == nil || original.Kernel.Source != "mesh" {
-		t.Fatalf("the G2 patch example was promoted despite approximate input: %+v %v", original.Kernel, err)
+func TestLegacyPlanarArcKnit(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	original, err := s.OpenPath(filepath.Join("testdata", "advanced", "knit.osd"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := approx.SetRequireExact(true, original.DocID, original.Revision); err == nil {
-		t.Fatal("strict mode accepted an approximate blend")
+	exact, err := s.SetRequireExact(true, original.DocID, original.Revision)
+	if err != nil || exact.Kernel == nil || !exact.Kernel.Required || exact.Kernel.Source != "occt" || exact.Kernel.Metrics == nil {
+		t.Fatalf("expected legacy arc trim to survive strict rebuild: %+v, %v", exact.Kernel, err)
+	}
+	// Two 20x10 rectangles plus the circular segment of radius sqrt(29).
+	// The G2 transition contributes integral (20-4*q)*hypot(15,10*q')
+	// on [0,1] with q=t³(10-15t+6t²), evaluated independently.
+	angle := 2 * math.Atan2(5, 2)
+	area := 400 + 14.5*(angle-math.Sin(angle)) + 339.96896926377036
+	m := *exact.Kernel.Metrics
+	checkOpenKnitMetrics(t, m, area, 3)
+	if m.Shells != 1 || m.Planes != 2 || len(exact.Surfaces) != 1 || exact.Surfaces[0].Surface == nil ||
+		exact.Surfaces[0].Surface.BoundaryLoops != 1 {
+		t.Fatalf("expected two planes sewn to G2 patch: %+v", m)
+	}
+
+	// A tilted circular side has the same corners but a different interior.
+	// The legacy interpolation cannot be replaced by rational spans there.
+	path := filepath.Join(t.TempDir(), "tilted.osd")
+	raw, err := os.ReadFile(filepath.Join("testdata", "advanced", "knit.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := cad.UnmarshalDocument(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arc := doc.Sketch("sk4")
+	arc.Plane.Origin = cad.V3(4, 0, -12)
+	arc.Plane.XDir = cad.V3(.8, 0, .6)
+	raw, err = doc.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	approx := newSolid()
+	other, err := approx.OpenPath(path)
+	if err != nil || other.Kernel == nil || other.Kernel.Source != "mesh" || len(other.Surfaces) != 1 {
+		t.Fatalf("unexpected tilted patch result: %+v, %v", other.Kernel, err)
+	}
+	if _, err := approx.SetRequireExact(true, other.DocID, other.Revision); err == nil {
+		t.Fatal("strict mode accepted an approximate curve correspondence")
 	}
 }

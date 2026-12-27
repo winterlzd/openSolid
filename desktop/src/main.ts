@@ -2,7 +2,8 @@ import { groupSketches } from "./feature_tree";
 import { t, displayTitle, readinessText } from "./i18n";
 import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction } from "./native_workspace";
 import { blendEnd, expandDragFrame, expandViewportTriangles } from "./cad_transport";
-import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive, featureIconName } from "./ui";
+import { isolationTargets } from "./isolation";
+import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, icon, resolveCommandDisabled, isCommandActive, featureIconName } from "./ui";
 import { applySettingsEdits, settingsPages } from "./settings";
 import { ViewportPages } from "./viewport_pages";
 import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model_selection";
@@ -2058,18 +2059,28 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
       { id: "style:wire", label: "线架图", icon: "wire", checked: displayStyle === "wire" },
     );
   }
-  if (source && hit && viewportVisibilityReady()) {
+  let isolateId = "";
+  if (source?.isolation && viewportVisibilityReady()) {
+    items.push({ separator: true }, { id: "vis:exitIsolation", label: "退出孤立", icon: "done", shortcut: "Esc" });
+  } else if (source && hit && viewportVisibilityReady()) {
     if (source.assembly && hit.componentId) {
       const leaf = source.assembly.leaves?.find(c => c.id === hit.componentId);
       const owner = source.assembly.components.find(c => c.id === (leaf?.ownerId ?? hit.componentId));
+      if (owner && !owner.hidden && !owner.suppressed) isolateId = owner.id;
       if (owner && !owner.hidden && !owner.suppressed && !owner.patternId) {
         items.push({ separator:true }, { id:"vis:toggle:component:" + owner.id, label:"隐藏零部件", icon:"eye", shortcut:"Tab" });
       }
     } else if (hit.bodyId && source.docType === "part" && source.bodies?.some(b => b.id === hit.bodyId && !b.hidden)) {
+      isolateId = hit.bodyId;
       items.push({ separator:true }, { id:"vis:toggle:body:" + hit.bodyId, label:"隐藏实体", icon:"eye", shortcut:"Tab" });
     }
   }
+  if (source && isolateId && chosenForIsolation(source, isolateId).length) {
+    items.push({ id: "vis:isolate", label: "孤立", icon: "hideShow" });
+  }
   showContextMenu(items, clientX, clientY, (cmd, e) => {
+    if (cmd === "vis:isolate") { isolateItem(source, isolateId); return; }
+    if (cmd === "vis:exitIsolation") { void changeIsolation("exit", [], source); return; }
     if (cmd.startsWith("vis:toggle:") && (snap?.docId !== source?.docId || snap?.revision !== source?.revision)) return;
     if (modelSeed && (cmd==="select:loop" || cmd==="select:tangent")) {
       if (snap?.docId!==source?.docId || snap?.revision!==source?.revision) return;
@@ -2690,6 +2701,7 @@ function currentUIOptions() {
 
 function render() {
   if (!snap) return;
+  renderIsolation(snap);
   if (snap.docType === "home") {
     vp.releaseDisplay();
     drawingCanvas?.dispose();
@@ -2977,6 +2989,7 @@ function renderTreePanel() {
   const filter = $<HTMLInputElement>("#tree-filter")?.value ?? "";
 
   if (snap.docType === "assembly" && snap.assembly) {
+    const source = snap;
     renderAssemblyTree(
       $("#tree"),
       snap.title || "装配体1",
@@ -3049,21 +3062,10 @@ function renderTreePanel() {
             .then(apply)
             .catch((err) => showToast(err, true));
         },
-        async isolateComponent(compId) {
-          if (!snap?.assembly) return;
-          try {
-            let latest: Snapshot | null = null;
-            for (const c of snap.assembly.components) {
-              if (c.patternId) continue;
-              const shouldShow = c.id === compId;
-              if (c.hidden === shouldShow) {
-                latest = await Solid.setVisible("component", c.id, shouldShow);
-              }
-            }
-            if (latest) apply(latest);
-          } catch (err) {
-            showToast(err, true);
-          }
+        isolating: !!source.isolation,
+        isolateComponent(compId) {
+          if (source.isolation) void changeIsolation("exit", [], source);
+          else isolateItem(source, compId);
         },
         properties(comp) {
           if (!snap?.assembly || (comp.rigid || comp.flexible) || comp.patternId) return;
@@ -3464,6 +3466,7 @@ function showTreeSelectionToolbar(id: string, kind: string, x: number, y: number
 }
 
 function openTreeContextMenu(id: string, kind: string, clientX: number, clientY: number) {
+  const source = snap;
   const key = canonicalTreeKey(kind, id);
   const hidden = expandHiddenIdsForViewport(snap?.hiddenIds);
   const surface = kind === "surface" || kind === "feature" ? snap?.surfaces?.find(s=>s.featureId===id) : undefined;
@@ -3556,6 +3559,10 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { id: "tree:vis", label: isHidden ? "显示实体" : "隐藏实体", icon: "eye" },
       { id: "tree:color", label: "切换外观颜色", icon: "appearance" },
     );
+    if (source?.isolation) items.push({ id: "tree:exitIsolation", label: "退出孤立", icon: "done", shortcut: "Esc" });
+    else if (source && !isHidden && chosenForIsolation(source, id).length && viewportVisibilityReady()) {
+      items.push({ id: "tree:isolate", label: "孤立", icon: "hideShow" });
+    }
   } else if (kind === "part") {
     items.push(
       { id: "tree:rename", label: "重命名零件", icon: "properties", shortcut: "F2" },
@@ -3578,7 +3585,9 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
     items.unshift({ heading: `特征 (${currentLabelForNode(id, kind)})` });
   }
   showContextMenu(items, clientX, clientY, (act) => {
-    if (act === "tree:surfaceEdit") void openEditFeature(id);
+    if (act === "tree:isolate") isolateItem(source, id);
+    else if (act === "tree:exitIsolation") void changeIsolation("exit", [], source);
+    else if (act === "tree:surfaceEdit") void openEditFeature(id);
     else if (act === "tree:surfaceKnit") {
       if (!selectedTreeKeys.includes("surface:"+id) && !selectedTreeKeys.includes("feature:"+id)) selectedTreeKeys = ["surface:"+id];
       void runCommand("surface:knit");
@@ -6865,6 +6874,81 @@ function dismissOpenPopups() {
 }
 
 let revealingDoc = "";
+let isolationPending = false;
+
+async function changeIsolation(mode: string, ids: string[] = [], source = snap) {
+  if (!source || source.docId !== snap?.docId || source.revision !== snap?.revision ||
+      isolationPending || visibilityPending) return;
+  isolationPending = true;
+  stopRevealing();
+  try {
+    const delta = await Solid.setIsolation(ids, mode, source.docId, source.revision);
+    apply(delta);
+    if (snap?.docId === source.docId) canvas.focus({ preventScroll: true });
+  } catch (err) {
+    showToast(err, true);
+  } finally {
+    isolationPending = false;
+  }
+}
+
+function chosenForIsolation(source: Snapshot, id: string) {
+  if (source.assembly) {
+    const owners = new Map(source.assembly.leaves?.map(c => [c.id, c.ownerId || c.id]));
+    const selected = [...selectedAsmCompIds, ...vpSelection.flatMap(p => p.componentId ? [p.componentId] : [])];
+    return isolationTargets(source, id, selected.map(key => owners.get(key) || key));
+  }
+  const selected = selectedTreeKeys.filter(k => k.startsWith("body:")).map(k => k.slice(5));
+  for (const item of vpSelection) if (item.bodyId) selected.push(item.bodyId);
+  return isolationTargets(source, id, selected);
+}
+
+function isolateItem(source: SnapshotEx | null, id: string) {
+  if (!source || !viewportVisibilityReady()) return;
+  const ids = chosenForIsolation(source, id);
+  if (ids.length) void changeIsolation("hidden", ids, source);
+  else showToast("请选择部分可见实体或零部件", true);
+}
+
+function renderIsolation(s: SnapshotEx) {
+  const host = document.querySelector<HTMLElement>("#ui-overlays");
+  let bar = document.getElementById("isolate-bar");
+  if (!host || !s.isolation) {
+    bar?.remove();
+    return;
+  }
+  const state = s.isolation;
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "isolate-bar";
+    bar.setAttribute("role", "toolbar");
+    host.append(bar);
+  }
+  bar.setAttribute("aria-label", t("孤立"));
+  bar.replaceChildren();
+  const title = document.createElement("span");
+  title.textContent = t("孤立") + " (" + state.ids.length + ")";
+  bar.append(title);
+  const add = (mode: string, label: string, glyph: string) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.mode = mode;
+    button.title = t(label);
+    button.setAttribute("aria-label", t(label));
+    if (mode !== "exit") button.setAttribute("aria-pressed", String(state.mode === mode));
+    button.innerHTML = icon(glyph);
+    if (mode === "exit") button.append(t("退出孤立"));
+    button.onclick = () => {
+      if (state.mode !== mode) void changeIsolation(mode, [], s);
+    };
+    bar.append(button);
+  };
+  add("hidden", "隐藏未选中项", "hideShow");
+  add("transparent", "未选中项透明显示", "appearance");
+  if (s.assembly) add("wire", "未选中项线架图显示", "wire");
+  add("exit", "退出孤立", "done");
+}
+
 let visibilityPending = false;
 
 function stopRevealing() {
@@ -6907,7 +6991,7 @@ function visibilityKey(e: KeyboardEvent) {
     }
     if (!["Control", "Shift"].includes(e.key)) stopRevealing();
   }
-  if (!snap || e.key !== "Tab" || e.isComposing || e.altKey || e.metaKey || (e.ctrlKey && !e.shiftKey) ||
+  if (!snap || snap.isolation || e.key !== "Tab" || e.isComposing || e.altKey || e.metaKey || (e.ctrlKey && !e.shiftKey) ||
       (e.target !== document.body && e.target !== canvas) || !viewportVisibilityReady()) return false;
   const ray = vp.visibilityRay();
   if (!ray) return false;
@@ -7008,6 +7092,12 @@ function onKey(e: KeyboardEvent) {
     }
   }
 
+  if (snap.isolation && e.key === "Escape" && !e.isComposing && viewportVisibilityReady() &&
+      (e.target === document.body || e.target === canvas || (e.target instanceof Element && e.target.closest("#isolate-bar")))) {
+    e.preventDefault();
+    void changeIsolation("exit");
+    return;
+  }
   if (visibilityKey(e)) return;
 
   // Ctrl+Tab cycles open document tabs (SolidWorks multi-doc workflow)

@@ -411,6 +411,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "Events describe supporting faces. A split remains ambiguous even if only one child survives. Merged candidates from consecutive builds also need explicit repair. Use inspect what=select kind=face params.parentTopoId. historyLimited or retained suppresses resolution.",
 		Example:  `{"what":"references","kind":"history","id":"f4:cap_top"}`,
 	},
+	"isolate": {
+		Tool: "manage_feature", Kind: "isolate", Summary: "Temporarily focus on visible solid bodies or top-level assembly components.",
+		Required: []string{"action=isolate", "params:{docId,ifRevision,mode}"},
+		Optional: map[string]any{"params.ids": "Visible body or root component IDs. Omit to keep the current selection when switching modes."},
+		Notes:    "Modes hidden, transparent, wire (assembly only), exit. No document, export or undo changes. Read active document isolation for up to 32 IDs. Use the latest revision and omit ids on exit.",
+		Example:  `{"action":"isolate","params":{"docId":"p1","ifRevision":5,"mode":"hidden","ids":["body2"]}}`,
+	},
 	"repair": {
 		Tool: "manage_feature", Kind: "repair", Summary: "Preview or commit simultaneous topology replacements on one owner.",
 		Required: []string{"action=repair", "featureId", "params:{docId,revision,replacements}"},
@@ -816,7 +823,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "create_feature", Kind: "surfaceBoundary", Summary: "Coons patch, interpolated point grid or Gordon curve network.",
 		Required: []string{"kind", "profiles, profileSketchIds or params.network.points"},
 		Optional: map[string]any{"params.network.points": "[v][u][x,y,z] world mm, natural cubic interpolation, no sketches", "params.network.uCount": "first N U profiles, then V profiles, 2..8 per family"},
-		Notes:    "Default: four open chains in perimeter order for Coons. For Gordon use network.uCount and ordered open curves split at every crossing (line, cubic spline or arc up to 90 degrees). First U and first V meet at a corner. For 2..8 by 2..8 point grids, edit one via manage_feature update params.throughPoint:{u,v,point:[x,y,z]}. Probe a cell with inspect what=surfaces params.patch=v*(countU-1)+u and local uv.",
+		Notes:    "Default: four open chains in perimeter order for Coons. A legacy rectangle with one minor circular side bulging outwards can export as one trimmed plane. inspect surfaces reports planarArcTrim and uses local rational spans for uv. For Gordon use network.uCount and ordered open curves split at every crossing (line, cubic spline or arc up to 90 degrees). First U and first V meet at a corner. For 2..8 by 2..8 point grids, edit one via manage_feature update params.throughPoint:{u,v,point:[x,y,z]}. Probe a cell with inspect what=surfaces params.patch=v*(countU-1)+u and local uv.",
 		Example:  `{"kind":"surfaceBoundary","profiles":[{"profile":{"kind":"line","a":[0,0],"b":[20,0]}},{"profile":{"kind":"line","a":[20,0],"b":[20,10]}},{"profile":{"kind":"line","a":[20,10],"b":[0,10]}},{"profile":{"kind":"line","a":[0,10],"b":[0,0]}}]}`,
 	},
 	"surfaceFill": {

@@ -2284,6 +2284,7 @@ func (s *Solid) buildAssemblySnapshotWithOverrides(
 		study = &st
 	}
 	return Snapshot{
+		Isolation:      t.isolationView(),
 		DocID:          t.id,
 		DocType:        string(DocKindAssembly),
 		ExactAvailable: exchange.Available(),

@@ -3923,3 +3923,50 @@ html:not(:lang(zh)) .pm-seg { flex-wrap: wrap; }
 html:not(:lang(zh)) .pm-seg button { flex: 1 0 auto; white-space: normal; }
 html:not(:lang(zh)) .pm-row label { overflow-wrap: anywhere; }
 html:lang(ja) { --font: "Yu Gothic UI", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", system-ui, sans-serif; }
+
+/* Temporary display controls stay in the viewport even with F9/F10. */
+#isolate-bar {
+  position: absolute;
+  top: 48px;
+  left: 10px;
+  z-index: 12;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 20px);
+  padding: 3px;
+  background: var(--panel, #f7f8fa);
+  color: var(--ink, #273343);
+  border: 1px solid var(--panel-line, #a5b1be);
+  border-radius: 3px;
+  box-shadow: 0 2px 5px #26395026;
+  pointer-events: auto;
+  user-select: none;
+  font-size: 12px;
+}
+#isolate-bar span { margin: 0 5px; }
+#isolate-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: inherit;
+  font: inherit;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  padding: 3px;
+  min-height: 26px;
+  background: transparent;
+}
+#isolate-bar button[data-mode="exit"] {
+  padding-inline: 6px;
+  margin-left: 2px;
+  border-left-color: var(--panel-line, #a5b1be);
+}
+#isolate-bar button[aria-pressed="true"], #isolate-bar button:hover {
+  color: #163f64;
+  background: #d6eaff;
+  border-color: #6d9dca;
+}
+#isolate-bar button:focus-visible { outline: 2px solid var(--accent); }
+#isolate-bar svg { width: 18px; height: 18px; }

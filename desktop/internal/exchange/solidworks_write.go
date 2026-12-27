@@ -194,7 +194,7 @@ func (a *swArchive) partConfiguration(style cad.ProductStyle) error {
 	return a.add("swXmlContents/KeyWords", []byte(keys))
 }
 
-func writeSWPart(parent context.Context, step, dst string, style cad.ProductStyle, report Report, hidden []uint32) error {
+func writeSWPart(parent context.Context, step, dst string, style cad.ProductStyle, report Report, plan *cad.ExactPlan) error {
 	exe, err := solidWorksReader()
 	if err != nil {
 		return err
@@ -228,6 +228,27 @@ func writeSWPart(parent context.Context, step, dst string, style cad.ProductStyl
 		return err
 	}
 	defer f.Close()
+	hidden := plan.HiddenSolids
+	if plan.NeedsSolidWorksOrder() {
+		// Resolve the ordinals on the actual converted solids. Both files
+		// use the very same packet. No second STEP conversion or guess at
+		// the kernel's solid order, and no staging file beside the user's.
+		trial := filepath.Join(dir, "order.sldprt")
+		if err := writeSWBodies(ctx, f, trial, style, report, nil); err != nil {
+			return err
+		}
+		first, _, err := importWithContext(ctx, trial, "sldprt", nil)
+		if err != nil {
+			return fmt.Errorf("SLDPRT 实体顺序回读失败：%w", err)
+		}
+		hidden, err = plan.SolidWorksHidden(first)
+		if err != nil {
+			return err
+		}
+		if _, err = f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
 	return writeSWBodies(ctx, f, dst, style, report, hidden)
 }
 

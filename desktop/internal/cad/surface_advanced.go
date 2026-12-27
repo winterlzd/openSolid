@@ -98,6 +98,7 @@ func (d *Document) advancedSurfaceMesh(f *Feature, info *SurfaceBody) (*Mesh, bo
 			return nil, false, err
 		}
 		ps, exactErr := coonsPatches(sides, f.RationalPatch)
+		info.PlanarArcTrim = exactErr == nil && !f.RationalPatch && planarArcBoundary(sides)
 		info.PatchCount = len(ps)
 		return mesh, exactErr != nil, nil
 	case FeatSurfaceBlend:

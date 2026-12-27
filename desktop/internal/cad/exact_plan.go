@@ -28,9 +28,9 @@ type ExactPlan struct {
 	retained *retainedSolid
 	BRep     []byte
 	Steps    []ExactStep
-	// HiddenSolids holds one-based ordinals only for an unmodified
-	// imported solid sequence. A new construction history, boolean
-	// operation or body selection invalidates these display references.
+	// Direct file ordinals are valid for an unchanged imported sequence
+	// or a uniform state. Otherwise resolve visibility on the output.
+	visibility   *solidVisibility
 	HiddenSolids []uint32        `json:"-"`
 	materials    []exactMaterial // evaluated separately from construction history
 }

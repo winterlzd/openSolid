@@ -2,8 +2,9 @@ import * as THREE from "three";
 
 // Linux WebKit can run with both GL and EGL unavailable. Reuse the display
 // meshes, camera and hit targets; never synthesize a second CAD document.
-// This is a bounded preview. Shaders, transparency and stencil caps remain
-// exclusive to WebGL, and precise captures use the Go software renderer.
+// This bounded preview blends the nearest transparent shell. Shaders,
+// multiple overlapping transparent layers and stencil caps use WebGL.
+// Precise captures use the Go software renderer.
 type Ink = THREE.Material & {
   color?: THREE.Color; linewidth?: number; size?: number;
   uniforms?: Record<string,{value:unknown}>;
@@ -26,6 +27,15 @@ type ProjectedCopy = {
   width: number; height: number;
   left: number; top: number; near: number;
 };
+type TranslucentLayer = { base:Uint8ClampedArray; depth:Float32Array };
+
+// Selection overlays tint the final visible surface, even when the user
+// has selected a transparent component.
+function paintPass(mat:Ink) {
+  if (!mat.transparent || mat.depthWrite || mat.opacity >= 1) return 0;
+  return mat.polygonOffset && mat.polygonOffsetFactor < 0 ? 2 : 1;
+}
+
 type Drawable = THREE.Mesh | THREE.Line | THREE.Points;
 
 const axes = [[0,1],[0,2],[0,4],[1,3],[1,5],[2,3],[2,6],[3,7],[4,5],[4,6],[5,7],[6,7]] as const;
@@ -38,6 +48,7 @@ export class CPUViewport {
   // space separate, never carry old depth or colour between frames.
   private gestureFrame?:FrameBuffer;
   private idleFrame?:FrameBuffer;
+  private translucent?:TranslucentLayer;
   private readonly packedBytes=new Uint8ClampedArray([0,0,0,255]);
   private readonly packedWord=new Uint32Array(this.packedBytes.buffer);
   private readonly shadeTable=new Uint32Array(256);
@@ -158,11 +169,24 @@ export class CPUViewport {
     // An overlay often reuses the exact face vertices. Draw it after the
     // solid, with the same depth convention as the GL selection material.
     // Traversal order alone changes when an edit preview replaces a body.
-    fills.sort((a,b) => Number((a.material as Ink).transparent) - Number((b.material as Ink).transparent) || a.renderOrder-b.renderOrder);
+    fills.sort((a,b) => paintPass(a.material as Ink) - paintPass(b.material as Ink) || a.renderOrder-b.renderOrder);
+    let layer:TranslucentLayer|undefined;
     for (const o of fills) {
       const mat=o.material as Ink;
       const g=o.geometry;
-      const overlay=mat.transparent && !mat.depthWrite && mat.polygonOffset && mat.polygonOffsetFactor<0;
+      const pass=paintPass(mat);
+      if (pass===1 && !layer) {
+        // Allocate only for a translucent assembly or part. Blend each
+        // nearest fragment against the original solid, not the preceding
+        // back faces. Keep the opaque depth for picking out visible edges.
+        const n=this.depth.length;
+        if (!this.translucent || this.translucent.depth.length<n) {
+          this.translucent={base:new Uint8ClampedArray(4*n),depth:new Float32Array(n)};
+        }
+        layer=this.translucent;
+        layer.base.set(this.pixels!.data);
+        layer.depth.set(this.depth);
+      }
       calls++;
       const positions = g.getAttribute("position");
       const start = g.drawRange.start;
@@ -191,7 +215,7 @@ export class CPUViewport {
           continue;
         }
         this.cameraSpace.multiplyMatrices(camera.matrixWorldInverse, this.local);
-        this.triangles(o,mat,k,start,end,overlay?mat.opacity:1);
+        this.triangles(o,mat,k,start,end,pass?mat.opacity:1,pass===1?layer:undefined);
       }
     }
     let budget = moving ? 20000 : 100000;
@@ -241,7 +265,7 @@ export class CPUViewport {
     return calls;
   }
 
-  private triangles(o:THREE.Mesh,mat:Ink,copy:number,start:number,end:number,opacity:number) {
+  private triangles(o:THREE.Mesh,mat:Ink,copy:number,start:number,end:number,opacity:number,layer?:TranslucentLayer) {
     const g=o.geometry;
     const positions=g.getAttribute("position"),colors=g.getAttribute("color");
     this.remaining -= (end-start)/3;
@@ -268,7 +292,7 @@ export class CPUViewport {
         packed=this.pack(this.color.r*255,this.color.g*255,this.color.b*255);
         lastLight=shade;
       }
-      this.fill(mat.depthTest,opacity,packed);
+      this.fill(mat.depthTest,opacity,packed,layer);
     }
   }
 
@@ -359,7 +383,7 @@ export class CPUViewport {
     }
   }
 
-  private fill(depthTest: boolean, opacity: number, packed:number) {
+  private fill(depthTest: boolean, opacity: number, packed:number, layer?:TranslucentLayer) {
     const {a,b,c,width,height,depth,color} = this;
     const {data,rgba}=this.pixels!;
     // A long bend can have hundreds of narrow facets. Rasterizing each
@@ -394,13 +418,15 @@ export class CPUViewport {
         // The comparison buffer stores float32, while the scanline is
         // evaluated as a double. Allow two ULPs without moving the face
         // or overwriting the depth used by later edge tests.
+        const base=layer?.base ?? data,front=layer?.depth ?? depth;
         for (let index=y*width+x0,end=y*width+x1;index<end;index++,z+=dzdx) {
-          if (Math.abs(z)>1 || (depthTest && z>depth[index]!+2.4e-7)) continue;
-          const f=index*4,alpha=data[f+3] ? opacity : 1;
-          data[f]=r*alpha+data[f]!*(1-alpha);
-          data[f+1]=g*alpha+data[f+1]!*(1-alpha);
-          data[f+2]=blue*alpha+data[f+2]!*(1-alpha);
-          data[f+3]=255;
+          if (Math.abs(z)>1 || (depthTest && z>front[index]!+2.4e-7)) continue;
+          if (layer) front[index]=z;
+          const f=index*4,out=opacity+(1-opacity)*base[f+3]!/255,alpha=opacity/out;
+          data[f]=r*alpha+base[f]!*(1-alpha);
+          data[f+1]=g*alpha+base[f+1]!*(1-alpha);
+          data[f+2]=blue*alpha+base[f+2]!*(1-alpha);
+          data[f+3]=out*255;
         }
         continue;
       }

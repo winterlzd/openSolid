@@ -222,7 +222,7 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 					readiness, _ := t.asmDoc.ExactReadiness(t.asmBuild)
 					sheets = readiness.HasOpenSurface
 				}
-				describeSolidWorksExport(out, t.solidWorksPath, solids, sheets, t.explodeFactor)
+				describeSolidWorksExport(out, t.solidWorksPath, solids, sheets, t.explodeFactor, len(t.hiddenSolidOrdinals()))
 			}
 		}
 		return mcp.JSONResult(out), nil
@@ -1358,8 +1358,15 @@ func (a *mcpAdapter) checkGeometryWithMetricsLocked(t *docTab, metrics *cad.Chec
 				loops += s.BoundaryLoops
 			}
 		}
-		return map[string]any{"scope": "surfaceBoundaries", "valid": count > 0 && area > 0 && loops >= count && t.partBuild.Error == "" && len(t.partBuild.Issues) == 0,
+		summary := map[string]any{"scope": "surfaceBoundaries", "valid": count > 0 && area > 0 && loops >= count && t.partBuild.Error == "" && len(t.partBuild.Issues) == 0,
 			"watertight": false, "bodyCount": 0, "surfaceCount": count, "boundaryLoops": loops, "surfaceArea": round4(area)}
+		// A connected sheet can have several trimmed faces. Do not infer
+		// their count from the display triangulation or evaluation spans.
+		if m := t.partBuild.Kernel.Metrics; m != nil && m.SurfaceArea > 0 && !t.partBuild.Retained {
+			summary["surfaceFaces"] = m.SurfaceFaces
+			summary["areaBasis"] = "occt"
+		}
+		return summary
 	}
 	if t == nil || t.kind != DocKindPart || t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 		return map[string]any{
@@ -2114,6 +2121,21 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 		}
 		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
 
+	case "isolate":
+		var req struct {
+			Mode       string
+			IDs        []string
+			DocID      string
+			IfRevision int
+		}
+		if err := json.Unmarshal(args.Params, &req); err != nil || req.Mode == "" || req.DocID == "" || req.IfRevision < 1 {
+			return nil, mcp.InvalidParamsError("isolate requires params.docId, ifRevision, mode and optionally ids")
+		}
+		updated, err := a.svc.SetIsolation(req.IDs, req.Mode, req.DocID, req.IfRevision)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(map[string]any{"docId": updated.DocID, "revision": updated.Revision, "isolation": compactIsolation(updated.Isolation)}), nil
 	case "set_visible":
 		kind := strings.TrimSpace(args.Kind)
 		if kind == "" {
@@ -3451,7 +3473,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 
 	var metrics any
 	var verified, solids, sheets bool
-	var revalidated int
+	var revalidated, hiddenSolids int
 	if err := validatePartExtension(format, path); err != nil {
 		return mcp.ErrorResult(err.Error()), nil
 	}
@@ -3463,6 +3485,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		metrics = compactExact(report)
 		verified = report.Readback != nil
 		revalidated = report.RevalidatedDefinitions
+		hiddenSolids = report.HiddenSolidCount
 		solids, sheets = report.Model.Solids > 0, report.Model.SurfaceFaces > 0
 	} else if format == "cam-csv" {
 		in, err := decodeCamInput(raw, true)
@@ -3499,7 +3522,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		response["readbackVerified"] = verified
 	}
 	if exchange.IsSolidWorksFormat(format) {
-		describeSolidWorksExport(response, path, solids, sheets, explodeFactor)
+		describeSolidWorksExport(response, path, solids, sheets, explodeFactor, hiddenSolids)
 		if revalidated > 0 {
 			response["revalidatedDefinitions"] = revalidated
 		}

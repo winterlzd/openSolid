@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { expandViewportTriangles } from "./cad_transport";
+import { hiddenIsolation } from "./isolation";
 import type { BodyView, ComponentView, Snapshot, ViewportPolicy, ViewportRequest } from "./mygo";
 
 interface Slot {
@@ -127,8 +128,9 @@ export class ViewportPages {
     }
     this.owners.clear();
     if (!this.slots.length) { this.status(""); return; }
+    const focus = hiddenIsolation(s);
     for (const c of comps) {
-      if (c.hidden || c.suppressed) continue;
+      if (c.hidden || c.suppressed || (focus && !focus.has(c.ownerId || c.id))) continue;
       const id=c.geometryOf || c.id;
       const owners=this.owners.get(id) ?? new Set<string>();
       owners.add(c.id);
@@ -137,7 +139,7 @@ export class ViewportPages {
     }
     const hidden=new Set(s.hiddenIds);
     for (const slot of this.slots) {
-      slot.visible=s.assembly ? this.owners.has(slot.request.component) : !slot.stub.hidden && !hidden.has("body:"+slot.stub.id) && !hidden.has(slot.stub.id);
+      slot.visible=s.assembly ? this.owners.has(slot.request.component) : (!focus || focus.has(slot.stub.id)) && !slot.stub.hidden && !hidden.has("body:"+slot.stub.id) && !hidden.has(slot.stub.id);
       if (!slot.visible) slot.wanted=false;
     }
     this.schedule();
@@ -292,6 +294,7 @@ export class DeferredBounds {
     }
   }
   update(s:Snapshot, hiddenOnly = false) {
+    const focus = hiddenIsolation(s);
     const positions:number[]=[];
     this.bounds.makeEmpty();
     const add=(b:BodyView,c?:ComponentView)=>{
@@ -313,14 +316,14 @@ export class DeferredBounds {
       const comps=instances(s),byId=new Map(comps.map(c=>[c.id,c]));
       for (const c of comps) if (hiddenOnly
         ? revealable(c, byId.get(c.ownerId || c.id))
-        : !c.hidden && !c.suppressed) {
+        : !c.hidden && !c.suppressed && (!focus || focus.has(c.ownerId || c.id))) {
         for (const b of byId.get(c.geometryOf||c.id)?.bodies??[]) add(b,c);
       }
     } else {
       const hidden=new Set(s.hiddenIds);
       for (const b of s.bodies ?? []) {
         const concealed = !!b.hidden || hidden.has("body:" + b.id) || hidden.has(b.id);
-        if (hiddenOnly === concealed) add(b);
+        if (hiddenOnly === concealed && (!focus || focus.has(b.id))) add(b);
       }
     }
     this.lines.visible=!!positions.length;

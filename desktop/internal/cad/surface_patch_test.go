@@ -270,3 +270,83 @@ func TestSurfaceKnitNonmatchingSegments(t *testing.T) {
 		d.Features[2].SurfaceIDs = []string{"right", "left"}
 	}
 }
+
+// The legacy angular correspondence is generally different from the
+// rational one. Only promote it when the entire bounded region agrees.
+func TestLegacyPlanarArcTrim(t *testing.T) {
+	d := NewDocument()
+	arc := surfaceWire("a", 0, false)
+	e := &Entity{ID: "arc", Kind: EntityArc, Pts: []Vec2{{4, 3}, {0, 0}, {8, 0}}}
+	arc.Entities = []*Entity{e}
+	d.Sketches = []*Sketch{arc,
+		surfaceWire("b", 0, false, V2(8, 6), V2(8, 0)),
+		surfaceWire("c", 0, false, V2(0, 6), V2(8, 6)),
+		surfaceWire("d", 0, false, V2(0, 6), V2(0, 0))}
+	f := &Feature{ID: "patch", Kind: FeatSurfaceBoundary, Op: "surface"}
+	d.Features = []*Feature{f}
+	for _, order := range [][]string{{"a", "b", "c", "d"}, {"a", "d", "c", "b"}} {
+		for k := range 4 {
+			f.ProfileSketchIDs = append(append([]string{}, order[k:]...), order[:k]...)
+			b := d.Rebuild()
+			if status, _ := d.ExactReadiness(b); !status.Ready || !status.HasOpenSurface || !b.OnlySurfaces() {
+				t.Fatalf("arc trim not exact: %+v, %s", status, b.Error)
+			}
+			if !b.Surface("patch").PlanarArcTrim || f.RationalPatch {
+				t.Fatal("unexpected change to legacy patch", f.ProfileSketchIDs)
+			}
+			plan, err := d.ExactHistory(b)
+			if err != nil || len(plan.Steps) != 1 || plan.Steps[0].Kind != exactSurface {
+				t.Fatal("lost exact surface", err)
+			}
+			a := plan.Steps[0].Values
+			if len(a) != 44 || a[0] != 3 || a[1] != 1 || a[2] != 4 || a[3] != 0 {
+				t.Fatalf("expected one analytic plane, got %v (%v)", a, err)
+			}
+			for i, id := range f.ProfileSketchIDs {
+				p := a[4+i*10 : 14+i*10]
+				next := 4 + (i+1)%4*10
+				if V3(p[7], p[8], p[9]).Dist(V3(a[next+1], a[next+2], a[next+3])) > 1e-12 {
+					t.Fatalf("open contour %v", a)
+				}
+				if id == "a" {
+					if p[0] != 1 || V3(p[4], p[5], p[6]).Dist(V3(4, -2, 0)) > 1e-12 {
+						t.Fatalf("lost outward arc %v", p)
+					}
+				} else if p[0] != 0 {
+					t.Fatalf("lost line %v", p)
+				}
+			}
+			for j := 0; j < b.Surface("patch").PatchCount; j++ {
+				q, n, err := d.EvaluateSurface(f.ID, j, .4, .6)
+				if err != nil || n != 2 || math.Abs(q.Point.Z) > 1e-10 || q.Point.X < 0 || q.Point.X > 8 || q.Point.Y > 6 ||
+					q.Point.Y < 3-math.Sqrt(25-math.Pow(q.Point.X-4, 2))-1e-10 {
+					t.Fatalf("invalid point on trimmed plane %v, %d, %v", q, n, err)
+				}
+			}
+		}
+	}
+	f.ProfileSketchIDs = []string{"a", "b", "c", "d"}
+	blocked := func(reason string) {
+		t.Helper()
+		s, err := d.coonsSides(f)
+		if err != nil || planarArcBoundary(s) || d.planarBoundaryStep(f, 0) != nil {
+			t.Fatalf("%s should not qualify: %v", reason, err)
+		}
+		if _, err := coonsPatches(s, false); err == nil {
+			t.Fatalf("unsafe correspondence accepted: %s", reason)
+		}
+	}
+	e.CW = true
+	blocked("major arc")
+	e.Pts[0].Y = -3
+	blocked("inward arc")
+	requireMeshSurfaceOnly(t, d, d.Rebuild())
+	e.CW = false
+	e.Pts[0].Y = 3
+	arc.Plane.YDir = V3(0, .8, .6)
+	blocked("tilted arc")
+	arc.Plane.YDir = V3(0, 1, 0)
+	d.Sketches[1].Entities[0].Pts[0].X = 7
+	d.Sketches[2].Entities[0].Pts[1].X = 7
+	blocked("non-rectangular chord")
+}

@@ -99,6 +99,7 @@ func swValidationCases(t *testing.T) []swValidationCase {
 		"testdata/r2/handle_profile_spline.osd",
 		"testdata/advanced/loft.osd",
 		"testdata/advanced/knit-analytic.osd",
+		"testdata/advanced/knit.osd",
 		"testdata/advanced/curve-network.osd",
 		"testdata/advanced/normal-canopy.osd",
 		"testdata/r2/reducer-wall.osd",

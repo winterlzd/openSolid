@@ -54,6 +54,7 @@ type SurfaceBody struct {
 	Area                 float64
 	BRepArea             float64
 	ApproxInput          bool
+	PlanarArcTrim        bool // One trimmed plane, possibly multiple evaluation spans.
 	CutOrigin, CutNormal Vec3
 }
 

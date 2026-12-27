@@ -454,7 +454,11 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 	case FeatSurfaceNurbs, FeatSurfaceBoundary, FeatSurfaceBlend:
 		if build != nil {
 			if info := build.Surface(f.ID); info != nil && !info.ApproxInput {
-				tier, zh, en = ExactSupportExact, "支持 OCCT 精确 B 样条片体", "Supports exact OCCT B-spline sheets"
+				if info.PlanarArcTrim {
+					tier, zh, en = ExactSupportExact, "支持 OCCT 平面片体及其圆弧边界", "Supports a planar OCCT sheet with a circular trim"
+				} else {
+					tier, zh, en = ExactSupportExact, "支持 OCCT 精确 B 样条片体", "Supports exact OCCT B-spline sheets"
+				}
 			}
 		}
 	case FeatSurfaceFill, FeatSurfaceKnit:

@@ -459,6 +459,13 @@ func BodiesInFrame(bodies []*Mesh, frame Plane) []*Mesh {
 func (p *ExactPlan) OutputInFrame(frame Plane) {
 	mat := WorldToFrame(frame)
 	p.transformMaterials(mat)
+	if v := p.visibility; v != nil {
+		supports := make([][]FaceSurface, len(v.supports))
+		for i, fs := range v.supports {
+			supports[i] = transformedSupports(fs, mat)
+		}
+		p.visibility = &solidVisibility{supports: supports, hidden: v.hidden}
+	}
 	m := mat.M
 	values := make([]float64, 0, 12)
 	for row := 0; row < 3; row++ {

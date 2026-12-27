@@ -203,3 +203,38 @@ test("CPU wheel and release reuse only two pixel buffers and clear old depth and
   }
   expect(allocated).toBe(2);
 });
+
+test("CPU isolation blends one front layer against clear or solid backgrounds in either order",()=>{
+  const draw=harness(),scene=new THREE.Scene();
+  const geometry=new THREE.BoxGeometry(1,1,.2);
+  const glass=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({
+    color:0xff0000,transparent:true,opacity:.35,depthWrite:false,
+  }));
+  const rear=glass.clone();
+  rear.position.z=-1;
+  rear.material=glass.material.clone();
+  rear.material.color.set(0x00ff00);
+  const at=()=>draw(scene).slice(4*(128*64+64),4*(128*64+65));
+  scene.add(rear,glass);
+  const clear=at();
+  expect(clear[3]).toBe(Math.round(.35*255));
+  expect(clear[0]!).toBeGreaterThan(200);
+  expect(clear[1]).toBe(0);
+  scene.add(rear);
+  expect(at()).toEqual(clear);
+  const opaque=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({color:0x0000ff}));
+  opaque.position.z=-2;
+  scene.add(opaque);
+  const blend=at();
+  expect(blend[3]).toBe(255);
+  // Both the source and composited frame have been rounded to bytes.
+  expect(Math.abs(blend[0]!-clear[0]!*.35)).toBeLessThan(.68);
+  expect(blend[1]).toBe(0);
+  expect(blend[2]!).toBeGreaterThan(120);
+  opaque.position.z=2;
+  const solid=at();
+  expect(solid[0]).toBe(0);
+  expect(solid[2]!).toBeGreaterThan(200);
+  scene.remove(opaque);
+  expect(at()).toEqual(clear);
+});

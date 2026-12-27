@@ -218,7 +218,7 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 			if retained != "" {
 				err = writeSWBodies(ctx, strings.NewReader(retained), dst, style, report, plan.HiddenSolids)
 			} else {
-				err = writeSWPart(ctx, step, dst, style, report, plan.HiddenSolids)
+				err = writeSWPart(ctx, step, dst, style, report, plan)
 			}
 		}
 	} else {
@@ -233,8 +233,15 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 			return Report{}, fmt.Errorf("零件回读失败：%w", err)
 		}
 	}
-	if solidWorks && (check.Parasolid == nil || !slices.Equal(plan.HiddenSolids, check.Parasolid.HiddenSolids)) {
-		return Report{}, fmt.Errorf("SLDPRT 回读的隐藏实体不符")
+	if solidWorks {
+		hidden, e := plan.SolidWorksHidden(check)
+		if e != nil {
+			return Report{}, e
+		}
+		if check.Parasolid == nil || !slices.Equal(hidden, check.Parasolid.HiddenSolids) {
+			return Report{}, fmt.Errorf("SLDPRT 回读的隐藏实体不符")
+		}
+		report.HiddenSolidCount = len(hidden)
 	}
 	if solidWorks && style.Material != "" && (check.Parasolid == nil || check.Parasolid.Material != style.Material || check.Parasolid.MaterialDensity != style.Density) {
 		return Report{}, fmt.Errorf("SLDPRT 回读材料或密度不符")

@@ -313,7 +313,7 @@ func (a *mcpAdapter) registerTools() {
 			"required": []string{"action"},
 			"properties": map[string]any{
 				"cascade":   boolT,
-				"action":    map[string]any{"enum": []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "repair", "repair_references", "rename", "set_visible"}},
+				"action":    map[string]any{"enum": []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "repair", "repair_references", "rename", "set_visible", "isolate"}},
 				"featureId": strT,
 				"beforeId":  strT,
 				"name":      strT,
@@ -730,12 +730,15 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"localSolidWorks":            localSW,
 		"offlineSolidWorksExport":    offline,
 		"solidWorksSheetBodies":      localSW,
+		"solidWorksBodyVisibility":   localSW,
 		"solidWorksMixedAssembly":    localSW,
 		"solidWorksExplodedView":     localSW,
 		"solidWorksGeometryReadback": localSW,
 		"solidWorksRenamedParts":     localSW,
 		"referenceArchiveSizes":      true,
 		"visibilityRay":              true,
+		"isolate":                    true,
+		"legacyPlanarArcTrim":        true,
 		"spatialCornerSweep":         map[string]any{"path": "pathPoints3d", "maxSegments": 64, "maxPatches": 256},
 		"conicExtrusionProfiles":     []string{"conic", "parabola", "partial_ellipse", "centerpoint_arc_slot"},
 		"solidWorksSketchLayouts":    map[string]string{"4700": "OLE lines + terminal inward shell", "15000..19000": "lines, circles, arcs in supported records", "19000": "also checked label anchors"},
@@ -784,6 +787,9 @@ func (a *mcpAdapter) compactActiveDocLocked() map[string]any {
 		"dirty":              t.dirty,
 		"canUndo":            len(t.undo) > 0,
 		"canRedo":            len(t.redo) > 0,
+	}
+	if v := t.activeIsolation(); v != nil {
+		out["isolation"] = compactIsolation(v)
 	}
 	switch t.kind {
 	case DocKindPart:

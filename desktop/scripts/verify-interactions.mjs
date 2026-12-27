@@ -270,6 +270,95 @@ async function canvasVisibility() {
   }
 }
 
+async function canvasIsolation() {
+  await reset();
+  await rpc("NewDoc","assembly");
+  for (const x of [-38,38]) {
+    await rpc("InsertComponent",{presetKind:"block",fixed:true,hasPos:true,pos:{x,y:0,z:0}});
+  }
+  const before=await state();
+  // Measure the actual CAD alpha channel, independent of background and
+  // toolbar compositing. This also exercises shared component geometry.
+  const page=await open("linux",1,"","all");
+  try {
+    for (const command of ["vis:origin","view:front","view:fit"]) {
+      await page.evaluate(c=>window.triggerAsync("command",c),command);
+    }
+    const centers=await (await page.waitForFunction(()=>{
+      const c=document.querySelector("#canvas");
+      const box=c.getBoundingClientRect(), w=c.width,h=c.height;
+      if (c.hasAttribute("data-camera-transition") || !w || !h || Math.abs(w-box.width)>2 || Math.abs(h-box.height)>2) return null;
+      const row=c.getContext("2d").getImageData(0,Math.floor(h/2),w,1).data;
+      const runs=[];
+      let start=-1;
+      for (let i=0;i<=w;i++) {
+        if (row[4*i+3]) { if (start<0) start=i; continue; }
+        if (start>=0 && i-start>w*.12) runs.push((i+start)/(2*w));
+        start=-1;
+      }
+      if (runs.length===2 && Math.abs(runs[0]+runs[1]-1)<.01) return runs;
+    })).jsonValue();
+    const bar=page.locator("#isolate-bar");
+    const pixels=async (alpha,edges=false)=>{
+      await page.mouse.move(1,1);
+      await page.waitForFunction(({centers,alpha,edges})=>{
+        const c=document.querySelector("#canvas"),w=c.width,h=c.height;
+        const row=c.getContext("2d").getImageData(0,Math.floor(h/2),w,1).data;
+        const a=x=>row[Math.floor(w*x)*4+3];
+        if (a(centers[0])!==255 || a(centers[1])!==alpha) return false;
+        if (alpha===0) {
+          let ink=0;
+          for (let x=Math.ceil(w*.53);x<w*.95;x++) if (row[4*x+3]) ink++;
+          return edges ? ink>0 && ink<w*.04 : ink===0;
+        }
+        return true;
+      }, {centers,alpha,edges});
+    };
+    const menu=await rightClickCanvas(page,centers[0],.5,"isolate");
+    await menu.getByText("孤立",{exact:true}).click();
+    const first=await waitForDocument(page,d=>d.isolation?.mode==="hidden");
+    assert.deepEqual(first.isolation.ids,[before.assembly.components[0].id]);
+    for (const mode of ["hidden","transparent","wire","exit"]) {
+      if (mode!=="hidden") await bar.locator('[data-mode="'+mode+'"]').click();
+      const now=await waitForDocument(page,d=>mode==="exit"?!d.isolation:d.isolation?.mode===mode);
+      assert.ok(now.assembly.components.every(c=>!c.hidden&&!c.transparent));
+      assert.equal(now.undoLabel,before.undoLabel);
+      assert.equal(now.dirty,before.dirty);
+      await pixels(mode==="exit"?255:mode==="transparent"?Math.round(.35*255):0,mode==="wire");
+      if (mode!=="exit") await bar.locator('[data-mode="'+mode+'"][aria-pressed=true]').waitFor();
+    }
+    await bar.waitFor({state:"detached"});
+    console.log("PASS assembly isolate, transparent, wireframe, exit and unchanged display state");
+  } finally { await page.close(); }
+
+  await reset();
+  await rpc("OpenPath","testdata/phase0/sketch2d-adv-plate.osd");
+  const part=await open("win32",1.25);
+  try {
+    const initial=await state();
+    const bodies=part.locator('.node[data-kind="body"]');
+    if (!await bodies.count()) await part.locator('.node[data-key="folder:bodies"] .node-exp').click();
+    await bodies.nth(0).click();
+    await bodies.nth(1).click({modifiers:["Control"]});
+    await bodies.nth(1).click({button:"right"});
+    await part.locator(".ctx-menu").getByText("孤立",{exact:true}).click();
+    const hidden=await waitForDocument(part,d=>d.isolation?.mode==="hidden");
+    assert.deepEqual(hidden.isolation.ids,["body1","body2"]);
+    const bar=part.locator("#isolate-bar");
+    assert.equal(await bar.locator('[data-mode="wire"]').count(),0);
+    await bar.locator('[data-mode="transparent"]').click();
+    await waitForDocument(part,d=>d.isolation?.mode==="transparent");
+    await part.keyboard.press("Escape");
+    const after=await waitForDocument(part,d=>!d.isolation);
+    await bar.waitFor({state:"detached"});
+    assert.equal(after.dirty,initial.dirty);
+    assert.equal(after.undoLabel,initial.undoLabel);
+    assert.equal(after.revision,initial.revision+3);
+    assert.ok(after.bodies.every(b=>!b.hidden));
+    console.log("PASS Windows 125% multi-body tree selection, isolation and Escape");
+  } finally { await part.close(); }
+}
+
 async function drawingContextMenu() {
   await reset();
   const page = await open("win32", 1.25, "/canvas.html?graphics=software");
@@ -5441,11 +5530,15 @@ try {
     await loops();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "drawing-context") {
     await drawingContextMenu();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "isolation") {
+    await canvasIsolation();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "visibility") {
     await canvasVisibility();
+    await canvasIsolation();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-desktop") {
     await canvasContextMenu();
     await canvasVisibility();
+    await canvasIsolation();
     await drawingContextMenu();
     await windowsGraphicsStartup();
     await samplingSettings("win32");

@@ -3976,11 +3976,14 @@ func buildBoundsForIdx(bodies []*cad.Mesh, bodyIdx int) (cad.Vec3, cad.Vec3) {
 // Saving a paired editable file and explicit export use the same offline
 // writer. Readback is performed by openSolid before publication. A desktop
 // application is never launched by these tools.
-func describeSolidWorksExport(out map[string]any, path string, hasSolids, hasSheets bool, explodeFactor float64) {
+func describeSolidWorksExport(out map[string]any, path string, hasSolids, hasSheets bool, explodeFactor float64, hiddenSolids int) {
 	out["writer"] = "openSolid-offline"
 	out["experimental"], out["readbackVerified"] = true, true
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".sldprt":
+		if hiddenSolids > 0 {
+			out["hiddenSolidCount"] = hiddenSolids
+		}
 		switch {
 		case hasSheets && hasSolids:
 			out["scope"] = "saved solids and sheet bodies"
@@ -5306,6 +5309,11 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		}
 		if s.ApproxInput {
 			item["approxInput"] = true
+		} else if s.PlanarArcTrim {
+			// UV is local to a rational span. The original document still
+			// uses linear angle and the exchanged boundary is one arc.
+			item["planarArcTrim"] = true
+			item["uvBasis"] = "rationalSpans"
 		}
 		if hidden {
 			item["hidden"] = true
@@ -6675,4 +6683,14 @@ func (a *mcpAdapter) visibilityRay(ctx context.Context, args mcpInspectArgs, hid
 		return mcp.ErrorResult(err.Error())
 	}
 	return mcp.JSONResult(map[string]any{"docId": t.id, "docType": t.kind, "revision": t.rev, "units": "mm", "basis": "display mesh", "hit": hit})
+}
+
+// Keep viewport-only metadata bounded even if the user selected hundreds
+// of assembly instances. No geometry or appearance records are included.
+func compactIsolation(v *ViewIsolation) any {
+	if v == nil {
+		return nil
+	}
+	n := len(v.IDs)
+	return map[string]any{"mode": v.Mode, "count": n, "ids": v.IDs[:min(n, 32)], "truncated": n > 32}
 }

@@ -24,6 +24,7 @@ import { AssemblyProjection } from "./assembly_projection";
 import { FrameQueue, HoverPreview } from "./frame_queue";
 import { DeferredBounds } from "./viewport_pages";
 import { HiddenPreview } from "./visibility_preview";
+import { isolationAssembly } from "./isolation";
 import { AssemblyBatches } from "./assembly_batches";
 import { planeName, sidePlane, sideView, standardPlane, standardPlanes } from "./standard_planes";
 import { viewportPixelRatio, softwareRasterizer, singleSampleSoftware, NavigationMotion, NavigationStats, viewKey, WheelNavigation, mergeNavigation, type NavigationDelta } from "./navigation";
@@ -570,6 +571,7 @@ export class Viewport {
   private readonly builtSources = new WeakMap<BuiltBody,BodyView>();
   private readonly pendingBounds = new DeferredBounds();
   private readonly hiddenPreview = new HiddenPreview();
+  private isolatedBodies?: Set<string>;
   private lastBodyRev: number | null = null;
   private planeEntries: PlaneEntry[] = [];
   private axisEntries: AxisEntry[] = [];
@@ -1785,6 +1787,12 @@ export class Viewport {
     };
   }
 
+  private applyIsolationMask() {
+    if (!this.isolatedBodies || this.snap?.isolation?.mode !== "hidden") return;
+    for (const b of this.snap.bodies ?? []) if (!this.isolatedBodies.has(b.id)) this.visibility.hiddenIds.add(b.id);
+    for (const b of this.snap.surfaces ?? []) this.visibility.hiddenIds.add(b.id);
+  }
+
   setVisibility(patch: Partial<ViewportVisibility>) {
     const hidden = this.visibility.hiddenIds;
     const rebuild =
@@ -1793,6 +1801,7 @@ export class Viewport {
       (patch.hiddenIds && (hidden.size !== patch.hiddenIds.size || [...hidden].some(key => !patch.hiddenIds!.has(key))));
     if (patch.hiddenIds !== undefined) {
       this.visibility.hiddenIds = new Set(patch.hiddenIds);
+      this.applyIsolationMask();
     }
     Object.assign(this.visibility, patch, {
       hiddenIds: this.visibility.hiddenIds,
@@ -4178,7 +4187,7 @@ export class Viewport {
     this.pendingBounds.update(snap);
     if (snap.assembly) {
       const theme=SCENE_THEMES[resolveSceneThemeKey(this.scenePreset)];
-      this.assemblyLayer.update(snap.assembly,false,this.style,theme.hlvFill,this.sectionCfg?.enabled?[this.sectionClipPlane]:null);
+      this.assemblyLayer.update(isolationAssembly(snap.assembly, snap.isolation),false,this.style,theme.hlvFill,this.sectionCfg?.enabled?[this.sectionClipPlane]:null);
     } else {
       this.rebuildBodies(snap);
       this.setSelection(this.selectedItems);
@@ -4210,13 +4219,14 @@ export class Viewport {
     const prevAsm = this.snap?.assembly;
     const prevDocType = this.lastDocType;
     const nextDocType = snap.docType || "part";
+    const wasIsolated = !!this.isolatedBodies;
+    this.isolatedBodies = snap.isolation && !snap.assembly ? new Set(snap.isolation.ids) : undefined;
     this.snap = snap;
     this.lastDocType = nextDocType;
     if (!snap.assembly || prevAsm!==snap.assembly) this.pendingBounds.update(snap);
 
-    if (snap.hiddenIds) {
-      this.visibility.hiddenIds = new Set(snap.hiddenIds);
-    }
+    this.visibility.hiddenIds = new Set(snap.hiddenIds);
+    this.applyIsolationMask();
 
     if (nextDocType === "assembly") {
       if (this.bodyCache.length) this.clearBodies();
@@ -4232,7 +4242,7 @@ export class Viewport {
       const clipPlanes = this.sectionCfg?.enabled ? [this.sectionClipPlane] : null;
       const asm = snap.assembly;
       if (asm) {
-        this.assemblyLayer.update(asm, !!snap.bodiesOmitted, this.style, theme.hlvFill, clipPlanes);
+        this.assemblyLayer.update(isolationAssembly(asm, snap.isolation), !!snap.bodiesOmitted, this.style, theme.hlvFill, clipPlanes);
         if (asm !== prevAsm || this.hasDragPreview) this.refreshDepthBounds();
         this.hasDragPreview = false;
       }
@@ -4278,6 +4288,7 @@ export class Viewport {
       if (this.sectionCfg) this.updateSectionGeometry();
     } else {
       this.applyStyle();
+      if (wasIsolated || this.isolatedBodies) this.refreshDepthBounds();
     }
     this.rebuildRefGeometry(snap);
     this.rebuildSketch(snap);
@@ -4766,7 +4777,9 @@ export class Viewport {
       const base = this.baseBodyMats.get(b.mesh);
       if (!base) continue;
       const lit = this.style === "shaded" || this.style === "shadedEdges";
-      const mat = applyFinish(base, finish, this.reflection, lit, lit ? app?.opacity ?? finish?.opacity ?? b.appearance?.opacity : 1);
+      const focusFade = this.isolatedBodies && !this.isolatedBodies.has(b.id) && this.snap?.isolation?.mode === "transparent";
+      const opacity = lit ? app?.opacity ?? finish?.opacity ?? b.appearance?.opacity : 1;
+      const mat = applyFinish(base, finish, this.reflection, lit, focusFade ? Math.min(.32, opacity ?? 1) : opacity);
       if (mat !== base) {
         this.baseBodyMats.set(b.mesh, mat);
         if (b.mesh.material === base) b.mesh.material = mat;
@@ -4901,6 +4914,7 @@ export class Viewport {
       this.assemblyLayer.computeWorldBounds(box);
     } else {
       for (const b of this.bodyCache) {
+        if (this.isolatedBodies && this.visibility.hiddenIds.has(b.id)) continue;
         if (!b.mesh.geometry.boundingBox) b.mesh.geometry.computeBoundingBox();
         if (b.mesh.geometry.boundingBox && !b.mesh.geometry.boundingBox.isEmpty()) {
           box.union(b.mesh.geometry.boundingBox);

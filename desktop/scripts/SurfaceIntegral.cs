@@ -102,12 +102,33 @@ internal static class SurfaceIntegral {
         try {
             var faces = ((object[])body.GetFaces()).Cast<Face2>().ToArray();
             if (volume && !faces.Any(f => ((Surface)f.GetSurface()).IsOffset())) return standard;
+            if (!volume && faces.All(f => ((Surface)f.GetSurface()).IsPlane())) return standard;
             var totals = new double[2];
             int cells = 0;
             foreach (var f in faces) {
                 Surface s = (Surface)f.GetSurface();
                 double[] u, v;
+                if (!volume && s.IsPlane()) {
+                    // A planar trim need not fill its UV rectangle. Query the
+                    // measure of a temporary sheet carrying the actual trim.
+                    Body2 patch = (Body2)f.CreateSheetBody();
+                    if (patch == null) return standard;
+                    try {
+                        var m = patch.GetMassProperties(1) as double[];
+                        if (m == null || m.Length < 4 || !(m[3] > 0)) return standard;
+                        totals[0] += m[3]*1e6;
+                        totals[1] += m[3]*1e6;
+                    } finally { Marshal.ReleaseComObject(patch); }
+                    continue;
+                }
                 if (!Spans(s, out u, out v)) return standard;
+                // A single quintic span can have sharply varying metric.
+                // Divide the same parameter domain for both quadrature
+                // orders, without changing either acceptance threshold.
+                if (!volume && u.Length == 2 && v.Length == 2) {
+                    u = new[] {u[0], .5*(u[0]+u[1]), u[1]};
+                    v = new[] {v[0], .5*(v[0]+v[1]), v[1]};
+                }
                 cells += (u.Length-1)*(v.Length-1);
                 if (cells > 128 || !FullPatch(f, s, u, v)) return standard;
                 double scale = volume ? (f.FaceInSurfaceSense() ? -1e9 : 1e9) : 1e6;

@@ -3453,6 +3453,7 @@ export interface ReplaceComponentResult {
 }
 
 export interface Report {
+  hiddenSolidCount?: number;
   revalidatedDefinitions?: number;
   massSource?: string;
   bodyIndices?: number[];
@@ -3920,6 +3921,7 @@ export interface SlicerExportResult {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  isolation?: ViewIsolation;
   /**
    * A visibility-only edit can reuse completed pages of this revision.
    * Requests from the old revision are still rejected by the service.
@@ -4317,6 +4319,15 @@ export interface Vec3 {
 export interface ViewExtResult {
   phantomLines?: Line2D[];
   prims?: DrawPrim[];
+}
+
+/**
+ * Isolation changes only the current tab's viewport. The saved model,
+ * explicit visibility, mass, mates and export jobs keep their own state.
+ */
+export interface ViewIsolation {
+  mode: string;
+  ids: string[];
 }
 
 export interface ViewportBody {
@@ -5380,6 +5391,12 @@ export const Solid = {
    * sheets and MCP. It does not open, modify, or rebuild a document.
    */
   setGBViews: bind<[boolean], void>("Solid.SetGBViews", (enabled: boolean) => [enabled]),
+  /**
+   * SetIsolation enters, switches or exits a temporary display mode. Change
+   * the mode with no IDs to keep the current set. Validate the entire request
+   * before publishing a single snapshot, even in a large assembly.
+   */
+  setIsolation: bind<[string[], string, string, number], Snapshot>("Solid.SetIsolation", (ids: string[], mode: string, docID: string, revision: number) => [ids, mode, docID, revision]),
   /**
    * SetMaterial assigns a standard material to the entire part (bodyID=="") or a specific body,
    * updating default visual appearance and automatic MassProperties density.

@@ -29,6 +29,7 @@ import (
 const fileLimit = 224 << 20
 
 type Report struct {
+	HiddenSolidCount       int               `json:"hiddenSolidCount,omitempty"`
 	RevalidatedDefinitions int               `json:"revalidatedDefinitions,omitempty"`
 	MassSource             string            `json:"massSource,omitempty"`
 	BodyIndices            []int             `json:"bodyIndices,omitempty"`

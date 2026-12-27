@@ -659,14 +659,6 @@ func TestCLICheckHealthAndStrictExact(t *testing.T) {
 		t.Fatal("expected non-zero exit for loose-end.osd")
 	}
 
-	// Mesh-only part (knit.osd): passes normal check, fails --strict-exact.
-	if code, out, errOut := runCLI("check", testdataPath("advanced/knit.osd")); code != 0 {
-		t.Fatalf("expected knit.osd normal check to pass, got %d: out=%s err=%s", code, out, errOut)
-	}
-	if code, _, _ := runCLI("check", testdataPath("advanced/knit.osd"), "--strict-exact"); code == 0 {
-		t.Fatal("expected knit.osd to fail --strict-exact")
-	}
-
 	// Broken drawing (missing-hole.osdrw): fails check.
 	if code, _, _ := runCLI("check", testdataPath("r1/missing-hole.osdrw")); code == 0 {
 		t.Fatal("expected missing-hole.osdrw to fail check")
@@ -674,20 +666,44 @@ func TestCLICheckHealthAndStrictExact(t *testing.T) {
 }
 
 func TestCLICheckRecognizesOpenExactKnit(t *testing.T) {
-	code, out, stderr := runCLI("check", testdataPath("advanced/knit-analytic.osd"), "--strict-exact", "--json")
-	var report map[string]any
-	if code != 0 || json.Unmarshal([]byte(out), &report) != nil || report["passed"] != true ||
-		report["watertight"] != false || report["bodyCount"] != float64(0) ||
-		report["surfaceCount"] != float64(1) || report["surfaceBoundaryLoops"] != float64(1) ||
-		report["scope"] != "surfaceBoundaries" || report["openEdges"] != nil {
-		t.Fatalf("exact open sheet was misclassified: %d out=%s err=%s", code, out, stderr)
+	for _, file := range []string{"advanced/knit-analytic.osd", "advanced/knit.osd"} {
+		code, out, stderr := runCLI("check", testdataPath(file), "--strict-exact", "--json")
+		var report map[string]any
+		if code != 0 || json.Unmarshal([]byte(out), &report) != nil || report["passed"] != true ||
+			report["watertight"] != false || report["bodyCount"] != float64(0) ||
+			report["surfaceCount"] != float64(1) || report["surfaceBoundaryLoops"] != float64(1) ||
+			report["scope"] != "surfaceBoundaries" || report["openEdges"] != nil {
+			t.Fatalf("%s: exact open sheet was misclassified: %d out=%s err=%s", file, code, out, stderr)
+		}
 	}
-	if code, _, _ := runCLI("check", testdataPath("advanced/knit.osd")); code != 0 {
-		t.Fatal("mesh preview of the original curve blend should pass its open boundary check")
+}
+
+func TestCLICheckRejectsLegacyInwardArc(t *testing.T) {
+	raw, err := os.ReadFile(testdataPath("advanced/knit.osd"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	code, out, _ = runCLI("check", testdataPath("advanced/knit.osd"), "--strict-exact", "--json")
+	doc, err := cad.UnmarshalDocument(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arc := doc.Sketch("sk4").Entities[0]
+	arc.Pts[0].X = 22
+	arc.CW = true
+	raw, err = doc.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "inward.osd")
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr := runCLI("check", path); code != 0 {
+		t.Fatalf("open mesh should pass its boundary check: %d, %s, %s", code, out, stderr)
+	}
+	code, out, _ := runCLI("check", path, "--strict-exact", "--json")
 	if code == 0 || !strings.Contains(out, "Mesh STEP/STL does not preserve open sheets") {
-		t.Fatalf("strict check accepted a blend or suggested an incompatible export: %d %s", code, out)
+		t.Fatalf("strict check accepted a legacy inward arc or suggested an incompatible export: %d %s", code, out)
 	}
 }
 

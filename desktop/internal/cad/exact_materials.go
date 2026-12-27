@@ -58,15 +58,19 @@ func (p *ExactPlan) UniformMaterial() ProductStyle {
 	return ProductStyle{Material: first.name, Density: first.density}
 }
 
+func transformedSupports(src []FaceSurface, mat Mat4) []FaceSurface {
+	fs := slices.Clone(src)
+	for j := range fs {
+		fs[j].Origin = mat.Transform(fs[j].Origin)
+		fs[j].Normal = mat.TransformDir(fs[j].Normal).Unit()
+	}
+	return fs
+}
+
 func (p *ExactPlan) transformMaterials(mat Mat4) {
 	p.materials = slices.Clone(p.materials)
 	for i := range p.materials {
-		fs := slices.Clone(p.materials[i].supports)
-		for j := range fs {
-			fs[j].Origin = mat.Transform(fs[j].Origin)
-			fs[j].Normal = mat.TransformDir(fs[j].Normal).Unit()
-		}
-		p.materials[i].supports = fs
+		p.materials[i].supports = transformedSupports(p.materials[i].supports, mat)
 	}
 }
 

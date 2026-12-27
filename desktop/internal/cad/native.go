@@ -130,7 +130,7 @@ func (b *BuildResult) pristineImport() *ExactMetrics {
 // the render topology is too ambiguous to substitute a native tessellation.
 func (b *BuildResult) ExportPlan(p *ExactPlan) *ExactPlan {
 	if b != nil && b.checkpoint != nil && p != nil && b.checkpoint.count == len(p.Steps) && b.checkpoint.digest == hashExactPlan(p) {
-		result := &ExactPlan{BRep: b.checkpoint.raw, materials: p.materials, HiddenSolids: p.HiddenSolids}
+		result := &ExactPlan{BRep: b.checkpoint.raw, materials: p.materials, HiddenSolids: p.HiddenSolids, visibility: p.visibility}
 		if len(p.Steps) == 0 {
 			result.retained = p.retained
 		}
@@ -408,24 +408,62 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 // unambiguous set of surviving analytic supports. Never break a tie
 // by nearest centre or position in the B-Rep traversal.
 func matchNativeParts(bodies []*Mesh, parts []displayPart) []displayPart {
-	if len(parts) > 256 || len(parts) != len(bodies) {
+	if len(bodies) != len(parts) {
+		return nil
+	}
+	order := matchSupportOrder(logicalSupports(bodies), parts)
+	if order == nil {
+		return nil
+	}
+	ordered := make([]displayPart, len(parts))
+	for i, j := range order {
+		if j < 0 {
+			return nil
+		}
+		ordered[i] = parts[j]
+	}
+	return ordered
+}
+
+func logicalSupports(bodies []*Mesh) [][]FaceSurface {
+	if len(bodies) == 0 || len(bodies) > 256 {
+		return nil
+	}
+	all := make([][]FaceSurface, len(bodies))
+	for i, body := range bodies {
+		if body == nil {
+			return nil
+		}
+		faces, err := bodySupports(body)
+		if err != nil {
+			return nil
+		}
+		all[i] = faces
+	}
+	return all
+}
+
+// Return -1 for a body whose support surfaces did not all survive
+// translation. Ambiguous candidates and duplicate matches invalidate
+// the whole correspondence. Native measurements need every index.
+func matchSupportOrder(want [][]FaceSurface, parts []displayPart) []int {
+	if len(want) == 0 || len(want) != len(parts) || len(parts) > 256 {
 		return nil
 	}
 	supports := make([][]FaceSurface, len(parts))
-	for i, p := range parts {
-		var err error
-		supports[i], err = bodySupports(p.mesh)
+	for i, part := range parts {
+		if part.mesh == nil {
+			return nil
+		}
+		faces, err := bodySupports(part.mesh)
 		if err != nil {
 			return nil
 		}
+		supports[i] = faces
 	}
-	ordered := make([]displayPart, len(parts))
+	order := make([]int, len(parts))
 	used := make([]bool, len(parts))
-	for i, body := range bodies {
-		wanted, err := bodySupports(body)
-		if err != nil {
-			return nil
-		}
+	for i, wanted := range want {
 		found := -1
 		for j, have := range supports {
 			if !containsSupports(wanted, have) {
@@ -436,12 +474,15 @@ func matchNativeParts(bodies []*Mesh, parts []displayPart) []displayPart {
 			}
 			found = j
 		}
-		if found < 0 || used[found] {
-			return nil
+		if found >= 0 {
+			if used[found] {
+				return nil
+			}
+			used[found] = true
 		}
-		ordered[i], used[found] = parts[found], true
+		order[i] = found
 	}
-	return ordered
+	return order
 }
 
 func containsSupports(want, have []FaceSurface) bool {

@@ -142,6 +142,7 @@ export interface AssemblyTreeHandlers {
   toggleVisibility(compId: string, currentlyHidden: boolean): void;
   toggleTransparent(compId: string, currentlyTransparent: boolean): void;
   cycleColor(compId: string, nextColor: string): void;
+  isolating?: boolean;
   isolateComponent(compId: string): void;
   openPart(compId: string): void;
   refreshSubassembly(compId: string): void;
@@ -445,7 +446,9 @@ export function renderAssemblyTree(
           { id: "vis", label: comp.hidden ? "显示零部件" : "隐藏零部件", icon: "eye" },
           { id: "trans", label: comp.transparent ? "恢复不透明" : "更改透明度", icon: "appearance" },
           { id: "suppress", label: comp.suppressed ? "解除压缩" : "压缩", icon: "cancel" },
-          { id: "isolate", label: "孤立", icon: "hideShow" },
+          handlers.isolating
+            ? { id: "isolate", label: "退出孤立", icon: "done", shortcut: "Esc" }
+            : { id: "isolate", label: "孤立", icon: "hideShow", disabled: !!comp.hidden || !!comp.suppressed },
           { separator: true },
           { id: "openPart", label: (comp.rigid || comp.flexible) ? "打开源装配体" : "打开零件", icon: (comp.rigid || comp.flexible) ? "assemblyDoc" : "logo", disabled: offline, reason: "仅有内嵌快照" },
           // port-assembly-ext

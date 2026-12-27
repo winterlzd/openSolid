@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -36,8 +37,14 @@ func (s *Solid) visibilityHitLocked(ctx context.Context, t *docTab, q Visibility
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	isolation := t.activeIsolation()
 	hit := visibilityHit{Distance: math.Inf(1)}
 	test := func(mesh *cad.Mesh, origin, ray cad.Vec3, kind, id string, pattern bool) error {
+		if isolation != nil && isolation.Mode == "hidden" {
+			if _, keep := slices.BinarySearch(isolation.IDs, id); !keep {
+				return nil
+			}
+		}
 		if d, ok, err := mesh.NearestRayHit(ctx, origin, ray, hit.Distance); err != nil {
 			return err
 		} else if ok {
@@ -152,6 +159,10 @@ func (s *Solid) SetVisibleAt(ctx context.Context, q VisibilityRay) (*Snapshot, e
 		s.mu.Unlock()
 		return nil, fmt.Errorf("当前文档或编辑状态已变化，请重试")
 	}
+	if t.activeIsolation() != nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("请先退出孤立，再更改可见性")
+	}
 	hit, err := s.visibilityHitLocked(ctx, t, q)
 	if err == nil {
 		err = ctx.Err()
@@ -180,4 +191,17 @@ func (s *Solid) refreshVisibilityLocked(t *docTab, c *cad.AssemblyComponent) int
 	}
 	s.rebuildTabLocked(t)
 	return 0
+}
+
+func (t *docTab) hiddenSolidOrdinals() []uint32 {
+	if t.partBuild == nil || len(t.hiddenIDs) == 0 {
+		return nil
+	}
+	var ids []uint32
+	for i := range t.partBuild.Bodies {
+		if t.hiddenIDs[fmt.Sprintf("body:body%d", i+1)] {
+			ids = append(ids, uint32(i+1))
+		}
+	}
+	return ids
 }

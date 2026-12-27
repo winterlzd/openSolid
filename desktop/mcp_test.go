@@ -7979,6 +7979,7 @@ func TestMCPSolidWorksExportRoundTrip(t *testing.T) {
 	for _, tc := range []struct{ format, source string }{
 		{"sldprt", "testdata/r2/countersunk-plate.osd"},
 		{"sldprt", "testdata/advanced/knit-analytic.osd"},
+		{"sldprt", "testdata/advanced/knit.osd"},
 		{"sldasm", "testdata/mechanical/drive-train.osa"},
 		{"slddrw", "testdata/r6/inspection-plate.osdrw"},
 	} {
@@ -8028,7 +8029,24 @@ func TestMCPSolidWorksExportRoundTrip(t *testing.T) {
 				}
 				if len(before.Surfaces) > 0 {
 					m := reopen.Imported.Metrics
-					if status["solidWorksSheetBodies"] != true || res["scope"] != "sheet bodies" || m.Solids != 0 || m.SurfaceFaces != 2 || math.Abs(m.SurfaceArea-500) > 1e-6 {
+					area, faces := 500., uint32(2)
+					if filepath.Base(tc.source) == "knit.osd" {
+						area, faces = 764.48737780456, 3
+						if status["legacyPlanarArcTrim"] != true {
+							t.Fatal("missing legacy trim capability")
+						}
+						patch := c.mustTool("inspect", obj{"what": "surfaces", "id": "f10"})
+						row := patch["surfaces"].([]any)[0].(obj)
+						if row["planarArcTrim"] != true || row["uvBasis"] != "rationalSpans" || num(row, "patchCount") != 2 || row["approxInput"] != nil {
+							t.Fatal(row)
+						}
+						check := c.mustTool("inspect", obj{"what": "check"})
+						if check["areaBasis"] != "occt" || num(check, "surfaceFaces") != 3 || num(check, "surfaceCount") != 1 ||
+							num(check, "surfaceArea") != 764.4874 || check["watertight"] != false {
+							t.Fatal(check)
+						}
+					}
+					if status["solidWorksSheetBodies"] != true || res["scope"] != "sheet bodies" || m.Solids != 0 || m.SurfaceFaces != faces || math.Abs(m.SurfaceArea-area) > 1e-6 {
 						t.Fatal("unexpected sheet export", res, m)
 					}
 					break
@@ -11530,5 +11548,130 @@ func TestMCPVisibilityRay(t *testing.T) {
 		if _, failed, msg := c.callTool("inspect", args); !failed {
 			t.Fatal("unexpectedly accepted", k, msg)
 		}
+	}
+}
+
+func TestMCPSolidWorksNativeVisibility(t *testing.T) {
+	requireSLDPRT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	s.SetDefaultSolidWorks(false)
+	c.mustTool("build_part", obj{"ops": []obj{
+		{"type": "primitive", "params": obj{"kind": "cylinder", "plane": "front", "radius": 3, "depth": 7}},
+		{"type": "primitive", "params": obj{"kind": "box", "plane": "front", "center": []float64{20, 0}, "width": 5, "height": 4, "depth": 7, "merge": false}},
+	}})
+	expect := func(file string, count int, volume float64) {
+		t.Helper()
+		st, err := newSolid().OpenPath(file)
+		if err != nil || len(st.Bodies) != 2 {
+			t.Fatalf("reopen %s: %v", file, err)
+		}
+		n := 0
+		var hiddenVolume float64
+		for _, body := range st.Bodies {
+			if body.Hidden {
+				n++
+				hiddenVolume += body.Volume
+			}
+		}
+		if n != count || math.Abs(hiddenVolume-volume) > 1e-4 {
+			t.Fatalf("expected %d hidden solids (volume %.6g); got %d hidden (%.6g)", count, volume, n, hiddenVolume)
+		}
+	}
+	hide := func(id string, visible bool) {
+		t.Helper()
+		c.mustTool("manage_feature", obj{"action": "set_visible", "kind": "body", "featureId": id, "visible": visible})
+	}
+	hide("body2", false)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hidden-box.sldprt")
+	out := c.mustTool("export", obj{"format": "sldprt", "path": path})
+	if num(out, "hiddenSolidCount") != 1 {
+		t.Fatal(out)
+	}
+	expect(path, 1, 140)
+	hide("body1", false)
+	save := filepath.Join(dir, "both.sldprt")
+	saved := c.mustTool("workspace", obj{"action": "save", "path": save})
+	if num(saved, "hiddenSolidCount") != 2 {
+		t.Fatal(saved)
+	}
+	expect(save, 2, 140+63*math.Pi)
+	hide("body2", true)
+	saved = c.mustTool("workspace", obj{"action": "save"})
+	if num(saved, "hiddenSolidCount") != 1 {
+		t.Fatal(saved)
+	}
+	expect(save, 1, 63*math.Pi)
+	hide("body1", true)
+	shown := filepath.Join(dir, "both-visible.sldprt")
+	out = c.mustTool("export", obj{"format": "sldprt", "path": shown})
+	if out["hiddenSolidCount"] != nil {
+		t.Fatal(out)
+	}
+	expect(shown, 0, 0)
+}
+
+func TestSolidWorksAdvancedPlateDisplay(t *testing.T) {
+	requireSLDPRT(t)
+	s := newSolid()
+	st, err := s.OpenPath("testdata/phase0/sketch2d-adv-plate.osd")
+	if err != nil || len(st.Bodies) != 4 {
+		t.Fatalf("plate: %v", err)
+	}
+	// Exact solid volumes of the slotted plate and the second boss.
+	// The display preview contains faceted approximations of their cuts.
+	want := []float64{4873.07304, 75005.52228}
+	s.SetVisible("body", "body1", false)
+	s.SetVisible("body", "body3", false)
+	dst := filepath.Join(t.TempDir(), "plate.sldprt")
+	if err := s.ExportPath("sldprt", dst); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := newSolid().OpenPath(dst)
+	if err != nil || len(reopened.Bodies) != 4 {
+		t.Fatalf("reopen: %v", err)
+	}
+	var got []float64
+	for _, b := range reopened.Bodies {
+		if b.Hidden {
+			got = append(got, b.Volume)
+		}
+		t.Logf("%s %.8f hidden=%t", b.ID, b.Volume, b.Hidden)
+	}
+	slices.Sort(got)
+	if !slices.EqualFunc(got, want, func(x, y float64) bool { return math.Abs(x-y) < 1e-3 }) {
+		t.Fatalf("hidden volumes %v want %v", got, want)
+	}
+}
+
+func TestMCPViewIsolation(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	before, err := s.OpenPath("testdata/phase0/sketch2d-adv-plate.osd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := obj{"mode": "transparent", "docId": before.DocID, "ifRevision": before.Revision, "ids": []string{"body1", "body3"}}
+	cmd := obj{"action": "isolate", "params": params}
+	result := c.mustTool("manage_feature", cmd)
+	v := result["isolation"].(obj)
+	if num(v, "count") != 2 || v["mode"] != "transparent" || v["truncated"] != false || s.State().Dirty {
+		t.Fatal(result)
+	}
+	if _, failed, _ := c.callTool("manage_feature", cmd); !failed {
+		t.Fatal("stale isolate succeeded")
+	}
+	delete(params, "ids")
+	params["mode"] = "exit"
+	params["ifRevision"] = result["revision"]
+	if out := c.mustTool("manage_feature", cmd); out["isolation"] != nil || s.State().Isolation != nil {
+		t.Fatal(out)
+	}
+	many := compactIsolation(&ViewIsolation{Mode: "hidden", IDs: make([]string, 200)}).(obj)
+	if many["truncated"] != true || len(many["ids"].([]string)) != 32 {
+		t.Fatal("unbounded response")
 	}
 }

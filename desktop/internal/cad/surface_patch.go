@@ -237,10 +237,72 @@ func coonsPoint(a, b, c, d, bottom, top, left, right Vec3, x, y float64) Vec3 {
 	return surfaceBlend(bottom, top, y).Add(surfaceBlend(left.Sub(surfaceBlend(a, d, y)), right.Sub(surfaceBlend(b, c, y)), x))
 }
 
+// A legacy Coons patch uses uniform angle along an arc. In general
+// replacing that angle by a rational parameter changes the surface. One
+// exception is a rectangle with one outward, minor circular side. Rulings
+// join the opposite straight side to the arc. The projection of each side
+// on the chord increases strictly, and every point on the arc is at least
+// the rectangle width from the straight side. Thus the ruling Jacobian is
+// positive at both ends and, being linear along each ruling, throughout.
+// Both parameterizations cover exactly the same bounded planar region.
+func planarArcBoundary(s [4]surfaceSection) bool {
+	arc := -1
+	for i, side := range s {
+		if len(side.segs) != 1 || side.approx {
+			return false
+		}
+		e := side.segs[0]
+		switch e.kind {
+		case 0:
+		case 1:
+			if arc >= 0 || !(math.Abs(e.sweep) > 1e-8 && math.Abs(e.sweep) < math.Pi-1e-7) {
+				return false
+			}
+			arc = i
+		default:
+			return false
+		}
+	}
+	if arc < 0 {
+		return false
+	}
+	const eps = 1e-9 // millimetres
+	// orientPatch puts opposite sides in the same direction. Require
+	// joined corners without relying on the looser sewing tolerance.
+	for i := range 2 {
+		v := float64(i)
+		row := s[i*2]
+		if row.point(0).Dist(s[3].point(v)) > eps || row.point(1).Dist(s[1].point(v)) > eps {
+			return false
+		}
+	}
+	curve, line := s[arc], s[(arc+2)%4]
+	a, b := curve.point(0), curve.point(1)
+	e := curve.segs[0]
+	// The arc is circular in sketch space. Reject distorted bases and
+	// endpoints that would only meet within the display tolerance.
+	x, y := curve.plane.XDir, curve.plane.YDir
+	if !(e.radius > 0 && math.Abs(x.Len()-1)*e.radius <= eps && math.Abs(y.Len()-1)*e.radius <= eps &&
+		math.Abs(x.Dot(y))*e.radius <= eps && math.Abs(e.p0.Dist(e.center)-e.radius) <= eps &&
+		math.Abs(e.p1.Dist(e.center)-e.radius) <= eps) {
+		return false
+	}
+	chord := b.Sub(a)
+	out := a.Sub(line.point(0))
+	if chord.Len() < 1e-5 || out.Len() < 1e-5 ||
+		b.Sub(line.point(1)).Dist(out) > eps ||
+		math.Abs(out.Dot(curve.plane.Normal())) > eps ||
+		math.Abs(out.Dot(chord.Unit())) > eps {
+		return false
+	}
+	return curve.point(.5).Sub(a.Add(b).Scale(.5)).Dot(out.Unit()) > eps
+}
+
 func coonsPatches(s [4]surfaceSection, rational bool) ([]splinePatch, error) {
+	allowCurves := rational || planarArcBoundary(s)
 	for _, side := range s {
-		if side.approx || !rational && slices.ContainsFunc(side.segs, func(e exactSeg) bool { return e.kind != 0 }) {
-			return nil, fmt.Errorf("精确边界曲面需要可解析的边界，旧版仅支持直线链")
+		if side.approx || !allowCurves && slices.ContainsFunc(side.segs, func(e exactSeg) bool { return e.kind != 0 }) {
+			return nil, fmt.Errorf("精确边界曲面需要可解析的边界，旧版支持直线链和单边向外凸出的平面圆弧矩形")
 		}
 	}
 	u, v := patchBreaks(s[0], s[2]), patchBreaks(s[3], s[1])

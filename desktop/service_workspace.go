@@ -44,6 +44,7 @@ type asmDragSession struct {
 }
 
 type docTab struct {
+	isolation       *viewIsolation
 	trialPart       bool // isolate intermediate edits from linked assemblies and drawings
 	relativeSources bool // save sibling links relative to the containing file
 	id              string

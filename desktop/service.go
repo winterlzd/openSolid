@@ -473,6 +473,7 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
+	Isolation *ViewIsolation `json:"isolation,omitempty"`
 	// A visibility-only edit can reuse completed pages of this revision.
 	// Requests from the old revision are still rejected by the service.
 	GeometryFromRev     int                           `json:"geometryFromRev,omitempty"`
@@ -4609,6 +4610,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 	}
 
 	p := Snapshot{
+		Isolation:       t.isolationView(),
 		DocID:           t.id,
 		DocType:         string(DocKindPart),
 		Tabs:            s.ws.summaries(),

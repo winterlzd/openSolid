@@ -58,6 +58,14 @@ func (d *Document) surfaceStep(b *BuildResult, id string) (ExactStep, error) {
 			}
 			data, err = def.step(len(cuts))
 		case FeatSurfaceNurbs, FeatSurfaceBlend, FeatSurfaceBoundary:
+			if b.Surface(id).PlanarArcTrim {
+				flat := d.planarBoundaryStep(f, len(cuts))
+				if flat == nil {
+					return step, fmt.Errorf("平面圆弧边界已变更，请重建曲面")
+				}
+				data = flat
+				break
+			}
 			patches, e := d.surfacePatches(f)
 			if e != nil {
 				return step, e
@@ -200,4 +208,29 @@ func (d *Document) exactCircularLoft(f *Feature) (ExactStep, error) {
 	a, b := sections[0], sections[1]
 	return ExactStep{Kind: exactCircularLoft, Values: []float64{f.solidMode(), degree,
 		a.center.X, a.center.Y, a.center.Z, b.center.X, b.center.Y, b.center.Z, a.radius, b.radius}}, nil
+}
+
+// Keep the plane, its circular trim and straight edges analytic. Splitting
+// the arc into rational spans is useful for evaluating a surface parameter
+// but creates extra seams in an exchanged planar face.
+func (d *Document) planarBoundaryStep(f *Feature, cuts int) []float64 {
+	if f.Kind != FeatSurfaceBoundary || f.RationalPatch || f.Network != nil || len(f.ProfileSketchIDs) != 4 {
+		return nil
+	}
+	sides, err := d.coonsSides(f)
+	if err != nil || !planarArcBoundary(sides) {
+		return nil
+	}
+	data := []float64{3, 1, 4, float64(cuts)}
+	for i, side := range sides {
+		data = append(data, float64(side.segs[0].kind))
+		for _, u := range [3]float64{0, .5, 1} {
+			if i >= 2 {
+				u = 1 - u
+			}
+			p := side.point(u)
+			data = append(data, p.X, p.Y, p.Z)
+		}
+	}
+	return data
 }
