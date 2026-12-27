@@ -32,7 +32,11 @@ func InferAssemblyFeatures(ctx context.Context, cp *cad.AssemblyCheckpoint, only
 // original occurrence metadata is shared with the report during import.
 func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool) (int, error) {
 	type key struct{ digest, title string }
-	candidates := map[key]*cad.Document{}
+	type definition struct {
+		model           *cad.Document
+		cylinderOverlay bool
+	}
+	candidates := map[key]definition{}
 	count := 0
 	var walk func(*cad.AssemblyDoc) error
 	walk = func(a *cad.AssemblyDoc) error {
@@ -72,15 +76,16 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 			}
 			if d != nil && c.SolidWorks != nil && d.Imported.MeshOnly() && len(d.Features) == 0 && len(d.Sketches) == 0 && d.Design == nil && d.RollbackAfter == "" && c.ConfigurationID == "" {
 				k := key{d.Imported.SHA256, d.Title}
-				candidate, seen := candidates[k]
+				entry, seen := candidates[k]
 				if !seen {
 					if len(candidates) >= 256 {
 						return fmt.Errorf("推断特征最多支持 256 个独立零件定义")
 					}
-					candidate = validatedFeatures(ctx, d.Imported)
-					candidates[k] = candidate
+					fit := d.Imported.InferDisplayFeatures()
+					entry = definition{validateDisplayFit(ctx, fit), fit.CylinderOverlay}
+					candidates[k] = entry
 				}
-				if candidate != nil {
+				if candidate := entry.model; candidate != nil {
 					// Each occurrence stays editable independently after opening a part.
 					part := *d
 					part.Imported = nil
@@ -97,6 +102,7 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 					c.EmbeddedPart = &part
 					c.SolidWorks.MeshOnly = false
 					c.SolidWorks.Inferred = true
+					c.SolidWorks.CylinderOverlay = entry.cylinderOverlay
 					count++
 					kept = append(kept, c)
 					continue
@@ -119,7 +125,11 @@ func inferEmbeddedFeatures(ctx context.Context, doc *cad.AssemblyDoc, only bool)
 }
 
 func validatedFeatures(ctx context.Context, b *cad.ImportedBody) *cad.Document {
-	d, m := b.InferFeatures()
+	return validateDisplayFit(ctx, b.InferDisplayFeatures())
+}
+
+func validateDisplayFit(ctx context.Context, fit cad.DisplayFit) *cad.Document {
+	d, m := fit.Document, fit.Reference
 	if d == nil {
 		return nil
 	}
@@ -150,7 +160,14 @@ func validatedFeatures(ctx context.Context, b *cad.ImportedBody) *cad.Document {
 	}
 	// Axial intervals alone are insufficient to certify a set of bosses or
 	// pockets. Check both surfaces, including the interiors of the caps.
-	if (d.Features[0].Kind == cad.FeatExtrude || d.Features[0].Kind == cad.FeatSweep) && !m.MatchesDisplaySurface(build.Bodies[0], tol) {
+	// A tangent hexagonal socket can lose a flat in a faceted Boolean
+	// even if the exact volume passes. Check the independently rebuilt
+	// display in both directions before discarding the reference mesh.
+	checkTurn := fit.CylinderOverlay || d.Features[0].Kind == cad.FeatRevolve && len(d.Features) > 1
+	if checkTurn && !build.Bodies[0].SingleDisplayShell() {
+		return nil
+	}
+	if (checkTurn || d.Features[0].Kind == cad.FeatExtrude || d.Features[0].Kind == cad.FeatSweep) && !m.MatchesDisplaySurface(build.Bodies[0], tol) {
 		return nil
 	}
 	return d

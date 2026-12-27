@@ -3679,7 +3679,11 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(inferredAssemblySummary(state)), nil
+		out := inferredAssemblySummary(state)
+		if args.InferredOnly {
+			out["inferredOnly"] = true
+		}
+		return mcp.JSONResult(out), nil
 	}
 	if action == "motion_study" {
 		return a.motionStudy(ctx, flat, args)

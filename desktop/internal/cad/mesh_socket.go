@@ -153,6 +153,32 @@ func inferMeshSocket(m *Mesh, faces []map[int]bool, areas []float64) *meshSocket
 	if len(walls) != 6 || len(floors) != 6 || len(s.skip) != 13 {
 		return nil
 	}
+	// The display stores float32 positions independently for the flats,
+	// seat and cone. Fit one regular hexagon and one common tangent circle.
+	// Otherwise minute gaps at the six tangencies can open the preview
+	// when the extrusion is subtracted from a full revolution.
+	var phase Vec2
+	for j, p := range s.corners {
+		phase = phase.Add(p.Rotate(-float64(j) * math.Pi / 3))
+	}
+	angle := math.Atan2(phase.Y, phase.X)
+	s.apothem = math.Round(s.apothem*1e5) / 1e5
+	s.depth = math.Round(s.depth*1e5) / 1e5
+	if s.apothem <= tol || s.depth <= tol || s.tip <= s.depth {
+		return nil
+	}
+	axis := math.Round(angle*6/math.Pi) * math.Pi / 6
+	radius := 2 * s.apothem / math.Sqrt(3)
+	if math.Abs(axis-angle)*radius <= 5e-6 {
+		angle = axis
+	}
+	for j, p := range s.corners {
+		corner := V2(radius, 0).Rotate(angle + float64(j)*math.Pi/3)
+		if corner.Dist(p) > tol {
+			return nil
+		}
+		s.corners[j] = corner
+	}
 	return s
 }
 

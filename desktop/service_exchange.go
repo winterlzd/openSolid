@@ -709,6 +709,9 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 		if report.InferredInstances > 0 {
 			t.last += fmt.Sprintf(" · %d 个实例已从缓存网格推断可编辑特征，请核对尺寸", report.InferredInstances)
 		}
+		if report.CylinderOverlays > 0 {
+			t.last += fmt.Sprintf(" · %d 个实例已核对并去除重叠的圆柱显示面", report.CylinderOverlays)
+		}
 		if report.MeshInstances > 0 {
 			t.last += fmt.Sprintf(" · %d 个实例使用缓存网格，尺寸和质量仅供估算，请另存为 .osa", report.MeshInstances)
 		}

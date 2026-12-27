@@ -30,19 +30,20 @@ type SolidWorksAssemblyOptions struct {
 }
 
 type SolidWorksOccurrence struct {
-	displayPath  string
-	displayModel *swAssemblyModel
-	ID           string                 `json:"id"`
-	Parent       string                 `json:"parent,omitempty"`
-	Name         string                 `json:"name"`
-	Kind         string                 `json:"kind"`
-	Source       cad.SolidWorksInstance `json:"source"`
-	Status       string                 `json:"status"`
-	Issue        string                 `json:"issue,omitempty"`
-	Hidden       bool                   `json:"hidden,omitempty"`
-	Excluded     bool                   `json:"excludeFromBom,omitempty"`
-	Flexible     bool                   `json:"flexible,omitempty"`
-	World        *cad.Pose              `json:"world,omitempty"`
+	displayOffset cad.Vec3
+	displayPath   string
+	displayModel  *swAssemblyModel
+	ID            string                 `json:"id"`
+	Parent        string                 `json:"parent,omitempty"`
+	Name          string                 `json:"name"`
+	Kind          string                 `json:"kind"`
+	Source        cad.SolidWorksInstance `json:"source"`
+	Status        string                 `json:"status"`
+	Issue         string                 `json:"issue,omitempty"`
+	Hidden        bool                   `json:"hidden,omitempty"`
+	Excluded      bool                   `json:"excludeFromBom,omitempty"`
+	Flexible      bool                   `json:"flexible,omitempty"`
+	World         *cad.Pose              `json:"world,omitempty"`
 }
 
 type SolidWorksAssemblyReport struct {
@@ -55,6 +56,7 @@ type SolidWorksAssemblyReport struct {
 	CachedInstances     int                        `json:"cachedInstances,omitempty"`
 	CacheSource         string                     `json:"cacheSource,omitempty"`
 	MeshInstances       int                        `json:"meshInstances,omitempty"`
+	CylinderOverlays    int                        `json:"cylinderOverlays,omitempty"`
 	InferredInstances   int                        `json:"inferredInstances,omitempty"`
 	MachinedInstances   int                        `json:"machinedInstances,omitempty"`
 	UnverifiedCuts      int                        `json:"unverifiedCuts,omitempty"`
@@ -252,6 +254,11 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 		report.FlexiblePlacements = swFlexiblePositions(report, nodes, display)
 		offsets = exploded.match(report, display)
 		report.ExplodedComponents = len(offsets)
+		if report.ExplodedActive && len(offsets) > 0 {
+			for _, item := range report.Instances {
+				item.displayOffset = offsets[&item.Source]
+			}
+		}
 	}
 	var records []swMateRecord
 	if opts.ReportOnly || opts.RecoverMates {
@@ -296,9 +303,6 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 	}
 	title := strings.TrimSuffix(report.File, filepath.Ext(file))
 	doc, err := load.NewImportedAssembly(title, s.parts, nodes)
-	if err == nil && !exploded.attach(doc, offsets) {
-		report.ExplodedComponents = 0
-	}
 	if err == nil && report.MeshInstances > 0 && !opts.SkipInference && Available() {
 		report.InferredInstances, err = inferEmbeddedFeatures(ctx, doc, false)
 		if err != nil {
@@ -308,8 +312,16 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 		for _, item := range report.Instances {
 			if item.Source.Inferred {
 				item.Status = "inferred"
+				if item.Source.CylinderOverlay {
+					report.CylinderOverlays++
+				}
 			}
 		}
+	}
+	// Inference only operates on independent components. Bind saved
+	// steps to the same occurrence IDs after recovering their geometry.
+	if err == nil && !exploded.attach(doc, offsets) {
+		report.ExplodedComponents = 0
 	}
 	if err == nil && opts.RecoverMates {
 		var alias string

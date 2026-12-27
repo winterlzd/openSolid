@@ -8503,6 +8503,38 @@ func TestMCPSolidWorksEngineMates(t *testing.T) {
 	}
 }
 
+// A second tessellation of the side is stored as a single display face
+// with an intermediate ring. The native cylinder has no seam at that level.
+func TestMCPSolidWorksOverlaidCylinder(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newDesktopSolid()
+	c := referenceClient(t, s)
+	path := swNestedDisplayFixture(t, append(swDisplayName("kit-1@sample/pin-1@kit"), swBandStrips()...))
+	args := obj{"action": "open", "path": path, "params": obj{"useCachedMeshes": true}}
+	result := c.mustTool("workspace", args)
+	report := result["import"].(obj)
+	if num(report, "inferredInstances") != 4 || num(report, "cylinderOverlays") != 4 || report["meshInstances"] != nil {
+		t.Fatal(report)
+	}
+	state := s.State()
+	view := c.mustTool("assembly", obj{"action": "inspect", "componentId": state.Assembly.Components[0].ID})
+	leaf := view["leaves"].([]any)[0].(obj)
+	if info := leaf["solidWorks"].(obj); info["cylinderOverlay"] != true || info["inferred"] != true {
+		t.Fatal(leaf)
+	}
+	args["params"] = obj{"useCachedMeshes": true, "skipInference": true}
+	report = c.mustTool("workspace", args)["import"].(obj)
+	if num(report, "meshInstances") != 4 || report["cylinderOverlays"] != nil {
+		t.Fatal("separated a skipped display", report)
+	}
+	state = s.State()
+	fit := c.mustTool("assembly", obj{"action": "infer_features", "docId": state.DocID, "revision": state.Revision, "params": obj{"inferredOnly": true}})
+	if num(fit, "cylinderOverlays") != 4 || fit["inferredOnly"] != true || fit["exactReady"] != true || strings.Contains(fmt.Sprint(fit), "positions") {
+		t.Fatal(fit)
+	}
+}
+
 func TestMCPSolidWorksAutoInference(t *testing.T) {
 	requireOCCT(t)
 	type obj = map[string]any

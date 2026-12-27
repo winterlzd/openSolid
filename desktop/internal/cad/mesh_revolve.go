@@ -191,24 +191,47 @@ func meridianLoop(edges []meridianEdge) []meridianEdge {
 // InferFeatures returns a fresh editable candidate and the reference mesh for
 // checking the analytic result. It never changes the embedded source.
 func (b *ImportedBody) InferFeatures() (*Document, *Mesh) {
+	fit := b.InferDisplayFeatures()
+	return fit.Document, fit.Reference
+}
+
+// DisplayFit pairs a private reconstruction with the exact display shell
+// that needs to be checked against it. An empty result means no candidate.
+type DisplayFit struct {
+	Document        *Document
+	Reference       *Mesh
+	CylinderOverlay bool
+}
+
+// InferDisplayFeatures also records whether a second tessellation of the
+// same cylinder was separated. This is provenance, not a thread feature.
+func (b *ImportedBody) InferDisplayFeatures() DisplayFit {
 	if !b.MeshOnly() {
-		return nil, nil
+		return DisplayFit{}
 	}
 	display, err := b.decodeMesh()
 	if err != nil {
-		return nil, nil
+		return DisplayFit{}
 	}
 	m := display.parts[0].mesh
 	if len(m.Faces) < 2 || len(m.Faces) > 256 || len(m.Tris) > 100000 {
-		return nil, nil
+		return DisplayFit{}
 	}
 	var faces []map[int]bool
 	var areas []float64
 	// A small missing triangle can pass area and volume checks. Require
 	// exactly one opposing half-edge for every edge, even on the hole rims.
 	adjacent := m.displayShellEdges()
-	if adjacent == nil {
-		return nil, nil
+	overlay := adjacent == nil
+	if overlay {
+		m = m.withoutCylinderOverlay()
+		if m == nil {
+			return DisplayFit{}
+		}
+		adjacent = m.displayShellEdges()
+		if adjacent == nil {
+			return DisplayFit{}
+		}
 	}
 	for i, t := range m.Tris {
 		if i == 0 || m.FaceIDs[i] != m.FaceIDs[i-1] {
@@ -226,18 +249,22 @@ func (b *ImportedBody) InferFeatures() (*Document, *Mesh) {
 	for _, axis := range []int{1, 0, 2} {
 		if d := inferTurn(m, faces, areas, axis); d != nil {
 			d.Title = b.Name
-			return d, m
+			return DisplayFit{d, m, overlay}
 		}
+	}
+	// A separated cylindrical display band supports turned parts only.
+	if overlay {
+		return DisplayFit{}
 	}
 	if d := inferBearing(m, faces, adjacent); d != nil {
 		d.Title = b.Name
-		return d, m
+		return DisplayFit{d, m, overlay}
 	}
 	if d := inferAxialFeatures(m, faces, areas, adjacent); d != nil {
 		d.Title = b.Name
-		return d, m
+		return DisplayFit{d, m, overlay}
 	}
-	return nil, nil
+	return DisplayFit{}
 }
 
 func inferTurn(m *Mesh, faces []map[int]bool, areas []float64, axis int) *Document {

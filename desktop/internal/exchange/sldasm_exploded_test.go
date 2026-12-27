@@ -169,3 +169,61 @@ func TestSWExplodedViewRejectsBadTables(t *testing.T) {
 		t.Fatal("accepted a different view ID")
 	}
 }
+
+func TestSWDisplayMirrorSeed(t *testing.T) {
+	model := &swAssemblyModel{}
+	seed := &SolidWorksOccurrence{displayModel: model, displayPath: "base-1@plate", Kind: "part"}
+	other := &SolidWorksOccurrence{displayModel: model, displayPath: "base-2@plate", Kind: "part"}
+	report := &SolidWorksAssemblyReport{Instances: []*SolidWorksOccurrence{seed, other}}
+	for _, tc := range []struct {
+		name, closing         string
+		broken, different, ok bool
+	}{
+		{"seed link", "pair-3@plate_COMPPATEND", false, false, true},
+		{"unmatched group", "other-3@plate_COMPPATEND", false, false, false},
+		{"malformed link", "pair-3@plate_COMPPATEND", true, false, false},
+		{"another configuration", "pair-3@plate_COMPPATEND", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b swBuffer
+			record := func(path string, x float64) {
+				b.text(path)
+				b.WriteByte(0)
+				b.number(x)
+				b.number(0)
+				b.number(0)
+				b.number(1)
+				b.u16(0x802a)
+			}
+			other.Source.ConfigurationID = ""
+			if tc.different {
+				other.Source.ConfigurationID = "5"
+			}
+			record(seed.displayPath, .02)
+			record("pair-3@plate", 0)
+			record(other.displayPath, -.04)
+			b.text(seed.displayPath)
+			b.u32(0)
+			b.u32(0)
+			b.u16(17)
+			b.u32(0xffffffff)
+			b.u32(0)
+			b.u32(0)
+			b.u32(0)
+			if tc.broken {
+				b.u32(2)
+			} else {
+				b.u32(1)
+			}
+			b.u32(0)
+			b.u16(0x802a)
+			record(tc.closing, 0)
+			scene := &swScene{streams: swContainer{"Contents/DisplayLists": func(int) swRecord { return b.Bytes() }}}
+			records, _ := swDisplayRecords(scene, report)
+			frames := swDisplayFrames(records)
+			if len(records) != 5 || frames[other] == nil || frames[other].Pos.X != -40 || (frames[seed] != nil) != tc.ok || tc.ok && frames[seed].Pos.X != 20 {
+				t.Fatal("ambiguous pattern placement", frames)
+			}
+		})
+	}
+}

@@ -100,7 +100,7 @@ type swDisplayRecord struct {
 }
 
 func (scene *swScene) hasSplitDisplay() bool {
-	return scene.tree.Version == "16000" && scene.streams["FaceTessellations/Directory"] != nil
+	return (scene.tree.Version == "16000" || scene.tree.Version == "18000" || scene.tree.Version == "17000") && scene.streams["FaceTessellations/Directory"] != nil
 }
 
 // Saved part records are keyed by the full occurrence name, including the
@@ -122,6 +122,7 @@ func swDisplayRecords(scene *swScene, report *SolidWorksAssemblyReport) ([]swDis
 		byPath[item.displayPath] = item
 	}
 	var records []swDisplayRecord
+	var paths [3]string
 	marker := []byte{0xff, 0xfe, 0xff}
 	for off := 0; off < len(b); {
 		next := bytes.Index(b[off:], marker)
@@ -142,10 +143,32 @@ func swDisplayRecords(scene *swScene, report *SolidWorksAssemblyReport) ([]swDis
 		if len(records) > 0 {
 			prev := &records[len(records)-1]
 			prev.data = prev.data[:len(prev.data)-len(b[off-n:])]
+			if len(records) >= 3 && paths[0]+"_COMPPATEND" == name &&
+				records[len(records)-3].item == nil && swDisplayPatternSeed(records[len(records)-2], *prev) {
+				// A seed link is a boundary, not a second placement.
+				prev.item = nil
+			}
 		}
+		paths = [3]string{paths[1], paths[2], name}
 		records = append(records, swDisplayRecord{byPath[name], b[off:]})
 	}
 	return records, byPath
+}
+
+// A saved mirror can include its seed's full display path again inside
+// the pattern. Require the same definition and configuration, a complete
+// seed-link trailer and matching group delimiters. A second transform or
+// an ambiguous duplicate must still invalidate the placement.
+func swDisplayPatternSeed(copy, seed swDisplayRecord) bool {
+	c, s, b := copy.item, seed.item, seed.data
+	if c == nil || s == nil || c == s || c.displayModel == nil || c.displayKey() != s.displayKey() ||
+		c.Parent != s.Parent || len(b) != 36 || len(copy.data) < 33 {
+		return false
+	}
+	tag := b.word(34)
+	return b.long(0) == 0 && b.long(4) == 0 && b.word(8) > 0 && b.word(8) < 0x8000 &&
+		b.long(10) == 0xffffffff && b.long(14) == 0 && b.long(18) == 0 && b.long(22) == 0 &&
+		b.long(26) == 1 && b.long(30) == 0 && tag > 0x8000 && tag < 0xffff
 }
 
 func swCachedAssembly(scene *swScene, report *SolidWorksAssemblyReport) map[*SolidWorksOccurrence]*cad.Mesh {

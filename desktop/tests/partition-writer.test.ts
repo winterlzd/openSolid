@@ -206,3 +206,37 @@ test("sheet boundary fins link to both vertices, including edges opposite the lo
   expect(records(packet.subarray(56,end))[0]!.values.body_type).toBe(1);
   expect(records(packet.subarray(end+4))[0]!.values.body_type).toBe(3);
 });
+
+test("a pole marker on a full sphere is not a dangling XT fin", () => {
+  for (const sign of [1,-1]) {
+    const s = {type:"sphere",c:[1,2,3],a:x,x:z,r:.25};
+    const p = [1+.25*sign,2,3], loop = {vertex:9,coedges:[]};
+    const vertices = new Map([[9,{id:9,p}]]);
+    const faces = [{surface:s,sameSense:true,loops:[loop]}];
+    const nodes = records(encodeSolid([{vertices,edges:new Map(),faces}]));
+    expect(nodes.find(n=>n.type===14)!.values.loop).toBe(0);
+    expect(nodes.find(n=>n.type===12)!.values.vertex).toBe(0);
+    expect(nodes.some(n=>[15,17,18,29].includes(n.type))).toBe(false);
+    expect(nodes.find(n=>n.type===53)!.values.radius).toBe(.25);
+    expect(faces[0]!.loops).toHaveLength(1);
+    expect(vertices.size).toBe(1);
+  }
+});
+
+test("discarding a sphere marker keeps every boundary and shared pole", () => {
+  const s = {type:"sphere",c:origin,a:z,x,r:1};
+  const vertices = new Map([[1,{id:1,p:z}],[2,{id:2,p:[0,0,-1]}]]);
+  const edges = new Map([[1,{id:1,v:[1,1],sameSense:true,curve:{type:"circle",c:origin,n:[0,1,0],x,r:1}}]]);
+  const loops = [{coedges:[],vertex:2},{coedges:[{edge:1,sense:true}]}];
+  const faces = [{surface:s,sameSense:true,loops}];
+  const nodes = records(encodeSolid([{vertices,edges,faces,sheet:true}]));
+  for (const type of [15,16,18]) expect(nodes.filter(n=>n.type===type)).toHaveLength(1);
+  const edge = nodes.find(n=>n.type===16)!;
+  const vertex = nodes.find(n=>n.type===18)!;
+  const ends = nodes.filter(n=>n.type===17);
+  expect(ends).toHaveLength(2);
+  for (const fin of ends) {
+    expect(fin.values.edge).toBe(edge.index);
+    expect(fin.values.vertex).toBe(vertex.index);
+  }
+});

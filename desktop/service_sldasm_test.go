@@ -205,6 +205,57 @@ func swBoxStrips(height float64) []byte {
 	return b
 }
 
+func swBandStrips() []byte {
+	const n = 36
+	axis := cad.V3(1, 0, 0)
+	type facet [3]cad.Vec3
+	faces := map[cad.TopoID][]facet{}
+	for k, span := range [][2]float64{{1, 15}, {1, 6}, {6, 15}} {
+		m := cad.CylinderMesh(axis.Scale(span[0]), axis, 5, span[1]-span[0], n)
+		for i, tri := range m.Tris {
+			id := m.FaceIDs[i]
+			if k != 0 {
+				if id != "cyl:side" {
+					continue
+				}
+				id = "band"
+			}
+			faces[id] = append(faces[id], facet{m.Verts[tri[0]], m.Verts[tri[1]], m.Verts[tri[2]]})
+		}
+	}
+	var b []byte
+	words := func(values ...uint32) {
+		for _, v := range values {
+			b = binary.LittleEndian.AppendUint32(b, v)
+		}
+	}
+	vec := func(v cad.Vec3) {
+		words(math.Float32bits(float32(v.X)), math.Float32bits(float32(v.Y)), math.Float32bits(float32(v.Z)))
+	}
+	for _, id := range []cad.TopoID{"cyl:top", "cyl:bot", "cyl:side", "band"} {
+		triangles := faces[id]
+		count := uint32(len(triangles))
+		words(4, 8, 2, count)
+		for range triangles {
+			words(3)
+		}
+		words(12, 100, 2, 3*count)
+		for _, tri := range triangles {
+			for _, v := range tri {
+				vec(v.Scale(.001))
+			}
+		}
+		words(12, 100, 2, 3*count)
+		for _, tri := range triangles {
+			normal := tri[1].Sub(tri[0]).Cross(tri[2].Sub(tri[0])).Unit()
+			for range 3 {
+				vec(normal)
+			}
+		}
+	}
+	return b
+}
+
 func TestSWOpenInfersVariantsAndEditsNestedPart(t *testing.T) {
 	requireOCCT(t)
 	var records []byte

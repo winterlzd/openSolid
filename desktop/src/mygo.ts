@@ -4002,6 +4002,8 @@ export interface SolidWorksInstance {
   emptyAssembly?: boolean;
   /** Saved Parasolid body after assembly machining. */
   bodyPartition?: boolean;
+  /** A verified duplicate shank display band was separated. */
+  cylinderOverlay?: boolean;
   /** New geometry fitted to a saved mesh, not original SOLIDWORKS history. */
   inferred?: boolean;
   meshOnly?: boolean;

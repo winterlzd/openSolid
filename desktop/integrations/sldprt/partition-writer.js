@@ -87,6 +87,34 @@ function readSolid(entities, part) {
   return shells;
 }
 
+// OCCT may encode an untrimmed sphere (or the outside of its trims)
+// with a VERTEX_LOOP at a pole. In XT a fin without an edge there
+// corrupts the body. Omit only a verified, isolated marker. A pole on
+// an actual boundary, including a meridian, must retain its vertex.
+function sphereMarkers(model) {
+  let markers;
+  for (const {surface:s, loops} of model.faces) {
+    if (s.type !== "sphere") continue;
+    for (const l of loops) {
+      const {vertex,coedges} = l;
+      if (!vertex || coedges.length) continue;
+      const p = model.vertices.get(vertex)?.p;
+      if (!p || !(s.r > 0)) continue;
+      const d = sub(p,s.c), pole = mul(s.a, dot(d,s.a) < 0 ? -s.r : s.r);
+      if (norm(sub(d,pole)) <= 1e-11) (markers ??= new Map()).set(vertex,l);
+    }
+  }
+  if (!markers) return;
+  for (const {v} of model.edges.values()) {
+    markers.delete(v[0]);
+    markers.delete(v[1]);
+  }
+  for (const {loops} of model.faces) {
+    for (const l of loops) if (l.vertex && markers.get(l.vertex) !== l) markers.delete(l.vertex);
+  }
+  return markers;
+}
+
 function solid(models, add) {
   const sheet = models[0].sheet === true;
   const body = add(12, { body_type: sheet ? 3 : 1, state: 1, nom_geom_state: 1, res_size: 1000, res_linear: 1e-8 });
@@ -205,7 +233,9 @@ function solid(models, add) {
     const shell = material[i], region = voids[i];
     const front = sheet ? shell : (region.shell = add(13, { region }));
     const vertices = new Map(), edges = new Map();
+    const markers = sphereMarkers(model);
     for (const v of model.vertices.values()) {
+      if (markers?.has(v.id)) continue;
       const vertex = add(18, { owner: body, tolerance: null });
       vertex.point = add(29, { owner: vertex, pvec: v.p });
       vertices.set(v.id, vertex);
@@ -223,7 +253,8 @@ function solid(models, add) {
       const forward = f.surface.type === "spun" ? !f.sameSense : f.sameSense;
       const face = add(14, { shell, front_shell: front, sense: forward ? "+" : "-", tolerance: null });
       face.surface = geometry(f.surface, face, "+");
-      face.loop = chain(f.loops.map(l => {
+      const loops = markers ? f.loops.filter(l => !markers.has(l.vertex)) : f.loops;
+      face.loop = chain(loops.map(l => {
         const loop = add(15, { face });
         const fins = l.vertex ? [add(17, { loop, vertex: vertices.get(l.vertex), sense: "+" })] : l.coedges.map(c => {
           const edge = edges.get(c.edge);

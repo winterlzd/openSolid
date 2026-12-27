@@ -21,12 +21,12 @@ type swFaceRange struct {
 	normals       swRecord
 }
 
-// Layout 16000 can keep several generations of tessellations beside a display
-// list containing only face references. Accept the single-stream v2 directory
+// Layouts 16000–18000 can keep several generations of tessellations beside a display
+// list containing only face references. Accept only an indexed v2 directory
 // of a flat, current configuration. Never scan older streams for missing data.
 func swSplitDisplay(scene *swScene, report *SolidWorksAssemblyReport, records []swDisplayRecord) map[*SolidWorksOccurrence]*swSplitPart {
 	root, _, err := scene.tree.selectModel(report.ConfigurationID, "")
-	stamp := scene.streams.read("_DL_VERSION_16000/DLUpdateStamp", 6)
+	stamp := scene.streams.read("_DL_VERSION_"+scene.tree.Version+"/DLUpdateStamp", 6)
 	if err != nil || report.Stale || report.HasAssemblyFeatures || report.Flexible || len(stamp) != 6 ||
 		stamp.word(4) != 0 || !swStampMatches(root.Modified, stamp.long(0)) || len(records) != len(report.Instances) {
 		return nil
@@ -35,8 +35,14 @@ func swSplitDisplay(scene *swScene, report *SolidWorksAssemblyReport, records []
 	if len(dir) < 12 || dir.long(0) != 2 || dir.long(4) == 0 || dir.long(4) > 999 || int(dir.long(8)) != len(records) {
 		return nil
 	}
-	stream := fmt.Sprintf("000-000-%03d", dir.long(4))
-	data := scene.streams.read("FaceTessellations/"+stream, 64<<20)
+	// The directory is authoritative. Definitions may span consecutive
+	// streams and restart at slot zero. Read only explicitly referenced
+	// data in ascending order and cap the sum across all streams.
+	lastStream := int(dir.long(4))
+	var stream string
+	var data swRecord
+	slotCount := 0
+	remaining := 64 << 20
 	dir = dir[12:]
 	parts := make(map[*SolidWorksOccurrence]*swSplitPart)
 	definitions := make(map[[8]byte]*SolidWorksOccurrence)
@@ -54,7 +60,7 @@ func swSplitDisplay(scene *swScene, report *SolidWorksAssemblyReport, records []
 		dir = dir[4+n:]
 		model := item.displayModel
 		if !swStampMatches(model.Modified, dir.long(0)) || dir.long(4) != 0 || dir.long(8) != 0 ||
-			!r.matchesSplitModel(scene.tree.files[model.FileID], dir.long(0)) {
+			!r.matchesSplitModel(scene.tree.files[model.FileID], dir.long(0), root.Name) {
 			return nil
 		}
 		parent, key := [8]byte(dir[12:20]), [8]byte(dir[20:28])
@@ -65,8 +71,24 @@ func swSplitDisplay(scene *swScene, report *SolidWorksAssemblyReport, records []
 		dir = dir[28:]
 		if parent == zero {
 			name, size := swUnicode(dir)
-			if name != stream || len(definitions) >= 256 {
+			if len(definitions) >= 256 || name == "" {
 				return nil
+			}
+			if name != stream {
+				if remaining <= 0 || len(data) != 0 || name <= stream || len(name) != 11 || !strings.HasPrefix(name, "000-000-") {
+					return nil
+				}
+				id, err := strconv.Atoi(name[8:])
+				if err != nil || id < 1 || id > lastStream || name != fmt.Sprintf("000-000-%03d", id) {
+					return nil
+				}
+				stream = name
+				data = scene.streams.read("FaceTessellations/"+stream, remaining)
+				if len(data) == 0 || len(data) > remaining {
+					return nil
+				}
+				remaining -= len(data)
+				slotCount = 0
 			}
 			dir = dir[size:]
 		} else if dir.long(0) == 0xfffeff { // empty stream name, explicit reference to an earlier definition
@@ -88,10 +110,11 @@ func swSplitDisplay(scene *swScene, report *SolidWorksAssemblyReport, records []
 			parts[item] = parts[origin]
 			continue
 		}
-		if int(slot) != len(definitions) || len(data) < 16 || data.long(0) != slot || [8]byte(data[4:12]) != key ||
+		if int(slot) != slotCount || len(data) < 16 || data.long(0) != slot || [8]byte(data[4:12]) != key ||
 			len(labels) == 0 || int(data.long(12)) != len(labels) {
 			return nil
 		}
+		slotCount++
 		definitions[key] = item
 		part := &swSplitPart{mesh: cad.NewMesh(), faces: make(map[string]swFaceRange)}
 		data = data[16:]
@@ -110,7 +133,7 @@ func swSplitDisplay(scene *swScene, report *SolidWorksAssemblyReport, records []
 		}
 		parts[item] = part
 	}
-	if len(dir) != 0 || len(data) != 0 {
+	if len(dir) != 0 || len(data) != 0 || stream != fmt.Sprintf("000-000-%03d", lastStream) {
 		return nil
 	}
 	return parts
@@ -122,22 +145,44 @@ func swStampMatches(saved string, value uint32) bool {
 
 // Match the compact rigid transform, configuration, modification and creation
 // stamps against the XML tree. The stored source path is never opened here.
-func (r swDisplayRecord) matchesSplitModel(file *swSourceFile, modified uint32) bool {
+func (r swDisplayRecord) matchesSplitModel(file *swSourceFile, modified uint32, rootName string) bool {
 	b, model := r.data, r.item.displayModel
-	if file == nil || model.ConfigID != r.item.Source.ConfigurationID || model.Config != r.item.Source.Configuration || !swMatchesCompactPose(b, *r.item.World) {
+	want := *r.item.World
+	want.Pos = want.Pos.Add(r.item.displayOffset)
+	if file == nil || model.ConfigID != r.item.Source.ConfigurationID || model.Config != r.item.Source.Configuration || !swMatchesCompactPose(b, want) {
 		return false
 	}
 	b = b[1+int(b[0])*72:]
 	if len(b) < 115 {
 		return false
 	}
-	config, n := swUnicode(b[115:])
-	if n == 0 || config != model.Config || len(b) < 115+n+12 {
+	off := 115
+	// An appearance with a material and a .p2m texture precedes the
+	// configuration in some older display records. Read only bounded
+	// counted strings and the trailer. Never open the texture path.
+	if len(b) >= 231 && b.long(off) == 0xff && b.long(127) == 0xfffeff && b.long(131) == 0xfffeff {
+		material, n := swUnicode(b[227:])
+		tex := 227 + n + 81
+		if material == "" || tex+4 > len(b) {
+			return false
+		}
+		name, size := swUnicode(b[tex:])
+		off = tex + size + 252
+		if !strings.HasSuffix(strings.ToLower(name), ".p2m") || off+4 > len(b) || b.long(off-12) != 0xffffffff || b.long(off-8) != 0 || b.long(off-4) != 0 {
+			return false
+		}
+	}
+	config, n := swUnicode(b[off:])
+	if n == 0 || config != model.Config || len(b) < off+n+12 {
 		return false
 	}
-	b = b[115+n:]
+	b = b[off+n:]
 	name, _ := swUnicode(b[12:])
-	return name == model.Name && b.long(4) == modified && swStampMatches(file.Created, b.long(8))
+	// Some writers repeat the assembly title in every swModel. In
+	// this layout require the independently recorded part filename
+	// and occurrence label in addition to the two source stamps.
+	byFile := rootName != "" && model.Name == rootName && name != "" && strings.EqualFold(swFileBase(file.Path), name+".SLDPRT") && strings.HasPrefix(r.item.Name, name+"<")
+	return name != "" && (name == model.Name || byFile) && b.long(4) == modified && swStampMatches(file.Created, b.long(8))
 }
 
 func swMatchesCompactPose(b swRecord, pose cad.Pose) bool {
@@ -205,11 +250,23 @@ func swSplitFace(part *cad.Mesh, face int, b swRecord, version uint32, label str
 		return 0
 	}
 	before := len(part.Tris)
-	end := swAppendDisplayFace(part, face, b[8:], int(b.long(4)))
+	header := 8
+	// Faces tessellated by later writers carry a versioned 32-byte
+	// descriptor before the two counted strip arrays.
+	if len(b) >= 40 && b.long(8) == 1 {
+		if b.long(20)>>16 != 0x20 {
+			return 0
+		}
+		if b.long(12) != 0 || b.long(16) != 0 || b.long(24) != 0 || b.long(28) != 0 || b.long(32) != 0 || b.long(36) != 0 {
+			return 0
+		}
+		header = 40
+	}
+	end := swAppendDisplayFace(part, face, b[header:], int(b.long(4)))
 	if end == 0 || len(part.Tris)-before != int(b.long(0)) {
 		return 0
 	}
-	end += 8
+	end += header
 	// The validated strip ends in one float32 XYZ normal per vertex.
 	span.normals = b[end-12*(len(part.Verts)-span.vertex) : end]
 	attrs := b[end:]
