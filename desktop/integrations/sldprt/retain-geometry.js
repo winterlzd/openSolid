@@ -1,6 +1,6 @@
-// When an imported part hasn't been modified, keep its analytic
-// intersections, rolling-ball blends and paired surface trims. STEP can
-// approximate these with a spline while losing continuity at a seam.
+// For an unchanged import, preserve the actual face boundaries as well
+// as the analytic curves, blends and paired trims. Even on a cylindrical
+// face, opening a seam for STEP can change the original edge graph.
 // Rebuild a *new* standalone XT graph using the same schema as the STEP
 // writer. Only reachable topology and supported geometry are eligible.
 // Never transfer document streams, attributes, instances or history.
@@ -61,18 +61,39 @@ function geometry(byID, root, claimed) {
   return result;
 }
 
+// Modern XT can annotate a B-spline with an additional helical surface
+// (163) or curve (184). The writer's older schema represents the same
+// trimmed NURBS without that hint. Keep all poles, weights, knots and
+// trims. Never drop a link from topology or modify the source graph.
+function portableSplineData(byID) {
+  for (const {node} of byID.values()) {
+    const surface = node.type === 124;
+    if (!surface && node.type !== 134) continue;
+    const entry = byID.get(node.values.data);
+    if (entry?.node.type !== (surface ? 125 : 135)) continue;
+    const data = entry.node.values;
+    const form = byID.get(data.analytic_form)?.node;
+    if (form?.type !== (surface ? 163 : 184)) continue;
+    if (surface && data.analytic_form_type !== "H") throw Error("Unknown analytic surface hint");
+    const spline = byID.get(node.values.nurbs)?.node;
+    if (spline?.type !== (surface ? 126 : 136) || byID.get(spline.values.bspline_vertices)?.node.type !== 45)
+      throw Error("Missing spline for helix");
+    const values = {...data, analytic_form:0};
+    if (surface) values.analytic_form_type = "?";
+    entry.node = {...entry.node, values};
+  }
+}
+
 export function retainGeometry(parsed, model) {
   if (!parsed.terminated || parsed.error || parsed.unresolved?.length || parsed.nodes.length > 60000 ||
       !model.bodies.length || model.bodies.length > 256) return;
-  // Simple analytic solids already have a lossless STEP representation.
   const roots = parsed.nodes.filter(n => n.type === 12);
   if (roots.length !== model.bodies.length || roots.some(({values:v},i) => v.state !== 1 ||
       (v.body_type === 1 ? model.bodies[i].type !== "solid" : v.body_type !== 3 || model.bodies[i].type !== "sheet"))) return;
-  if (!roots.some(n => n.values.body_type === 3) &&
-      !parsed.nodes.some(n => n.type === 38 || n.type === 56 || n.type === 137)) return;
   try {
     const byID = new Map(parsed.nodes.map((node,order) => [node.index,{node,order}]));
     if (byID.size !== parsed.nodes.length) return;
+    portableSplineData(byID);
     // Every feature has its own XT graph. Skip the optional transfer if
     // any geometry crosses body boundaries, or any topology is missing.
     // As in the STEP writer, solid ordinals precede independent sheets.

@@ -89,6 +89,76 @@ test("the optional analytic transfer re-encodes intersection charts and discards
   expect(retainGeometry(parsed,model)).toBeUndefined();
 });
 
+test("an analytic solid keeps the trim interval of a circular basis curve", () => {
+  const body = {index:1,kind:12,body_type:1,state:1,nom_geom_state:1,res_size:1000,res_linear:1e-8};
+  const circle = {index:2,kind:31,owner:body,sense:"+",centre:origin,normal:z,x_axis:x,radius:1};
+  const trim = {index:3,kind:133,owner:body,sense:"+",basis_curve:circle,
+    point_1:x,point_2:[0,1,0],parm_1:0,parm_2:Math.PI/2};
+  const parsed = parse(encodePartition([{...body,boundary_curve:trim},circle,trim]),true);
+  const model = {bodies:[{type:"solid"}], vertices:new Map(),edges:new Map(),
+    faces:[{surface:{type:"sphere",r:1,c:origin}}]};
+  const packet = retainGeometry(parsed,model);
+  expect(packet).toBeDefined();
+  const nodes = records(packet!.subarray(56));
+  expect(nodes.map(n => n.type)).toEqual([12,31,133]);
+  expect(nodes[0]!.values.boundary_curve).toBe(3);
+  expect(nodes[2]!.values.basis_curve).toBe(2);
+  for (const field of ["point_1","point_2","parm_1","parm_2"]) {
+    expect(nodes[2]!.values[field]).toEqual(parsed.nodes[2].values[field]);
+  }
+  parsed.nodes[2].values.basis_curve = 42;
+  expect(retainGeometry(parsed,model)).toBeUndefined();
+});
+
+test("a second exchange preserves analytic boundaries after construction trims are discarded", () => {
+  const body = {index:1,kind:12,body_type:1,state:1,nom_geom_state:1,res_size:1000,res_linear:1e-8};
+  const circle = {index:2,kind:31,owner:body,sense:"+",centre:origin,normal:z,x_axis:x,radius:1};
+  const loose = {index:3,kind:133,owner:body,sense:"+",basis_curve:circle,
+    point_1:x,point_2:[0,1,0],parm_1:0,parm_2:Math.PI/2};
+  const model = {bodies:[{type:"solid"}], vertices:new Map(),edges:new Map(),
+    faces:[{surface:{type:"sphere",r:1,c:origin}}]};
+  const source = encodePartition([{...body,boundary_curve:circle,curve:loose},circle,loose]);
+  const first = retainGeometry(parse(source,true),model)!;
+  expect(records(first.subarray(56)).map(n=>n.type)).toEqual([12,31]);
+  const second = retainGeometry(parse(first.subarray(56),true),model);
+  expect(second).toEqual(first);
+});
+
+test("legacy XT preserves the complete spline without optional helix descriptors", () => {
+  const knots = [0,0,0,1,1,1];
+  const curve = {type:"bspline", degree:2, ctrl:[x,[1,1,1],[0,1,2]], knots, weights:[1, Math.SQRT1_2, 1]};
+  const patch = {type:"bspline", du:2, dv:1, ku:knots, kv:[0,0,1,1],
+    ctrl:curve.ctrl.map(([a,b,c]) => [[a,b,c],[a,b,c!+1]]), weights:curve.weights.map(w => [w,w])};
+  const faces = [patch, {type:"swept", curve, d:z}].map(surface => ({surface,sameSense:true,loops:[]}));
+  const parsed = parse(encodeSolid([{vertices:new Map(),edges:new Map(),faces}]),true);
+  const one = (type:number) => parsed.nodes.find((n:{type:number}) => n.type === type);
+  const model = {bodies:[{type:"solid"}], vertices:new Map(),edges:new Map(),
+    faces:[{surface:{type:"sphere",r:1,c:origin}}]};
+  const surface = one(125).values, line = one(135).values;
+  surface.analytic_form_type = "H";
+  surface.analytic_form = 500;
+  line.analytic_form = 501;
+  parsed.nodes.push({type:163,index:500,values:{}}, {type:184,index:501,values:{}});
+  const packet = retainGeometry(parsed,model);
+  expect(packet).toBeDefined();
+  const out = records(packet!.subarray(56));
+  expect(out.every(n => n.type < 142)).toBe(true);
+  expect(out.find(n => n.type === 125)!.values.analytic_form_type).toBe("?");
+  for (const type of [125,135]) expect(out.find(n => n.type === type)!.values.analytic_form).toBe(0);
+  for (const type of [45,126,127,128,136]) {
+    const geometry = (nodes: typeof out) => nodes.filter(n=>n.type===type).map(n=>n.values);
+    expect(geometry(out)).toEqual(geometry(parsed.nodes));
+  }
+  for (const type of [126,136]) expect(out.find(n=>n.type===type)!.values.vertex_dim).toBe(4);
+  expect(surface.analytic_form_type).toBe("H");
+  expect(line.analytic_form).toBe(501);
+  one(184).type = 185;
+  expect(retainGeometry(parsed,model)).toBeUndefined();
+  one(185).type = 184;
+  one(134).values.nurbs = 0;
+  expect(retainGeometry(parsed,model)).toBeUndefined();
+});
+
 test("sheet boundary fins link to both vertices, including edges opposite the loop", () => {
   const points = [origin, x, [1,1,0], [0,1,0]];
   const vertices = new Map(points.map((p,i) => [i+1,{p,id:i+1}]));

@@ -56,6 +56,7 @@ export interface DrawingCanvasCallbacks {
   onControlPick?(viewId: string, pos: Vec2): void;
   onControlHover?(pos: Vec2): void;
   onControlMenu?(id: string, x: number, y: number): void;
+  onDrawingMenu?(kind: SelectableKind, id: string, x: number, y: number): void;
   onEditControl?(id: string): void;
   onPreviewControlMove?(id: string, pos: Vec2): Promise<ControlView>;
   onMoveControl?(id: string, pos: Vec2): void;
@@ -79,7 +80,7 @@ export interface DrawingCanvasCallbacks {
   onCursorSheet?(pos: Vec2 | null): void;
 }
 
-type SelectableKind =
+export type SelectableKind =
   | "control"
   | "sheet"
   | "view"
@@ -345,9 +346,11 @@ export class DrawingCanvas {
     this.onWheelBound = (e) => this.handleWheel(e);
     this.onContextMenuBound = (e) => {
       e.preventDefault();
-      const hit = this.findTargetFromEvent(e);
-      if (this.tool === "select" && hit?.kind === "control") this.callbacks.onControlMenu?.(hit.id,e.clientX,e.clientY);
-      if (this.tool === "select" && hit?.kind === "dimension") this.callbacks.onDimensionMenu?.(hit.id,e.clientX,e.clientY);
+      if (!this.sheet || this.tool !== "select" || this.drag) return;
+      const { kind, id } = this.findTargetFromEvent(e) ?? { kind: "sheet", id: this.sheet.activeSheetId };
+      if (kind === "control") this.callbacks.onControlMenu?.(id, e.clientX, e.clientY);
+      else if (kind === "dimension") this.callbacks.onDimensionMenu?.(id, e.clientX, e.clientY);
+      else this.callbacks.onDrawingMenu?.(kind, id, e.clientX, e.clientY);
     };
 
     this.svg.addEventListener("pointerdown", this.onPointerDownBound);
@@ -576,9 +579,10 @@ export class DrawingCanvas {
       bgG.appendChild(vectors);
     } else if (sh.background?.png) {
       bgG.appendChild(svgEl("image", {
-        x: 0, y: 0, width: sw, height: shH - 8,
+        x: 0, y: 0, width: sw, height: sh.background.reviewLayout ? shH : shH - 8,
         href: `data:image/png;base64,${sh.background.png}`,
-        preserveAspectRatio: "xMidYMid meet", "pointer-events": "none",
+        preserveAspectRatio: sh.background.reviewLayout ? "none" : "xMidYMid meet",
+        "pointer-events": "none",
       }));
     }
     this.sheetLayer.appendChild(bgG);

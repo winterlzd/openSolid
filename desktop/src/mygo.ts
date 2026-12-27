@@ -1192,6 +1192,8 @@ export interface DrawingBackground {
   sourceWidthMm?: number;
   sourceHeightMm?: number;
   sourceScale?: number;
+  /** Source already leaves room for the separate review legend. */
+  reviewLayout?: boolean;
   views?: SavedDrawingView[];
   /** sheet, linework (no raster) or format (no model views) */
   vectorScope?: string;

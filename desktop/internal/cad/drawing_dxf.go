@@ -697,6 +697,13 @@ type DrawingPlotter interface {
 
 // PlotDrawingSheet requires the rebuilt sheet to have passed CheckExport.
 func PlotDrawingSheet(sh *DrawingSheet, build *DrawingBuildResult, dw DrawingPlotter) {
+	PlotDrawingFrame(sh, dw)
+	PlotDrawingContent(sh, build, dw)
+}
+
+// PlotDrawingFrame draws the border and title block, or just the separate
+// non-associative legend when the sheet contains a reference background.
+func PlotDrawingFrame(sh *DrawingSheet, dw DrawingPlotter) {
 	frame := sh.LayoutFrame()
 	writeFrame := func(layer string, g SheetFrameGroup) {
 		for _, r := range g.Rects {
@@ -722,7 +729,10 @@ func PlotDrawingSheet(sh *DrawingSheet, build *DrawingBuildResult, dw DrawingPlo
 	}
 	writeFrame("BORDER", frame.Border)
 	writeFrame("TITLEBLOCK", frame.Title)
+}
 
+// PlotDrawingContent plots the rebuilt and checked sheet without the frame.
+func PlotDrawingContent(sh *DrawingSheet, build *DrawingBuildResult, dw DrawingPlotter) {
 	// Views
 	for _, v := range sh.Views {
 		pv := build.Views[v.ID]

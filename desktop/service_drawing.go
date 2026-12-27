@@ -1910,6 +1910,7 @@ func (s *Solid) drawingSnapshotLocked(t *docTab) Snapshot {
 		var background *cad.DrawingBackground
 		if bg := sh.Background; bg != nil {
 			copy := *bg
+			copy.ReviewLayout = bg.UsesReviewLayout(w, h)
 			copy.Primitives = bg.PaperVectors(w, h)
 			if bg.Mode == "vector" {
 				copy.PNG = ""

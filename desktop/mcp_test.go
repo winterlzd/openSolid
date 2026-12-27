@@ -7814,6 +7814,17 @@ func TestMCPSolidWorksDrawingBackground(t *testing.T) {
 	if st, err := other.UpdateDrawingSheet(DrawingSheetInput{BackgroundMode: "preview"}); err != nil || st.Drawing.Background.PNG == "" {
 		t.Fatal("missing saved preview", err)
 	}
+	again := filepath.Join(t.TempDir(), "review.SLDDRW")
+	if err := other.ExportDrawingPath("slddrw", again); err != nil {
+		t.Fatal(err)
+	}
+	review := c.mustTool("workspace", obj{"action": "open", "path": again, "params": obj{"reportOnly": true}})
+	c.mustTool("workspace", obj{"action": "open", "path": again})
+	info := c.mustTool("drawing", obj{"action": "inspect"})
+	if page["reviewLayout"] == true || review["sheets"].([]any)[0].(obj)["reviewLayout"] != true ||
+		info["background"].(obj)["reviewLayout"] != true || !s.State().Drawing.Background.ReviewLayout {
+		t.Fatal("incorrect review margin", page, review, info)
+	}
 }
 
 func TestMCPSolidWorksStaticItems(t *testing.T) {

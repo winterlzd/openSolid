@@ -187,6 +187,8 @@ OPEN_SOLID_E2E_GPU=1 OPEN_SOLID_E2E_FOCUS=assembly-navigation bun run test:inter
 
 Windows 默认由 WebView2 选择图形设备。画布空白处、模型表面和草图内右键分别打开对应的 CAD 菜单。编辑输入框时仍可用系统剪贴板菜单。关闭最后一个窗口后，桌面进程会退出并释放本地服务端口。
 
+工程图选择模式下，在图纸空白处右键可打开图纸属性、添加图纸或放置注释。在视图框内右键可编辑视图属性、放置投影或创建剖面与局部视图。右键单击尺寸、形位公差或中心符号会按对象显示菜单。图纸属性可以选择图幅、方向、制图标准和投影方式，在标题栏中填写图号等信息，点击「应用」后生效。视图属性中将比例设为 0 可沿用图纸比例。仅有静态底图的导入件没有可编辑的模型视图。
+
 检测到 SwiftShader 或 WARP 且启用「设置 → 性能 → 高分屏导航加速」时，上色视图在第一次滚轮输入或中键按下后优先绘制导航预览。单独滚动一格的静止检测时间为 80 ms，连续操作沿用 190 ms。等待结束后恢复静态视图。软件渲染抗锯齿与 Linux 使用相同的采样选项，修改后重启生效。
 
 在 Windows 上用 Edge、SwiftShader 和 2× 缩放回放环形件，绘制缓冲区为 2400 × 1520。每轮交替放大、缩小，6 次独立滚动取中位数。预览用 Canvas 读回检查，WebGL 绘制用 fence 等待完成。结果包含自动采样策略的变化，不代表硬件显卡、连续手势或显示器实测延迟。
@@ -197,6 +199,8 @@ Windows 默认由 WebView2 选择图形设备。画布空白处、模型表面�
 | 一格滚轮到完整静态画面 | 221.0 ms | 287.6 ms |
 
 预览使操作反馈更快，单次滚动后完整画面稍晚恢复。另在同一台 Windows 机器运行 4 轮装配默认数据流压缩基准，每次操作的 Go 堆分配从约 9.19 MB 降至 49–53 kB，耗时从 2.36–3.29 ms 降至 0.57–0.63 ms。该基准只覆盖内存中的装配默认记录，不含建模、几何校验、文件读写和 SOLIDWORKS 加载。
+
+导出静态工程图时，预览按行缩放，回读校验复用已经解码和清理过的 PNG。在 Windows 上将 3221 × 2278 的 A3 预览缩至 3134 × 2216，缩放步骤的单次 Go 堆分配从 228.87 MB 降至 0.96 MB。交替测量 4 轮完整离线再导出，`inspection-plate.SLDDRW` 每次分配从 384.81–386.38 MB 降至 127.30–128.44 MB，三页齿轮图从 508.64 MB 降至 259.04 MB。两组各次生成的文件与优化前对应文件逐字节相同。分配量是各次申请的累计值，不能据此推算整机或进程的峰值占用。
 
 在同一台 Windows 机器上交替运行开启和关闭重复齿形拟合复用及投影加速的转换器。使用[机械臂](https://github.com/Z-billi/roboArm/tree/b0071f6844370981ce9442562431a37a596f8f93)的 `大齿轮.SLDPRT`，每组取 3 次中位数。读取到中间 STEP 的耗时从 53.40 秒降到 17.15 秒，CPU 时间从 40.92 秒降到 13.63 秒。两组均得到 628 个转换面、256 处拟合，OCCT 检查双向差集均为空。这项测试只衡量两个算法的影响，不含后续校验、显示或整个导出流程。
 
@@ -220,6 +224,7 @@ $env:OPEN_SOLID_E2E_FOCUS = "windows-wheel"
 $env:OPEN_SOLID_WHEEL_TRIALS = "6"
 go test -v -count=1 -timeout=5m -run '^TestBrowserInteractions$' .
 go test -run '^$' -bench BenchmarkSWAssemblyStreams -benchmem -count=4 -benchtime=1s ./internal/exchange
+go test -run '^$' -bench '^BenchmarkSWSheetScale$' -cpu=1 -benchtime=3x -benchmem ./internal/exchange
 # 换成本机装配文件的完整路径，保留引用文件。-cpu 1,2 也会改变 Go 的并行度。
 $env:OPEN_SOLID_BENCH_SLDASM = 'D:\CAD\EngineFinalAssembly.SLDASM'
 go test -run '^$' -bench '^BenchmarkSolidWorksAssemblyOpen$' -benchtime=1x -count=4 -cpu 1,2 -timeout=30m ./internal/exchange
@@ -735,6 +740,7 @@ go run ./cmd/opensolid-cli solidworks build/check/plate.slddrw --out build/check
 - 「图纸属性 → 参考底图」可切换可用的整页预览和矢量内容。openSolid 离线输出的完整静态页可显示直线、圆、填充三角形和旋转文字。包含着色或位图的线稿页优先显示整页预览。原厂布局 16000 的单页文件只解析 `FORMAT` 内的线条与文字，切换为矢量图框会隐藏模型视图。字体和排版可能有差异。
 - 在「图纸属性」中可查看「原图明细（只读）」。目前识别表头为 `Item #`、`Name` 的单个两列表格，要求编号从 1 连续递增，行列边界和文字位置均能核对。矢量显示和输出按单元格高度居中文字，原始图元坐标保存在 `.osdrw` 中。原生属性面板预览前 12 项，网页属性面板可展开清单。表格缺线、编号冲突或出现多个候选表时仍保留可用的静态图形。
 - 可以追加本地批注、撤销切换、另存 `.osdrw`，或按当前底图导出 SVG 和 PDF。仅有图片的底图从 v11 起保存，含矢量的底图使用 v14。整册最多 50000 个静态图元。单张缓存上限 8 MiB 和 8388608 像素，文档内图像编码总量上限 32 MiB。
+- 导入为静态底图时，页底为「无模型关联」说明预留 8 mm。再次导出为 `.slddrw` 时，这条说明是单独的纸面注释。使用同一纸张尺寸和方向重新导入这份审阅图，底图会沿用已排好的位置，避免重复缩小。改变纸张或方向后会重新适配。旧文件若已将说明压入位图，无法自动消除。
 - 底图按审阅纸面缩放，不可据此量测。图框、表格、尺寸文字均为静态图形，没有可编辑的模板、BOM、尺寸或模型关联。含底图的图纸不可导出加工 DXF。
 - 实测一份 A0、比例 5∶1、三个视图的源文件，PNG 和 RLE8 缓存均可解码。另用[公开课程图纸](https://github.com/andyeske/How-to-CAD-Almost-Anything/tree/f2bd87ed5b267ba4f962919ba3ab73641bfca5ad/Session%20Files)的 brick、pencil、mii 和 mannequin 样件验证导入和另存，分别读取 68、70、77 和 139 个图框或表格图元。mii 和 mannequin 分别读出 4 项和 9 项原图明细，保存重开后序号及名称一致。整页矢量以 openSolid 离线往返样件验证。
 - 离线再次导出 `.slddrw` 时，切到矢量图框可保留上述两张样件的只读明细，模型视图会随整页预览一起省略。选择预览则只保留页面图像。需要两种显示方式时，请另存 `.osdrw`。要复测图纸属性、切换和撤销，将 `OPEN_SOLID_SW_ITEM_DRAWING` 设为上述任一带明细图纸的绝对路径，在 `desktop/` 下运行 `OPEN_SOLID_E2E_FOCUS=solidworks-export bun run test:interactions`。

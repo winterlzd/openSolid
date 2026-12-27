@@ -185,6 +185,117 @@ async function canvasContextMenu() {
   } finally { await page.close(); }
 }
 
+async function drawingContextMenu() {
+  await reset();
+  const page = await open("win32", 1.25, "/canvas.html?graphics=software");
+  try {
+    const before = await rpc("OpenPath", "testdata/r6/inspection-plate.osdrw");
+    await page.reload();
+    const stage = page.locator("#drawing-stage");
+    const menu = page.locator(".ctx-menu");
+    await page.waitForSelector('html[data-boot=ready] #drawing-stage .drw-view-frame');
+    await page.evaluate(() => {
+      window.menuEvents = [];
+      window.addEventListener("contextmenu", e => window.menuEvents.push(e.defaultPrevented));
+    });
+    const choose = async (selector, label, dx = .5, dy = .5) => {
+      // A dimension leader crosses the center mark. Pick a visible point
+      // on the requested entity, without dispatching a synthetic DOM event.
+      const hit = await stage.locator(selector).evaluate((el, [dx,dy]) => {
+        const r = el.getBoundingClientRect();
+        for (const [u,v] of [[dx,dy], [.25,.25], [.75,.25], [.25,.75], [.75,.75]]) {
+          const x = r.x + u*r.width, y = r.y + v*r.height;
+          const target = document.elementFromPoint(x,y)?.closest("[data-kind]");
+          if (target?.dataset.kind === el.dataset.kind && target.dataset.id === el.dataset.id) return {x,y};
+        }
+      }, [dx,dy]);
+      assert.ok(hit, selector);
+      await page.mouse.click(hit.x, hit.y, {button:"right"});
+      await menu.waitFor();
+      assert.equal(await menu.count(), 1);
+      if (selector.includes("drw-view")) {
+        assert.equal(await stage.locator(".drw-view.selected").count(), 1);
+        await menu.getByText("编辑视图属性…", {exact:true}).waitFor();
+        await menu.getByText("投影视图", {exact:true}).waitFor();
+      }
+      assert.ok(await menu.getByText(label, {exact:true}).count(), await menu.innerText());
+      await menu.getByText(label, {exact:true}).click();
+      await menu.waitFor({state:"detached"});
+    };
+    const undo = () => page.evaluate(() => window.trigger("command", "undo"));
+    const mark = ".drw-centermark circle";
+    const sheet = '.drw-sheet-bg rect[data-kind="sheet"]';
+    const view = '.drw-view[data-id="dv5"] .drw-view-frame';
+    const input = (kind, id, value) => page.evaluate(action =>
+      window.trigger("workspace:input", JSON.stringify(action)), {kind, id, value});
+    const panel = () => page.evaluate(() => window.nativeState);
+    const close = async () => {
+      await input("action", "close");
+      await page.waitForFunction(() => !window.nativeState.panel);
+    };
+    await choose(view, "编辑视图属性…");
+    await page.waitForFunction(() => window.nativeState?.panel === "工程视图属性");
+    const edit = await panel();
+    assert.deepEqual(Object.keys(edit.fields).sort(), ["displayStyle", "orientation", "posX", "posY", "scale", "showLabel"]);
+    assert.deepEqual(edit.choices.displayStyle.map(o => o.id), ["hlr","hlv","shadedEdges","shaded","wireframe"]);
+    await input("field", "displayStyle", "wireframe");
+    await page.waitForFunction(() => window.nativeState.fields.displayStyle === "wireframe");
+    await close();
+    await choose(view, "适合窗口");
+    assert.equal((await state()).revision, before.revision);
+    await choose(mark, "删除所选");
+    await stage.locator(mark).waitFor({state:"detached"});
+    assert.equal((await state()).drawing.centermarks.length, 0);
+    await undo();
+    await stage.locator(mark).waitFor();
+    await choose(sheet, "图纸属性", .84, .38);
+    await page.waitForFunction(() => window.nativeState?.panel === "图纸属性");
+    const props = await panel();
+    assert.equal("sheetId" in props.fields, false);
+    assert.equal("standard" in props.fields.titleBlock, false);
+    assert.deepEqual(props.choices.orientation.map(o => o.id), ["landscape", "portrait"]);
+    assert.deepEqual(props.choices.projectionMethod.map(o => o.id), ["firstAngle", "thirdAngle"]);
+    const revision = (await state()).revision;
+    await input("field", "orientation", "portrait");
+    await input("field", "titleBlock.drawnBy", "TEST");
+    await page.waitForFunction(() => window.nativeState.fields.titleBlock.drawnBy === "TEST");
+    assert.equal((await state()).revision, revision);
+    await input("action", "apply");
+    await page.waitForFunction(() => !window.nativeState.panel);
+    const afterApply = await state();
+    const applied = afterApply.drawing;
+    assert.equal(applied.orientation, "portrait");
+    assert.equal(applied.titleBlock.drawnBy, "TEST");
+    assert.equal(applied.activeSheetId, before.drawing.activeSheetId);
+    await undo();
+    await page.waitForFunction(rev => document.querySelector("#drawing-stage").dataset.revision !== rev,
+      String(afterApply.revision));
+    assert.equal((await state()).drawing.orientation, before.drawing.orientation);
+    await choose(sheet, "注释", .84, .38);
+    await page.waitForFunction(() => window.nativeState?.panel === "注释");
+    assert.deepEqual(Object.keys((await panel()).fields).sort(), ["noteFontSize", "noteText"]);
+    await input("field", "noteText", "A3 TEST");
+    await input("action", "addQuickNote");
+    await stage.locator(".drw-note").filter({hasText:"A3 TEST"}).waitFor();
+    await close();
+    await undo();
+    await stage.locator(".drw-note").waitFor({state:"detached"});
+    await choose(sheet, "添加图纸", .84, .38);
+    await stage.locator(".drw-view").first().waitFor({state:"detached"});
+    assert.equal((await state()).drawing.sheets.length, 2);
+    await undo();
+    await stage.locator(mark).waitFor();
+    const restored = await state();
+    assert.equal(restored.docId, before.docId);
+    assert.equal(restored.drawing.activeSheetId, before.drawing.activeSheetId);
+    assert.deepEqual(restored.drawing.centermarks, before.drawing.centermarks);
+    assert.equal(restored.drawing.views.length, before.drawing.views.length);
+    assert.deepEqual(restored.drawing.titleBlock, before.drawing.titleBlock);
+    assert.deepEqual(await page.evaluate(() => window.menuEvents), Array(6).fill(true));
+    console.log("PASS Windows drawing menus, native property drafts, notes, delete/add and undo at 125% DPI");
+  } finally { await page.close(); }
+}
+
 async function viewOrientation() {
   for (const native of [false, true]) {
     await reset();
@@ -5240,8 +5351,11 @@ try {
     await overlappingFaceSketchLines();
     await sketchOnOffsetFace();
     await loops();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "drawing-context") {
+    await drawingContextMenu();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-desktop") {
     await canvasContextMenu();
+    await drawingContextMenu();
     await windowsGraphicsStartup();
     await samplingSettings("win32");
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-graphics") {

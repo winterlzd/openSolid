@@ -77,6 +77,7 @@ TopoDS_Shape normalWall(const std::vector<double> &parameters);
 
 // Use the same integrations as the STEP/IGES round trip.
 double solidVolume(const TopoDS_Shape &shape);
+bool ruledPatchArea(const TopoDS_Face &face, double &result);
 double patchArea(const TopoDS_Face &face);
 bool addPatchMoments(const TopoDS_Face &face, const gp_Pnt &pivot, GProp_GProps &volume);
 bool offsetWallMoments(const TopoDS_Shape &local, std::array<double,10> &out);

@@ -65,6 +65,10 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 			bg = &cad.DrawingBackground{Source: r.File}
 		}
 		bg.SourceWidthMM, bg.SourceHeightMM, bg.SourceScale = sh.WidthMM, sh.HeightMM, sh.Scale
+		// The full document preview includes the printed legend. Only the
+		// corresponding sheet layer has room for a freshly rendered one.
+		sh.ReviewLayout = sh.ReviewLayout && (sh.Preview == imageName || sh.Preview == "")
+		bg.ReviewLayout = sh.ReviewLayout
 		bg.Views = sh.Views
 		if prims := vectors[sh.Name]; len(prims) > 0 {
 			bg.Primitives, bg.VectorScope, bg.Mode = prims, scope, "vector"
@@ -105,7 +109,7 @@ func ImportSolidWorksDrawing(path string, reportOnly bool) (*cad.DrawingDoc, *So
 			return nil, nil, fmt.Errorf("SLDDRW 图纸预览累计超限")
 		}
 		r.Available++
-		if sh.Name == r.ActiveSheet && sh.Preview == imageName && c["Preview"] != nil {
+		if !bg.ReviewLayout && sh.Name == r.ActiveSheet && sh.Preview == imageName && c["Preview"] != nil {
 			active, thumbnail = sh, bg
 		}
 		if reportOnly {

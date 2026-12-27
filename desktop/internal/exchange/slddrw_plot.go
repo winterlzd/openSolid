@@ -85,7 +85,7 @@ func (p *swPlot) place(src image.Image, x0, y0, x1, y1 float64) {
 	p.raster = true
 	p.geometry.pictures = append(p.geometry.pictures, swSheetPicture{image: src, x: x0, y: p.height - y1, w: x1 - x0, h: y1 - y0})
 	r := image.Rect(int(x0*p.scale), int(y0*p.scale), int(x1*p.scale), int(y1*p.scale))
-	draw.BiLinear.Scale(p.image, r, src, src.Bounds(), draw.Over, nil)
+	swScalePicture(p.image, r, src)
 }
 
 func (p *swPlot) record(code, kind uint32, payload []byte) {

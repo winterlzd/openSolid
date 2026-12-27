@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/xml"
 	"fmt"
-	"image"
 	"image/png"
 	"io"
 	"math"
@@ -69,7 +68,7 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 	var names, formats, views []string
 	var checks [][32]byte
 	var active string
-	var modes strings.Builder
+	var modes, layouts strings.Builder
 	var keywords struct {
 		XMLName xml.Name `xml:"Keywords"`
 		Sheets  []struct {
@@ -120,7 +119,16 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 		if err != nil {
 			return err
 		}
-		cad.PlotDrawingSheet(sh, build, plot)
+		// Store a review page at its final paper coordinates, without baking
+		// the reference-only legend into its reusable bitmap or linework.
+		// Otherwise every re-import adds an 8 mm inset and a second caption.
+		if sh.Background != nil {
+			layouts.WriteByte('R')
+			cad.PlotDrawingContent(sh, build, plot)
+		} else {
+			layouts.WriteByte('-')
+			cad.PlotDrawingSheet(sh, build, plot)
+		}
 		// A raster underlay or shaded view is missing from the vector stream.
 		// Keep the complete preview authoritative on those sheets.
 		switch bg := sh.Background; {
@@ -136,9 +144,6 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 		if plot.err != nil {
 			return fmt.Errorf("%s：%w", sh.Name, plot.err)
 		}
-		if err = native.sheet(&a, sh, i, sh.ID == doc.ActiveSheet().ID, &plot.geometry); err != nil {
-			return err
-		}
 		var preview bytes.Buffer
 		if err = png.Encode(&preview, plot.image); err != nil {
 			return err
@@ -146,7 +151,25 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 		if err = a.add("Images/Sheet_"+strconv.Itoa(i), preview.Bytes()); err != nil {
 			return err
 		}
-		checks = append(checks, sha256.Sum256(plot.image.Pix))
+		checks = append(checks, sha256.Sum256(preview.Bytes()))
+		if sh.Background != nil {
+			// The recipient sees one real note in SOLIDWORKS and in the
+			// document thumbnail. The review layers above omit only that note.
+			plot.data = &bytes.Buffer{}
+			cad.PlotDrawingFrame(sh, plot)
+			if plot.err != nil {
+				return fmt.Errorf("%s：%w", sh.Name, plot.err)
+			}
+			if sh.ID == doc.ActiveSheet().ID {
+				preview = bytes.Buffer{}
+				if err = png.Encode(&preview, plot.image); err != nil {
+					return err
+				}
+			}
+		}
+		if err = native.sheet(&a, sh, i, sh.ID == doc.ActiveSheet().ID, &plot.geometry); err != nil {
+			return err
+		}
 		label := sh.Name
 		if sh.ID == doc.ActiveSheet().ID {
 			active = sh.Name
@@ -177,6 +200,7 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 	}
 	if err = a.properties([2]string{"SW-Sheet Name", active}, [2]string{"SW-All Sheet Names", strings.Join(names, "@") + "@"},
 		[2]string{"openSolid-Plot-Modes", modes.String()},
+		[2]string{"openSolid-Review-Layouts", layouts.String()},
 		[2]string{"SW-All Sheet Format Data", strings.Join(formats, "@@")},
 		[2]string{"SW-Config-Model-View-Sheet-List", fmt.Sprintf("%d:@@%s@", len(views)/4, strings.Join(views, "@"))}); err != nil {
 		return err
@@ -196,18 +220,17 @@ func WriteSolidWorksDrawing(w io.Writer, doc *cad.DrawingDoc, rebuild func(strin
 		want := doc.Sheets[i]
 		width, height := cad.PaperDimensions(want.PaperSize, want.Orientation)
 		bg := sh.Background
-		if sh.Name != want.Name || bg == nil || math.Abs(bg.SourceWidthMM-width) > 1e-6 || math.Abs(bg.SourceHeightMM-height) > 1e-6 || math.Abs(bg.SourceScale-want.Scale) > 1e-9 || len(bg.Views) != len(want.Views) {
+		if sh.Name != want.Name || bg == nil || bg.ReviewLayout != (want.Background != nil) || math.Abs(bg.SourceWidthMM-width) > 1e-6 || math.Abs(bg.SourceHeightMM-height) > 1e-6 || math.Abs(bg.SourceScale-want.Scale) > 1e-9 || len(bg.Views) != len(want.Views) {
 			return fmt.Errorf("SLDDRW 回读图纸 %s 的纸张、比例或视图不符", want.Name)
 		}
 		raw, err := base64.StdEncoding.DecodeString(bg.PNG)
 		if err != nil {
 			return err
 		}
-		img, err := png.Decode(bytes.NewReader(raw))
-		if err != nil {
-			return err
-		}
-		if img, ok := img.(*image.RGBA); !ok || sha256.Sum256(img.Pix) != checks[i] {
+		// NewDrawingBackground has decoded and re-encoded only the
+		// pixels with the same lossless PNG encoder. Compare those
+		// canonical bytes without allocating another full RGBA page.
+		if sha256.Sum256(raw) != checks[i] {
 			return fmt.Errorf("SLDDRW 回读图纸 %s 图像不符", want.Name)
 		}
 	}

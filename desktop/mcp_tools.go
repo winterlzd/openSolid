@@ -4949,19 +4949,8 @@ func (a *mcpAdapter) compactDrawingLocked(t *docTab) map[string]any {
 		"sheets":        sheets,
 	}
 	if sh := t.drwDoc.Sheet(t.activeSheetID); sh != nil {
-		if bg := sh.Background; bg != nil {
-			mode := bg.Mode
-			if mode == "" {
-				mode = "preview"
-			}
-			info := map[string]any{"mode": mode, "preview": bg.PNG != "", "vectorScope": bg.VectorScope, "vectorCount": len(bg.Primitives), "associative": false}
-			if bg.PNG != "" {
-				info["pixelWidth"], info["pixelHeight"] = bg.Width, bg.Height
-			}
-			if n := len(bg.StaticItemNames()); n > 0 {
-				info["staticItemCount"] = n
-			}
-			out["background"] = info
+		if sh.Background != nil {
+			out["background"] = compactDrawingBackground(sh)
 		}
 		views := make([]map[string]any, 0, len(sh.Views))
 		for _, v := range sh.Views {

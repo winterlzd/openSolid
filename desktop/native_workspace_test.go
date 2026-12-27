@@ -11,6 +11,34 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestNativeDrawingProperties(t *testing.T) {
+	for _, tc := range []struct {
+		panel  string
+		fields map[string]any
+		rows   string
+	}{
+		{"图纸属性", map[string]any{
+			"titleBlock":       map[string]any{"drawnBy": "A", "title": "Part", "drawingNo": "001"},
+			"projectionMethod": "firstAngle", "scale": 0.5, "name": "A3", "orientation": "portrait", "paperSize": "A3",
+		}, "name paperSize orientation scale projectionMethod titleBlock titleBlock.title titleBlock.drawingNo titleBlock.drawnBy"},
+		{"工程视图属性", map[string]any{
+			"showLabel": false, "posY": 22., "displayStyle": "hlr", "orientation": "iso", "scale": 0., "posX": 18.,
+		}, "orientation displayStyle showLabel scale posX posY"},
+	} {
+		st := &workspaceState{DocType: "drawing", Panel: tc.panel, Fields: tc.fields}
+		var names []string
+		for _, r := range propertyRows(st) {
+			if fieldLabels[r.key] == "" || fieldValue(st, r.path) == nil {
+				t.Errorf("missing label or value for %s in %s", r.path, tc.panel)
+			}
+			names = append(names, r.path)
+		}
+		if got := strings.Join(names, " "); got != tc.rows {
+			t.Errorf("%s: got %q, want %q", tc.panel, got, tc.rows)
+		}
+	}
+}
+
 func TestCanvasContextMenu(t *testing.T) {
 	for _, editable := range []bool{false, true} {
 		e := &mygo.ContextMenuEvent{Editable: editable}

@@ -319,6 +319,7 @@ public static class VerifySolidWorks {
                 }
                 return;
             }
+            Expected source = null;
             if (type == 1) {
                 var bodies = Bodies((PartDoc)doc, 0);
                 var original = new Expected();
@@ -342,7 +343,7 @@ public static class VerifySolidWorks {
                 if (items.Length != actual.Components ||
                     items.Any(c => c.GetModelDoc2() == null || c.Transform2 == null))
                     throw new IOException("Missing or unresolved original component");
-                var source = new Expected();
+                source = new Expected();
                 ReadPlacements(items, source);
                 row["originalInstances"] = source.InstanceGeometry.Length;
                 row["originalDefinitionVolumes"] = source.InstanceGeometry.Count(s => s.DefinitionVolume);
@@ -352,7 +353,7 @@ public static class VerifySolidWorks {
             }
             // Evaluate volume after capturing the initial positions. Computing
             // mass properties can trigger additional changes in the source.
-            double volume = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "original");
+            double volume = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "original", source);
             row["originalMM3"] = volume;
             if (Math.Abs(volume - actual.VolumeMM3) > Math.Max(1e-6, volume * 1e-5))
                 throw new IOException("Volume differs from original");
@@ -486,7 +487,7 @@ public static class VerifySolidWorks {
             }
             int checkedBodies = CheckBodies(doc);
             row["checkedBodies"] = checkedBodies;
-            double before = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "opened");
+            double before = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "opened", actual);
             row["volumeMM3"] = actual.VolumeMM3 = before;
             if (expected != null) {
                 row["sourceMM3"] = expected.VolumeMM3;
@@ -501,13 +502,14 @@ public static class VerifySolidWorks {
                 CheckSurfaces(rebuilt, actual, "before rebuild", 1e-7);
                 CheckVisibility(Bodies((PartDoc)doc, 0), expected ?? actual);
             }
+            Expected rebuiltAssembly = null;
             if (type == 2) {
-                var rebuilt = new Expected();
-                ReadPlacements((object[])((AssemblyDoc)doc).GetComponents(false), rebuilt);
-                CheckPlacements(rebuilt, actual);
+                rebuiltAssembly = new Expected();
+                ReadPlacements((object[])((AssemblyDoc)doc).GetComponents(false), rebuiltAssembly);
+                CheckPlacements(rebuiltAssembly, actual);
             }
             if (CheckBodies(doc) != checkedBodies) throw new IOException("Body count changed on rebuild");
-            double after = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "rebuilt");
+            double after = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "rebuilt", rebuiltAssembly);
             row["rebuiltMM3"] = after;
             if (Math.Abs(after - before) > Math.Max(1e-6, before * 1e-7))
                 throw new IOException("Volume changed on rebuild");
@@ -549,7 +551,7 @@ public static class VerifySolidWorks {
         return count;
     }
 
-    static double DocumentVolume(ModelDoc2 doc) {
+    static double DocumentVolume(ModelDoc2 doc, Dictionary<string, object> row = null, string phase = null) {
         int status;
         // A freshly opened part can still return the saved low-accuracy
         // integration even when requesting level 2. Initialize mass properties
@@ -561,15 +563,36 @@ public static class VerifySolidWorks {
         props.AccuracyLevel = (int)swMassPropertyAccuracyLevel_e.swMassPropertyAccuracyLevel_Higher;
         doc.Extension.GetMassProperties2(2, out status, false);
         if (!props.Recalculate()) throw new IOException("Mass property calculation failed");
+        // Even with accuracy 2, the extension can return a different assembly
+        // total from the freshly recalculated mass property. Use the latter for
+        // every assembly and record both readings independently of the target.
+        bool assembly = doc.GetType() == 2;
+        double total = assembly ? props.Volume * 1e9 : 0;
         var data = (double[])doc.Extension.GetMassProperties2(2, out status, false);
         if (data == null || data.Length < 6 || status != 0 || !(data[3] > 0) || Double.IsInfinity(data[3]))
             throw new IOException("Missing volume");
-        return data[3] * 1e9;
+        if (!assembly) return data[3] * 1e9;
+        row[phase + "ExtensionMM3"] = data[3] * 1e9;
+        if (!(total > 0) || Double.IsInfinity(total)) throw new IOException("Missing recalculated assembly volume");
+        return total;
     }
 
-    static double Volume(ModelDoc2 doc, Dictionary<string, object> row, string phase) {
-        double measured = DocumentVolume(doc);
-        if (doc.GetType() != 1) return measured;
+    static double Volume(ModelDoc2 doc, Dictionary<string, object> row, string phase, Expected geometry) {
+        double measured = DocumentVolume(doc, row, phase);
+        if (doc.GetType() == 2) {
+            // A rigid assembly of ordinary, unmodified occurrences has an
+            // independent total. Do not substitute the sum for the measured
+            // volume, or infer it from the expected values of the export.
+            if (geometry == null || geometry.InstanceGeometry == null || geometry.InstanceGeometry.Length == 0)
+                throw new IOException("Missing measured instance geometry");
+            double sum = geometry.InstanceGeometry.Sum(i => i.VolumeMM3);
+            row[phase + "InstanceSumMM3"] = sum;
+            if (geometry.InstanceGeometry.All(i => i.DefinitionVolume) &&
+                geometry.Placements.All(p => Math.Abs(p[12] - 1) <= 1e-8) &&
+                Math.Abs(sum - measured) > Math.Max(1e-6, measured * 1e-5))
+                throw new IOException("Recalculated assembly volume differs from the sum of its occurrences");
+            return measured;
+        }
         var bodies = Bodies((PartDoc)doc, 0);
         if (bodies.Length != 1) return measured;
         double integrated = SurfaceIntegral.Measure((Body2)bodies[0], true, measured);

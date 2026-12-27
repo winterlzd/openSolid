@@ -24,6 +24,7 @@ type SolidWorksDrawingSheet struct {
 	VectorCount     int                    `json:"vectorCount,omitempty"`
 	TextCount       int                    `json:"textCount,omitempty"`
 	StaticItemCount int                    `json:"staticItemCount,omitempty"`
+	ReviewLayout    bool                   `json:"reviewLayout,omitempty"`
 	plotMode        byte                   // offline plot coverage, independent of native display-list versions
 }
 
@@ -146,8 +147,15 @@ func swSheetIndex(c swContainer, report *SolidWorksDrawingReport) {
 	}
 	report.Sheets = make([]SolidWorksDrawingSheet, len(names))
 	modes := props["openSolid-Plot-Modes"]
+	layouts := props["openSolid-Review-Layouts"]
+	if c[swSheetPlot] == nil || len(layouts) != len(names) || strings.Trim(layouts, "R-") != "" {
+		layouts = ""
+	}
 	for i, name := range names {
 		report.Sheets[i].Name = name
+		if layouts != "" && len(modes) == len(names) && strings.IndexByte("VPLF", modes[i]) >= 0 {
+			report.Sheets[i].ReviewLayout = layouts[i] == 'R'
+		}
 		if modes != "" {
 			report.Sheets[i].plotMode = 'P'
 			if len(modes) == len(names) && strings.IndexByte("VLF", modes[i]) >= 0 {

@@ -3925,6 +3925,27 @@ func (a *mcpAdapter) workspaceSettings(language string) map[string]any {
 		"verifyExactExport": s.verifyExactExport}
 }
 
+// The preview and static primitives stay local. Report the layout in use
+// for the active paper size, including a refit after orientation changes.
+func compactDrawingBackground(sh *cad.DrawingSheet) map[string]any {
+	bg := sh.Background
+	mode := bg.Mode
+	if mode == "" {
+		mode = "preview"
+	}
+	info := map[string]any{"mode": mode, "preview": bg.PNG != "", "vectorScope": bg.VectorScope, "vectorCount": len(bg.Primitives), "associative": false}
+	if bg.UsesReviewLayout(cad.PaperDimensions(sh.PaperSize, sh.Orientation)) {
+		info["reviewLayout"] = true
+	}
+	if bg.PNG != "" {
+		info["pixelWidth"], info["pixelHeight"] = bg.Width, bg.Height
+	}
+	if n := len(bg.StaticItemNames()); n > 0 {
+		info["staticItemCount"] = n
+	}
+	return info
+}
+
 // Return only the measured values and sheet references. Keep projection data,
 // geometric lineage and per-body tessellation internal to the modeling service.
 func compactDimensions(sh *cad.DrawingSheet, build *cad.DrawingBuildResult, viewID, dimensionID string) []map[string]any {

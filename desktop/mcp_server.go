@@ -172,7 +172,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs. SOLIDWORKS reportOnly, SLDDRW preview sizes, SLDASM useCachedMeshes.",
+		Description: "Files/tabs. SOLIDWORKS reportOnly, SLDASM useCachedMeshes.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -371,7 +371,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "PDF/SVG embed GB text. DXF uses OpenSolidDrawingGB.ttf. Cancel exact jobs. params.skipReadback for step-exact/iges. Offline SOLIDWORKS (experimental).",
+		Description: "PDF/SVG/DXF. params.skipReadback for step-exact/iges. Offline SOLIDWORKS (experimental).",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -411,7 +411,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Views, BOM, QA. Static sheets: backgroundMode, includeAnnotations.",
+		Description: "Views/BOM. backgroundMode, includeAnnotations.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

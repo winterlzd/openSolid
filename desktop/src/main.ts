@@ -97,7 +97,7 @@ import {
   type StandardView,
   type ViewportPick,
 } from "./viewport";
-import { DrawingCanvas, type DrawingTool } from "./drawing_canvas";
+import { DrawingCanvas, type DrawingTool, type SelectableKind } from "./drawing_canvas";
 import { quickSnapNames, type QuickSnap } from "./sketch_snaps";
 import { SketchController, toRelationInputs, type Tool } from "./sketch";
 import { coincidenceForSelection } from "./sketch_relations";
@@ -149,7 +149,12 @@ import {
   type ToolboxDraft,
 } from "./ui_assembly";
 import {
+  drawingOrientations,
+  drawingPaperSizes,
+  drawingToolInfo,
   drawingVectorLabel,
+  drawingViewStyles,
+  formatDrawingViewLabel,
   makeDrawingViewInput,
   renderBOMPM,
   renderDrawingToolPM,
@@ -6676,13 +6681,26 @@ async function handleDeleteAction() {
   if (snap.docType === "drawing" && drwSelected) {
     const { kind, id } = drwSelected;
     drwSelected = null;
-    if (kind === "view") apply(await Solid.deleteDrawingView(id));
+    if (kind === "view") {
+      const next = await Solid.deleteDrawingView(id);
+      if (drwPanel === "editView" && drwViewDraft.editViewId === id) {
+        drwPanel = null;
+        managerTab = "tree";
+      }
+      apply(next);
+    }
     else if (kind === "bom") apply(await Solid.deleteBOMTable(id));
     else if (kind === "balloon") apply(await Solid.deleteBalloon(id));
     else if (kind === "control") apply(await Solid.applyDrawingControl({action:"delete",id},snap.docId,snap.revision));
     else if (kind === "dimension") apply(await Solid.deleteDrawingDimension(id));
     else if (kind === "note") apply(await Solid.deleteDrawingNote(id));
     else if (kind === "centermark") apply(await Solid.deleteCentermark(id));
+    else if (kind === "centerline") apply(await Solid.deleteDrawingCenterline(id));
+    else if (kind === "holeCallout") apply(await Solid.deleteDrawingHoleCallout(id));
+    else if (kind === "holeTable") apply(await Solid.deleteDrawingHoleTable(id));
+    else if (kind === "revisionTable") apply(await Solid.deleteDrawingRevisionTable(id));
+    else if (kind === "cutListTable") apply(await Solid.deleteDrawingCutListTable(id));
+    else if (kind === "weld") apply(await Solid.deleteDrawingWeld(id));
     return;
   }
   if (snap.sketch) {
@@ -8594,6 +8612,46 @@ const drawingDimensionActions = {
   },
 };
 
+function openDrawingMenu(kind: SelectableKind, id: string, x: number, y: number) {
+  if (!snap?.drawing || drwTool !== "select") return;
+  const { docId, revision, drawing } = snap;
+  const items: ContextMenuItem[] = [];
+  if (kind === "view") {
+    if (!drawing.views.some(v => v.view.id === id)) return;
+    items.push(
+      { id: "editView", label: "编辑视图属性…", icon: "drawingView" },
+      { id: "drw:projected", label: "投影视图", icon: "projectedView" },
+      { id: "drw:section", label: "剖面视图", icon: "section" },
+      { id: "drw:detail", label: "局部视图", icon: "zoomArea" },
+    );
+  } else if (kind === "sheet") {
+    if (id !== drawing.activeSheetId) return;
+    items.push(
+      { id: "drw:sheetProps", label: "图纸属性", icon: "sheetFormat" },
+      { id: "drw:addSheet", label: "添加图纸", icon: "new" },
+      { id: "drw:note", label: "注释", icon: "note" },
+    );
+  } else if (kind === "bom") {
+    items.push({ id: "drw:bom", label: "材料明细表", icon: "bomTable" });
+  }
+  if (items.length) items.push({ separator: true });
+  items.push({ id: "drw:fit", label: "适合窗口", icon: "viewFit", shortcut: "F" });
+  if (kind !== "sheet") {
+    items.push({ id: "edit:delete", label: kind === "view" ? "删除视图" : "删除所选", icon: "trash", danger: true, shortcut: "Del" });
+  }
+  drwSelected = { kind, id };
+  drawingCanvas?.setSelected(kind, id);
+  renderTreePanel();
+  renderBreadcrumbBar();
+  showContextMenu(items, x, y, action => {
+    // The active sheet may have changed via the native shell while the popup was open.
+    if (snap?.docId !== docId || snap.revision !== revision || snap.drawing?.activeSheetId !== drawing.activeSheetId ||
+        drwTool !== "select" || drwSelected?.kind !== kind || drwSelected.id !== id) return;
+    if (action === "editView") openEditDrawingViewPM(id);
+    else void runCommand(action);
+  });
+}
+
 function ensureDrawingCanvas(): DrawingCanvas {
   if (drawingCanvas) return drawingCanvas;
   const commitMove = (move: Promise<Snapshot>, viewId?: string) => {
@@ -8624,6 +8682,7 @@ function ensureDrawingCanvas(): DrawingCanvas {
       void Solid.moveDrawingDimension(id, pos, snap.docId, snap.revision).then(apply).catch(err => showToast(err, true));
     },
     onDimensionMenu(id,x,y) { dimensionMenu(id,x,y,drawingDimensionActions); },
+    onDrawingMenu: openDrawingMenu,
     onSelect(sel) {
       drwSelected = sel ? { kind: sel.kind, id: sel.id } : null;
       if (sel?.kind === "view" && drwTool === "select") {
@@ -9362,6 +9421,9 @@ function renderDrawingPropsPanel(panel: HTMLElement, drw: NonNullable<Snapshot["
     bindProperties(renderDrawingViewPM,panel, openModels, drwViewDraft, {
       update(patch) {
         drwViewDraft = { ...drwViewDraft, ...patch };
+        if (patch.sourceDocId && openModels.find(m => m.id === patch.sourceDocId)?.kind !== "assembly") {
+          drwViewDraft.exploded = false;
+        }
         renderProps();
       },
       async commit() {
@@ -9985,9 +10047,8 @@ function panelState(){
   const models:Record<string,object|null>={
     insert:insertDraft,mate:mateDraft,move:moveDraft,explode:explodeDraft,pattern:patternDraft,
     mirror:mirrorDraft,replace:replaceDraft,copyWithMates:copyWithMatesDraft,asmFeature:asmFeatureDraft,toolbox:toolboxDraft,
-    standard3:drwViewDraft,editView:drwViewDraft,modelView:drwViewDraft,tool:drwToolOpts,
     section:{plane:sectionCfg.plane,offset:sectionCfg.offset,flip:sectionCfg.flipped},
-    sheetFormat:nativeSheet, draftAnalysis:{direction:draftPullDir,angle:draftReqAngle}, material:{materialId:selectedMaterialId,materialBody:materialTargetBodyId},refPlane:refPlaneDraft,curve3d:curve3DDraft,草图:{...sketchOpts,slotWidth:sketch.slotWidth},
+    draftAnalysis:{direction:draftPullDir,angle:draftReqAngle}, material:{materialId:selectedMaterialId,materialBody:materialTargetBodyId},refPlane:refPlaneDraft,curve3d:curve3DDraft,草图:{...sketchOpts,slotWidth:sketch.slotWidth},
   };
   if (snap?.assembly && asmPanel==="mate" && mateDraft.transmissionPanel) return transmissionFields(snap.assembly,mateDraft,currentUnits());
   if (snap && draft && (draft.wall||draft.plastic)) {
@@ -10054,17 +10115,93 @@ function panelState(){
   let preview=result?Object.entries(result).filter(([,v])=>typeof v==="string"||typeof v==="number").map(([k,v])=>k+"  "+v).join("\n"):"";
   if (kind==="profile" && profileResult) preview=[profileResult.summary,...(profileResult.issues??[]).slice(0,6).map(i=>i.message)].join("\n");
   if (kind==="草图" && snap?.sketch?.dof) preview=`${snap.sketch.dof} 个自由度。选择图元查看青色可动方向，多个箭头可能联动。`;
-  if (kind === "sheetFormat" && snap?.drawing?.background?.vectorScope) {
-    const bg = snap.drawing.background;
-    const modes = [{id:"vector", label:drawingVectorLabel(bg.vectorScope!)}];
-    if (bg.width > 0) modes.unshift({id:"preview", label:"整页预览"});
-    preview = (bg.vectorScope === "format" ? t("矢量底图不含模型视图。") : "") + t("底图仅供审阅，导出 PDF 和 SVG 时使用当前选择。");
-    const items = snap.drawing.staticItemNames;
-    if (items?.length) {
-      preview += `\n\n${t("原图明细（只读）")} · ${items.length}\n` + items.slice(0, 12).map((name, i) => `${i + 1}  ${name}`).join("\n");
-      if (items.length > 12) preview += "\n…";
+  if (snap?.drawing && (kind === "standard3" || kind === "modelView" || kind === "editView")) {
+    const choices: Record<string, {id:string;label:string}[]> = {};
+    const {sourceDocId, includeIso, orientation, displayStyle, scale, exploded, showLabel, posX, posY} = drwViewDraft;
+    const models = (snap.tabs ?? []).filter(m => m.kind === "part" || m.kind === "assembly");
+    if (kind !== "editView") {
+      if (models.length) {
+        fields.sourceDocId = sourceDocId;
+        choices.sourceDocId = models.map(m => ({id: m.id, label: m.title}));
+      } else {
+        return {panel: kind === "standard3" ? "标准三视图" : "模型视图", fields,
+          actions: actions.filter(a => a.id === "close"), preview: t("请先打开零件或装配体")};
+      }
     }
-    return {panel:"图纸属性", fields, choices:{backgroundMode:modes}, actions, preview};
+    if (kind === "standard3") {
+      fields.includeIso = includeIso;
+      return {panel: "标准三视图", fields, choices, actions, preview};
+    }
+    Object.assign(fields, {orientation, displayStyle, scale, showLabel, posX, posY});
+    choices.orientation = drawingOrientations(orientation);
+    choices.displayStyle = drawingViewStyles.map(({id, label}) => ({id, label}));
+    const source = kind === "editView"
+      ? snap.drawing.views.find(v => v.view.id === drwViewDraft.editViewId)?.view.sourceKind
+      : models.find(m => m.id === sourceDocId)?.kind;
+    if (source === "assembly") fields.exploded = exploded;
+    return {panel: kind === "editView" ? "工程视图属性" : "模型视图", fields, choices, actions,
+      preview: t("比例为 0 时使用图纸比例。")};
+  }
+  if (snap?.drawing && kind === "tool") {
+    const opts = drwToolOpts;
+    const {title, tip} = drawingToolInfo(opts);
+    const choices: Record<string, {id:string;label:string}[]> = {};
+    switch (opts.tool) {
+      case "sectionLine":
+        Object.assign(fields, {sectionLabel: opts.sectionLabel, sectionFlip: opts.sectionFlip});
+        break;
+      case "detailCircle":
+        Object.assign(fields, {detailLabel: opts.detailLabel, detailScale: opts.detailScale});
+        break;
+      case "note":
+        Object.assign(fields, {noteText: opts.noteText, noteFontSize: opts.noteFontSize});
+        actions.unshift({id: "addQuickNote", label: "立即放置注释"});
+        break;
+      case "autoBalloon":
+      case "centermark":
+        if (snap.drawing.views.length) {
+          const views = snap.drawing.views.map(({view}) => ({id: view.id, label: formatDrawingViewLabel(view)}));
+          if (opts.tool === "centermark") {
+            views.unshift({id: "", label: "当前图纸全部视图"});
+            actions.unshift({id: "runAutoCentermarks", label: "自动添加全部中心符号线"});
+          } else {
+            actions.unshift({id: "runAutoBalloon", label: "生成自动零件序号"});
+          }
+          fields.targetViewId = opts.targetViewId || views[0]!.id;
+          choices.targetViewId = views;
+        }
+        break;
+    }
+    return {panel: title, fields, choices, actions, preview: t(tip)};
+  }
+  if (kind === "sheetFormat" && snap?.drawing) {
+    const {name, paperSize, orientation, scale, standard, projectionMethod, titleBlock: tb} = nativeSheet;
+    Object.assign(fields, {name, paperSize, orientation, scale, standard, projectionMethod});
+    if (tb) fields.titleBlock = {
+      title: tb.title, drawingNo: tb.drawingNo, partNo: tb.partNo ?? "", material: tb.material ?? "",
+      drawnBy: tb.drawnBy ?? "", checkedBy: tb.checkedBy ?? "", date: tb.date ?? "",
+      company: tb.company ?? "", revision: tb.revision ?? "",
+    };
+    const choices: Record<string, {id:string;label:string}[]> = {
+      paperSize: drawingPaperSizes.map(id => ({id, label: id})),
+      orientation: [{id: "landscape", label: "横向"}, {id: "portrait", label: "纵向"}],
+      projectionMethod: [{id: "firstAngle", label: "第一视角 (GB/ISO)"}, {id: "thirdAngle", label: "第三视角 (ANSI)"}],
+      standard: [{id: "GB", label: "GB"}, {id: "ISO", label: "ISO"}],
+    };
+    const bg = snap.drawing.background;
+    if (bg?.vectorScope) {
+      const modes = [{id:"vector", label:drawingVectorLabel(bg.vectorScope!)}];
+      if (bg.width > 0) modes.unshift({id:"preview", label:"整页预览"});
+      preview = (bg.vectorScope === "format" ? t("矢量底图不含模型视图。") : "") + t("底图仅供审阅，导出 PDF 和 SVG 时使用当前选择。");
+      const items = snap.drawing.staticItemNames;
+      if (items?.length) {
+        preview += `\n\n${t("原图明细（只读）")} · ${items.length}\n` + items.slice(0, 12).map((name, i) => `${i + 1}  ${name}`).join("\n");
+        if (items.length > 12) preview += "\n…";
+      }
+      fields.backgroundMode = nativeSheet.backgroundMode;
+      choices.backgroundMode = modes;
+    }
+    return {panel: "图纸属性", fields, choices, actions, preview};
   }
   if (kind === "material" && snap) {
     const m = materialsCache?.find(entry => entry.id === selectedMaterialId);
@@ -10281,12 +10418,8 @@ async function nativeAction({kind,id,value}:NativeAction){
           if(cmd==="edit"&&m)openEditMatePM(m);
           else void (cmd==="flip"?Solid.flipMateAlignment(id):Solid.toggleMateSuppress(id)).then(apply).catch(showToast)
         });
-      }else if(type==="view"){
-        showContextMenu([{id:"edit",label:"编辑视图"},{id:"delete",label:"删除视图",danger:true}],4,y,cmd=>{
-          if(cmd==="edit")openEditDrawingViewPM(id);
-          else void Solid.deleteDrawingView(id).then(apply).catch(showToast);
-        });
-      }else openTreeContextMenu(id,type,4,y);
+      }else if(type==="view")openDrawingMenu("view",id,4,y);
+      else openTreeContextMenu(id,type,4,y);
       break;
     }
     case "activate":
@@ -10322,7 +10455,13 @@ async function nativeAction({kind,id,value}:NativeAction){
       obj[path.at(-1)!]=value;
       const editor=controlEditor||modelItems||pmiEditor||datumEditor;
       if(editor){editor.updateNative({[key]:patch[key]});break}
-      if(drwPanel==="sheetFormat"){nativeSheet=patch;break}
+      if (drwPanel === "sheetFormat") {
+        // The sheet identity belongs to the command, never to an editable field.
+        if (Object.hasOwn(fields, key)) nativeSheet = {...nativeSheet, ...patch,
+          titleBlock: nativeSheet.titleBlock && {...nativeSheet.titleBlock, ...patch.titleBlock}};
+        break;
+      }
+      if (drwPanel && ["standard3", "modelView", "editView", "tool"].includes(drwPanel) && !Object.hasOwn(fields, key)) return;
       if(drwPanel==="bom"){drwSelected={kind:"view",id:value};break}
       if(evalPanel==="draftAnalysis"){nativeHandlers.update(patch.direction,patch.angle);break}
       if(evalPanel==="material"){
@@ -10395,6 +10534,12 @@ async function nativeAction({kind,id,value}:NativeAction){
       else if(id==="commit"&&evalPanel==="curve3d")await nativeHandlers.commit(curve3DDraft);
       else if(id==="insert"&&asmPanel==="toolbox")await nativeHandlers.insert({...toolboxDraft,standard:toolboxCatalogCache.find(a=>a.kind===toolboxDraft.kind)?.standard});
       else if(id==="insertBOM")await nativeHandlers.insertBOM(panelState().fields.viewId);
+      else if (id === "addQuickNote" && drwPanel === "tool" && drwToolOpts.tool === "note")
+        await nativeHandlers.addQuickNote(drwToolOpts.noteText.trim() || "技术要求", drwToolOpts.noteFontSize || 3.5);
+      else if (id === "runAutoCentermarks" && drwPanel === "tool" && drwToolOpts.tool === "centermark")
+        await nativeHandlers.runAutoCentermarks(drwToolOpts.targetViewId);
+      else if (id === "runAutoBalloon" && drwPanel === "tool" && drwToolOpts.tool === "autoBalloon")
+        await nativeHandlers.runAutoBalloon(panelState().fields.targetViewId);
       else if(id==="apply"&&drwPanel==="sheetFormat")await nativeHandlers.apply(nativeSheet);
       else if(id==="apply"&&evalPanel==="material")await nativeHandlers.apply(selectedMaterialId||materialsCache?.[0]?.id,materialTargetBodyId);
       else if(id==="clear"&&evalPanel==="material")await nativeHandlers.clear(materialTargetBodyId);

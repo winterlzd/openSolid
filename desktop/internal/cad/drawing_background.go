@@ -23,6 +23,7 @@ type DrawingBackground struct {
 	SourceWidthMM  float64            `json:"sourceWidthMm,omitempty"`
 	SourceHeightMM float64            `json:"sourceHeightMm,omitempty"`
 	SourceScale    float64            `json:"sourceScale,omitempty"`
+	ReviewLayout   bool               `json:"reviewLayout,omitempty"` // Source already leaves room for the separate review legend.
 	Views          []SavedDrawingView `json:"views,omitempty"`
 	VectorScope    string             `json:"vectorScope,omitempty"` // sheet, linework (no raster) or format (no model views)
 	Primitives     []DrawPrim         `json:"primitives,omitempty"`
@@ -87,6 +88,13 @@ func (bg *DrawingBackground) ValidateVectors() error {
 	return nil
 }
 
+// UsesReviewLayout is true for an entire pre-positioned review page, not
+// a thumbnail. Switching paper size or orientation requires a fresh fit.
+func (bg *DrawingBackground) UsesReviewLayout(w, h float64) bool {
+	return bg != nil && bg.ReviewLayout && w > 0 && h > 8 &&
+		math.Abs(w-bg.SourceWidthMM) < 1e-6 && math.Abs(h-bg.SourceHeightMM) < 1e-6
+}
+
 // PaperVectors maps immutable source coordinates into the review page,
 // reserving the same 8 mm legend as the PNG. Sheet scale is model metadata.
 func (bg *DrawingBackground) PaperVectors(w, h float64) []DrawPrim {
@@ -97,6 +105,13 @@ func (bg *DrawingBackground) PaperVectors(w, h float64) []DrawPrim {
 	origin := V2((w-bg.SourceWidthMM*k)/2, 8+(h-8-bg.SourceHeightMM*k)/2)
 	out := make([]DrawPrim, len(bg.Primitives))
 	first, centers := bg.itemTable()
+	if bg.ReviewLayout {
+		// Baselines in a previously plotted table have already been placed.
+		centers = nil
+		if bg.UsesReviewLayout(w, h) {
+			k, origin = 1, Vec2{}
+		}
+	}
 	for i, p := range bg.Primitives {
 		pts := make([]Vec2, len(p.Pts))
 		for j, pt := range p.Pts {
@@ -200,6 +215,9 @@ func (d *DrawingDoc) checkBackgrounds(version int) error {
 
 // Leave room for the reference-only legend below the source image.
 func (bg *DrawingBackground) placement(w, h float64) (x, y, width, height float64) {
+	if bg.UsesReviewLayout(w, h) {
+		return 0, 0, w, h
+	}
 	k := math.Min(w/float64(bg.Width), (h-8)/float64(bg.Height))
 	width, height = float64(bg.Width)*k, float64(bg.Height)*k
 	return (w - width) / 2, (h - 8 - height) / 2, width, height

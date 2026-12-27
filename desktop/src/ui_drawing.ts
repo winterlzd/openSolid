@@ -599,6 +599,8 @@ export function renderViewPalette(
 
 // ---- Sheet Format & Title Block PropertyManager ---------------------------
 
+export const drawingPaperSizes = ["A4", "A3", "A2", "A1", "A0", "ANSI A", "ANSI B", "ANSI C", "ANSI D", "ANSI E"];
+
 export function renderSheetFormatPM(
   host: HTMLElement,
   drw: DrawingSheetView,
@@ -647,7 +649,7 @@ export function renderSheetFormatPM(
           <div class="pm-row">
             <label>图幅大小</label>
             <select id="sf-size">
-              ${["A4", "A3", "A2", "A1", "A0", "ANSI A", "ANSI B", "ANSI C", "ANSI D", "ANSI E"].map((sz) =>
+              ${drawingPaperSizes.map((sz) =>
                 `<option value="${sz}" ${sz === paperSize ? "selected" : ""}>${sz}${sz.startsWith("ANSI ") ? "" : " (ISO/GB)"}</option>`).join("")}
             </select>
           </div>
@@ -791,6 +793,20 @@ export interface ModelViewDraft {
   posY: number;
 }
 
+export const drawingViewStyles: { id: string; label: string; icon: string }[] = [
+  { id: "hlr", label: "消除隐藏线", icon: "hlv" },
+  { id: "hlv", label: "隐藏线可见", icon: "hidden" },
+  { id: "shadedEdges", label: "带边线上色", icon: "shadedEdges" },
+  { id: "shaded", label: "上色", icon: "shaded" },
+  { id: "wireframe", label: "线架图", icon: "wire" },
+];
+
+export function drawingOrientations(current: string) {
+  return Object.entries(VIEW_ORIENT_LABELS)
+    .filter(([key]) => key !== "right" || !gbViewsEnabled() || current === "right")
+    .map(([id, label]) => ({ id, label }));
+}
+
 export function renderDrawingViewPM(
   host: HTMLElement,
   openModels: DocTabSummary[],
@@ -810,14 +826,6 @@ export function renderDrawingViewPM(
       : draft.mode === "edit"
         ? "工程视图属性"
         : "模型视图";
-
-  const styles: { id: string; label: string; icon: string }[] = [
-    { id: "hlr", label: "消除隐藏线", icon: "hlv" },
-    { id: "hlv", label: "隐藏线可见", icon: "hidden" },
-    { id: "shadedEdges", label: "带边线上色", icon: "shadedEdges" },
-    { id: "shaded", label: "上色", icon: "shaded" },
-    { id: "wireframe", label: "线架图", icon: "wire" },
-  ];
 
   const wrap = document.createElement("div");
   wrap.className = "property";
@@ -856,7 +864,7 @@ export function renderDrawingViewPM(
             <div class="pm-row">
               <label>方向</label>
               <select id="dv-ori">
-                ${Object.entries(VIEW_ORIENT_LABELS).filter(([key]) => key !== "right" || !gbViewsEnabled() || draft.orientation === "right").map(([k, lbl]) => `<option value="${k}" ${k === draft.orientation ? "selected" : ""}>${lbl}</option>`).join("")}
+                ${drawingOrientations(draft.orientation).map(({id:k, label:lbl}) => `<option value="${k}" ${k === draft.orientation ? "selected" : ""}>${lbl}</option>`).join("")}
               </select>
             </div>
             <label class="pm-check"><input type="checkbox" id="dv-exploded" ${draft.exploded ? "checked" : ""}/>以爆炸状态显示</label>
@@ -868,7 +876,7 @@ export function renderDrawingViewPM(
           <div class="pm-group-hd">显示样式</div>
           <div class="pm-group-body">
             <div class="mate-kind-grid">
-              ${styles.map((s) => `
+              ${drawingViewStyles.map((s) => `
                 <button type="button" class="mate-kind-btn ${draft.displayStyle === s.id ? "active" : ""}" data-dstyle="${s.id}">
                   <span class="ico-sm">${icon(s.icon)}</span>
                   <span>${s.label}</span>
@@ -1045,19 +1053,7 @@ export interface DrawingToolPMOptions {
   targetViewId: string;
 }
 
-export function renderDrawingToolPM(
-  host: HTMLElement,
-  drw: DrawingSheetView,
-  opts: DrawingToolPMOptions,
-  handlers: {
-    update(patch: Partial<DrawingToolPMOptions>): void;
-    runAutoBalloon(viewId: string): void;
-    runAutoCentermarks(viewId: string): void;
-    addQuickNote(text: string, fontSize: number): void;
-    close(): void;
-  },
-) {
-  host.replaceChildren();
+export function drawingToolInfo(opts: DrawingToolPMOptions) {
   const meta: Record<DrawingToolPMOptions["tool"], { title: string; icon: string; tip: string }> = {
     projectedView: {
       title: "投影视图",
@@ -1102,8 +1098,23 @@ export function renderDrawingToolPM(
       tip: "在视图上单击投影圆添加十字中心符号线，或一键为整个视图自动生成全部中心符号线。",
     },
   };
+  return meta[opts.tool];
+}
 
-  const info = meta[opts.tool];
+export function renderDrawingToolPM(
+  host: HTMLElement,
+  drw: DrawingSheetView,
+  opts: DrawingToolPMOptions,
+  handlers: {
+    update(patch: Partial<DrawingToolPMOptions>): void;
+    runAutoBalloon(viewId: string): void;
+    runAutoCentermarks(viewId: string): void;
+    addQuickNote(text: string, fontSize: number): void;
+    close(): void;
+  },
+) {
+  host.replaceChildren();
+  const info = drawingToolInfo(opts);
   const views = drw.views;
   const activeVid = opts.targetViewId || views[0]?.view.id || "";
 

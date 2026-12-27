@@ -49,3 +49,52 @@ func TestClosedSplineShellWireFormat(t *testing.T) {
 		}
 	}
 }
+
+// The four walls of a translated cylinder are ruled rational patches.
+// Each quarter has 6 arcs with deliberately different parameter speeds.
+// Scaling all of the top weights changes the axial parameterization but
+// none of the physical dimensions. Exercise both affine and non-affine
+// rulings, and verify the terms of the integral independent of STEP.
+func TestRuledRationalPatchMoments(t *testing.T) {
+	requireOCCT(t)
+	const radius, height, n = 8., 12., 6
+	for _, scale := range []float64{1, 1.7} {
+		p := []float64{6, 4, 2, 0}
+		for q := 0; q < 4; q++ {
+			p = append(p, 2, 1, 2*n+1, 2, 0, 0, 0)
+			for i := 1; i < n; i++ {
+				k := float64(i*i) / (n * n)
+				p = append(p, k, k)
+			}
+			p = append(p, 1, 1, 1, 0, 0, 1, 1)
+			for j, w := range []float64{1, scale} {
+				for i := 0; i <= 2*n; i++ {
+					angle := float64(q)*math.Pi/2 + float64(i)*math.Pi/(4*n)
+					weight := 1.
+					if i%2 != 0 {
+						weight = math.Cos(math.Pi / (4 * n))
+					}
+					p = append(p, 142+radius*math.Cos(angle)/weight, -37+radius*math.Sin(angle)/weight,
+						5+height*float64(j), w*weight)
+				}
+			}
+		}
+		plan := &cad.ExactPlan{Steps: []cad.ExactStep{{Kind: 14, Values: p}}}
+		r, err := InspectPart(plan, 7850)
+		if err != nil || r.Model.Solids != 1 || r.Model.Faces != 6 || r.MassProperties == nil {
+			t.Fatalf("weight scale %g: %+v, %v", scale, r, err)
+		}
+		m := r.MassProperties
+		assertRelNear(t, "volume", r.Model.Volume, math.Pi*radius*radius*height, 1e-7)
+		assertRelNear(t, "area", r.Model.Area, 2*math.Pi*radius*(radius+height), 1e-7)
+		if m.CenterOfMass.Dist(cad.V3(142, -37, 11)) > 1e-6 {
+			t.Fatal(m.CenterOfMass)
+		}
+		assertRelNear(t, "Ixx", m.InertiaCOM.Ixx, m.Mass*(radius*radius/4+height*height/12), 1e-7)
+		assertRelNear(t, "Iyy", m.InertiaCOM.Iyy, m.InertiaCOM.Ixx, 1e-7)
+		assertRelNear(t, "Izz", m.InertiaCOM.Izz, m.Mass*radius*radius/2, 1e-7)
+		if math.Abs(m.InertiaCOM.Ixy)+math.Abs(m.InertiaCOM.Ixz)+math.Abs(m.InertiaCOM.Iyz) > 1e-7 {
+			t.Fatal(m.InertiaCOM)
+		}
+	}
+}

@@ -764,6 +764,27 @@ var fieldLabels = map[string]string{
 	"lower":               "下偏差",
 	"precision":           "小数位数",
 	"locations":           "标注孔位置",
+	"displayStyle":        "显示样式",
+	"exploded":            "以爆炸状态显示",
+	"showLabel":           "显示视图标签与比例",
+	"posX":                "位置 X (mm)",
+	"posY":                "位置 Y (mm)",
+	"targetViewId":        "目标视图",
+	"sectionLabel":        "剖面标签",
+	"sectionFlip":         "反转剖视方向",
+	"detailLabel":         "局部标签",
+	"detailScale":         "放大比例",
+	"noteText":            "注释内容",
+	"noteFontSize":        "字高 (mm)",
+	"title":               "标题",
+	"drawingNo":           "图号",
+	"partNo":              "零件号",
+	"material":            "材料",
+	"drawnBy":             "设计",
+	"checkedBy":           "审核",
+	"date":                "日期",
+	"company":             "单位/公司",
+	"revision":            "版本",
 	"paperSize":           "图幅",
 	"orientation":         "方向",
 	"scale":               "比例",
@@ -910,6 +931,9 @@ func propertyRows(st *workspaceState) []propertyRow {
 		fields = append(fields, k)
 	}
 	order := strings.Fields("motorMate motorSide motorProfile motorRPM motorReverse motorDuration motorFPS motorApply name op sketchId pathSketchId secondSketchId depth depth2 axis angle helixMode pitch revolutions height startAngleDeg taperAngleDeg ccw reverse taperOutward")
+	if st.DocType == "drawing" {
+		order = strings.Fields("name sourceDocId includeIso paperSize orientation displayStyle exploded showLabel scale posX posY standard projectionMethod backgroundMode titleBlock")
+	}
 	if _, weld := st.Fields["weldMode"]; weld {
 		order = strings.Fields("previewVisible support1 support2 weldMode weldLeg weldLeg2 weldThroat weldLength weldPitch weldOffset weldEndOffset reverse")
 	}
@@ -933,6 +957,10 @@ func propertyRows(st *workspaceState) []propertyRow {
 		switch val := value.(type) {
 		case map[string]any:
 			keys := slices.Sorted(maps.Keys(val))
+			if path == "titleBlock" {
+				keys = strings.Fields("title drawingNo partNo material drawnBy checkedBy date company revision")
+				keys = slices.DeleteFunc(keys, func(k string) bool { _, ok := val[k]; return !ok })
+			}
 			for _, a := range keys {
 				add(path+"."+a, a, val[a])
 			}
