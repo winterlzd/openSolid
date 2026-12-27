@@ -6658,3 +6658,21 @@ func (a *mcpAdapter) sheetStageReport(ctx context.Context, args mcpInspectArgs, 
 	compactPageInfo(out, start, limit, len(s.Bends))
 	return mcp.JSONResult(out), nil
 }
+
+func (a *mcpAdapter) visibilityRay(ctx context.Context, args mcpInspectArgs, hidden bool) *mcp.ToolResult {
+	if args.BodyIndex != nil || args.RequireExact || args.Layers != nil || args.Limit != 0 || args.View != "" || args.Normal != nil || args.At != nil || args.Probes != nil || args.MapWidth != nil || args.Offset != nil || len(args.Origin) != 3 || len(args.Direction) != 3 {
+		return mcp.ErrorResult("visible/hidden ray needs only origin:[x,y,z] in mm and direction:[dx,dy,dz]. It reports one mesh hit.")
+	}
+	s := a.svc
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.ws.activeTab()
+	if failure := args.conflictLocked(t); failure != nil {
+		return failure
+	}
+	hit, err := s.visibilityHitLocked(ctx, t, VisibilityRay{Origin: parseVec3(args.Origin), Direction: parseVec3(args.Direction), Hidden: hidden})
+	if err != nil {
+		return mcp.ErrorResult(err.Error())
+	}
+	return mcp.JSONResult(map[string]any{"docId": t.id, "docType": t.kind, "revision": t.rev, "units": "mm", "basis": "display mesh", "hit": hit})
+}

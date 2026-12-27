@@ -230,10 +230,13 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 | 要验证的结果 | 参数 | 预期 |
 |---|---|---|
 | 从世界点向下测厚 | `{"what":"ray","origin":[10,20,0],"direction":[0,-1,0],"layers":2}` | `materialDistance:[[12,20]]`，总厚度 8 mm。前后面分别距起点 12、20 mm |
+| 定位隐藏的实体或组件 | `{"what":"ray","kind":"hidden","origin":[15,5,40],"direction":[0,0,-1]}` | 返回最近的隐藏项，可见实体不会挡住这次查询 |
 | 穿过中心通孔 | `{"what":"ray","origin":[0,20,0],"direction":[0,-1,0]}` | `hit:null`，没有有料区间 |
 | 孔向导设计与最终实体核对 | `{"what":"holes","limit":8}` | 第一个孔位 `axisCheck:"clear"`，`sourceWall:true` |
 
-`ray` 采用世界坐标 XYZ，方向会归一化，距离沿正向从起点算起。射线从实体内部出发时，第一个有料区间从 0 开始。命中平面时可复用 `hit.primitiveParams`。需要穿过多层时，按 `moreHits` 与 `nextInspect` 继续查询。恰好擦边或共面的结果可能不唯一。
+工作区能力 `visibilityRay` 表示支持 `kind:"visible"` 与 `kind:"hidden"` 两种只读定位方式。仅给射线起点和方向，可带 `docId`、`ifRevision` 防止误读其他文档。依据当前显示姿态（包括爆炸比例）和显示网格判断，范围含未加载的视口页。命中时 `hit` 含 `kind`（`body`、`surface` 或 `component`）、`id` 与 `distance`（mm），没命中为 `null`。子装配返回顶层拥有者。带 `pattern:true` 的生成实例无法独立切换。对可编辑项可用 `manage_feature(action="set_visible",kind=…,featureId=…,visible=true)`。显示射线不测厚，不支持 `bodyIndex`、`layers`、`limit` 或 `requireExact:true`。
+
+不指定 `kind` 的 `ray` 采用世界坐标 XYZ，方向会归一化，距离沿正向从起点算起。射线从实体内部出发时，第一个有料区间从 0 开始。命中平面时可复用 `hit.primitiveParams`。需要穿过多层时，按 `moreHits` 与 `nextInspect` 继续查询。恰好擦边或共面的结果可能不唯一。
 
 `holes` 只查当前零件中有效的孔向导孔位。可传 `featureId` 限定特征，`start` 从 0 开始，`limit` 默认 8，最大 24。每一行含孔在特征内的编号 `site`（从 1 开始）、`entry`、`axis`、`design`、原始孔壁是否保留 `sourceWall` 及沿轴线的剩余材料总厚度 `remainingThickness`。
 
@@ -1552,7 +1555,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的实体与独立曲面。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。可识别的隐藏实体记录在 `imported.parasolid.hiddenSolids` 中，序号从 1 开始。`imported.metrics` 中的 `solids`、`surfaceFaces` 和 `surfaceArea` 分别表示实体数、独立曲面数和独立曲面面积（mm²）。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。三维精确交换均需 OCCT。见[零件交换的配置与验证范围](GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](GUIDE.md#精确交换与图纸交付)。[精确 STEP 和 IGES 导出](#精确-step-和-iges-导出)默认返回精简的 `exact.model` 和 `exact.readback`，快速写出时省略。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 - 普通打开自包含 STEP 时，`coloredFaces` 给出读取到颜色的显示面组数，零值省略。`inspect` 的 `what=faces` 为有颜色的实体面返回 `color`（sRGB `#rrggbb`）。
-- `workspace(action="open")` 打开 STEP、IGES、SLDPRT 零件或 STEP、SLDASM 装配时，共用工作区 64 MiB 几何归档预算。可保留一份 STEP 或 IGES，或最多 256 个 SLDPRT 配置。SLDASM 每次重新解析装配关系和引用，只复用核对过的零件定义。较大的 STEP 装配归档会尝试压缩到此预算内。文件内容、导入模式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。同一 STEP 的普通打开与 `docKind:"assembly"` 分开处理。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。SLDASM 需所有源定义命中且引用完整才返回该标记，部分命中见 `import.cachedDefinitions`。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。响应不包含几何归档或网格数组。
+- `workspace(action="open")` 打开 STEP、IGES、SLDPRT 零件或 STEP、SLDASM 装配时，共用工作区 64 MiB 几何归档预算。可保留一份 STEP 或 IGES，或最多 256 个 SLDPRT 配置。SLDASM 每次重新解析装配关系和引用，只复用核对过的零件定义。较大的 STEP 装配归档和 8 MiB 起的 SLDPRT 归档会尝试压缩到此预算内。缓存中所有定义的解压后用量限 128 MiB，保留的解析几何同时计入两项预算。文件内容、导入模式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。同一 STEP 的普通打开与 `docKind:"assembly"` 分开处理。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。SLDASM 需所有源定义命中且引用完整才返回该标记，部分命中见 `import.cachedDefinitions`。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。响应不包含几何归档或网格数组。
 - SLDPRT 读取进程在一次转换内复用 B 样条投影采样点，不会触发 `importCacheHit`。该字段只表示复用了工作区内已验证的几何归档。
 
 普通质量查询用 `{"what":"mass","density":2700}`，省略密度时按材质。已完成、具有 OCCT 结果的零件使用 B-Rep 积分，返回 `basis:"occt"`。独立开放曲面不计入实体表面积或质量。普通装配、编辑中的草图或仅有显示网格时，用 `basis:"mesh"` 标记网格计算。包围盒仍来自显示网格，标为 `boundsBasis:"mesh"`。需要精确装配质量可用下述 `exact`。质量、重心、体积和惯量不会预先四舍五入到小数点后四位。

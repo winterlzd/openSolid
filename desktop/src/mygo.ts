@@ -3920,6 +3920,11 @@ export interface SlicerExportResult {
 
 /** Snapshot is everything the page needs to draw the whole window. */
 export interface Snapshot {
+  /**
+   * A visibility-only edit can reuse completed pages of this revision.
+   * Requests from the old revision are still rejected by the service.
+   */
+  geometryFromRev?: number;
   importCacheHit?: boolean;
   localSolidWorks?: boolean;
   reconstruction?: SolidWorksReconstruction;
@@ -4336,6 +4341,18 @@ export interface ViewportRequest {
   component: string;
   index: number;
   bodyId: string;
+}
+
+/**
+ * VisibilityRay uses the current camera's world coordinates. Hidden selects
+ * the group to reveal. Editing requires the same document and revision.
+ */
+export interface VisibilityRay {
+  docId: string;
+  revision: number;
+  origin: Vec3;
+  direction: Vec3;
+  hidden: boolean;
 }
 
 /**
@@ -5375,6 +5392,8 @@ export const Solid = {
   setVerifyExactExport: bind<[boolean], void>("Solid.SetVerifyExactExport", (enabled: boolean) => [enabled]),
   /** SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component. */
   setVisible: bind<[string, string, boolean], Snapshot>("Solid.SetVisible", (kind: string, id: string, visible: boolean) => [kind, id, visible]),
+  /** SetVisibleAt applies a single guarded display edit. A miss is read-only. */
+  setVisibleAt: bind<[VisibilityRay], Snapshot | null>("Solid.SetVisibleAt", (q: VisibilityRay) => [q]),
   /**
    * SheetPattern returns the validated blank including the panel holes of the committed part.
    * The viewport and DXF writer share the same bend allowance calculation.

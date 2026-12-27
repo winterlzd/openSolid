@@ -214,6 +214,62 @@ async function canvasContextMenu() {
   } finally { await page.close(); }
 }
 
+async function canvasVisibility() {
+  for (const assembly of [false, true]) {
+    await reset();
+    if (assembly) {
+      await rpc("NewDoc", "assembly");
+      await rpc("InsertComponent", {presetKind:"block", fixed:true});
+    } else {
+      await rpc("OpenPath", "testdata/r2/countersunk-plate.osd");
+    }
+    const page = await open("win32", 1.25, "/canvas.html?graphics=software");
+    try {
+      const canvas = page.locator("#canvas");
+      const dx = assembly ? .5 : .475, dy = assembly ? .5 : .39;
+      const box = await canvas.boundingBox();
+      const point = {x:Math.round(box.x + box.width*dx), y:Math.round(box.y + box.height*dy)};
+      const move = () => page.mouse.move(point.x, point.y);
+      const hidden = d => !!(assembly ? d.assembly.components[0] : d.bodies[0]).hidden;
+      const initial = await state();
+      await canvas.focus();
+      await move();
+      await page.keyboard.press("Tab");
+      const after = await waitForDocument(page, hidden);
+      assert.equal(after.docId, initial.docId);
+      await page.keyboard.press("Shift+Tab");
+      await waitForDocument(page, d => !hidden(d));
+      // The face context menu and Tab act on the same object. Holding
+      // Control+Shift+Tab previews it without switching the document.
+      const menu = await rightClickCanvas(page, dx, dy, "hide");
+      await menu.getByText(assembly ? "隐藏零部件" : "隐藏实体", {exact:true}).click();
+      await menu.waitFor({state:"detached"});
+      const hiddenAgain = await waitForDocument(page, hidden);
+      await canvas.focus();
+      await move();
+      for (const key of ["Control","Shift","Tab"]) await page.keyboard.down(key);
+      assert.equal((await state()).revision, hiddenAgain.revision);
+      await page.mouse.click(point.x, point.y);
+      const restored = await waitForDocument(page, d => !hidden(d));
+      for (const key of ["Tab","Shift","Control"]) await page.keyboard.up(key);
+      assert.equal(restored.docId, initial.docId);
+      assert.equal(restored.revision, hiddenAgain.revision + 1);
+      // Tab on a focused form field must retain normal keyboard traversal.
+      const prevented = await page.evaluate(() => {
+        const input = document.createElement("input");
+        document.body.append(input);
+        input.focus();
+        const event = new KeyboardEvent("keydown",{key:"Tab",cancelable:true,bubbles:true});
+        input.dispatchEvent(event);
+        input.remove();
+        return event.defaultPrevented;
+      });
+      assert.equal(prevented,false);
+      console.log("PASS Windows hide, reveal and pick hidden at 125% DPI", assembly ? "assembly" : "part");
+    } finally { await page.close(); }
+  }
+}
+
 async function drawingContextMenu() {
   await reset();
   const page = await open("win32", 1.25, "/canvas.html?graphics=software");
@@ -811,9 +867,8 @@ async function motorKeyframes() {
   }finally{await native.close()}
 }
 
-// Chromium can round CSS gradient tiles differently when the floating
-// popup layer is removed. Check every channel, not an average or a
-// tolerated number of changed pixels. The CAD buffer is checked separately.
+// Check every channel including overlay anti-aliasing. The CAD buffer
+// is checked separately, without any rounding tolerance.
 async function assertSameView(page,original,restored,message) {
   if(original.equals(restored)) return;
   const result=await page.evaluate(async pngs=>{
@@ -847,6 +902,10 @@ async function quickMates() {
   let release;
   try {
     const canvas=page.locator("#canvas");
+    // Keep Chromium's gradient dithering and the top toolbar's layer
+    // promotion independent of the transient mate popup. Leave every
+    // overlay visible. Also compare the uncomposited CAD pixels exactly.
+    await page.addStyleTag({content:"#viewport {background:#dde4ec !important} .vp-top-bar {will-change:transform}"});
     for (const command of ["vis:origin","view:front","view:fit"]) {
       await page.evaluate(c=>window.triggerAsync("command",c),command);
     }
@@ -5382,8 +5441,11 @@ try {
     await loops();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "drawing-context") {
     await drawingContextMenu();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "visibility") {
+    await canvasVisibility();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "windows-desktop") {
     await canvasContextMenu();
+    await canvasVisibility();
     await drawingContextMenu();
     await windowsGraphicsStartup();
     await samplingSettings("win32");

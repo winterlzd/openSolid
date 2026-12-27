@@ -12,6 +12,12 @@ interface Slot {
   wanted: boolean;
 }
 
+// A nested leaf is toggled through its editable top-level owner.
+// Suppressed parts and generated copies are not independent hide/show targets.
+export function revealable(c: ComponentView, owner?: ComponentView) {
+  return c.hidden && !c.suppressed && !!owner?.hidden && !owner.suppressed && !owner.patternId;
+}
+
 function instances(s: Snapshot) {
   return s.assembly ? [...s.assembly.components, ...s.assembly.leaves ?? []] : [];
 }
@@ -66,7 +72,8 @@ export class ViewportPages {
   // change. Rebind the existing slots so an in-flight fetch writes to the
   // current lists. Verify the complete mapping before transferring anything.
   private reuseManifest(s: Snapshot, comps: ComponentView[], policy: ViewportPolicy) {
-    if (!this.slots.length || this.current?.docId!==s.docId || this.current.bodyRev!==s.bodyRev ||
+    if (!this.slots.length || this.current?.docId!==s.docId ||
+        (this.current.bodyRev!==s.bodyRev && this.current.bodyRev!==s.geometryFromRev) ||
         this.policy?.lightweight!==policy.lightweight || this.policy.memoryMiB!==policy.memoryMiB ||
         this.policy.gpuMiB!==policy.gpuMiB) return false;
     const lists=new Map<string, BodyView[]>([["",s.bodies??[]]]);
@@ -80,6 +87,9 @@ export class ViewportPages {
           b.deferred.memoryBytes!==q.stub.deferred!.memoryBytes || b.deferred.gpuBytes!==q.stub.deferred!.gpuBytes ||
           b.color!==q.stub.color || b.opacity!==q.stub.opacity || JSON.stringify(b.finish)!==JSON.stringify(q.stub.finish)) return false;
     }
+    // A visibility edit changes the manifest revision even though completed
+    // pages are reusable. Never accept late data tagged with the old revision.
+    if (this.current.bodyRev !== s.bodyRev) this.stop();
     for (const q of this.slots) {
       const list=lists.get(q.request.component)!;
       const stub=list[q.index]!;
@@ -281,7 +291,7 @@ export class DeferredBounds {
       this.lines.geometry=new THREE.BufferGeometry();
     }
   }
-  update(s:Snapshot) {
+  update(s:Snapshot, hiddenOnly = false) {
     const positions:number[]=[];
     this.bounds.makeEmpty();
     const add=(b:BodyView,c?:ComponentView)=>{
@@ -301,12 +311,17 @@ export class DeferredBounds {
     };
     if (s.assembly) {
       const comps=instances(s),byId=new Map(comps.map(c=>[c.id,c]));
-      for (const c of comps) if (!c.hidden && !c.suppressed) {
+      for (const c of comps) if (hiddenOnly
+        ? revealable(c, byId.get(c.ownerId || c.id))
+        : !c.hidden && !c.suppressed) {
         for (const b of byId.get(c.geometryOf||c.id)?.bodies??[]) add(b,c);
       }
     } else {
       const hidden=new Set(s.hiddenIds);
-      for (const b of s.bodies??[]) if (!b.hidden && !hidden.has("body:"+b.id) && !hidden.has(b.id)) add(b);
+      for (const b of s.bodies ?? []) {
+        const concealed = !!b.hidden || hidden.has("body:" + b.id) || hidden.has(b.id);
+        if (hiddenOnly === concealed) add(b);
+      }
     }
     this.lines.visible=!!positions.length;
     if (!positions.length && !this.lines.geometry.hasAttribute("position")) return;

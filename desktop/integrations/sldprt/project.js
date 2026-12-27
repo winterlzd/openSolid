@@ -169,3 +169,45 @@ export function localSpineParam(c,q,t,fallback) {
   }
   return fallback(c,q,t);
 }
+
+// The fitter repeatedly projects trial samples on an immutable interpolant.
+// Keep the same tangent updates and endpoint clamping as the pinned fitter.
+// Evaluate the local cubic in scalars, reusing its span until the step
+// crosses a knot. Other curves use the ordinary evaluator.
+export function fitParameter(c,q,t) {
+  const k=c.knots, n=c.ctrl.length, lo=k[c.degree], hi=k[n];
+  const spans=c.degree===3 && !c.weights && n>=16 && n<=4096 && cubicSpans(c);
+  let i=-1, start, end, dt, terms, previous;
+  for (let it=0; it<40; it++) {
+    let x,y,z,dx,dy,dz;
+    if (spans && t>lo && t<hi) {
+      if (i<0 || t<start || t>=end) {
+        i=span(k,3,n,t);
+        start=k[i]; end=k[i+1]; dt=end-start;
+        terms=cubicTerms(c,spans,i,dt);
+      }
+      const u=(t-start)/dt, a=terms[0], b=terms[1], r=terms[2];
+      x=a[0]+u*(a[1]+u*(a[2]+u*a[3]));
+      y=b[0]+u*(b[1]+u*(b[2]+u*b[3]));
+      z=r[0]+u*(r[1]+u*(r[2]+u*r[3]));
+      dx=(a[1]+u*(2*a[2]+3*u*a[3]))/dt;
+      dy=(b[1]+u*(2*b[2]+3*u*b[3]))/dt;
+      dz=(r[1]+u*(2*r[2]+3*u*r[3]))/dt;
+    } else {
+      const e=bsplineCurve(c,t);
+      x=e.p[0]; y=e.p[1]; z=e.p[2];
+      dx=e.d[0]; dy=e.d[1]; dz=e.d[2];
+    }
+    const dd=dx*dx+dy*dy+dz*dz;
+    if (!dd) break;
+    const step=((q[0]-x)*dx+(q[1]-y)*dy+(q[2]-z)*dz)/dd;
+    const next=Math.min(hi,Math.max(lo,t+step));
+    if (Math.abs(next-t)<1e-16) break;
+    // An exact two-cycle visits the same parameters until iteration 40.
+    // Preserve the final parity, including cycles at a clamped endpoint.
+    if (next===previous) return it%2 ? next : t;
+    previous=t;
+    t=next;
+  }
+  return t;
+}

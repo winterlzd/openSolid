@@ -604,7 +604,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"ray": {
 		Tool: "inspect", Kind: "ray", Summary: "World XYZ half-line. Find faces and material ahead of a point.",
 		Required: []string{"what=ray", "origin [x,y,z] mm", "direction [dx,dy,dz] nonzero"},
-		Optional: map[string]any{"layers": "1..8 (default 1)", "bodyIndex": "zero based", "limit": "intervals 1..24", "ifRevision": "integer", "docId": "string"},
+		Optional: map[string]any{"kind": "visible or hidden for one display hit (kind, id, distance, pattern if generated) using only origin and direction", "layers": "1..8 (default 1)", "bodyIndex": "zero based", "limit": "intervals 1..24", "ifRevision": "integer", "docId": "string"},
 		Notes:    "Tessellated distances along the normalized ray start at zero. hit=null means no forward crossing. Only planar part hits provide primitiveParams. For precision fits use inspect what=measure with two faceTopoId refs, componentId on assemblies and requireExact:true. Ray rejects requireExact.",
 		Example:  `{"what":"ray","origin":[10,20,0],"direction":[0,-1,0],"params":{"layers":2}}`,
 	},

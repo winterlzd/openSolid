@@ -177,3 +177,44 @@ func BenchmarkSolidWorksAssemblyOpen(b *testing.B) {
 		b.ReportMetric(100*float64(hits)/float64(definitions), "%hits")
 	}
 }
+
+func TestSolidWorksLargeDefinitionCache(t *testing.T) {
+	worker, err := os.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := importKey{worker: worker, reader: worker, mode: "import-sldprt:1"}
+	b := a
+	b.mode = "import-sldprt:2"
+	src := bytes.Repeat([]byte("ABCD"), 2<<20)
+	const overhead = 1024
+	const budget = 9 << 20
+	var cache ImportCache
+	for _, k := range []importKey{a, b} {
+		cache.storeWithin(k, cachedImport{archive: src, sw: swTranslation{retained: string(src[:overhead])}}, budget)
+	}
+	if len(cache.entries) != 2 || cache.entries[0].entry.rawSize != len(src) {
+		t.Fatal("two compressed configurations should fit")
+	}
+	src[0]++
+	for _, k := range []importKey{b, a} {
+		item, hit := cache.lookup(k)
+		if !hit || len(item.sw.retained) != overhead || len(item.archive) != len(src) || item.archive[0] != 'A' || !bytes.Equal(item.archive[1:], src[1:]) {
+			t.Fatal("configuration changed")
+		}
+		item.archive[0]++
+	}
+	// No space for compressed data after counting the retained geometry.
+	cache.storeWithin(a, cachedImport{archive: src[:1024], sw: swTranslation{retained: string(src[:overhead])}}, overhead)
+	if got, hit := cache.lookup(a); !hit || got.archive[0] != 'A' {
+		t.Fatal("failed insertion evicted a usable hit")
+	}
+	// Account for the decoded size of all entries without allocating 128 MiB.
+	cache.entries[0].entry.rawSize = maxAssemblyImportArchiveLen - len(cache.entries[0].entry.sw.retained)
+	c := a
+	c.sum[0]++
+	cache.storeWithin(c, cachedImport{archive: src[:1]}, budget)
+	if len(cache.entries) != 1 || cache.entries[0].key.sum != c.sum {
+		t.Fatal("oversized decoded set")
+	}
+}

@@ -1,3 +1,4 @@
+import { revealable } from "./viewport_pages";
 import { ASSEMBLY_SHADED_EDGE_LAYER, AssemblyBatches, DENSE_SHADED_EDGE_SEGMENTS, MIN_COPIES, type DrawCopy } from "./assembly_batches";
 import { TransmissionGuides } from "./transmission_path";
 import { applyFinish, bodyMaterial, type ReflectionMap } from "./render_workspace";
@@ -469,6 +470,13 @@ export class AssemblyViewportLayer {
     this.transmissionGuides.update(asm);
     this.transmissionGuides.root.visible=!this.activeSection&&!clipPlanes?.length;
     this.applyAppearanceAndStyle();
+  }
+
+  *hiddenMeshes() {
+    for (const {comp, bodies} of this.components.values()) {
+      const root = this.components.get(comp.ownerId || comp.id)?.comp;
+      if (revealable(comp, root)) for (const body of bodies) yield body.mesh;
+    }
   }
 
   private applyPoseToGroup(group: THREE.Group, pose: Pose | undefined) {

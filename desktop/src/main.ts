@@ -2058,7 +2058,19 @@ function openViewportContextMenu(hit: ViewportPick | null, clientX: number, clie
       { id: "style:wire", label: "线架图", icon: "wire", checked: displayStyle === "wire" },
     );
   }
+  if (source && hit && viewportVisibilityReady()) {
+    if (source.assembly && hit.componentId) {
+      const leaf = source.assembly.leaves?.find(c => c.id === hit.componentId);
+      const owner = source.assembly.components.find(c => c.id === (leaf?.ownerId ?? hit.componentId));
+      if (owner && !owner.hidden && !owner.suppressed && !owner.patternId) {
+        items.push({ separator:true }, { id:"vis:toggle:component:" + owner.id, label:"隐藏零部件", icon:"eye", shortcut:"Tab" });
+      }
+    } else if (hit.bodyId && source.docType === "part" && source.bodies?.some(b => b.id === hit.bodyId && !b.hidden)) {
+      items.push({ separator:true }, { id:"vis:toggle:body:" + hit.bodyId, label:"隐藏实体", icon:"eye", shortcut:"Tab" });
+    }
+  }
   showContextMenu(items, clientX, clientY, (cmd, e) => {
+    if (cmd.startsWith("vis:toggle:") && (snap?.docId !== source?.docId || snap?.revision !== source?.revision)) return;
     if (modelSeed && (cmd==="select:loop" || cmd==="select:tangent")) {
       if (snap?.docId!==source?.docId || snap?.revision!==source?.revision) return;
       const kind = cmd==="select:loop" ? "loop" : modelSeed.kind==="edge" ? "tangent_edges" : "tangent_faces";
@@ -2210,6 +2222,11 @@ async function boot() {
   });
   if(!nativeCanvas){initManagerResizer(); bindChrome();}
   window.addEventListener("keydown", onKey);
+  window.addEventListener("keyup", e => {
+    if (["Tab", "Shift", "Control"].includes(e.key)) stopRevealing();
+  }, true);
+  window.addEventListener("blur", stopRevealing);
+  canvas.addEventListener("pointerdown", revealPointer, true);
   const modifiers = (e: KeyboardEvent) => {
     if (snap?.sketch && ["Control","Meta","Shift"].includes(e.key)) {
       sketch.updateModifiers(e.ctrlKey || e.metaKey, e.shiftKey);
@@ -2484,6 +2501,7 @@ function apply(nextRaw: Snapshot) {
   if (docSwitched || !next.sketch) activeSketchAdvPM = null; // port-sketch3d
 
   if (docSwitched) {
+    stopRevealing();
     rebuilding = null;
     bodyAppearances = {};
     materialTargetBodyId = "";
@@ -2525,12 +2543,22 @@ function apply(nextRaw: Snapshot) {
   }
   if (!docSwitched && next.docType === "part") {
     for (const id of Object.keys(bodyAppearances)) {
-      if (snap?.bodyRev !== next.bodyRev || (snap?.bodyMaterials?.[id] ?? snap?.material?.id) !== (next.bodyMaterials?.[id] ?? next.material?.id)) {
+      if ((snap?.bodyRev !== next.bodyRev && snap?.bodyRev !== next.geometryFromRev) || (snap?.bodyMaterials?.[id] ?? snap?.material?.id) !== (next.bodyMaterials?.[id] ?? next.material?.id)) {
         delete bodyAppearances[id];
       }
     }
   }
+  const displayEdit = !docSwitched && next.geometryFromRev != null && next.geometryFromRev === snap?.bodyRev;
   snap = next;
+  if (displayEdit && !next.assembly && vpSelection.length) {
+    const hidden = new Set((next.bodies ?? []).filter(b => b.hidden).map(b => b.id));
+    const sheets = new Set(next.surfaces?.filter(b => b.hidden).map(b => b.featureId));
+    const kept = vpSelection.filter(it => !(it.bodyId && hidden.has(it.bodyId)) && !(it.kind === "surface" && sheets.has(it.id)));
+    if (kept.length !== vpSelection.length) {
+      hideContextToolbar();
+      applyViewportSelection(kept, false);
+    }
+  }
   if (wasSketch && wasSketch !== next.sketch?.id) {
     vpSelection = vpSelection.filter(item => item.sketchId !== wasSketch);
   }
@@ -6836,6 +6864,76 @@ function dismissOpenPopups() {
   if (up) up.hidden = true;
 }
 
+let revealingDoc = "";
+let visibilityPending = false;
+
+function stopRevealing() {
+  if (!revealingDoc) return;
+  revealingDoc = "";
+  vp.previewHidden(false);
+}
+
+// A stale pick must never be applied to a new tab, including a new revision
+// with the same body ordinals. The service checks the guard under its lock.
+async function changeVisibility(ray: NonNullable<ReturnType<Viewport["visibilityRay"]>>, hidden: boolean) {
+  if (visibilityPending || !snap) return;
+  const { docId, revision } = snap;
+  visibilityPending = true;
+  try {
+    const next = await Solid.setVisibleAt({ ...ray, docId, revision, hidden });
+    if (next && snap?.docId === docId && snap.revision === revision) apply(next);
+  } catch (err) {
+    if (snap?.docId === docId) showToast(err, true);
+  } finally {
+    visibilityPending = false;
+  }
+}
+
+function viewportVisibilityReady() {
+  const hasTargets = snap?.assembly ? snap.assembly.components?.length :
+    snap?.docType === "part" && (snap.bodies?.length || snap.surfaces?.length);
+  return snap && !!hasTargets &&
+    activeTool === "select" && !snap.sketch && !snap.sketch3d && !draft && !wmDraft && !curve3DDraft &&
+    !asmPanel && !asmDragStarted && !evalPanel && !pmiEditor && !sectionCfg.enabled && !closeFlatView &&
+    !motionEditor && !openingDocument && !externalOpens && !rebuilding && !hasOpenPopup() && !document.querySelector(".ctx-menu, .other-menu, dialog[open]");
+}
+
+function visibilityKey(e: KeyboardEvent) {
+  if (revealingDoc) {
+    if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      if (e.key === "Escape") stopRevealing();
+      return true;
+    }
+    if (!["Control", "Shift"].includes(e.key)) stopRevealing();
+  }
+  if (!snap || e.key !== "Tab" || e.isComposing || e.altKey || e.metaKey || (e.ctrlKey && !e.shiftKey) ||
+      (e.target !== document.body && e.target !== canvas) || !viewportVisibilityReady()) return false;
+  const ray = vp.visibilityRay();
+  if (!ray) return false;
+  if (e.ctrlKey) {
+    // Preserve reverse document cycling when there are no hidden objects.
+    if (!vp.previewHidden(true)) return false;
+    revealingDoc = snap.docId;
+  } else if (!e.repeat) {
+    void changeVisibility(ray, e.shiftKey);
+  }
+  e.preventDefault();
+  return true;
+}
+
+function revealPointer(e: PointerEvent) {
+  if (!revealingDoc) return;
+  if (e.button !== 0 || revealingDoc !== snap?.docId || !viewportVisibilityReady()) {
+    stopRevealing();
+    return;
+  }
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const ray = vp.visibilityRay(e.clientX, e.clientY);
+  if (ray && e.isPrimary) void changeVisibility(ray, true);
+}
+
 function onKey(e: KeyboardEvent) {
   if (openingDocument || externalOpens) return;
   if (!snap || e.defaultPrevented) return;
@@ -6909,6 +7007,8 @@ function onKey(e: KeyboardEvent) {
       return;
     }
   }
+
+  if (visibilityKey(e)) return;
 
   // Ctrl+Tab cycles open document tabs (SolidWorks multi-doc workflow)
   if (e.ctrlKey && e.key === "Tab") {

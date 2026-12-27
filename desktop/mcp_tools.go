@@ -503,6 +503,12 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		return mcp.JSONResult(out), nil
 	}
 	if strings.EqualFold(strings.TrimSpace(args.What), "ray") {
+		switch strings.ToLower(strings.TrimSpace(args.Kind)) {
+		case "visible":
+			return a.visibilityRay(ctx, args, false), nil
+		case "hidden":
+			return a.visibilityRay(ctx, args, true), nil
+		}
 		return a.handleRay(ctx, args), nil
 	}
 	if args.Direction != nil {

@@ -735,6 +735,7 @@ func (a *mcpAdapter) compactWorkspace() map[string]any {
 		"solidWorksGeometryReadback": localSW,
 		"solidWorksRenamedParts":     localSW,
 		"referenceArchiveSizes":      true,
+		"visibilityRay":              true,
 		"spatialCornerSweep":         map[string]any{"path": "pathPoints3d", "maxSegments": 64, "maxPatches": 256},
 		"conicExtrusionProfiles":     []string{"conic", "parabola", "partial_ellipse", "centerpoint_arc_slot"},
 		"solidWorksSketchLayouts":    map[string]string{"4700": "OLE lines + terminal inward shell", "15000..19000": "lines, circles, arcs in supported records", "19000": "also checked label anchors"},

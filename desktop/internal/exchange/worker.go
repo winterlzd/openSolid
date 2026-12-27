@@ -284,33 +284,57 @@ func (c *ImportCache) store(key importKey, entry cachedImport) {
 	c.storeWithin(key, entry, 64<<20)
 }
 
+// Large SLDPRT definitions can otherwise evict each other during an
+// assembly open. Bound both retained bytes and the decompressed working
+// set. Keep small parts uncompressed for cheap independent opens.
+func compressCachedArchive(src []byte, limit int) []byte {
+	if limit <= 0 || len(src) == 0 || len(src) > maxAssemblyImportArchiveLen {
+		return nil
+	}
+	var buf bytes.Buffer
+	w, err := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
+	if err != nil {
+		return nil
+	}
+	for len(src) > 0 {
+		n := min(len(src), 256<<10)
+		if _, err := w.Write(src[:n]); err != nil || buf.Len() > limit {
+			return nil
+		}
+		src = src[n:]
+	}
+	if w.Close() != nil || buf.Len() > limit {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+func (entry cachedImport) expandedSize() int {
+	return max(len(entry.archive), entry.rawSize) + len(entry.sw.retained)
+}
+
 func (c *ImportCache) storeWithin(key importKey, entry cachedImport, limit int) {
-	if c == nil {
+	if c == nil || entry.rawSize != 0 || entry.expandedSize() > maxAssemblyImportArchiveLen {
 		return
 	}
-	// Keep the shared memory budget even for a large assembly. Avoid
-	// compression entirely on the common path. Never evict a hit on failure.
-	if len(entry.archive)+len(entry.sw.retained) > limit {
-		if key.mode != "import-assembly" || len(entry.archive) > maxAssemblyImportArchiveLen {
+	available := limit - len(entry.sw.retained)
+	part := key.reader != nil && strings.HasPrefix(key.mode, "import-sldprt:")
+	large := len(entry.archive) > available
+	if large && key.mode != "import-assembly" && !part {
+		return
+	}
+	if large || part && len(entry.archive) >= 8<<20 {
+		// Only pay for decompression when it can keep a large import in
+		// cache or yield a substantial saving.
+		target := available
+		if !large {
+			target = len(entry.archive) * 7 / 8
+		}
+		if data := compressCachedArchive(entry.archive, target); data != nil {
+			entry.rawSize, entry.archive = len(entry.archive), data
+		} else if large {
 			return
 		}
-		var buf bytes.Buffer
-		w, err := zlib.NewWriterLevel(&buf, zlib.BestSpeed)
-		if err != nil {
-			return
-		}
-		for len(entry.archive) > 0 {
-			n := min(len(entry.archive), 256<<10)
-			if _, err := w.Write(entry.archive[:n]); err != nil || buf.Len() > limit {
-				return
-			}
-			entry.rawSize += n
-			entry.archive = entry.archive[n:]
-		}
-		if w.Close() != nil || buf.Len() > limit {
-			return
-		}
-		entry.archive = buf.Bytes()
 	}
 	entry.archive = bytes.Clone(entry.archive)
 	entry.sw = entry.sw.clone()
@@ -324,15 +348,17 @@ func (c *ImportCache) storeWithin(key importKey, entry cachedImport, limit int) 
 		sameImportComponent(key.worker, c.entries[0].key.worker) &&
 		sameImportComponent(key.reader, c.entries[0].key.reader) {
 		free := limit - len(entry.archive) - len(entry.sw.retained)
+		expanded := maxAssemblyImportArchiveLen - entry.expandedSize()
 		for _, slot := range c.entries {
 			if slot.key.mode == key.mode && slot.key.sum == key.sum {
 				continue
 			}
 			size := len(slot.entry.archive) + len(slot.entry.sw.retained)
-			if size > free || len(keep) == 255 {
+			if size > free || slot.entry.expandedSize() > expanded || len(keep) == 255 {
 				break
 			}
 			free -= size
+			expanded -= slot.entry.expandedSize()
 			keep = append(keep, slot)
 		}
 	}

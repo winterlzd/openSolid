@@ -90,6 +90,11 @@ export async function bundleReader() {
           "sweptPlaneEdge(e,c,p0,p1)||G.fitIntersection(e,c,p0,p1,tol,intersectionEdge)");
         patch("nearestParam(sp,x,ref===undefined?G.curveProject(sp,x).t:ref)",
           "G.localSpineParam(sp,x,ref===undefined?G.curveProject(sp,x).t:ref,nearestParam)");
+        // Replace both error passes. Keep nearestParam itself for the
+        // general spine projection fallback outside these fits.
+        const station = "const u=nearestParam(curve,q,";
+        if (source.split(station).length !== 3) throw new Error("SLDPRT 拟合投影接口已变化");
+        source = source.replaceAll(station,"const u=G.fitParameter(curve,q,");
         patch("let segs=1;", `const full = !lim.length && G.fullBlendRange(sp,face,N.edges);
           if (full) [t0,t1] = full;
           let segs=1;`);

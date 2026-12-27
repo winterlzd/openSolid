@@ -23,6 +23,7 @@ import { CPUViewport, NavigationRaster } from "./cpu_viewport";
 import { AssemblyProjection } from "./assembly_projection";
 import { FrameQueue, HoverPreview } from "./frame_queue";
 import { DeferredBounds } from "./viewport_pages";
+import { HiddenPreview } from "./visibility_preview";
 import { AssemblyBatches } from "./assembly_batches";
 import { planeName, sidePlane, sideView, standardPlane, standardPlanes } from "./standard_planes";
 import { viewportPixelRatio, softwareRasterizer, singleSampleSoftware, NavigationMotion, NavigationStats, viewKey, WheelNavigation, mergeNavigation, type NavigationDelta } from "./navigation";
@@ -568,6 +569,7 @@ export class Viewport {
   private bodyCache: BuiltBody[] = [];
   private readonly builtSources = new WeakMap<BuiltBody,BodyView>();
   private readonly pendingBounds = new DeferredBounds();
+  private readonly hiddenPreview = new HiddenPreview();
   private lastBodyRev: number | null = null;
   private planeEntries: PlaneEntry[] = [];
   private axisEntries: AxisEntry[] = [];
@@ -1039,6 +1041,7 @@ export class Viewport {
 
     this.scene.add(
       this.pendingBounds.lines,
+      this.hiddenPreview.root,
       this.bodies,
       this.edges,
       this.curves3dGroup, // port-part-adv
@@ -1401,6 +1404,7 @@ export class Viewport {
     this.motionBlur.dispose();
     this.pendingBounds.lines.geometry.dispose();
     this.pendingBounds.lines.material.dispose();
+    this.hiddenPreview.dispose();
     this.clearBodies();
     this.assemblyLayer.dispose();
     this.projections?.dispose();
@@ -1546,6 +1550,51 @@ export class Viewport {
 
   canPreviousView(): boolean {
     return this.viewHistory.length > 0;
+  }
+
+  visibilityRay(clientX = this.lastX, clientY = this.lastY) {
+    if (this.activePointer != null || this.navMode !== "none" || this.compDrag || this.hasDragPreview ||
+        this.draggingHandle || this.anim || document.elementFromPoint(clientX, clientY) !== this.canvas ||
+        !this.canvas.matches(":hover")) return null;
+    this.flushNavigation();
+    this.updateCamera();
+    const rect = this.getCanvasRect();
+    this.raycaster.setFromCamera(this.toNDC(clientX - rect.left, clientY - rect.top), this.camera);
+    const { origin, direction } = this.raycaster.ray;
+    return {
+      origin: { x: origin.x, y: origin.y, z: origin.z },
+      direction: { x: direction.x, y: direction.y, z: direction.z },
+    };
+  }
+
+  private *hiddenMeshes() {
+    if (this.snap?.assembly) {
+      yield* this.assemblyLayer.hiddenMeshes();
+      return;
+    }
+    for (const body of this.bodyCache) {
+      if (body.hidden || this.visibility.hiddenIds.has(body.id)) yield body.mesh;
+    }
+  }
+
+  previewHidden(enabled: boolean) {
+    if (enabled && this.snap) {
+      const shown = this.hiddenPreview.show(this.snap, this.hiddenMeshes());
+      if (shown) this.clearHover();
+      this.invalidate();
+      return shown;
+    }
+    if (this.hiddenPreview.root.visible) {
+      this.hiddenPreview.hide();
+      this.invalidate();
+    }
+    return false;
+  }
+
+  private refreshHiddenPreview() {
+    if (this.hiddenPreview.root.visible && this.snap) {
+      this.hiddenPreview.show(this.snap, this.hiddenMeshes());
+    }
   }
 
   getLastPointer() {
@@ -4115,6 +4164,7 @@ export class Viewport {
     this.clearBodies();
     this.assemblyLayer.clearComponents();
     this.pendingBounds.clear();
+    this.hiddenPreview.hide();
     this.lastBodyRev=null;
     this.snap=null;
   }
@@ -4134,6 +4184,7 @@ export class Viewport {
       this.setSelection(this.selectedItems);
     }
     this.refreshDepthBounds();
+    this.refreshHiddenPreview();
     if (this.sectionCfg) this.updateSectionGeometry();
     this.invalidate();
   }
@@ -4145,6 +4196,7 @@ export class Viewport {
       this.cancelInteraction();
     }
     if (this.snap?.docId !== snap.docId) {
+      this.hiddenPreview.hide();
       this.bodyAppearances.clear();
       this.viewHistory.length = 0;
       this.pendingNavigation = null;
@@ -4199,6 +4251,7 @@ export class Viewport {
           this.fit("all", false);
         }
       }
+      this.refreshHiddenPreview();
       for (const cb of this.snapshotHooks) cb(snap);
       this.frames.request(true);
       return;
@@ -4230,6 +4283,7 @@ export class Viewport {
     this.rebuildSketch(snap);
     this.resizePlanesToScene();
     this.syncPlaneAndAxisVisibility();
+    this.refreshHiddenPreview();
     for (const cb of this.snapshotHooks) cb(snap);
     this.frames.request(true);
   }

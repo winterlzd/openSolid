@@ -11496,3 +11496,39 @@ func TestMCPSolidWorksRenamedReferences(t *testing.T) {
 		t.Fatal(imported)
 	}
 }
+
+func TestMCPVisibilityRay(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	buildPlateInActivePart(t, s, 12)
+	st := s.State()
+	args := obj{"what": "ray", "kind": "visible", "origin": []int{15, 5, 40}, "direction": []int{0, 0, -10}, "docId": st.DocID, "ifRevision": st.Revision}
+	data := c.mustTool("inspect", args)
+	hit, ok := data["hit"].(obj)
+	if !ok || hit["id"] != st.Bodies[0].ID || hit["kind"] != "body" || math.Abs(num(hit, "distance")-28) > 1e-7 || len(hit) != 3 || data["basis"] != "display mesh" || s.State().Revision != st.Revision {
+		t.Fatal(data)
+	}
+	args["kind"] = "hidden"
+	if h := c.mustTool("inspect", args)["hit"]; h != nil {
+		t.Fatal("unexpected hidden object", h)
+	}
+	hidden := s.SetVisible("body", st.Bodies[0].ID, false)
+	if _, failure, msg := c.callTool("inspect", args); !failure || !strings.Contains(msg, "revision_conflict") {
+		t.Fatal("stale", msg)
+	}
+	args["ifRevision"] = hidden.Revision
+	if h := c.mustTool("inspect", args)["hit"].(obj); h["id"] != hit["id"] || s.State().Revision != hidden.Revision {
+		t.Fatal(h)
+	}
+	args["kind"] = "visible"
+	if h := c.mustTool("inspect", args)["hit"]; h != nil {
+		t.Fatal("unexpected visible object", h)
+	}
+	for k, v := range (obj{"requireExact": true, "layers": 2, "bodyIndex": 0, "limit": 4}) {
+		args["params"] = obj{k: v}
+		if _, failed, msg := c.callTool("inspect", args); !failed {
+			t.Fatal("unexpectedly accepted", k, msg)
+		}
+	}
+}

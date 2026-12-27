@@ -473,6 +473,9 @@ type MassResult struct {
 
 // Snapshot is everything the page needs to draw the whole window.
 type Snapshot struct {
+	// A visibility-only edit can reuse completed pages of this revision.
+	// Requests from the old revision are still rejected by the service.
+	GeometryFromRev     int                           `json:"geometryFromRev,omitempty"`
 	ImportCacheHit      bool                          `json:"importCacheHit,omitempty"`
 	LocalSolidWorks     bool                          `json:"localSolidWorks,omitempty"`
 	Reconstruction      *cad.SolidWorksReconstruction `json:"reconstruction,omitempty"`
@@ -645,12 +648,17 @@ func (s *Solid) setChangeObserver(fn func(Snapshot)) {
 }
 
 func (s *Solid) unlockAndNotify(omitBodies bool) Snapshot {
+	return s.publishLocked(omitBodies, 0)
+}
+
+func (s *Solid) publishLocked(omitBodies bool, geometryFromRev int) Snapshot {
 	// A published edit or tab change invalidates the canvas's private motion trial.
 	s.dragPreview = nil
 	if t := s.ws.activeTab(); t != nil {
 		t.rev = s.ws.bumpGlobalRev(t.rev)
 	}
 	snap := s.snapshot(omitBodies)
+	snap.GeometryFromRev = geometryFromRev
 	cb := s.onNotify
 	obs := s.onChange
 	s.mu.Unlock()
@@ -3925,6 +3933,11 @@ func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
 // SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component.
 func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 	s.mu.Lock()
+	return s.setVisibleLocked(kind, id, visible)
+}
+
+// setVisibleLocked releases the workspace lock before dispatching updates.
+func (s *Solid) setVisibleLocked(kind, id string, visible bool) Snapshot {
 	t := s.ws.activeTab()
 	omitBodies := true
 	switch t.kind {
@@ -3990,14 +4003,12 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 			if c := t.asmDoc.Component(id); c != nil && c.Hidden == visible {
 				t.pushUndo("零部件显示状态 " + c.Name)
 				c.Hidden = !visible
-				// Descendants and generated instances have composed copies of
-				// the source appearance. Recompute them before notifying views.
-				s.rebuildTabLocked(t)
+				geometryFromRev := s.refreshVisibilityLocked(t, c)
 				t.bodyRev++
 				t.syncDirty()
 				t.rev++
 				t.last = map[bool]string{true: "已显示 ", false: "已隐藏 "}[visible] + c.Name
-				return s.unlockAndNotify(false)
+				return s.publishLocked(false, geometryFromRev)
 			}
 			return s.unlockAndNotify(true)
 		}
@@ -4014,6 +4025,9 @@ func (s *Solid) SetVisible(kind, id string, visible bool) Snapshot {
 	t.syncDirty()
 	t.rev++
 	t.last = map[bool]string{true: "已显示对象", false: "已隐藏对象"}[visible]
+	if !omitBodies && t.kind == DocKindPart {
+		return s.publishLocked(false, t.bodyRev-1)
+	}
 	return s.unlockAndNotify(omitBodies)
 }
 

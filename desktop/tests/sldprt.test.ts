@@ -9,7 +9,7 @@ import { splitWithCaps } from "../integrations/sldprt/spindle-caps.js";
 import { savedHiddenSolids, transferCounts } from "../integrations/sldprt/reader.js";
 import { orientTrims } from "../integrations/sldprt/trim-charts.js";
 import { resolveEdgeBlends } from "../integrations/sldprt/blends.js";
-import { projectSpine, evaluateSpine, fullBlendRange, blendStationError, cachedStation } from "../integrations/sldprt/project.js";
+import { fitParameter, projectSpine, evaluateSpine, fullBlendRange, blendStationError, cachedStation } from "../integrations/sldprt/project.js";
 import { bicubic } from "../integrations/sldprt/bicubic.js";
 import {evaluateCurve,evaluateSurface} from "../integrations/sldprt/spline-eval.js";
 import { projectionGrid, gridDistance, gridSeeds } from "../integrations/sldprt/surface-grid.js";
@@ -573,4 +573,37 @@ test("a signed revolved offset follows an open meridian beyond both end knots", 
   const skew={...basis,curve:{...basis.curve,ctrl:[[2,0,1],[2,.1,-1]]}};
   expect(prepareSpunSpine(spine(false,1,0,{...offset,basis:skew}))).toBeUndefined();
   expect(spunFoot(skew,[0,2,0],cache)).toBeUndefined();
+});
+
+test("adaptive fit uses the same parameter after every full tangent search", () => {
+  function reference(c:any, q:number[], t:number) {
+    for (let iter=0; iter<40; iter++) {
+      const {p,d}=evaluateSpine(c,t);
+      const dd=d[0]*d[0]+d[1]*d[1]+d[2]*d[2];
+      if (!dd) break;
+      const step=((q[0]!-p[0])*d[0]+(q[1]!-p[1])*d[1]+(q[2]!-p[2])*d[2])/dd;
+      const next=Math.min(c.knots[c.ctrl.length],Math.max(c.knots[c.degree],t+step));
+      if (Math.abs(next-t)<1e-16) break;
+      t=next;
+    }
+    return t;
+  }
+  for (const count of [12,32]) {
+    const knots=Array.from({length:count}, (_,i)=>(i/(count-1))**1.2);
+    const source=interp(knots.map(t=>[Math.sin(t*15),Math.cos(t*15),t*t]),knots,3);
+    const c={...source,type:"bspline"};
+    for (const curve of [c,{...c,weights:knots.map(t=>1+t)}]) {
+      for (const seed of [0,1,.084,.512,.79,...knots]) {
+        for (const q of [[0,0,0],[4,-3,0],[0,2,1],[-7,0,.3],[-1,0,.88]]) {
+          expect(fitParameter(curve,q,seed)).toBe(reference(curve,q,seed));
+        }
+      }
+    }
+  }
+  // A target far below a concave parabola makes the iteration alternate
+  // between the two clamped ends, with both possible starting parities.
+  const bounced={type:"bspline",degree:2,knots:[0,0,0,1,1,1],ctrl:[[-1,1,0],[0,-1,0],[1,1,0]]};
+  for (const seed of [0,.1,1,.9]) {
+    expect(fitParameter(bounced,[0,-20,0],seed)).toBe(reference(bounced,[0,-20,0],seed));
+  }
 });
