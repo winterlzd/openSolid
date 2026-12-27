@@ -1250,13 +1250,15 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `import` 字段 | 实例来源 | `assembly inspect` 标记 |
 | --- | --- | --- |
 | `loadedInstances` | 成功读取的源零件 | 源文件及配置 |
-| `partitionInstances` | 与整个实例匹配的内嵌实体 | `solidWorks.bodyPartition` |
+| `machinedInstances` | `loadedInstances` 中通过双向差集验证、已保留装配切除的实例 | `solidWorks.bodyPartition` |
+| `unverifiedCuts` | 检测到绑定分区但未能确认切除的记录，保留原零件 | 需另行核对 |
+| `partitionInstances` | 缺少源零件时与整个实例匹配的内嵌实体 | `solidWorks.bodyPartition` |
 | `inferredInstances` | 通过 OCCT 核对的推断件 | `solidWorks.inferred` |
 | `meshInstances` | 仅有缓存网格 | `solidWorks.meshOnly` |
 
 后三项为零时省略。`missing`、`unsupported` 记录原始引用问题，可能包含已恢复实例。存在活动网格时不能导出整机精确 STEP。精确特征数按实例累计，一个零件可能有多个特征，导入的实体基体本身没有原始特征历史。
 
-`import.mixedInstances` 统计 `loadedInstances` 中同时含独立曲面和实体的实例，零值省略。`loadedDefinitions` 按已使用的源零件配置去重。装配显示和质量只计实体，活动独立曲面会阻止整机精确 STEP 导出。用 `assembly(action="inspect")` 的 `components[].importedSurfaceFaces` 或子装配的 `leaves[].importedSurfaceFaces` 定位零件。`open_part` 返回相同的源曲面数，可在零件标签中单独导出精确 STEP。
+`import.mixedInstances` 统计 `loadedInstances` 中同时含独立曲面和实体的实例，零值省略。`loadedDefinitions` 按已使用的源零件配置去重。`cachedDefinitions` 是复用工作区几何的源定义数，与显示缓存的 `cachedInstances` 分开统计。装配切除计数不再计入缺件恢复总数。空子装配保留 `solidWorks.emptyAssembly` 标记和位姿，不计作零件。装配显示和质量只计实体，活动独立曲面会阻止整机精确 STEP 导出。用 `assembly(action="inspect")` 的 `components[].importedSurfaceFaces` 或子装配的 `leaves[].importedSurfaceFaces` 定位零件。`open_part` 返回相同的源曲面数，可在零件标签中单独导出精确 STEP。
 
 使用 `assembly(action="inspect",componentId="c3")` 获取子装配的 `leaves[].id`，再调用 `assembly(action="open_part",docId="a1",revision=5,componentId="c3/c2")`。用当前装配的文档标识、修订号和实际零件路径替换示例值。返回活动零件的 `docId`、`revision`、`features`、`sketches` 和 `exactReady`。编辑会同步到这一实例。切回装配并重新读取修订号，再另存 `.osa`。适用于自包含的 SOLIDWORKS 装配中的活动内嵌零件。
 
@@ -1514,7 +1516,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `fcstd` 支持单个可见 FreeCAD 结果。macOS、Windows 和 Linux 均可用 `workspace` 的 `{"action":"open","path":"/path/to/part.SLDPRT"}` 本地读取可解析的实体与独立曲面。`workspace.status` 的 `localSolidWorks` 表示包内读取组件是否可用。成功后 `imported.parasolid` 给出配置及拟合信息。可识别的隐藏实体记录在 `imported.parasolid.hiddenSolids` 中，序号从 1 开始。`imported.metrics` 中的 `solids`、`surfaceFaces` 和 `surfaceArea` 分别表示实体数、独立曲面数和独立曲面面积（mm²）。直接把 `workspace.status` 返回的 `solidWorksHelp` 作为 `inspect` 参数可查用法。可另存 `.osd` 或导出精确 STEP。`f3d` 需要运行 Fusion 及 OpenSolidExchange 加载项。三维精确交换均需 OCCT。见[零件交换的配置与验证范围](GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。从 `build_part` 建模后可直接调用 `export`，没有新增工具或可执行路径参数。
 - `workspace` 的 `action=open` 支持 STEP/STP 和 IGES/IGS，默认生成未保存的零件。用 `inspect` 的 `what=exact` 查询当前历史的精确量。精确功能需要 [OCCT 组件](GUIDE.md#精确交换与图纸交付)。[精确 STEP 和 IGES 导出](#精确-step-和-iges-导出)默认返回精简的 `exact.model` 和 `exact.readback`，快速写出时省略。旧 `format=step` 仍走网格 STEP。工程图用 `pdf` 导出当前页，`pdf-all` 逐页重建整册。
 - 普通打开自包含 STEP 时，`coloredFaces` 给出读取到颜色的显示面组数，零值省略。`inspect` 的 `what=faces` 为有颜色的实体面返回 `color`（sRGB `#rrggbb`）。
-- `workspace(action="open")` 打开 STEP、IGES、SLDPRT 零件或 STEP 装配时，共用工作区最近一份不超过 64 MiB 的几何归档。较大的 STEP 装配归档会尝试压缩到此预算内。文件内容、导入模式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。同一 STEP 的普通打开与 `docKind:"assembly"` 分开处理。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。响应不包含几何归档或网格数组。
+- `workspace(action="open")` 打开 STEP、IGES、SLDPRT 零件或 STEP、SLDASM 装配时，共用工作区 64 MiB 几何归档预算。可保留一份 STEP 或 IGES，或最多 256 个 SLDPRT 配置。SLDASM 每次重新解析装配关系和引用，只复用核对过的零件定义。较大的 STEP 装配归档会尝试压缩到此预算内。文件内容、导入模式和内核组件须匹配，SLDPRT 还须匹配读取组件和 `configurationId`。同一 STEP 的普通打开与 `docKind:"assembly"` 分开处理。自动选择配置与显式编号分开处理。命中时返回 `importCacheHit: true`，未命中时省略。SLDASM 需所有源定义命中且引用完整才返回该标记，部分命中见 `import.cachedDefinitions`。`reportOnly` 只读配置，不填充几何缓存。切换 `sketchMode` 可复用同一基体，每次均重新处理草图，`rebuild` 仍要求通过双向差集。后续调用使用新文档的 `docId` 和 `revision`。响应不包含几何归档或网格数组。
 - SLDPRT 读取进程在一次转换内复用 B 样条投影采样点，不会触发 `importCacheHit`。该字段只表示复用了工作区内已验证的几何归档。
 
 普通质量查询用 `{"what":"mass","density":2700}`，省略密度时按材质。已完成、具有 OCCT 结果的零件使用 B-Rep 积分，返回 `basis:"occt"`。独立开放曲面不计入实体表面积或质量。普通装配、编辑中的草图或仅有显示网格时，用 `basis:"mesh"` 标记网格计算。包围盒仍来自显示网格，标为 `boundsBasis:"mesh"`。需要精确装配质量可用下述 `exact`。质量、重心、体积和惯量不会预先四舍五入到小数点后四位。

@@ -505,11 +505,11 @@ func TestSolidWorksAssemblyMatesAfterReopen(t *testing.T) {
 	path := swDistanceFixture(t, 4)
 	s := newSolid()
 	regular, err := s.OpenPath(path)
-	if err != nil || regular.Assembly == nil || len(regular.Assembly.Mates) != 0 {
+	if err != nil || regular.ImportCacheHit || regular.Assembly == nil || len(regular.Assembly.Mates) != 0 {
 		t.Fatal(err)
 	}
 	view, err := s.OpenSolidWorksHistory(path)
-	if err != nil || view.Assembly == nil || len(view.Assembly.Mates) != 1 || !view.Dirty || view.DocID == regular.DocID {
+	if err != nil || !view.ImportCacheHit || view.Assembly == nil || len(view.Assembly.Mates) != 1 || !view.Dirty || view.DocID == regular.DocID {
 		t.Fatal(err, view.Message)
 	}
 	data, err := s.ws.activeTab().marshalDoc()

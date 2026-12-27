@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -107,7 +108,15 @@ func (g *swGroup) archive(ctx context.Context) (swArchive, error) {
 	}
 	g.box = swBounds{Min: [3]float64{math.Inf(1), math.Inf(1), math.Inf(1)}, Max: [3]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1)}}
 	for _, r := range g.refs {
-		g.box.include(g.docs[r.child].box, r.pose)
+		if child := g.docs[r.child]; !child.empty {
+			g.box.include(child.box, r.pose)
+		}
+	}
+	if len(g.refs) == 0 {
+		// No physical bounds. Use a finite camera frame about the origin
+		// for the empty subassembly without creating any geometry.
+		g.empty = true
+		g.box = swBounds{Min: [3]float64{-.05, -.05, -.05}, Max: [3]float64{.05, .05, .05}}
 	}
 	if err := g.addModel(ctx, &a); err != nil {
 		return a, err
@@ -202,12 +211,26 @@ func writeSWAssembly(ctx context.Context, path string, plan *cad.ExactAssemblyPl
 	}
 	// Insert a subassembly on its first occurrence in the source order.
 	seen := make([]bool, len(groups))
-	for i, inst := range plan.Instances {
-		for k := inst.Group; k != 0 && !seen[k]; k = plan.Groups[k].Parent {
+	addGroup := func(k int) {
+		for ; k != 0 && !seen[k]; k = plan.Groups[k].Parent {
 			g := plan.Groups[k]
 			add(g.Parent, &groups[k].swVirtual, swPlacement{id: len(plan.Instances) + k, label: g.Name, pose: g.Pose, hidden: g.Hidden, excluded: g.ExcludeFromBOM})
 			seen[k] = true
 		}
+	}
+	// A frame can precede all physical instances of its parent or
+	// be the last child in a branch. Do not move it to a different level.
+	frame := 0
+	for i := 0; i <= len(plan.Instances); i++ {
+		for frame < len(plan.EmptyGroups) && plan.EmptyGroups[frame].BeforeInstance == i {
+			addGroup(len(groups) - len(plan.EmptyGroups) + frame)
+			frame++
+		}
+		if i == len(plan.Instances) {
+			break
+		}
+		inst := plan.Instances[i]
+		addGroup(inst.Group)
 		add(inst.Group, &parts[inst.Part], swPlacement{id: i + 1, label: inst.Name, pose: world[inst.Group].Inverse().Mul(inst.Pose), hidden: inst.Hidden, excluded: inst.ExcludeFromBOM})
 	}
 	for i := len(groups) - 1; i >= 0; i-- {
@@ -249,7 +272,7 @@ func swSamePose(a, b cad.Pose) bool {
 }
 
 func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Writer) (Report, error) {
-	if len(plan.Parts) > 256 || len(plan.Instances)+max(0, len(plan.Groups)-1) > 4096 {
+	if len(plan.Parts) > 256 || len(plan.Instances)+max(0, len(plan.Groups)-1)+len(plan.EmptyGroups) > 4096 {
 		return Report{}, fmt.Errorf("SLDASM 最多 256 个零件定义、4096 个组件")
 	}
 	dir, err := os.MkdirTemp("", "opensolid-sldasm-*")
@@ -272,6 +295,35 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 			}
 			plan = &cp
 		}
+		if len(plan.EmptyGroups) != 0 {
+			// EvaluateAssemblyContext has validated the physical hierarchy.
+			// Append only resolved frames, without changing the caller's plan.
+			cp := *plan
+			cp.Groups = slices.Clone(plan.Groups)
+			prev := 0
+			for _, frame := range plan.EmptyGroups {
+				if frame.Parent < 0 || frame.Parent >= len(plan.Groups) || frame.BeforeInstance < prev || frame.BeforeInstance > len(plan.Instances) {
+					return Report{}, fmt.Errorf("空子装配的层级或顺序无效")
+				}
+				depth := 1
+				for k := frame.Parent; k > 0; k = plan.Groups[k].Parent {
+					depth++
+				}
+				if depth > 8 {
+					return Report{}, fmt.Errorf("空子装配嵌套过深")
+				}
+				if err := validateAssemblyString("名称", frame.Name); err != nil {
+					return Report{}, err
+				}
+				if err := validateRigidPose(frame.Pose); err != nil {
+					return Report{}, err
+				}
+				cp.Groups = append(cp.Groups, frame.ExactGroup)
+				prev = frame.BeforeInstance
+			}
+			plan = &cp
+			before.Subassemblies += len(plan.EmptyGroups)
+		}
 		err = writeSWAssembly(ctx, path, plan, verified)
 	}
 	if ctx.Err() != nil {
@@ -280,7 +332,7 @@ func exportSWAssembly(ctx context.Context, plan *cad.ExactAssemblyPlan, w io.Wri
 	if err != nil {
 		return Report{}, err
 	}
-	doc, r, err := importSWAssembly(ctx, path, SolidWorksAssemblyOptions{}, verified)
+	doc, r, err := importSWAssembly(ctx, path, SolidWorksAssemblyOptions{}, verified, nil)
 	if err != nil {
 		return Report{}, fmt.Errorf("SLDASM 回读失败：%w", err)
 	}
@@ -333,7 +385,7 @@ func checkOfflineOccurrences(plan *cad.ExactAssemblyPlan, r *SolidWorksAssemblyR
 		seen[idx] = true
 		if idx > n {
 			g := plan.Groups[idx-n]
-			if item.Kind != "assembly" || item.Name != g.Name || item.Parent != parents[g.Parent] || !swSamePose(*item.World, world[idx-n]) || item.Hidden != g.Hidden || item.Excluded != g.ExcludeFromBOM {
+			if item.Kind != "assembly" || item.Source.EmptyAssembly != (idx-n >= len(plan.Groups)-len(plan.EmptyGroups)) || item.Name != g.Name || item.Parent != parents[g.Parent] || !swSamePose(*item.World, world[idx-n]) || item.Hidden != g.Hidden || item.Excluded != g.ExcludeFromBOM {
 				return fmt.Errorf("SLDASM 回读子装配 %s 的层级、位姿或状态不符", g.Name)
 			}
 			continue

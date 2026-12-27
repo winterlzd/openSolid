@@ -1,7 +1,8 @@
+import { groupSketches } from "./feature_tree";
 import { t, displayTitle, readinessText } from "./i18n";
 import { nativeCanvas, listenNative, syncNative, nativeDialog, type NativeAction } from "./native_workspace";
 import { blendEnd, expandDragFrame, expandViewportTriangles } from "./cad_transport";
-import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive } from "./ui";
+import { COMMAND_GROUPS, TAB_LABELS, ICON_SVG, resolveCommandDisabled, isCommandActive, featureIconName } from "./ui";
 import { applySettingsEdits, settingsPages } from "./settings";
 import { ViewportPages } from "./viewport_pages";
 import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model_selection";
@@ -10111,10 +10112,16 @@ async function sendNativeState(){
       if(isCommandActive(a,opts))active[a.id]=true;
     }
   }
-  const tree:{id:string;label:string;kind:string;icon:string;selected:boolean}[]=[];
-  function add(kind:string,id:string,label:string,icon=kind){
+  type TreeFlags = { parent?: string; expandable?: boolean; muted?: boolean };
+  const tree:({id:string;label:string;kind:string;icon:string;selected:boolean} & TreeFlags)[]=[];
+  const selectedKeys = new Set(selectedTreeKeys);
+  const selectedLabels = new Map<string,string>();
+  function add(kind:string,id:string,label:string,icon=kind,flags?:TreeFlags){
     if (["annotations","material","plane","origin"].includes(kind)) label = t(label);
-    tree.push({kind,id,label,icon,selected:selectedTreeKeys.includes(canonicalTreeKey(kind,id))||drwSelected?.id===id});
+    const key = canonicalTreeKey(kind,id);
+    const selected = selectedKeys.has(key) || drwSelected?.id===id;
+    if (selected) selectedLabels.set(key,label);
+    tree.push({kind,id,label,icon,selected,...flags});
   }
   add("part","part",displayTitle(snap.title),snap.assembly ? "assemblyDoc" : snap.drawing ? "drawingDoc" : "treeMgr");
   if(snap.assembly){
@@ -10132,17 +10139,35 @@ async function sendNativeState(){
     for(const {view} of snap.drawing.views)add("view",view.id,view.name,"viewOrient");
   }else{
     add("annotations","annotations","注解","folder");
-    for(const a of snap.bodies??[])add("body",a.id,a.name||a.id,"body");
+    for (const body of snap.bodies ?? []) add("body",body.id,body.name||body.id,"body",{muted:body.hidden});
+    // Surface commands work with the owning feature ID in the viewport.
+    for (const sheet of snap.surfaces ?? []) {
+      if (sheet.featureId) add("surface",sheet.featureId,sheet.name||sheet.id,"surfaceExtrude",{muted:sheet.hidden});
+    }
     add("material","material",snap.material?.nameZh||"材质〈未指定〉");
     add("plane","Front","前视基准面");add("plane","Top","上视基准面");add("plane",sidePlane(),sidePlane()==="Left"?"左视基准面":"右视基准面");
     add("origin","origin","原点");
     for(const p of snap.refPlanes??[])add("refPlane",p.id,p.name,"plane");
     for(const p of snap.datums??[])add(p.kind,p.id,p.name,"origin");
-    for(const a of snap.sketches??[])add("sketch",a.id,a.name);
-    for(const a of snap.sketches3d??[])add("sketch3d",a.id,a.name,"sketch");
+    const sketches = new Map<string,{id:string; name:string; kind:string}>();
+    for (const {id,name} of snap.sketches ?? []) sketches.set(id,{id,name,kind:"sketch"});
+    for (const {id,name} of snap.sketches3d ?? []) sketches.set(id,{id,name,kind:"sketch3d"});
+    const {children,consumed} = groupSketches(snap.features ?? [], [...sketches.values()], snap.featureDetails);
+    for (const sk of sketches.values()) {
+      if (!consumed.has(sk.id)) add(sk.kind,sk.id,sk.name,"sketch");
+    }
     for(const a of snap.refAxes??[])add("refAxis",a.id,a.name,"origin");
     for(const a of snap.curves3d??[])add("curve3d",a.id,a.name,"spline");
-    for(const a of snap.features??[])add("feature",a.id,(a.error?"⚠ ":"")+a.name,a.kind);
+    for (const f of snap.features ?? []) {
+      const nested = children.get(f.id);
+      const muted = f.suppressed || f.rolledBack;
+      add("feature", f.id, (f.error ? "⚠ " : "") + f.name, featureIconName(f.kind,f.op),
+        {expandable: nested?.length ? true : undefined, muted});
+      for (const id of nested ?? []) {
+        const sk = sketches.get(id)!;
+        add(sk.kind,id,sk.name,"sketch",{parent:f.id,muted});
+      }
+    }
   }
   active["view:section"]=sectionCfg.enabled;
   if (!snap.localSolidWorks) disabled.openSolidWorksHistory = "需要本地 SOLIDWORKS 读取器及 OCCT 组件";
@@ -10164,7 +10189,7 @@ async function sendNativeState(){
     style:displayStyle,side:sidePlane(),platform:snap.platform,docID:snap.docId,docType:snap.docType,title:displayTitle(snap.title),tab,manager:managerTab,units:currentUnits(),view:currentViewName,
     tabs:snap.tabs?.map(t=>({id:t.id,label:(t.dirty&&!t.title.startsWith("*")?"*":"")+displayTitle(t.title),icon:t.kind==="part"?"logo":t.kind+"Doc",selected:t.active})),tree,disabled,active,
     sheets:snap.drawing?.sheets?.map(t=>({id:t.id,label:t.name,selected:t.active})),
-    selection:tree.filter(t=>t.selected).map(t=>t.label).join(" › "),canUndo:snap.canUndo,canRedo:snap.canRedo,dirty:snap.dirty,
+    selection:[...selectedLabels.values()].join(" › "),canUndo:snap.canUndo,canRedo:snap.canRedo,dirty:snap.dirty,
     revision:snap.revision,status:snap.exactReadiness ? readinessText(snap.exactReadiness) : snap.message,tool:sk?.name||"",
     editorID:editFeatureId || wmDraft?.editId || "", ...panelState()};
   sending=true;

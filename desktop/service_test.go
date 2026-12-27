@@ -198,6 +198,71 @@ func TestAddSlotOutwardAndExtrude(t *testing.T) {
 	}
 }
 
+func TestCancelSketchReturnsToSavedPart(t *testing.T) {
+	for _, action := range []string{"new", "edit"} {
+		t.Run(action, func(t *testing.T) {
+			s := newSolid()
+			opened, err := s.OpenPath(filepath.Join("testdata", "r2", "countersunk-plate.osd"))
+			if err != nil || opened.Dirty || len(opened.Sketches) == 0 {
+				t.Fatalf("open dirty=%v, sketches=%d, error=%v", opened.Dirty, len(opened.Sketches), err)
+			}
+			tab := s.ws.activeTab()
+			id, undo := tab.partDoc.NextID, len(tab.undo)
+			if action == "new" {
+				_, err = s.BeginSketch("Front")
+			} else {
+				_, err = s.EditSketch(opened.Sketches[0].ID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AddEntity(EntityInput{Kind: "line", Pts: []cad.Vec2{cad.V2(2, 3), cad.V2(8, 9)}}); err != nil {
+				t.Fatal(err)
+			}
+			back := s.CancelSketch()
+			if back.Dirty || back.Sketch != nil || tab.partDoc.NextID != id || len(tab.undo) != undo {
+				t.Fatalf("cancel dirty=%v, id=%d want %d, undo=%d want %d", back.Dirty, tab.partDoc.NextID, id, len(tab.undo), undo)
+			}
+		})
+	}
+}
+
+func TestCancelSketchAtHistoryLimit(t *testing.T) {
+	s := newSolid()
+	tab := s.ws.activeTab()
+	frame := tab.captureFrame("before")
+	for i := 0; i < 100; i++ {
+		tab.pushFrame(frame)
+	}
+	id := tab.partDoc.NextID
+	if _, err := s.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddRectangle(cad.V2(1, 2), cad.V2(8, 9)); err != nil {
+		t.Fatal(err)
+	}
+	s.CancelSketch()
+	if tab.partDoc.NextID != id || len(tab.undo) == 0 || len(tab.undo) >= 100 {
+		t.Fatalf("id=%d want %d, undo=%d", tab.partDoc.NextID, id, len(tab.undo))
+	}
+	for _, f := range tab.undo {
+		if f.label != "before" || f.sketchSession != nil {
+			t.Fatal("an undo would re-enter the canceled sketch")
+		}
+	}
+	// An object retained outside the sketch must keep its ID reserved.
+	if _, err := s.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	d := tab.partDoc
+	plane := &cad.RefPlane{ID: d.NewID("rp"), Name: "基准面1", Kind: "offset", BaseRef: "Front", Offset: 2}
+	d.RefPlanes = append(d.RefPlanes, plane)
+	last := d.NextID
+	if back := s.CancelSketch(); !back.Dirty || d.NextID != last || d.RefPlaneByID(plane.ID) == nil {
+		t.Fatal("canceled sketch lost an independent object or rewound its ID")
+	}
+}
+
 func TestCancelSketchReverts(t *testing.T) {
 	s := newSolid()
 	if _, err := s.BeginSketch("Front"); err != nil {

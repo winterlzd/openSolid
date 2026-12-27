@@ -601,7 +601,7 @@ func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	progress.allowCancel(cancel)
-	doc, report, err := exchange.ImportSolidWorksAssembly(ctx, path, options)
+	doc, report, err := exchange.ImportSolidWorksAssemblyWithCache(ctx, path, options, &s.importCache)
 	if err != nil || options.ReportOnly {
 		return Snapshot{}, report, err
 	}
@@ -610,6 +610,8 @@ func (s *Solid) openSolidWorksAssembly(ctx context.Context, path string, options
 	}
 	progress.stage("正在装入零件…")
 	state, err := s.attachImportedAssembly(ctx, path, doc, report, nil)
+	state.ImportCacheHit = err == nil && report.CachedDefinitions > 0 && report.CachedDefinitions == report.Definitions &&
+		report.Missing == 0 && report.Unsupported == 0
 	return state, report, err
 }
 
@@ -660,6 +662,12 @@ func (s *Solid) attachImportedAssembly(ctx context.Context, path string, doc *ca
 			t.last += " · 保存的配置需要更新"
 		}
 		if report.HasAssemblyFeatures {
+			if report.MachinedInstances != 0 {
+				t.last += fmt.Sprintf(" · %d 个实例保留了经差集校验的装配切除", report.MachinedInstances)
+			}
+			if report.UnverifiedCuts != 0 {
+				t.last += fmt.Sprintf(" · %d 条装配切除记录未经确认，沿用原零件", report.UnverifiedCuts)
+			}
 			t.last += " · 未还原装配加工历史"
 		}
 		if report.Flexible {

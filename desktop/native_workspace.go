@@ -184,8 +184,8 @@ type commandCatalog struct {
 	Labels, Icons map[string]string
 }
 type treeItem struct {
-	ID, Label, Kind, Icon string
-	Selected              bool
+	ID, Label, Kind, Icon, Parent string
+	Selected, Expandable, Muted   bool
 }
 type workspaceState struct {
 	Choices                                                                                                          map[string][]treeItem

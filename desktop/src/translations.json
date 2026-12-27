@@ -1,4 +1,7 @@
 {
+  "曲面实体": ["Surface Bodies", "サーフェス ボディ"],
+  "展开": ["Expand", "展開"],
+  "折叠": ["Collapse", "折りたたむ"],
   "仅网格特征": ["mesh-only features", "メッシュ限定フィーチャー"],
   "语言": ["Language", "言語"],
   "设置": ["Settings", "設定"],

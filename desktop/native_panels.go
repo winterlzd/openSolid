@@ -328,21 +328,36 @@ func (s *nativeWorkspace) actionList(items []commandSpec) {
 
 // The platform counts clicks on the same mounted element. Selection and
 // label changes between presses must not change a row's identity.
-type treeKey struct{ doc, kind, id string }
+type treeKey struct {
+	doc, kind, id, parent string
+	expandable            bool
+}
+
+// The same sketch can be used by several features. Each row needs a
+// stable mounted identity, while selection and editing use the CAD ID.
+func (it treeItem) key(doc string) treeKey {
+	return treeKey{doc, it.Kind, it.ID, it.Parent, it.Expandable}
+}
 
 func (s *nativeWorkspace) featureTree() {
 	items := ui.NewMemoFunc(func() map[treeKey]treeItem {
 		st := s.state.Get()
 		byID := make(map[treeKey]treeItem, len(st.Tree))
 		for _, item := range st.Tree {
-			byID[treeKey{st.DocID, item.Kind, item.ID}] = item
+			byID[item.key(st.DocID)] = item
 		}
 		return byID
 	}, maps.Equal[map[treeKey]treeItem, map[treeKey]treeItem])
 	// Folders are display-only. Their children keep the original CAD IDs
 	// and event handlers, including when a filter reveals a collapsed row.
-	opened := map[string]*ui.Signal[bool]{"body": ui.NewSignal(false), "mate": ui.NewSignal(false)}
+	folders := map[string]string{"body": "实体", "surface": "曲面实体", "mate": "配合"}
+	opened := make(map[string]*ui.Signal[bool], len(folders))
+	for kind := range folders {
+		opened[kind] = ui.NewSignal(false)
+	}
+	expanded := ui.NewSignalFunc(map[string]bool{}, maps.Equal[map[string]bool, map[string]bool])
 	ui.Watch(func() string { return s.state.Get().DocID }, func(_, _ string) {
+		expanded.Set(map[string]bool{})
 		for _, open := range opened {
 			open.Set(false)
 		}
@@ -352,26 +367,39 @@ func (s *nativeWorkspace) featureTree() {
 		filter := strings.ToLower(strings.TrimSpace(s.filter.Get()))
 		keys := make([]treeKey, 0, len(st.Tree)+1)
 		var folder string
+		var matchingParents map[string]bool
+		if filter != "" {
+			matchingParents = map[string]bool{}
+			for _, item := range st.Tree {
+				if item.Parent != "" && strings.Contains(strings.ToLower(item.Label), filter) {
+					matchingParents[item.Parent] = true
+				}
+			}
+		}
 		for _, item := range st.Tree {
-			if filter != "" && !strings.Contains(strings.ToLower(item.Label), filter) {
+			if filter != "" {
+				if !(item.Expandable && matchingParents[item.ID]) && !strings.Contains(strings.ToLower(item.Label), filter) {
+					continue
+				}
+			} else if item.Parent != "" && !expanded.Get()[item.Parent] {
 				continue
 			}
 			if open := opened[item.Kind]; open != nil && filter == "" {
 				if item.Kind != folder {
 					folder = item.Kind
-					keys = append(keys, treeKey{st.DocID, "folder", folder})
+					keys = append(keys, treeKey{doc: st.DocID, kind: "folder", id: folder})
 				}
 				if !open.Get() {
 					continue
 				}
 			}
-			keys = append(keys, treeKey{st.DocID, item.Kind, item.ID})
+			keys = append(keys, item.key(st.DocID))
 		}
 		return keys
 	}, func(k treeKey) treeKey { return k }, func(k treeKey) {
 		if k.kind == "folder" {
 			open := opened[k.id]
-			title := map[string]string{"body": "实体", "mate": "配合"}[k.id]
+			title := folders[k.id]
 			label := func() string {
 				count := 0
 				for _, item := range s.state.Get().Tree {
@@ -399,43 +427,88 @@ func (s *nativeWorkspace) featureTree() {
 		indent := float32(22)
 		if k.kind == "part" {
 			indent = 5
-		} else if opened[k.kind] != nil {
+		} else if opened[k.kind] != nil || k.parent != "" {
 			indent = 39
 		}
 		label := func() string { return items.Get()[k].Label }
-		b := ui.ButtonBase().Label(label).Tooltip(label).Selected(func() bool { return items.Get()[k].Selected }).
-			Style(style.Justify(style.Start), style.Radius(0), style.Height(21), style.Padding(0, 4, 0, indent),
-				style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Accent.Alpha(.22))))
-		b.Children(func() {
-			row().Style(style.Gap(4)).Children(func() {
-				ui.DynamicOn(func() string { return items.Get()[k].Icon }, func(icon string) {
-					ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.icon(icon, 16) })
+		render := func(indent float32) {
+			b := ui.ButtonBase().Label(label).Tooltip(label).Selected(func() bool { return items.Get()[k].Selected }).
+				Style(style.Justify(style.Start), style.Radius(0), style.Height(21), style.Padding(0, 4, 0, indent),
+					style.Hover(style.Background(style.Palette.SurfaceHover)), style.Checked(style.Background(style.Palette.Accent.Alpha(.22))))
+			if k.expandable {
+				b.Style(style.Grow(1), style.MinWidth(0))
+			}
+			b.Children(func() {
+				row().Style(style.Gap(4)).Children(func() {
+					ui.DynamicOn(func() string { return items.Get()[k].Icon }, func(icon string) {
+						ui.DynamicOn(s.catalog.Get, func(_ *commandCatalog) { s.icon(icon, 16) })
+					})
+					ui.DynamicOn(func() bool { return items.Get()[k].Muted }, func(muted bool) {
+						text := ui.Text(label).Style(style.FontSize(12), style.NoWrap(true), style.MinWidth(0), style.Overflow(style.Clip))
+						if muted {
+							text.Style(style.TextColor(style.Palette.TextMuted))
+						}
+					})
 				})
-				ui.Text(label).Style(style.FontSize(12), style.NoWrap(true), style.MinWidth(0), style.Overflow(style.Clip))
 			})
-		})
-		var press ui.PointerEvent
-		b.OnPointer(func(ev ui.PointerEvent) {
-			if ev.Kind != ui.PointerPress {
-				return
-			}
-			if ev.Button == 0 {
-				press = ev
-			}
-			if ev.Button == 1 {
-				r := b.Bounds()
-				s.send("context", k.id, map[string]any{"type": k.kind, "y": r.Y + r.H/2 - s.canvasBox.Bounds().Y})
-			}
-		}).OnClick(func() {
-			switch {
-			case press.Clicks == 2:
-				s.send("activate", k.id, k.kind)
-			case press.Mods&(ui.Ctrl|ui.Super|ui.Shift) != 0:
-				s.send("add", k.id, k.kind)
-			default:
-				s.send("select", k.id, k.kind)
-			}
-			press = ui.PointerEvent{}
+			var press ui.PointerEvent
+			b.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind != ui.PointerPress {
+					return
+				}
+				if ev.Button == 0 {
+					press = ev
+				}
+				if ev.Button == 1 {
+					r := b.Bounds()
+					s.send("context", k.id, map[string]any{"type": k.kind, "y": r.Y + r.H/2 - s.canvasBox.Bounds().Y})
+				}
+			}).OnClick(func() {
+				switch {
+				case press.Clicks == 2:
+					s.send("activate", k.id, k.kind)
+				case press.Mods&(ui.Ctrl|ui.Super|ui.Shift) != 0:
+					s.send("add", k.id, k.kind)
+				default:
+					s.send("select", k.id, k.kind)
+				}
+				press = ui.PointerEvent{}
+			})
+		}
+		if !k.expandable {
+			render(indent)
+			return
+		}
+		row().Style(style.Height(21), style.Width(style.Fill), style.Gap(0)).Children(func() {
+			// Keep the disclosure separate from the feature's double-click
+			// target. Filtered results expose their parent automatically.
+			ui.Box().Style(style.Width(22), style.Height(21)).Children(func() {
+				ui.Show(func() bool { return strings.TrimSpace(s.filter.Get()) == "" }, func() {
+					disclosure := func() string {
+						if expanded.Get()[k.id] {
+							return tr("折叠") + " " + label()
+						}
+						return tr("展开") + " " + label()
+					}
+					flat("").Label(disclosure).Tooltip(disclosure).Style(style.Width(22), style.Height(21), style.Padding(0)).Children(func() {
+						ui.Text(func() string {
+							if expanded.Get()[k.id] {
+								return "▾"
+							}
+							return "▸"
+						}).Style(style.TextColor(style.Palette.TextMuted))
+					}).OnClick(func() {
+						next := maps.Clone(expanded.Peek())
+						if next[k.id] {
+							delete(next, k.id)
+						} else {
+							next[k.id] = true
+						}
+						expanded.Set(next)
+					})
+				})
+			})
+			render(0)
 		})
 	})
 }

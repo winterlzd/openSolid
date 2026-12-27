@@ -524,7 +524,7 @@ type mcpBounds struct {
 func limitedIssues(issues []cad.RebuildIssue) []cad.RebuildIssue { return issues[:min(8, len(issues))] }
 
 type mcpMutationSummary struct {
-	// Only present on STEP, IGES or SLDPRT opens that reused the verified base.
+	// Only present when a STEP, IGES, SLDPRT or SLDASM open reused all source geometry.
 	ImportCacheHit bool `json:"importCacheHit,omitempty"`
 
 	ColoredFaces int                `json:"coloredFaces,omitempty"`

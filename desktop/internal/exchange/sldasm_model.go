@@ -20,6 +20,7 @@ var assemblyLayout = loadSWLayout(assemblyLayoutData)
 type swVirtual struct {
 	name     string
 	group    bool
+	empty    bool
 	box      swBounds
 	data     []byte
 	revision swRevision
@@ -72,7 +73,7 @@ func (g *swGroup) addModel(ctx context.Context, a *swArchive) error {
 	if err != nil {
 		return err
 	}
-	if len(g.docs) == 0 || len(g.refs) == 0 || !g.box.valid() {
+	if (len(g.docs) == 0) != (len(g.refs) == 0) || !g.box.valid() {
 		return fmt.Errorf("装配 %s 没有可用的实例", g.label)
 	}
 	if err := a.addDefaults(ctx, l.modelView(g.box)); err != nil {
@@ -83,6 +84,11 @@ func (g *swGroup) addModel(ctx context.Context, a *swArchive) error {
 	// slot in the external object table, each occurrence takes four.
 	files := len(g.docs) - 14
 	objects := files + 4*(len(g.refs)-6)
+	if len(g.refs) == 0 {
+		// The first instance would declare three classes and the
+		// two shared strings for the owning assembly.
+		objects -= 5
+	}
 	part, err := partLayout()
 	if err != nil {
 		return err
@@ -158,8 +164,14 @@ func (g *swGroup) header(l swLayout) []byte {
 		h.Write(l["@/extEnd"])
 	}
 	h.u32(105)
-	h.u16(objectClass)
-	h.u16(stringClass)
+	if len(g.docs) == 0 {
+		// With no child documents the self-reference is the first
+		// external record and must declare both handle classes.
+		h.Write(l["@/extClass"])
+	} else {
+		h.u16(objectClass)
+		h.u16(stringClass)
+	}
 	h.text(g.name + ".SLDASM")
 	h.u16(stringClass)
 	h.text(g.name)
@@ -172,8 +184,13 @@ func (g *swGroup) placements(l swLayout, files, objects int) []byte {
 	var b swBuffer
 	b.Write(l["@/config"])
 	b.text(g.name)
-	b.Write(l["@/node"])
-	b.u16(len(g.refs))
+	if len(g.refs) == 0 {
+		// No list header or element count precedes the null terminator.
+		b.Write(l["@/node"][:20])
+	} else {
+		b.Write(l["@/node"])
+		b.u16(len(g.refs))
+	}
 	for i, r := range g.refs {
 		if i == 0 {
 			b.Write(l["@/reference"])
@@ -274,7 +291,12 @@ func (g *swGroup) manager(l swLayout) []byte {
 		}
 	}
 	end := bytes.Clone(l["@/managerEnd"])
-	swShiftRefs(end, 8*(len(g.refs)-6), 80)
+	if len(g.refs) == 0 {
+		// suObList follows the root configuration object and its name.
+		swShiftRefs(end, 13-71, 80)
+	} else {
+		swShiftRefs(end, 8*(len(g.refs)-6), 80)
+	}
 	m.Write(end)
 	return m.Bytes()
 }

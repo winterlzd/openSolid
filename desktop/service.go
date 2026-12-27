@@ -552,8 +552,10 @@ type undoFrame struct {
 type sketchSession struct {
 	id            string
 	isNew         bool
-	beforeJSON    string              // existing 2D sketch only
-	beforePart    *cad.PartCheckpoint // 3D sessions also restore the ID sequence
+	beforeJSON    string // existing 2D sketch only
+	beforePart    *cad.PartCheckpoint
+	beforeNextID  int
+	nilSketches   bool
 	beforeUndoLen int
 	beforeDesign  *cad.DesignTable
 }
@@ -1875,8 +1877,13 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 		}
 	}
 
-	undoLen := len(t.undo)
-	t.pushUndo("新建草图")
+	before, err := t.partDoc.Checkpoint()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	t.pushFrame(t.frameWithPart(before, "新建草图"))
+	sess := &sketchSession{isNew: true, beforePart: before, beforeNextID: t.partDoc.NextID, nilSketches: t.partDoc.Sketches == nil}
 	sk := &cad.Sketch{
 		ID:         t.partDoc.NewID("sk"),
 		Name:       fmt.Sprintf("草图%d", len(t.partDoc.Sketches)+1),
@@ -1886,11 +1893,8 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 	}
 	t.partDoc.Sketches = append(t.partDoc.Sketches, sk)
 	t.editID = sk.ID
-	t.sketchSession = &sketchSession{
-		id:            sk.ID,
-		isNew:         true,
-		beforeUndoLen: undoLen,
-	}
+	sess.id = sk.ID
+	t.sketchSession = sess
 	t.solve = cad.Solve(sk, cad.SolveOptions{})
 	t.syncDirty()
 	t.rev++
@@ -1914,14 +1918,20 @@ func (s *Solid) EditSketch(id string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, fmt.Errorf("草图不存在")
 	}
+	before, err := t.partDoc.Checkpoint()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
 	raw, _ := json.Marshal(sk)
 	t.editID = id
 	t.sketchSession = &sketchSession{
-		id:            id,
-		isNew:         false,
-		beforeJSON:    string(raw),
-		beforeUndoLen: len(t.undo),
-		beforeDesign:  t.partDoc.Design,
+		id:           id,
+		isNew:        false,
+		beforeJSON:   string(raw),
+		beforePart:   before,
+		beforeNextID: t.partDoc.NextID,
+		beforeDesign: t.partDoc.Design,
 	}
 	t.solve = cad.Solve(sk, cad.SolveOptions{})
 	t.rev++
@@ -1975,10 +1985,6 @@ func (s *Solid) CancelSketch() Snapshot {
 	if sess != nil && sess.id == t.editID {
 		if sess.isNew {
 			t.partDoc.RemoveSketch(t.editID)
-			if sess.beforeUndoLen <= len(t.undo) {
-				t.undo = t.undo[:sess.beforeUndoLen]
-				t.redo = nil
-			}
 			t.last = "已放弃新建草图"
 		} else if sess.beforeJSON != "" {
 			if sk := t.partDoc.Sketch(t.editID); sk != nil {
@@ -1990,12 +1996,34 @@ func (s *Solid) CancelSketch() Snapshot {
 					}
 				}
 			}
-			if sess.beforeUndoLen <= len(t.undo) {
-				t.undo = t.undo[:sess.beforeUndoLen]
-				t.redo = nil
-			}
 			t.last = "已取消草图编辑，已还原修改"
 		}
+		if sess.beforePart != nil {
+			// Canceled entity allocations must not make a clean tab dirty.
+			// Only reuse their IDs if no other changes survived the edit.
+			trial := *t.partDoc
+			trial.NextID = sess.beforeNextID
+			if sess.nilSketches && len(trial.Sketches) == 0 {
+				trial.Sketches = nil
+			}
+			if cp, err := trial.Checkpoint(); err == nil && cp.JSON == sess.beforePart.JSON {
+				t.partDoc.NextID, t.partDoc.Sketches = trial.NextID, trial.Sketches
+			}
+			// The history may have reached the 100-frame limit during the
+			// edit. Identify this session by its frames, not by stack size.
+			n := len(t.undo)
+			for n > 0 && t.undo[n-1].sketchSession == sess {
+				n--
+			}
+			if sess.isNew && n > 0 && t.undo[n-1].part == sess.beforePart {
+				n--
+			}
+			clear(t.undo[n:])
+			t.undo = t.undo[:n]
+		} else if sess.beforeUndoLen <= len(t.undo) {
+			t.undo = t.undo[:sess.beforeUndoLen]
+		}
+		t.redo = nil
 	} else {
 		t.last = "已取消草图编辑"
 	}

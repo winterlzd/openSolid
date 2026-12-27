@@ -129,6 +129,37 @@ async function canvasContextMenu() {
       assert.equal(await menu.count(), 0, "right drag should only execute the gesture");
     } finally { await page.close(); }
   }
+
+  await reset();
+  const plate = await rpc("OpenPath", "testdata/r2/countersunk-plate.osd");
+  const page = await open("win32", 1.25, "/canvas.html?graphics=software");
+  try {
+    await page.evaluate(() => {
+      window.menuEvents = [];
+      window.addEventListener("contextmenu", e => window.menuEvents.push(e.defaultPrevented));
+    });
+    const box = await page.locator("#canvas").boundingBox();
+    const choose = async (dx, dy, label) => {
+      await page.mouse.click(box.x + dx * box.width, box.y + dy * box.height, {button: "right"});
+      const menu = page.locator(".ctx-menu");
+      await menu.waitFor();
+      assert.equal(await menu.count(), 1);
+      await menu.getByText(label, {exact: true}).click();
+      await menu.waitFor({state:"detached"});
+    };
+    // A point on the planar face between the central hole and the top edge.
+    await choose(.475, .39, "在面上新建草图");
+    const editing = await waitForDocument(page, d => !!d.sketch);
+    assert.equal(editing.sketch.supportRef.kind, "face");
+    await ready(page);
+    await choose(.20, .43, "放弃草图修改");
+    const back = await waitForDocument(page, d => !d.sketch);
+    assert.equal(back.docId, plate.docId);
+    assert.equal(back.dirty, false);
+    assert.equal(back.sketches.length, plate.sketches.length);
+    assert.deepEqual(await page.evaluate(() => window.menuEvents), [true, true]);
+    console.log("PASS Windows canvas face and sketch menus, 125% DPI, cancel preserves saved state");
+  } finally { await page.close(); }
 }
 
 async function viewOrientation() {

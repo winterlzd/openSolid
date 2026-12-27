@@ -197,6 +197,20 @@ func TestSWBodyPartitionRequiresUniqueWholeOccurrence(t *testing.T) {
 	if !match(mesh, nil) || match(mesh, mesh) {
 		t.Fatal("expected exactly one compatible occurrence")
 	}
+	const bound = "Config-0_caBodyPartition_00000000513DD880"
+	scene.streams = swContainer{"Attachments/" + bound: func(int) swRecord { return raw }}
+	root.Users[1].Streams = "[" + bound + "]"
+	if match(mesh, nil) {
+		t.Fatal("borrowed the other occurrence's named partition")
+	}
+	root.Users[0].Streams = "[" + bound + "]"
+	if match(mesh, nil) {
+		t.Fatal("accepted duplicate stream bindings")
+	}
+	root.Users[1].Streams = ""
+	if !match(mesh, mesh) {
+		t.Fatal("an explicit binding did not disambiguate the two occurrences")
+	}
 	// A separate fleck near the surface can pass the global area, volume
 	// and distance thresholds. Never drop it to force a one-body match.
 	compound := mesh.Clone()
@@ -216,4 +230,87 @@ func TestSWBodyPartitionRequiresUniqueWholeOccurrence(t *testing.T) {
 	if match(mesh, nil) {
 		t.Fatal("unrelated model matched")
 	}
+}
+
+func TestSWNamedCutUsesOnlyItsOwnOccurrence(t *testing.T) {
+	if !CanReadSolidWorksLocally() {
+		t.Skip("requires local SOLIDWORKS reader")
+	}
+	path := filepath.Join("..", "..", "node_modules", "sldprt", "samples", "sw2022", "C00_cube_10mm.SLDPRT")
+	f, streams, err := openSWFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	raw := streams.read("Contents/Config-0-Partition", partLimit)
+	cube, err := ImportSolidWorks(path, "skip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lo, hi := cube.Rebuild().Bodies[0].Bounds()
+	stock := func(dx float64) *cad.ImportedBody {
+		t.Helper()
+		d := cad.NewDocument()
+		p := cad.PlaneXY()
+		p.Origin.Z = lo.Z
+		sk := addRectSketch(d, "Stock", p, lo.X+dx, lo.Y, hi.X+dx, hi.Y)
+		d.Features = append(d.Features, &cad.Feature{ID: d.NewID("f"), Kind: cad.FeatExtrude, SketchID: sk.ID, Op: "boss", Depth: hi.Z - lo.Z + 2})
+		plan, err := d.ExactHistory(d.Rebuild())
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := RebuildPart(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body.Name = "Stock"
+		body.Parasolid = &cad.ParasolidInfo{Material: "Al", MaterialDensity: 2700}
+		return body
+	}
+	const stream = "Config-0_caBodyPartition_00000000513DD880"
+	user := swUserComponent{Reference: "a-1@main", Value: "[39][][( -1,-1,-1 )][]", Streams: "[" + stream + "]", Transform: swTransform(cad.IdentityPose())}
+	scene := &swScene{streams: swContainer{"Attachments/" + stream: func(int) swRecord { return raw }}}
+	var cache ImportCache
+	run := func(body *cad.ImportedBody, users []swUserComponent, cut bool) {
+		t.Helper()
+		pose := cad.IdentityPose()
+		model := &swAssemblyModel{FileID: "2"}
+		first := &SolidWorksOccurrence{Kind: "part", displayPath: "a-1@main", displayModel: model, World: &pose, Status: "loaded"}
+		second := &SolidWorksOccurrence{Kind: "part", displayPath: "a-2@main", displayModel: model, World: &pose, Status: "loaded"}
+		nodes := []cad.ImportedNode{{SolidWorks: &first.Source}, {SolidWorks: &second.Source}}
+		s := &swImport{cache: &cache, ctx: t.Context(), report: &SolidWorksAssemblyReport{HasAssemblyFeatures: true, ConfigurationID: "0", Instances: []*SolidWorksOccurrence{first, second}},
+			parts: []*cad.ImportedBody{body}}
+		if err := s.restoreAssemblyCuts(scene, &swAssemblyModel{Affected: "2", Users: users}, nodes); err != nil {
+			t.Fatal(err)
+		}
+		if nodes[1].Part != 0 || second.Source.BodyPartition || first.Source.BodyPartition != cut || s.report.RecoveredInstances() != 0 ||
+			(nodes[0].Part != 0) != cut || (s.report.MachinedInstances == 1) != cut {
+			t.Fatalf("wrong occurrence %v %v %+v", nodes[0].Part, nodes[1].Part, s.report)
+		}
+		if !cut && s.report.UnverifiedCuts == 0 {
+			t.Fatal("unconfirmed attachment not reported")
+		}
+		if cut && (s.parts[1].Parasolid.Material != "Al" || s.parts[1].Parasolid.MaterialDensity != 2700 || s.report.UnverifiedCuts != 0) {
+			t.Fatal("lost metadata")
+		}
+	}
+	original := stock(0)
+	run(original, []swUserComponent{user}, true)
+	run(stock(1), []swUserComponent{user}, false) // lower volume but outside the source
+	run(original, []swUserComponent{user, user}, false)
+	moved := user
+	moved.Transform = "1 0 0 0 0 1 0 0 0 0 1 0 0.5 0 0 1"
+	run(original, []swUserComponent{moved}, false)
+	if user.cutKey("1") != "" {
+		t.Fatal("configuration mismatch")
+	}
+	other := user
+	other.Reference = "a-2@main"
+	other.Streams += "[Config-0_caBodyPartition_00000000513DD881]"
+	run(original, []swUserComponent{user, other}, false)
+	missing := user
+	user.Streams += user.Streams
+	run(original, []swUserComponent{user}, false)
+	delete(scene.streams, "Attachments/"+stream)
+	run(original, []swUserComponent{missing}, false)
 }

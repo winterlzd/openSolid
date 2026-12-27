@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -46,10 +47,13 @@ type SolidWorksOccurrence struct {
 
 type SolidWorksAssemblyReport struct {
 	FlexiblePlacements  int                        `json:"flexiblePlacements,omitempty"`
+	CachedDefinitions   int                        `json:"cachedDefinitions,omitempty"`
 	CachedInstances     int                        `json:"cachedInstances,omitempty"`
 	CacheSource         string                     `json:"cacheSource,omitempty"`
 	MeshInstances       int                        `json:"meshInstances,omitempty"`
 	InferredInstances   int                        `json:"inferredInstances,omitempty"`
+	MachinedInstances   int                        `json:"machinedInstances,omitempty"`
+	UnverifiedCuts      int                        `json:"unverifiedCuts,omitempty"`
 	PartitionInstances  int                        `json:"partitionInstances,omitempty"`
 	File                string                     `json:"file"`
 	Format              string                     `json:"format"`
@@ -131,6 +135,7 @@ func (v swVerifiedPart) readback(name, config string, sum [sha256.Size]byte) (*c
 }
 
 type swImport struct {
+	cache        *ImportCache
 	needPaths    bool
 	verified     map[string]swVerifiedPart
 	ctx          context.Context
@@ -140,6 +145,7 @@ type swImport struct {
 	inputBytes   int64
 	archiveBytes int
 	parts        []*cad.ImportedBody
+	pending      *swPartRead
 	partCache    map[swPartKey]swPartResult
 	virtualParts map[swVirtualPart]swPartResult
 	loadedParts  map[int]bool
@@ -152,10 +158,16 @@ type swImport struct {
 // and translates each referenced part configuration once. The returned
 // assembly is self-contained and has no live references to source paths.
 func ImportSolidWorksAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
-	return importSWAssembly(ctx, file, opts, nil)
+	return ImportSolidWorksAssemblyWithCache(ctx, file, opts, nil)
 }
 
-func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions, verified map[string]swVerifiedPart) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
+// ImportSolidWorksAssemblyWithCache re-resolves every source and configuration.
+// Only previously validated, byte-identical part definitions are reusable.
+func ImportSolidWorksAssemblyWithCache(ctx context.Context, file string, opts SolidWorksAssemblyOptions, cache *ImportCache) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
+	return importSWAssembly(ctx, file, opts, nil, cache)
+}
+
+func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyOptions, verified map[string]swVerifiedPart, cache *ImportCache) (*cad.AssemblyDoc, *SolidWorksAssemblyReport, error) {
 	if opts.SkipInference && (!opts.UseCachedMeshes || opts.ReportOnly) {
 		return nil, nil, fmt.Errorf("skipInference 仅用于启用缓存网格的装配导入")
 	}
@@ -184,7 +196,7 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 	}
 	defer search.close()
 	report := &SolidWorksAssemblyReport{File: filepath.Base(file), Format: "sldasm", Version: t.Version, Configuration: cfg.Name, ConfigurationID: cfg.ID, Configurations: t.Configs, Stale: bool(cfg.Stale), Preview: streams["PreviewPNG"] != nil}
-	s := &swImport{ctx: ctx, options: opts, verified: verified, report: report, search: search, partCache: map[swPartKey]swPartResult{}, scenes: map[swFileKey]*swScene{}, ancestors: map[*swAssemblyModel]bool{}}
+	s := &swImport{ctx: ctx, options: opts, cache: cache, verified: verified, report: report, search: search, partCache: map[swPartKey]swPartResult{}, scenes: map[swFileKey]*swScene{}, ancestors: map[*swAssemblyModel]bool{}}
 	defer func() {
 		for _, file := range s.closers {
 			file.Close()
@@ -205,6 +217,9 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 				break
 			}
 		}
+	}
+	if saved && !report.Stale && len(m.Users) != 0 && strings.Trim(m.Affected, " ,") != "" {
+		s.needPaths = true
 	}
 	nodes, err := s.expand(scene, m, "", "", cad.IdentityPose(), 0)
 	if err != nil {
@@ -229,6 +244,11 @@ func importSWAssembly(ctx context.Context, file string, opts SolidWorksAssemblyO
 				}
 				report.MateKinds[record.kind]++
 			}
+		}
+	}
+	if saved && report.HasAssemblyFeatures && !opts.ReportOnly && !report.Stale {
+		if err := s.restoreAssemblyCuts(scene, m, nodes); err != nil {
+			return nil, report, err
 		}
 	}
 	incomplete := report.Missing > 0 || report.Unsupported > 0
@@ -291,7 +311,10 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 	if strings.Trim(parent.Affected, " ,") != "" {
 		s.report.HasAssemblyFeatures = true
 	}
-	nodes := make([]cad.ImportedNode, 0, len(parent.Refs))
+	// Stable addresses let a worker finish while the next source is
+	// being resolved. Drain it on every exit, including cancellation.
+	nodes := make([]cad.ImportedNode, len(parent.Refs))
+	defer s.finishPart()
 	seen := map[string]bool{}
 	for i, r := range parent.Refs {
 		if err := s.ctx.Err(); err != nil {
@@ -325,7 +348,8 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 		s.report.Flexible = s.report.Flexible || item.Flexible
 		src := &item.Source
 		src.InstanceID, src.ConfigurationID, src.Configuration, src.Virtual = r.ID, r.ConfigID, r.Config, bool(r.Virtual)
-		node := cad.ImportedNode{Name: name, PartName: r.Name, Part: cad.ImportedPlaceholder, Suppressed: true, Pose: cad.IdentityPose(), Hidden: item.Hidden, ExcludeFromBOM: item.Excluded, SolidWorks: src}
+		node := &nodes[i]
+		*node = cad.ImportedNode{Name: name, PartName: r.Name, Part: cad.ImportedPlaceholder, Suppressed: true, Pose: cad.IdentityPose(), Hidden: item.Hidden, ExcludeFromBOM: item.Excluded, SolidWorks: src}
 		m := scene.tree.models[r.Ref]
 		if s.needPaths || s.options.ReportOnly || s.options.UseCachedMeshes || s.options.RecoverMates && scene.hasSplitDisplay() {
 			item.displayPath = displayPrefix + r.Name + "-" + r.Number + "@" + parent.Name
@@ -366,8 +390,9 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 			m.Config != "" && !strings.EqualFold(src.Configuration, m.Config):
 			s.fail(item, false, fmt.Errorf("实例与模型的配置引用不一致"))
 		case target.Kind == "PART":
-			s.part(scene, target, item, &node)
+			s.part(scene, target, item, node)
 		case target.Kind == "ASSEMBLY":
+			s.finishPart() // child load counts are scoped to its own branch
 			s.report.Subassemblies++
 			child := scene
 			if len(m.Refs) == 0 {
@@ -386,7 +411,12 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 			}
 			item.Status = "subassembly"
 			empty := s.report.Parts == start || !s.options.ReportOnly && s.report.Loaded == loaded
-			if len(children) == 0 || empty && !s.options.UseCachedMeshes {
+			if len(children) == 0 {
+				// The selected configuration of the resolved child has no
+				// references. Keep its frame, distinct from missing parts.
+				item.Status, src.EmptyAssembly = "empty", true
+				node.Part, node.Suppressed = -1, false
+			} else if empty && !s.options.UseCachedMeshes {
 				item.Status = "empty"
 			} else {
 				node.Part, node.Suppressed, node.Children = -1, false, children
@@ -394,7 +424,6 @@ func (s *swImport) expand(scene *swScene, parent *swAssemblyModel, parentID, dis
 		default:
 			s.fail(item, false, fmt.Errorf("不支持的引用文档类型"))
 		}
-		nodes = append(nodes, node)
 	}
 	return nodes, nil
 }
@@ -519,11 +548,74 @@ func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOc
 		return
 	}
 	key := swPartKey{file, src.ConfigurationID, target.Created}
-	result, ok := s.partCache[key]
-	if !ok {
-		result.index, result.mixed, result.err = s.translatePart(key, src.File)
-		s.partCache[key] = result
+	if result, ok := s.partCache[key]; ok {
+		s.attachPart(item, node, result)
+		return
 	}
+	ref := swPartTarget{item, node}
+	if p := s.pending; p != nil && p.key == key {
+		p.targets = append(p.targets, ref)
+		return
+	}
+	if len(s.parts) >= 255 {
+		s.finishPart() // resolve the final slot before reserving another
+	}
+	p := &swPartRead{key: key, targets: []swPartTarget{ref}}
+	if err := s.startPart(p, src.File); err != nil {
+		result := swPartResult{err: err}
+		s.partCache[key] = result
+		s.attachPart(item, node, result)
+		return
+	}
+	// The next read may already be running, but results always commit
+	// in traversal order. Only the caller mutates the graph and budgets.
+	s.finishPart()
+	s.pending = p
+	if p.done == nil {
+		s.finishPart()
+	}
+}
+
+type swPartTarget struct {
+	item *SolidWorksOccurrence
+	node *cad.ImportedNode
+}
+
+type swPartRead struct {
+	key     swPartKey
+	targets []swPartTarget
+	virtual swVirtualPart
+	done    chan struct{}
+	reused  bool
+	result  swPartResult
+	body    *cad.ImportedBody
+	hit     bool
+}
+
+func (s *swImport) finishPart() {
+	p := s.pending
+	if p == nil {
+		return
+	}
+	s.pending = nil
+	if p.done != nil {
+		<-p.done
+	}
+	result := p.result
+	if result.err == nil && !p.reused {
+		result.index, result.mixed, result.err = s.addPart(p)
+		if result.err == nil && p.hit {
+			s.report.CachedDefinitions++
+		}
+	}
+	s.partCache[p.key] = result
+	for _, ref := range p.targets {
+		s.attachPart(ref.item, ref.node, result)
+	}
+}
+
+func (s *swImport) attachPart(item *SolidWorksOccurrence, node *cad.ImportedNode, result swPartResult) {
+	src := &item.Source
 	if result.err != nil {
 		s.fail(item, false, result.err)
 		return
@@ -556,32 +648,39 @@ func (s *swImport) part(scene *swScene, target *swSourceFile, item *SolidWorksOc
 	}
 }
 
-func (s *swImport) translatePart(key swPartKey, name string) (int, bool, error) {
+func (s *swImport) startPart(p *swPartRead, name string) error {
+	key := p.key
 	file, size, handle, err := s.source(key.swFileKey)
 	if err != nil {
-		return 0, false, err
+		return err
 	}
 	if handle != nil {
-		defer handle.Close()
+		// A successful asynchronous read takes ownership of the file.
+		defer func() {
+			if p.done == nil {
+				handle.Close()
+			}
+		}()
 	}
-	var virtual swVirtualPart
+	virtual := &p.virtual
 	if key.owner != nil {
 		hasher := sha256.New()
 		if _, err := io.Copy(hasher, io.NewSectionReader(file, 0, size)); err != nil {
-			return 0, false, err
+			return err
 		}
 		copy(virtual.sum[:], hasher.Sum(nil))
 		virtual.name, virtual.id, virtual.created = key.virtual, key.id, key.created
-		if found, ok := s.virtualParts[virtual]; ok {
-			return found.index, found.mixed, nil
+		if found, ok := s.virtualParts[*virtual]; ok {
+			p.result, p.reused = found, true
+			return nil
 		}
 	}
 	if len(s.parts) >= 256 {
-		return 0, false, fmt.Errorf("独立零件配置超过 256 个")
+		return fmt.Errorf("独立零件配置超过 256 个")
 	}
 	streams := swStreams(file, size)
 	if streams["Contents/Config-"+key.id+"-Partition"] == nil {
-		return 0, false, fmt.Errorf("没有配置 %s 的已保存实体分区", key.id)
+		return fmt.Errorf("没有配置 %s 的已保存实体分区", key.id)
 	}
 	var header struct {
 		Created string `xml:"id,attr"`
@@ -589,24 +688,43 @@ func (s *swImport) translatePart(key swPartKey, name string) (int, bool, error) 
 	if keywords := streams.read("swXmlContents/KeyWords", 2<<20); len(keywords) > 0 &&
 		xml.Unmarshal(bytes.TrimPrefix(keywords, []byte{0x86}), &header) == nil &&
 		swWrongSource(key.created, header.Created) {
-		return 0, false, fmt.Errorf("同名零件创建标识与装配引用不符")
+		return fmt.Errorf("同名零件创建标识与装配引用不符")
 	}
-	var body *cad.ImportedBody
 	if s.verified != nil {
-		body, err = s.verified[key.virtual].readback(name, key.id, virtual.sum)
-		if err != nil {
-			return 0, false, err
-		}
-	} else {
-		doc, _, err := readSolidWorksPart(s.ctx, name, "skip", key.id, nil, func(w io.Writer) error {
+		p.body, err = s.verified[key.virtual].readback(name, key.id, virtual.sum)
+		return err
+	}
+	read := func() {
+		doc, hit, err := readSolidWorksPart(s.ctx, name, "skip", key.id, s.cache, func(w io.Writer) error {
 			_, e := io.CopyN(w, io.NewSectionReader(file, 0, size), size)
 			return e
 		})
 		if err != nil {
-			return 0, false, err
+			p.result.err = err
+			return
 		}
-		body = doc.Imported
+		p.body, p.hit = doc.Imported, hit
 	}
+	// Overlap at most two small independent translations. A large input,
+	// a single CPU or low available memory keeps the original serial path.
+	if size > 4<<20 || runtime.GOMAXPROCS(0) < 2 || !swWorkerHeadroom() {
+		s.finishPart()
+		read()
+		return nil
+	}
+	p.done = make(chan struct{})
+	go func() {
+		defer close(p.done)
+		if handle != nil {
+			defer handle.Close()
+		}
+		read()
+	}()
+	return nil
+}
+
+func (s *swImport) addPart(p *swPartRead) (int, bool, error) {
+	body := p.body
 	if len(body.Archive) > partLimit-s.archiveBytes {
 		return 0, false, fmt.Errorf("装配实体归档累计超限")
 	}
@@ -619,11 +737,11 @@ func (s *swImport) translatePart(key swPartKey, name string) (int, bool, error) 
 	}
 	s.archiveBytes += len(body.Archive)
 	s.parts = append(s.parts, body)
-	if key.owner != nil {
+	if p.key.owner != nil {
 		if s.virtualParts == nil {
 			s.virtualParts = make(map[swVirtualPart]swPartResult)
 		}
-		s.virtualParts[virtual] = swPartResult{index: len(s.parts) - 1, mixed: metrics.SurfaceFaces > 0}
+		s.virtualParts[p.virtual] = swPartResult{index: len(s.parts) - 1, mixed: metrics.SurfaceFaces > 0}
 	}
 	return len(s.parts) - 1, metrics.SurfaceFaces > 0, nil
 }

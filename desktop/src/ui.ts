@@ -1,3 +1,4 @@
+import { groupSketches } from "./feature_tree";
 import { displayTitle, readinessText, t } from "./i18n";
 import { type UnitSystem, UNIT_NAMES, UNIT_SCALE_FROM_MM, toUserUnit, fromUserUnit, unitLabel, escapeHTML, normalizeUnitSystem } from "./ui_values";
 export { type UnitSystem, UNIT_NAMES, normalizeUnitSystem, unitLabel, unitSystemToUnitTag, toUserUnit, fromUserUnit, formatUnitValue, escapeHTML } from "./ui_values";
@@ -2334,7 +2335,6 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
     }
   }
   // 5. Chronological Features with Nested Consumed Sketches & Rollback Bar
-  const detailMap = new Map((snap.featureDetails ?? []).map((d) => [d.id, d]));
   const capById = new Map<string, ExactFeatureCapability>();
   for (const c of snap.featureCapabilities ?? []) {
     if (c.featureId) capById.set(c.featureId, c);
@@ -2344,22 +2344,8 @@ export function renderTree(root: HTMLElement, opts: UIOptions, handlers: TreeHan
       capById.set(d.id, d.exactCapability);
     }
   }
-  const consumedSketchIds = new Set<string>();
-  const featureChildSketchIds = new Map<string, string[]>();
-  for (const f of snap.features) {
-    const det = detailMap.get(f.id);
-    const fEx = f as FeatureSummaryEx;
-    const ids = [
-      f.sketchId,
-      fEx.params?.pathSketchId ?? det?.params?.pathSketchId,
-      fEx.params?.secondSketchId ?? det?.params?.secondSketchId,
-      ...(fEx.params?.profileSketchIds ?? det?.params?.profileSketchIds ?? []),
-    ].filter((id): id is string => !!id);
-    const uniq = Array.from(new Set(ids));
-    featureChildSketchIds.set(f.id, uniq);
-    for (const id of uniq) consumedSketchIds.add(id);
-  }
-
+  const { children: featureChildSketchIds, consumed: consumedSketchIds } =
+    groupSketches(snap.features, snap.sketches, snap.featureDetails);
   const sketchById = new Map(snap.sketches.map((s) => [s.id, s]));
   const rbIdx = snap.rollbackIndex;
   const rollbackAfterId = opts.rollbackAfterId ?? snap.rollbackAfterId ??
@@ -2780,7 +2766,7 @@ function sketchBadge(s: SketchViewEx, snap: SnapshotEx): string {
   return "";
 }
 
-function featureIconName(kind: string, op?: string): string {
+export function featureIconName(kind: string, op?: string): string {
   if (isSurfaceTool(kind)) return kind;
   const adv = partAdvFeatureIcon(kind, op); // port-part-adv
   if (adv) return adv;

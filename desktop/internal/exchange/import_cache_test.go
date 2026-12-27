@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestAssemblyCacheCompressedEntry(t *testing.T) {
@@ -17,7 +18,7 @@ func TestAssemblyCacheCompressedEntry(t *testing.T) {
 	data := bytes.Repeat([]byte("OSI1-assembly"), 10000)
 	const limit = 1024
 	cache.storeWithin(key, cachedImport{archive: data}, limit)
-	if cache.entry.rawSize != len(data) || len(cache.entry.archive) > limit {
+	if cache.entries[0].entry.rawSize != len(data) || len(cache.entries[0].entry.archive) > limit {
 		t.Fatal("assembly cache budget")
 	}
 	part := key
@@ -36,12 +37,12 @@ func TestAssemblyCacheCompressedEntry(t *testing.T) {
 		}
 		entry.archive[0]++
 	}
-	cache.entry.rawSize--
+	cache.entries[0].entry.rawSize--
 	if _, hit := cache.lookup(key); hit {
 		t.Fatal("accepted incorrect length")
 	}
-	cache.entry.rawSize++
-	cache.entry.archive[len(cache.entry.archive)-1]++
+	cache.entries[0].entry.rawSize++
+	cache.entries[0].entry.archive[len(cache.entries[0].entry.archive)-1]++
 	if _, hit := cache.lookup(key); hit {
 		t.Fatal("accepted damaged archive")
 	}
@@ -91,5 +92,88 @@ func TestImportCacheComponentsAndIsolation(t *testing.T) {
 	}
 	if got, hit := cache.lookup(other); !hit || got.sw.Faces != 0 || got.archive[0] != 4 {
 		t.Fatal("STEP entry retained SLDPRT metadata")
+	}
+}
+
+func TestSolidWorksDefinitionCache(t *testing.T) {
+	worker, err := os.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cache ImportCache
+	a := importKey{worker: worker, reader: worker, mode: "import-sldprt:0"}
+	b, c := a, a
+	b.mode = "import-sldprt:1"
+	c.sum[0]++
+	v := cachedImport{archive: []byte("abc"), sw: swTranslation{retained: "xyz", Directory: &sketchDirectory{}}}
+	v.sw.HiddenSolids = []uint32{1}
+	for _, k := range []importKey{a, b} {
+		cache.storeWithin(k, v, 12)
+	}
+	v.sw.HiddenSolids[0] = 3
+	v.sw.Directory.Features.Size = 1
+	check := func(key importKey) {
+		t.Helper()
+		got, hit := cache.lookup(key)
+		if !hit || got.sw.HiddenSolids[0] != 1 || got.sw.Directory.Features.Size != 0 || string(got.archive) != "abc" {
+			t.Fatal("lost or shared a cached definition", hit)
+		}
+		got.sw.HiddenSolids[0] = 2
+		got.sw.Directory.Features.Size = 42
+		got.archive[0]++
+	}
+	check(a)
+	// Each entry uses 3 bytes of archive and 3 of retained geometry.
+	cache.storeWithin(c, v, 12)
+	if _, hit := cache.lookup(b); hit {
+		t.Fatal("did not evict the least recently used configuration")
+	}
+	check(a)
+	cache.storeWithin(a, v, 12)
+	if len(cache.entries) != 2 {
+		t.Fatal("cached duplicate definition")
+	}
+	for i := 0; i < 300; i++ {
+		a.sum[0], a.sum[1] = byte(i), byte(i>>8)
+		cache.store(a, v)
+	}
+	if len(cache.entries) != 256 {
+		t.Fatal("unbounded definition count", len(cache.entries))
+	}
+}
+
+// Set OPEN_SOLID_BENCH_SLDASM to an assembly with all its references.
+// Each iteration uses a new workspace, then reopens the same assembly.
+func BenchmarkSolidWorksAssemblyOpen(b *testing.B) {
+	path := os.Getenv("OPEN_SOLID_BENCH_SLDASM")
+	if path == "" {
+		b.Skip("set OPEN_SOLID_BENCH_SLDASM to a local .sldasm file")
+	}
+	var cold, warm time.Duration
+	var hits, definitions int
+	for b.Loop() {
+		var cache ImportCache
+		start := time.Now()
+		_, first, err := ImportSolidWorksAssemblyWithCache(b.Context(), path, SolidWorksAssemblyOptions{}, &cache)
+		if err != nil {
+			b.Fatal(err)
+		}
+		opened := time.Now()
+		_, second, err := ImportSolidWorksAssemblyWithCache(b.Context(), path, SolidWorksAssemblyOptions{}, &cache)
+		if err != nil {
+			b.Fatal(err)
+		}
+		cold += opened.Sub(start)
+		warm += time.Since(opened)
+		if first.Loaded != second.Loaded || first.Definitions != second.Definitions || first.CachedDefinitions != 0 {
+			b.Fatal("inconsistent instance or source definition count")
+		}
+		hits += second.CachedDefinitions
+		definitions += second.Definitions
+	}
+	b.ReportMetric(float64(cold)/float64(time.Millisecond)/float64(b.N), "ms/first")
+	b.ReportMetric(float64(warm)/float64(time.Millisecond)/float64(b.N), "ms/reopen")
+	if definitions > 0 {
+		b.ReportMetric(100*float64(hits)/float64(definitions), "%hits")
 	}
 }

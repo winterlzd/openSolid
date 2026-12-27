@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -184,10 +185,15 @@ func Import(path, format string) (*cad.ImportedBody, error) {
 	return body, err
 }
 
-// ImportCache keeps one immutable worker archive per workspace. Documents get
-// separate names, visibility, meshes and edit history. Never cache source paths.
+// ImportCache keeps one immutable import or a bounded set of SLDPRT
+// definitions per workspace. It never stores source paths, assemblies'
+// external references, or document edits.
 type ImportCache struct {
-	mu    sync.Mutex
+	mu      sync.Mutex
+	entries []importSlot // most recently used first
+}
+
+type importSlot struct {
 	key   importKey
 	entry cachedImport
 }
@@ -211,17 +217,44 @@ func sameImportComponent(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
+// The summary is a value except for the optional sketch directory and
+// the visibility list. Neither may alias an editable document.
+func (sw swTranslation) clone() swTranslation {
+	sw.HiddenSolids = slices.Clone(sw.HiddenSolids)
+	if sw.Directory != nil {
+		d := *sw.Directory
+		sw.Directory = &d
+	}
+	return sw
+}
+
+func (c *ImportCache) find(key importKey) (cachedImport, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, slot := range c.entries {
+		k := slot.key
+		if k.worker == nil || k.mode != key.mode || k.sum != key.sum ||
+			!sameImportComponent(k.worker, key.worker) || !sameImportComponent(k.reader, key.reader) {
+			continue
+		}
+		if i != 0 {
+			copy(c.entries[1:i+1], c.entries[:i])
+			c.entries[0] = slot
+		}
+		return slot.entry, true
+	}
+	return cachedImport{}, false
+}
+
 func (c *ImportCache) lookup(key importKey) (cachedImport, bool) {
 	if c == nil {
 		return cachedImport{}, false
 	}
-	c.mu.Lock()
-	k, entry := c.key, c.entry
-	c.mu.Unlock()
-	if k.worker == nil || k.mode != key.mode || k.sum != key.sum ||
-		!sameImportComponent(k.worker, key.worker) || !sameImportComponent(k.reader, key.reader) {
+	entry, ok := c.find(key)
+	if !ok {
 		return cachedImport{}, false
 	}
+	entry.sw = entry.sw.clone()
 	if n := entry.rawSize; n != 0 {
 		if n < 0 || n > maxAssemblyImportArchiveLen {
 			return cachedImport{}, false
@@ -251,7 +284,7 @@ func (c *ImportCache) storeWithin(key importKey, entry cachedImport, limit int) 
 	if c == nil {
 		return
 	}
-	// Keep the one-entry memory budget even for a large assembly. Avoid
+	// Keep the shared memory budget even for a large assembly. Avoid
 	// compression entirely on the common path. Never evict a hit on failure.
 	if len(entry.archive)+len(entry.sw.retained) > limit {
 		if key.mode != "import-assembly" || len(entry.archive) > maxAssemblyImportArchiveLen {
@@ -276,9 +309,33 @@ func (c *ImportCache) storeWithin(key importKey, entry cachedImport, limit int) 
 		entry.archive = buf.Bytes()
 	}
 	entry.archive = bytes.Clone(entry.archive)
+	entry.sw = entry.sw.clone()
 	c.mu.Lock()
-	c.key, c.entry = key, entry
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	// STEP and IGES occupy the whole slot. Keep multiple SOLIDWORKS
+	// definitions only under the same reader and worker, sharing the
+	// original byte budget across all parts and configurations.
+	keep := c.entries[:0]
+	if key.reader != nil && len(c.entries) != 0 &&
+		sameImportComponent(key.worker, c.entries[0].key.worker) &&
+		sameImportComponent(key.reader, c.entries[0].key.reader) {
+		free := limit - len(entry.archive) - len(entry.sw.retained)
+		for _, slot := range c.entries {
+			if slot.key.mode == key.mode && slot.key.sum == key.sum {
+				continue
+			}
+			size := len(slot.entry.archive) + len(slot.entry.sw.retained)
+			if size > free || len(keep) == 255 {
+				break
+			}
+			free -= size
+			keep = append(keep, slot)
+		}
+	}
+	clear(c.entries[len(keep):])
+	c.entries = append(keep, importSlot{})
+	copy(c.entries[1:], keep)
+	c.entries[0] = importSlot{key, entry}
 }
 
 func ImportWithCache(path, format string, cache *ImportCache) (*cad.ImportedBody, bool, error) {

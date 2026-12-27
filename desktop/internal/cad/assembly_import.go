@@ -77,7 +77,7 @@ func (load *AssemblyLoad) NewImportedAssembly(title string, parts []*ImportedBod
 				if style.Material != "" || style.Density != 0 {
 					return fmt.Errorf("子装配体 %q 仅支持颜色，不支持材料或密度", nodeName)
 				}
-				if len(node.Children) == 0 {
+				if len(node.Children) == 0 && (node.SolidWorks == nil || !node.SolidWorks.EmptyAssembly || node.SolidWorks.Unavailable) {
 					return fmt.Errorf("子装配体 %q 不能为空", nodeName)
 				}
 				if depth+1 > maxSubAssemblyDepth {

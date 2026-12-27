@@ -214,6 +214,7 @@ func (p Pose) Perturb(dt, dw Vec3) Pose {
 // SolidWorksInstance is descriptive provenance from an offline assembly.
 // File holds a basename only. It is never used to resolve a document.
 type SolidWorksInstance struct {
+	EmptyAssembly   bool   `json:"emptyAssembly,omitempty"` // Resolved configuration has no child references.
 	BodyPartition   bool   `json:"bodyPartition,omitempty"` // Saved Parasolid body after assembly machining.
 	Inferred        bool   `json:"inferred,omitempty"`      // New geometry fitted to a saved mesh, not original SOLIDWORKS history.
 	MeshOnly        bool   `json:"meshOnly,omitempty"`
@@ -223,6 +224,16 @@ type SolidWorksInstance struct {
 	ConfigurationID string `json:"configurationId,omitempty"`
 	Virtual         bool   `json:"virtual,omitempty"`
 	Unavailable     bool   `json:"unavailable,omitempty"`
+}
+
+// A resolved, empty SOLIDWORKS subassembly has a frame but no physical
+// occurrences. Keep normal validation for missing references and for
+// assemblies with mates, geometry or other operations.
+func (c *AssemblyComponent) emptySWFrame() bool {
+	d, sw := c.EmbeddedAssembly, c.SolidWorks
+	return sw != nil && sw.EmptyAssembly && !sw.Unavailable && !c.Flexible &&
+		d != nil && len(d.Components) == 0 && len(d.Mates) == 0 &&
+		len(d.Patterns) == 0 && len(d.Features) == 0
 }
 
 // AssemblyComponent represents one part instance placed inside an assembly.
@@ -642,7 +653,7 @@ func (a *AssemblyDoc) resolveInstances(resolver PartResolver, res *AssemblyBuild
 				// Nested documents are standalone snapshots. Never re-resolve
 				// their old tab IDs or paths against an unrelated workspace.
 				rc.SubBuild = child.rebuildChild(parts)
-				if err := child.CheckModel(rc.SubBuild); err != nil {
+				if err := child.checkModel(rc.SubBuild, c.emptySWFrame()); err != nil {
 					rc.ConfigurationError = fmt.Sprintf("子装配重建失败，%v", err)
 					res.Warnings = append(res.Warnings, c.Name+"："+rc.ConfigurationError)
 				}

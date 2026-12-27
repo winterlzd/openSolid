@@ -219,13 +219,15 @@ jobs:
         run: go test -count=1 -timeout=150s -v -run '^TestPackagedDesktopSmoke$' .
 
       - name: 验证精确交换、求解器和 MCP
-        run: go test -count=1 ./...
+        run: go test -count=1 -timeout=20m ./...
 
       - name: 竞态检查
         if: runner.os == 'Linux' || runner.os == 'macOS'
         env:
           CGO_ENABLED: "1"
-        run: go test -race -count=1 ./...
+        # This is a per-package timeout. The full desktop race suite can
+        # take over ten minutes on macOS, even when individual tests pass.
+        run: go test -race -count=1 -timeout=25m ./...
 
       - name: Go 静态检查
         run: go vet ./...

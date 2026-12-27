@@ -15,11 +15,19 @@ import (
 // Each instance references a 0-based index into Parts and carries a rigid pose.
 type ExactAssemblyPlan struct {
 	// Groups are stored parent-first. Group 0 is the assembly origin.
-	Groups    []ExactGroup
-	PartNames []string
-	Parts     []*ExactPlan
-	Styles    []ProductStyle
-	Instances []ExactInstance
+	Groups []ExactGroup
+	// Empty groups have no shape to send to the geometry worker. Retain
+	// their local placement and insertion order for document exchange.
+	EmptyGroups []EmptyGroup
+	PartNames   []string
+	Parts       []*ExactPlan
+	Styles      []ProductStyle
+	Instances   []ExactInstance
+}
+
+type EmptyGroup struct {
+	ExactGroup
+	BeforeInstance int
 }
 
 // ExactGroup describes a rigid component in the local frame of its parent.
@@ -314,15 +322,21 @@ func (p *ExactAssemblyPlan) groupOccurrences(title string, build *AssemblyBuildR
 				if !ok {
 					return fmt.Errorf("子装配 %s 的位姿无效", id)
 				}
+				g := ExactGroup{Name: name, Parent: group, Pose: pose,
+					Hidden: c.Hidden, ExcludeFromBOM: c.ExcludeFromBOM}
+				if c.emptySWFrame() {
+					p.EmptyGroups = append(p.EmptyGroups, EmptyGroup{g, next})
+					continue
+				}
 				n := len(p.Groups)
-				p.Groups = append(p.Groups, ExactGroup{Name: name, Parent: group, Pose: pose,
-					Hidden: c.Hidden, ExcludeFromBOM: c.ExcludeFromBOM})
-				start := next
+				p.Groups = append(p.Groups, g)
+				start, frames := next, len(p.EmptyGroups)
 				if err := visit(rc.SubBuild, n, id+"/"); err != nil {
 					return err
 				}
 				if start == next {
 					p.Groups = p.Groups[:n]
+					p.EmptyGroups = p.EmptyGroups[:frames]
 				}
 				continue
 			}

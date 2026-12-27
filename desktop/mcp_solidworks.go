@@ -62,7 +62,7 @@ func (a *mcpAdapter) openSolidWorksAssembly(ctx context.Context, args mcpWorkspa
 		RootCount int                                `json:"rootCount"`
 		Fixed     bool                               `json:"fixed"`
 		Import    *exchange.SolidWorksAssemblyReport `json:"import"`
-	}{mcpMutationSummary{DocID: state.DocID, DocType: state.DocType, Title: state.Title, Units: state.Units, Revision: state.Revision, BodyCount: report.Loaded + report.RecoveredInstances(), Volume: round4(state.Volume), Message: state.Message}, recovered, len(state.Assembly.Components), true, report}), nil
+	}{mcpMutationSummary{DocID: state.DocID, DocType: state.DocType, Title: state.Title, Units: state.Units, Revision: state.Revision, BodyCount: report.Loaded + report.RecoveredInstances(), Volume: round4(state.Volume), Message: state.Message, ImportCacheHit: state.ImportCacheHit}, recovered, len(state.Assembly.Components), true, report}), nil
 }
 
 func (a *mcpAdapter) openSolidWorksDrawing(args mcpWorkspaceArgs) (*mcp.ToolResult, error) {

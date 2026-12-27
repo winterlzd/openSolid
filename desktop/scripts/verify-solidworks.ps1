@@ -28,6 +28,10 @@ try {
         & $checker $files.FullName
     }
     if ($LASTEXITCODE) { throw 'SOLIDWORKS verification failed. Review the JSON lines above.' }
+    # A deferred close error can outlive the verifier's COM connection.
+    if ($hostApp[0].WaitForExit(5000)) { throw 'SOLIDWORKS exited after the last document was closed.' }
+    $hostApp[0].Refresh()
+    if (!$hostApp[0].Responding) { throw 'SOLIDWORKS is not responding after verification.' }
 } finally {
     if (Test-Path -LiteralPath $checker) { Remove-Item -LiteralPath $checker }
 }

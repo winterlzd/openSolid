@@ -254,6 +254,10 @@ func (d *Document) CheckGeometryHistory(build *BuildResult) error {
 }
 
 func (a *AssemblyDoc) CheckModel(build *AssemblyBuildResult) error {
+	return a.checkModel(build, false)
+}
+
+func (a *AssemblyDoc) checkModel(build *AssemblyBuildResult, allowEmptyFrame bool) error {
 	if err := build.CheckConfigurations(); err != nil {
 		return err
 	}
@@ -292,7 +296,7 @@ func (a *AssemblyDoc) CheckModel(build *AssemblyBuildResult) error {
 		}
 		count++
 	}
-	if count == 0 {
+	if count == 0 && !allowEmptyFrame {
 		return fmt.Errorf("装配体中没有可导出的零部件")
 	}
 	return nil

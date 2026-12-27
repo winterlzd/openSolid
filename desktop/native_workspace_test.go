@@ -392,6 +392,77 @@ func TestNativeSnapshotUpdates(t *testing.T) {
 	}
 }
 
+func TestNativeFeatureSketchBranches(t *testing.T) {
+	s := newWorkspace()
+	st := workspaceState{DocID: "p1", DocType: "part", Manager: "tree", Tree: []treeItem{
+		{Kind: "surface", ID: "surf1", Label: "放样曲面1"},
+		{Kind: "feature", ID: "f1", Label: "拉伸1", Expandable: true},
+		{Kind: "sketch", ID: "s1", Parent: "f1", Label: "轮廓草图"},
+		{Kind: "feature", ID: "f2", Label: "扫描1", Expandable: true},
+		{Kind: "sketch", ID: "s1", Parent: "f2", Label: "轮廓草图"},
+		{Kind: "sketch3d", ID: "s2", Parent: "f2", Label: "引导线草图"},
+	}}
+	var sent []string
+	s.emit = func(message string) { sent = append(sent, message) }
+	s.publish(st)
+	tt := ui.NewTester(s.view, 1320, 820)
+	defer checkBindings(t, tt)
+	find := func(label string, want bool) {
+		t.Helper()
+		if _, ok := tt.Find(label); ok != want {
+			t.Fatalf("%s visible=%v, tree %v", label, ok, tt.Texts())
+		}
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find("轮廓草图", false)
+	find("放样曲面1", false)
+	click("曲面实体(1)")
+	find("放样曲面1", true)
+	click("展开 拉伸1")
+	find("轮廓草图", true)
+	find("引导线草图", false)
+	click("展开 扫描1")
+	click("折叠 拉伸1")
+	find("轮廓草图", true)
+	find("引导线草图", true)
+	if len(sent) != 0 {
+		t.Fatalf("expansion changed selection %v", sent)
+	}
+	r, _ := tt.Find("轮廓草图")
+	tt.ClickCount(r.Center(), 1)
+	st.Tree[2].Selected, st.Tree[4].Selected = true, true
+	s.publish(st)
+	tt.Frame()
+	tt.ClickCount(r.Center(), 2)
+	tt.RightClickAt(r.Center())
+	if len(sent) != 3 || !strings.Contains(sent[0], "\"select\"") || !strings.Contains(sent[1], "\"activate\"") || !strings.Contains(sent[2], "\"context\"") {
+		t.Fatalf("lost sketch actions %v", sent)
+	}
+	for _, msg := range sent {
+		if !strings.Contains(msg, "\"id\":\"s1\"") || !strings.Contains(msg, "\"sketch\"") {
+			t.Fatal(msg)
+		}
+	}
+	click("折叠 扫描1")
+	s.filter.Set("引导线")
+	tt.Frame()
+	find("扫描1", true)
+	find("引导线草图", true)
+	find("轮廓草图", false)
+	click("清除")
+	find("引导线草图", false)
+	click("展开 扫描1")
+	st.DocID = "p2"
+	s.publish(st)
+	tt.Frame()
+	find("引导线草图", false)
+}
+
 func TestNativeTreeSelectionBetweenClicks(t *testing.T) {
 	s := newWorkspace()
 	item := treeItem{Kind: "feature", ID: "f1", Label: "拉伸1"}

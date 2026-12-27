@@ -243,6 +243,82 @@ func TestSolidWorksNestedAssembly(t *testing.T) {
 	}
 }
 
+// Empty reference frames occur in otherwise populated mechanisms. Put
+// one between siblings and one after the last part, with distinct parents.
+func emptyFrameFixture(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/r5/flanged-slide.osa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := cad.UnmarshalAssembly(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := cad.NewAssemblyDoc("定位装配")
+	group := func(d *cad.AssemblyDoc, name string, model *cad.AssemblyDoc, x float64) *cad.AssemblyComponent {
+		p := cad.IdentityPose()
+		p.Pos.X = x
+		return &cad.AssemblyComponent{ID: d.NewID("c"), Name: name, PartName: name, InstanceNum: 1, Pose: p, Fixed: true, EmbeddedAssembly: model}
+	}
+	frame := func(d *cad.AssemblyDoc, x float64) *cad.AssemblyComponent {
+		c := group(d, "夹爪<1>", cad.NewAssemblyDoc("夹爪"), x)
+		c.SolidWorks = &cad.SolidWorksInstance{File: "夹爪.SLDASM", EmptyAssembly: true}
+		return c
+	}
+	child.Components = []*cad.AssemblyComponent{child.Components[0], frame(child, 7), child.Components[1]}
+	last := frame(root, -11)
+	root.Components = []*cad.AssemblyComponent{group(root, "滑台<1>", child, 20), last}
+	last.SolidWorks.Unavailable = true
+	if err := root.ValidateStructure(); err == nil {
+		t.Fatal("accepted a missing reference as an empty assembly")
+	}
+	last.SolidWorks.Unavailable = false
+	data, err := cad.MarshalAssembly(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "定位装配.osa")
+	if err = os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+func TestSolidWorksEmptyFrames(t *testing.T) {
+	requireSLDPRT(t)
+	s := newSolid()
+	if _, err := s.OpenPath(emptyFrameFixture(t)); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "frame.sldasm")
+	report, err := s.exportExact("sldasm", out)
+	if err != nil || report.Instances != 2 || report.Subassemblies != 3 || report.Parts != 2 {
+		t.Fatal("frame export", err, report)
+	}
+	opened := newSolid()
+	for run := 0; run < 2; run++ {
+		snap, r, err := opened.openSolidWorksAssembly(t.Context(), out, exchange.SolidWorksAssemblyOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.CachedDefinitions != 2*run || snap.ImportCacheHit != (run == 1) || r.Missing != 0 || r.Unsupported != 0 || r.Loaded != 2 || len(r.Instances) != 5 {
+			t.Fatal("frame import", r, snap.ImportCacheHit)
+		}
+		for i, x := range map[int]float64{2: 27, 4: -11} {
+			item := r.Instances[i]
+			if item.Status != "empty" || !item.Source.EmptyAssembly || item.World == nil || item.World.Pos.Sub(cad.V3(x, 0, 0)).Len() > 1e-7 {
+				t.Fatal("lost frame, order or placement", i, item)
+			}
+		}
+		tab := opened.ws.activeTab()
+		plan, err := tab.asmDoc.ExactAssembly(tab.asmBuild)
+		if err != nil || len(plan.EmptyGroups) != 2 || plan.EmptyGroups[0].BeforeInstance != 1 || plan.EmptyGroups[1].BeforeInstance != 2 {
+			t.Fatal("lost frame after reopen", err)
+		}
+	}
+}
+
 func machinedAssemblyFixture(t *testing.T) string {
 	t.Helper()
 	// Exercise the current standard parts and assembly machining in memory.

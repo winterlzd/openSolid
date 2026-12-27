@@ -71,7 +71,8 @@ public static class VerifySolidWorks {
         public int[] HiddenSolids;
         public double[] HiddenVolumes;
         public Paper[] Sheets;
-        public double[][] Placements;
+        public double[][] Placements, GroupPlacements;
+        public Instance[] InstanceGeometry;
         public string Active;
     }
 
@@ -80,23 +81,112 @@ public static class VerifySolidWorks {
         public double WidthMM, HeightMM, Scale;
     }
 
-    // GetComponents(false) is unordered. Match each leaf once, even when
-    // several instances are coincident or share a virtual definition.
-    static void CheckPlacements(object[] items, Expected expected) {
-        var target = expected.Placements.ToList();
-        foreach (var item in items.Cast<Component2>()) {
-            if (((ModelDoc2)item.GetModelDoc2()).GetType() != 1) continue;
-            var m = (double[])item.Transform2.ArrayData;
-            int index = target.FindIndex(p => p.Length == 13 && m.Length >= p.Length &&
-                Enumerable.Range(0, p.Length).All(i => Math.Abs(p[i] - m[i]) <= 1e-8));
-            if (index < 0) throw new IOException("Unexpected world transform for " + item.Name2);
-            target.RemoveAt(index);
+    public class Instance {
+        public int Solids;
+        public double VolumeMM3;
+    }
+
+    // Assembly features can modify just one instance of a shared part.
+    // Read the occurrence bodies, even when its definition was checked.
+    static Instance MeasureInstance(Component2 c) {
+        object info;
+        var bodies = c.GetBodies3(0, out info) as object[];
+        if (bodies == null || bodies.Length == 0)
+            throw new IOException("No solid bodies for " + c.Name2);
+        var result = new Instance { Solids = bodies.Length };
+        foreach (Body2 b in bodies) {
+            var values = b.GetMassProperties(1000) as double[];
+            if (values == null || values.Length < 4 || !(values[3] > 0) || Double.IsInfinity(values[3]))
+                throw new IOException("Missing body volume for " + c.Name2);
+            result.VolumeMM3 += SurfaceIntegral.Measure(b, true, values[3] * 1e9);
         }
-        if (target.Count != 0) throw new IOException("Missing part placements");
+        return result;
+    }
+
+    // Capture all positions before measuring bodies. Loading the mass
+    // properties of an original mechanism can trigger a fresh solve.
+    static void ReadPlacements(object[] items, Expected result, bool viewOnly = false) {
+        var parts = new List<Component2>();
+        var positions = new List<double[]>();
+        var groups = new List<double[]>();
+        foreach (var item in items.Cast<Component2>()) {
+            // In View Only a component can return the graphics document.
+            int type = DocumentType(item.GetPathName());
+            if (type <= 0) {
+                var model = item.GetModelDoc2() as ModelDoc2;
+                if (model != null) type = model.GetType();
+            }
+            if (type != 1 && type != 2 || item.Transform2 == null)
+                throw new IOException("Unresolved placement for " + item.Name2);
+            var m = ((double[])item.Transform2.ArrayData).Take(13).ToArray();
+            if (type == 1) {
+                parts.Add(item);
+                positions.Add(m);
+            } else groups.Add(m);
+        }
+        result.Placements = positions.ToArray();
+        result.GroupPlacements = groups.ToArray();
+        if (!viewOnly) result.InstanceGeometry = parts.Select(MeasureInstance).ToArray();
+    }
+
+    static bool SamePosition(double[] a, double[] b) {
+        return a.Length == 13 && b.Length == 13 &&
+            Enumerable.Range(0, 13).All(i => Math.Abs(a[i] - b[i]) <= 1e-8);
+    }
+
+    // GetComponents(false) is unordered. Match each occurrence once,
+    // including repeated positions and identical virtual definitions.
+    static void CheckPlacements(Expected measured, Expected expected, bool viewOnly = false) {
+        var parts = Enumerable.Range(0, expected.Placements.Length).ToList();
+        var groups = expected.GroupPlacements == null ? null : expected.GroupPlacements.ToList();
+        var geometry = expected.InstanceGeometry;
+        if (geometry != null && geometry.Length != parts.Count)
+            throw new IOException("Instance geometry count differs");
+        for (int i = 0; i < measured.Placements.Length; i++) {
+            var p = measured.Placements[i];
+            int index = parts.FindIndex(j => SamePosition(p, expected.Placements[j]));
+            if (index < 0) throw new IOException("Unexpected part position at occurrence " + (i + 1));
+            if (!viewOnly && geometry != null) {
+                Instance size = measured.InstanceGeometry[i];
+                index = parts.FindIndex(j => SamePosition(p, expected.Placements[j]) &&
+                    size.Solids == geometry[j].Solids && Math.Abs(size.VolumeMM3 - geometry[j].VolumeMM3) <=
+                    Math.Max(1e-6, geometry[j].VolumeMM3 * 1e-5));
+                if (index < 0) throw new IOException("Solid count or volume differs at occurrence " + (i + 1));
+            }
+            parts.RemoveAt(index);
+        }
+        if (parts.Count != 0) throw new IOException("Missing part placements");
+        if (groups == null) return; // Older sidecars only contain parts.
+        foreach (var m in measured.GroupPlacements) {
+            int index = groups.FindIndex(p => SamePosition(p, m));
+            if (index < 0) throw new IOException("Unexpected subassembly position");
+            groups.RemoveAt(index);
+        }
+        if (groups.Count != 0) throw new IOException("Missing subassembly placements");
+    }
+
+    // Reference search and status-bar updates can still be queued when
+    // OpenDoc6 returns. Give the UI time to process them before closing a
+    // resolved assembly. Only close the document we actually opened.
+    static void CloseChecked(ISldWorks sw, string file, ModelDoc2 doc) {
+        if (doc == null || !String.Equals(file, doc.GetPathName(), StringComparison.OrdinalIgnoreCase)) return;
+        bool assembly = doc.GetType() == 2;
+        if (assembly) {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            System.Threading.Thread.Sleep(1000);
+        }
+        string title = doc.GetTitle();
+        if (String.IsNullOrEmpty(title) || !String.Equals(file, doc.GetPathName(), StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Document changed during inspection");
+        sw.CloseDoc(title);
+        if (assembly) System.Threading.Thread.Sleep(750);
+        if (sw.GetDocumentCount() != 0)
+            throw new IOException("Session not empty after closing " + title);
     }
 
     static int DocumentType(string file) {
-        return Array.IndexOf(new[] {"", ".sldprt", ".sldasm", ".slddrw"}, Path.GetExtension(file).ToLowerInvariant());
+        return Array.IndexOf(new[] {"", ".sldprt", ".sldasm", ".slddrw"}, Path.GetExtension(file ?? String.Empty).ToLowerInvariant());
     }
 
     static Paper ReadPaper(Sheet sheet) {
@@ -160,6 +250,7 @@ public static class VerifySolidWorks {
         int errors = 0, warnings = 0;
         var mode = swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly;
         ModelDoc2 doc = null;
+        IOException placementError = null;
         try {
             doc = sw.OpenDoc6(file, type, (int)mode, "", ref errors, ref warnings);
             row["originalErrors"] = errors;
@@ -203,18 +294,51 @@ public static class VerifySolidWorks {
                 if (items.Length != actual.Components ||
                     items.Any(c => c.GetModelDoc2() == null || c.Transform2 == null))
                     throw new IOException("Missing or unresolved original component");
-                CheckPlacements(items, actual);
+                var source = new Expected();
+                ReadPlacements(items, source);
+                row["originalInstances"] = source.InstanceGeometry.Length;
+                try { CheckPlacements(source, actual); }
+                catch (IOException ex) { placementError = ex; }
             }
-            // Mass-property evaluation can update out-of-date mates in the
-            // source. Compare its saved component frames immediately on open.
+            // Evaluate volume after capturing the initial positions. Computing
+            // mass properties can trigger additional changes in the source.
             double volume = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "original");
             row["originalMM3"] = volume;
             if (Math.Abs(volume - actual.VolumeMM3) > Math.Max(1e-6, volume * 1e-5))
                 throw new IOException("Volume differs from original");
         } finally {
-            if (doc != null && String.Equals(file, doc.GetPathName(), StringComparison.OrdinalIgnoreCase))
-                sw.CloseDoc(doc.GetTitle());
+            CloseChecked(sw, file, doc);
         }
+        if (placementError == null) return;
+
+        // Resolving a mechanism can move its components even before a mass
+        // query. Check the saved display separately for diagnosis. This never
+        // turns a mismatch in normal mode into a passing comparison.
+        if (sw.GetDocumentCount() != 0) throw placementError;
+        doc = null;
+        errors = warnings = 0;
+        try {
+            mode |= swOpenDocOptions_e.swOpenDocOptions_ViewOnly;
+            doc = sw.OpenDoc6(file, type, (int)mode, "", ref errors, ref warnings);
+            row["viewErrors"] = errors;
+            row["viewWarnings"] = warnings;
+            if (doc == null || errors != 0 || doc.GetType() != type ||
+                !String.Equals(file, doc.GetPathName(), StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Cannot read saved assembly display");
+            var items = ((AssemblyDoc)doc).GetComponents(false) as object[] ?? new object[0];
+            var active = items.Cast<Component2>().Where(c => !c.IsSuppressed()).ToArray();
+            if (active.Length != actual.Components) throw new IOException("Saved component count differs");
+            var saved = new Expected();
+            ReadPlacements(active, saved, true);
+            CheckPlacements(saved, actual, true);
+            row["matchesSavedPlacements"] = true;
+        } catch (Exception e) {
+            row["matchesSavedPlacements"] = false;
+            row["savedPlacementError"] = e.Message;
+        } finally {
+            CloseChecked(sw, file, doc);
+        }
+        throw placementError;
     }
 
     static Expected Inspect(ISldWorks sw, string file, Dictionary<string, object> row) {
@@ -296,14 +420,16 @@ public static class VerifySolidWorks {
                     items.Cast<Component2>().Any(c => c.GetModelDoc2() == null || c.Transform2 == null))
                     throw new IOException("Missing or unresolved component");
                 row["components"] = actual.Components = items.Length;
-                actual.Placements = items.Cast<Component2>().Where(c => ((ModelDoc2)c.GetModelDoc2()).GetType() == 1)
-                    .Select(c => ((double[])c.Transform2.ArrayData).Take(13).ToArray()).ToArray();
+                ReadPlacements(items, actual);
+                row["checkedInstances"] = actual.InstanceGeometry.Length;
+                row["groupPlacements"] = actual.GroupPlacements.Length;
                 if (expected != null && items.Length != expected.Components)
                     throw new IOException("Component count differs from openSolid");
                 if (expected != null) {
                     if (items.Cast<Component2>().Any(c => !c.IsFixed()))
                         throw new IOException("Unexpected floating component");
-                    CheckPlacements(items, expected);
+                    CheckPlacements(actual, expected);
+                    row["compareInstanceGeometry"] = expected.InstanceGeometry != null;
                     row["placements"] = expected.Placements.Length;
                 }
             }
@@ -324,8 +450,11 @@ public static class VerifySolidWorks {
                 CheckSurfaces(rebuilt, actual, "before rebuild", 1e-7);
                 CheckVisibility(Bodies((PartDoc)doc, 0), expected ?? actual);
             }
-            if (expected != null && type == 2)
-                CheckPlacements((object[])((AssemblyDoc)doc).GetComponents(false), expected);
+            if (type == 2) {
+                var rebuilt = new Expected();
+                ReadPlacements((object[])((AssemblyDoc)doc).GetComponents(false), rebuilt);
+                CheckPlacements(rebuilt, actual);
+            }
             if (CheckBodies(doc) != checkedBodies) throw new IOException("Body count changed on rebuild");
             double after = type == 1 && actual.Solids == 0 ? 0 : Volume(doc, row, "rebuilt");
             row["rebuiltMM3"] = after;
@@ -333,8 +462,7 @@ public static class VerifySolidWorks {
                 throw new IOException("Volume changed on rebuild");
             return actual;
         } finally {
-            if (doc != null && String.Equals(file, doc.GetPathName(), StringComparison.OrdinalIgnoreCase))
-                sw.CloseDoc(doc.GetTitle());
+            CloseChecked(sw, file, doc);
         }
     }
 

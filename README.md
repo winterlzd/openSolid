@@ -129,7 +129,7 @@ bun run dev
 
 在 `desktop/` 中运行 `bun run build` 打包 macOS 应用。Windows 和 Linux 由 [GitHub Actions](.github/workflows/desktop.yml) 构建。
 
-**兼容性** · 桌面版可交换 FreeCAD `.FCStd` 零件几何，macOS、Windows 和 Linux 均提供 `.sldprt` 离线读取器，适用于部分闭合实体。可从部分新版文件恢复独立草图、几何关系和驱动尺寸。普通打开保留原实体。也可从「文件 → 重建 SOLIDWORKS 零件特征或装配配合…」尝试生成可编辑的拉伸、切除、整周旋转和柱根圆角。仅当精确重建与导入实体的双向差集为空且几何指标一致时才打开。部分参数与关联来自推断。三平台都可由 openSolid [离线导出 SOLIDWORKS 文件](desktop/GUIDE.md#实验性导出-solidworks-文件)，支持最终实体、固定装配和非关联图纸。已在 Windows 的 SOLIDWORKS 35.0.0 上只读打开样件并检查重建结果。Fusion `.f3d` 交换仍需原厂应用。[`.sldasm`](desktop/GUIDE.md#离线打开-solidworks-装配体) 默认保留保存时的固定姿态，可选择恢复部分顶层配合。`.slddrw` 可读取已保存的预览和部分静态矢量图元。暂不支持 `.f3z`。OCCT 用于受支持的零件重建及精确 STEP / IGES 交换。详见[桌面版说明](desktop/GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
+**兼容性** · 桌面版可交换 FreeCAD `.FCStd` 零件几何，macOS、Windows 和 Linux 均提供 `.sldprt` 离线读取器，可读取受支持的闭合实体和开放曲面。可从部分新版文件恢复独立草图、几何关系和驱动尺寸。普通打开保留原实体。也可从「文件 → 重建 SOLIDWORKS 零件特征或装配配合…」尝试生成可编辑的拉伸、切除、整周旋转和柱根圆角。仅当精确重建与导入实体的双向差集为空且几何指标一致时才打开。部分参数与关联来自推断。三平台都可由 openSolid [离线导出 SOLIDWORKS 文件](desktop/GUIDE.md#实验性导出-solidworks-文件)，支持最终实体、独立曲面、固定装配和非关联图纸。已在 Windows 的 SOLIDWORKS 2027 SP0 上只读打开样件并检查重建结果，见[验证记录与限制](desktop/SOLIDWORKS.md)。Fusion `.f3d` 交换仍需原厂应用。[`.sldasm`](desktop/GUIDE.md#离线打开-solidworks-装配体) 默认保留保存时的固定姿态，可选择恢复部分顶层配合。`.slddrw` 可读取已保存的预览和部分静态矢量图元。暂不支持 `.f3z`。OCCT 用于受支持的零件重建及精确 STEP / IGES 交换。详见[桌面版说明](desktop/GUIDE.md#freecadsolidworks-与-autodesk-fusion-零件交换)。
 
 ## 许可证
 

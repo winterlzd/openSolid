@@ -11,7 +11,13 @@ import (
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
+	"github.com/winterlzd/openSolid/desktop/internal/exchange"
 )
+
+type swExpectedInstance struct {
+	Solids    uint32
+	VolumeMM3 float64
+}
 
 type swExpectedSheet struct {
 	Name                     string
@@ -54,7 +60,7 @@ func swValidationCases(t *testing.T) []swValidationCase {
 	}
 	list := os.Getenv("OPEN_SOLID_SW_VERIFY_LIST")
 	if list == "" {
-		files = append(files, machinedAssemblyFixture(t))
+		files = append(files, machinedAssemblyFixture(t), emptyFrameFixture(t))
 	} else {
 		data, err := os.ReadFile(list)
 		if err != nil {
@@ -145,15 +151,17 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 			// Capture the source before writing. A stable rebuild of a
 			// partially populated file is not sufficient for interoperability.
 			var expected struct {
-				Solids         uint32
-				SurfaceFaces   uint32
-				SurfaceAreaMM2 float64
-				HiddenSolids   []uint32
-				Components     int
-				VolumeMM3      float64
-				Sheets         []swExpectedSheet
-				Active         string
-				Placements     [][]float64
+				Solids           uint32
+				SurfaceFaces     uint32
+				SurfaceAreaMM2   float64
+				HiddenSolids     []uint32
+				Components       int
+				VolumeMM3        float64
+				Sheets           []swExpectedSheet
+				Active           string
+				Placements       [][]float64
+				InstanceGeometry []swExpectedInstance
+				GroupPlacements  [][]float64
 			}
 			tab := s.ws.activeTab()
 			if d := tab.drwDoc; d != nil {
@@ -174,8 +182,32 @@ func TestSolidWorksInteropFiles(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					expected.Components += len(plan.EmptyGroups)
+					world := make([]cad.Pose, len(plan.Groups))
+					for i, group := range plan.Groups {
+						if i == 0 {
+							world[i] = cad.IdentityPose()
+							continue
+						}
+						world[i] = world[group.Parent].Mul(group.Pose)
+						expected.GroupPlacements = append(expected.GroupPlacements, swWorldPose(world[i]))
+					}
+					for _, frame := range plan.EmptyGroups {
+						expected.GroupPlacements = append(expected.GroupPlacements, swWorldPose(world[frame.Parent].Mul(frame.Pose)))
+					}
+					// Compare each pose with the exact geometry that belongs
+					// there. Equal totals can hide swapped machined parts.
+					defs := make([]swExpectedInstance, len(plan.Parts))
+					for i, def := range plan.Parts {
+						metrics, err := exchange.InspectPart(def, 0)
+						if err != nil {
+							t.Fatalf("cannot inspect assembly definition %d: %v", i, err)
+						}
+						defs[i] = swExpectedInstance{metrics.Model.Solids, metrics.Model.Volume}
+					}
 					for _, part := range plan.Instances {
 						expected.Placements = append(expected.Placements, swWorldPose(part.Pose))
+						expected.InstanceGeometry = append(expected.InstanceGeometry, defs[part.Part])
 					}
 				} else {
 					expected.Solids = report.Model.Solids

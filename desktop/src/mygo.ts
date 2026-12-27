@@ -3947,6 +3947,8 @@ export interface Snapshot {
  * File holds a basename only. It is never used to resolve a document.
  */
 export interface SolidWorksInstance {
+  /** Resolved configuration has no child references. */
+  emptyAssembly?: boolean;
   /** Saved Parasolid body after assembly machining. */
   bodyPartition?: boolean;
   /** New geometry fitted to a saved mesh, not original SOLIDWORKS history. */

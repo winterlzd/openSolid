@@ -8536,6 +8536,10 @@ func TestMCPSolidWorksAssemblyMateRecovery(t *testing.T) {
 	if num(r, "recoveredMateCount") != 1 || r["fixed"] != true || num(r["import"].(obj)["recoveredMates"].([]any)[0].(obj), "sourceId") != 42 || r["import"].(obj)["mixedInstances"] != nil || num(r["import"].(obj), "loadedDefinitions") != 1 {
 		t.Fatal(r)
 	}
+	reopened := c.mustTool("workspace", obj{"action": "open", "path": path, "params": obj{"recoverMates": true}})
+	if reopened["importCacheHit"] != true || num(reopened["import"].(obj), "cachedDefinitions") != 1 || reopened["docId"] == r["docId"] || num(reopened, "recoveredMateCount") != 1 {
+		t.Fatal(reopened)
+	}
 	m := c.mustTool("assembly", obj{"action": "inspect"})["mates"].([]any)[0].(obj)
 	if m["status"] != "satisfied" || m["kind"] != "distance" || num(m, "value") != 4 {
 		t.Fatal(m)

@@ -291,9 +291,6 @@ func checkAssemblyNode(doc *AssemblyDoc, depth int, nested bool, ancestors map[*
 	if depth > maxSubAssemblyDepth {
 		return 0, fmt.Errorf("子装配体嵌套深度超过上限 %d", maxSubAssemblyDepth)
 	}
-	if depth > 0 && len(doc.Components) == 0 {
-		return 0, fmt.Errorf("子装配体不能为空")
-	}
 	if doc.Study != nil {
 		if _, err := doc.Study.Intervals(); err != nil {
 			return 0, fmt.Errorf("运动研究参数无效，%w", err)
@@ -354,6 +351,9 @@ func checkAssemblyNode(doc *AssemblyDoc, depth int, nested bool, ancestors map[*
 			}
 			if c.ConfigurationID != "" {
 				return 0, fmt.Errorf("%s：子装配体组件不支持指定配置", c.Name)
+			}
+			if len(c.EmbeddedAssembly.Components) == 0 && !c.emptySWFrame() {
+				return 0, fmt.Errorf("%s：子装配体不能为空", c.Name)
 			}
 			subSize, err := checkAssemblyNode(c.EmbeddedAssembly, depth+1, true, ancestors, total)
 			if err != nil {

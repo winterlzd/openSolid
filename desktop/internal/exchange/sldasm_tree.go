@@ -44,6 +44,7 @@ type swAssemblyModel struct {
 type swUserComponent struct {
 	Reference string `xml:"swReference,attr"`
 	Value     string `xml:"swValue,attr"`
+	Streams   string `xml:"swBodyStreamNames,attr,omitempty"`
 	Transform string `xml:"swBodyXform,attr"`
 }
 type swOccurrence struct {
