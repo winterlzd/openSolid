@@ -215,6 +215,7 @@ func (s *Solid) importModel(path, format, sketchMode, configurationID string) (o
 }
 
 type exportTarget struct {
+	drives              map[string]exchange.JointDrive
 	allowAssemblySheets bool
 	displayAssembly     bool
 	displayPart         bool
@@ -786,6 +787,8 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 		spec.ext = "csv"
 	case "step-exact":
 		spec.ext = "step"
+	case "mjcf":
+		spec.ext = "xml"
 	case "urdf-glb":
 		spec.ext = "urdf"
 	}
@@ -816,9 +819,9 @@ func resolveExportFormatSpec(format string) exportFormatSpec {
 func SupportedExportFormats(kind DocKind) []string {
 	switch kind {
 	case DocKindPart:
-		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "fcstd", "sldprt", "f3d", "dxf", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "cut-csv", "pmi-csv", "design-csv"}
+		return []string{"stl", "obj", "3mf", "glb", "step", "step-exact", "iges", "brep", "fcstd", "sldprt", "f3d", "dxf", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "cut-csv", "pmi-csv", "design-csv"}
 	case DocKindAssembly:
-		return []string{"stl", "obj", "3mf", "glb", "urdf", "step", "step-exact", "sldasm", "motion-csv"}
+		return []string{"stl", "obj", "3mf", "glb", "urdf", "mjcf", "sdf", "usda", "step", "step-exact", "sldasm", "motion-csv"}
 	case DocKindDrawing:
 		return []string{"pdf", "pdf-all", "svg", "dxf", "slddrw"}
 	default:

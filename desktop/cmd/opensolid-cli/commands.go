@@ -802,7 +802,7 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 func cmdExport(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	formatFlag := fs.String("format", "", "Export format: step|step-exact|iges|sldprt|sldasm|slddrw|stl|obj|3mf|glb|urdf|dxf|svg|pdf|pdf-all")
+	formatFlag := fs.String("format", "", "Export format: step|step-exact|brep|iges|sldprt|sldasm|slddrw|stl|obj|3mf|glb|urdf|mjcf|sdf|usda|dxf|svg|pdf|pdf-all")
 	outFlag := fs.String("out", "", "Output file path (or directory/prefix for --config all / urdf)")
 	configFlag := fs.String("config", "", "Configuration name/ID or 'all' for batch export")
 	sketchIDFlag := fs.String("sketch", "", "Sketch ID for part DXF export")
@@ -813,7 +813,7 @@ func cmdExport(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if len(pos) != 1 || strings.TrimSpace(*formatFlag) == "" || strings.TrimSpace(*outFlag) == "" {
-		fmt.Fprintln(stderr, "usage: opensolid-cli export <file> --format step|step-exact|iges|sldprt|sldasm|slddrw|stl|obj|3mf|glb|urdf|dxf|svg|pdf|pdf-all --out <path> [--config all|name]")
+		fmt.Fprintln(stderr, "usage: opensolid-cli export <file> --format step|step-exact|brep|iges|sldprt|sldasm|slddrw|stl|obj|3mf|glb|urdf|mjcf|sdf|usda|dxf|svg|pdf|pdf-all --out <path> [--config all|name]")
 		return 2
 	}
 	inPath := pos[0]
@@ -1036,7 +1036,7 @@ func exportPartSingle(doc *cad.Document, build *cad.BuildResult, format, outPath
 		if err := writeFileAtomic(outPath, func(f *os.File) error { return cad.WriteDXF(f, sk) }); err != nil {
 			return "", 0, err
 		}
-	case "iges", "step-exact", "sldprt":
+	case "iges", "step-exact", "brep", "sldprt":
 		exactFmt := format
 		if exactFmt == "step-exact" {
 			exactFmt = "step"
@@ -1190,6 +1190,13 @@ func exportAssemblySingle(asm *cad.AssemblyDoc, build *cad.AssemblyBuildResult, 
 		if err := writeFileAtomic(outPath, func(f *os.File) error { return exchange.WriteAssemblyGLB(f, asm, build) }); err != nil {
 			return "", 0, err
 		}
+	case "mjcf", "sdf", "usda":
+		bundle, e := exchange.ExportSimulation(asm, build, format, nil)
+		if e != nil {
+			return "", 0, e
+		}
+		size, e := bundle.WriteSimulation(outPath, format, writeFileAtomic)
+		return format, size, e
 	case "urdf", "urdf-glb":
 		mode = "urdf"
 		var opts []exchange.URDFExportOptions

@@ -272,3 +272,28 @@ func TestSupportRejectsAmbiguousOrNonplanarReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestSimultaneousFaceChanges(t *testing.T) {
+	step := FaceStep{TopoHistoryDelta: TopoHistoryDelta{Modified: []TopoModifiedEntry{{OldTopoID: "b", NewTopoIDs: []TopoID{"c"}}, {OldTopoID: "a", NewTopoIDs: []TopoID{"b"}}}}}
+	b := &BuildResult{FaceHistory: []FaceStep{step}, BodyTess: []*Tessellation{{FaceGroups: []FaceGroup{{ID: "b"}, {ID: "c"}}}}}
+	for range 2 {
+		if got := faceAliases(b.FaceHistory); got["a"] != "b" || got["b"] != "c" {
+			t.Fatal(got)
+		}
+		if got := b.FaceDescendants("a"); got.NewTopoID != "b" {
+			t.Fatal(got)
+		}
+		slices.Reverse(step.Modified)
+	}
+	step.Modified[1].NewTopoIDs = []TopoID{"c"}
+	if _, err := b.liveFace("a"); err == nil {
+		t.Fatal("merged face resolved")
+	}
+	if got := b.FaceDescendants("a"); got.Status != TopoRefMerged {
+		t.Fatal(got)
+	}
+	ref := &FaceRef{TopoID: "a"}
+	if r := b.BodyTess[0].RemapRefs(&step.TopoHistoryDelta, []*FaceRef{ref}, nil); !r.HasConflicts() || r.Merges != 1 || ref.TopoID != "a" {
+		t.Fatal(r)
+	}
+}

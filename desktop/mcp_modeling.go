@@ -6709,3 +6709,11 @@ func compactIsolation(v *ViewIsolation) any {
 	n := len(v.IDs)
 	return map[string]any{"mode": v.Mode, "count": n, "ids": v.IDs[:min(n, 32)], "truncated": n > 32}
 }
+
+// Keep simulator payloads on disk, returning only the representation and units.
+func describeSimulation(out map[string]any, format string) {
+	out["lengthUnit"] = "m"
+	out["collision"] = "link-local-box"
+	out["fixedBase"] = true
+	out["visualMeshes"] = format != "usda"
+}

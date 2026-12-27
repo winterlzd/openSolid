@@ -3381,9 +3381,10 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 // --- 9. export ---
 
 type mcpExportArgs struct {
-	SkipReadback bool                      `json:"skipReadback,omitempty"`
-	Render       json.RawMessage           `json:"render,omitempty"`
-	Stock        *cad.WeldmentStockOptions `json:"stock,omitempty"`
+	Drives       map[string]exchange.JointDrive `json:"drives,omitempty"`
+	SkipReadback bool                           `json:"skipReadback,omitempty"`
+	Render       json.RawMessage                `json:"render,omitempty"`
+	Stock        *cad.WeldmentStockOptions      `json:"stock,omitempty"`
 	mcpRevisionGuard
 	BodyIndex   *int           `json:"bodyIndex,omitempty"`
 	BodyIndices mcpBodyIndices `json:"bodyIndices,omitempty"`
@@ -3403,6 +3404,9 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 	path := strings.TrimSpace(args.Path)
 	if format == "" || path == "" {
 		return nil, mcp.InvalidParamsError("format and path are required")
+	}
+	if len(args.Drives) > 0 && format != "mjcf" && format != "sdf" {
+		return nil, mcp.InvalidParamsError("params.drives requires mjcf or sdf")
 	}
 	if args.SkipReadback && !allowsQuickExport(format) {
 		return nil, mcp.InvalidParamsError("params.skipReadback requires step-exact or iges")
@@ -3459,7 +3463,7 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		a.svc.mu.Unlock()
 		return conflict, nil
 	}
-	target := exportTarget{frameID: args.FrameID, id: active.id, rev: active.rev, bodyIndices: indices, stock: args.Stock, skipReadback: args.SkipReadback}
+	target := exportTarget{drives: args.Drives, frameID: args.FrameID, id: active.id, rev: active.rev, bodyIndices: indices, stock: args.Stock, skipReadback: args.SkipReadback}
 	if err := target.checkFormat(format); err != nil {
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
@@ -3528,6 +3532,9 @@ func (a *mcpAdapter) handleExport(ctx context.Context, raw json.RawMessage) (*mc
 		size = fi.Size()
 	}
 	response := map[string]any{"docId": target.id, "revision": target.rev, "docKind": kind, "path": path, "format": format, "bytes": size}
+	if exchange.SimulationFormat(format) {
+		describeSimulation(response, format)
+	}
 	if allowsQuickExport(format) {
 		response["readbackVerified"] = verified
 	}

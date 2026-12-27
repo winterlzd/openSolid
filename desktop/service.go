@@ -805,11 +805,12 @@ func (s *Solid) pickDocumentIn(dir string) (string, error) {
 		Parent:      mygo.FocusedWindow(),
 		Title:       tr("打开文档"),
 		Filters: []mygo.FileFilter{
-			{Name: tr("所有支持的文档"), Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs", "fcstd", "sldprt", "sldasm", "slddrw", "f3d"}},
+			{Name: tr("所有支持的文档"), Extensions: []string{"osd", "osa", "osdrw", "json", "step", "stp", "iges", "igs", "brep", "fcstd", "sldprt", "sldasm", "slddrw", "f3d", "kicad_pcb", "gbr", "ger", "gm1", "gko", "gtl", "gbl"}},
+			{Name: "PCB · KiCad / 嘉立创 EasyEDA / Gerber", Extensions: []string{"kicad_pcb", "json", "gbr", "ger", "gm1", "gko", "gtl", "gbl"}},
 			{Name: tr("FreeCAD 零件"), Extensions: []string{"fcstd"}},
 			{Name: tr("SOLIDWORKS 文件（离线读取）"), Extensions: []string{"sldprt", "sldasm", "slddrw"}},
 			{Name: tr("Autodesk Fusion（需 OpenSolidExchange 加载项）"), Extensions: []string{"f3d"}},
-			{Name: tr("STEP / IGES 实体"), Extensions: []string{"step", "stp", "iges", "igs"}},
+			{Name: tr("STEP / IGES 实体"), Extensions: []string{"step", "stp", "iges", "igs", "brep"}},
 			{Name: tr("openSolid 零件"), Extensions: []string{"osd", "json"}},
 			{Name: tr("openSolid 装配体"), Extensions: []string{"osa"}},
 			{Name: tr("openSolid 工程图"), Extensions: []string{"osdrw"}},
@@ -1160,7 +1161,7 @@ func (s *Solid) exportDialog(format string, target exportTarget) (string, error)
 	hasBodies := false
 	switch kind {
 	case DocKindPart:
-		if ext == "urdf" || ext == "urdf-glb" {
+		if ext == "urdf" || ext == "urdf-glb" || exchange.SimulationFormat(ext) {
 			s.mu.Unlock()
 			return "", fmt.Errorf("URDF 导出仅适用于装配体文档")
 		}
@@ -1295,7 +1296,7 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 		}
 		return replaceFile(path, func(f *os.File) error { _, err := f.WriteString(data); return err })
 	}
-	if ext == "urdf" || ext == "urdf-glb" {
+	if ext == "urdf" || ext == "urdf-glb" || exchange.SimulationFormat(ext) {
 		s.mu.Lock()
 		t := s.ws.activeTab()
 		if err := target.validate(t); err != nil {
@@ -1318,6 +1319,20 @@ func (s *Solid) exportPathTo(format, path string, target exportTarget) error {
 		if err := t.asmDoc.CheckModel(t.asmBuild); err != nil {
 			s.mu.Unlock()
 			return err
+		}
+		if exchange.SimulationFormat(ext) {
+			bundle, err := exchange.ExportSimulation(t.asmDoc, t.asmBuild, ext, target.drives)
+			if err == nil {
+				_, err = bundle.WriteSimulation(path, ext, replaceFile)
+			}
+			if err != nil {
+				s.mu.Unlock()
+				return err
+			}
+			t.last = "已导出 " + strings.ToUpper(ext) + " " + filepath.Base(path)
+			t.rev++
+			s.unlockAndNotify(true)
+			return nil
 		}
 		var opts []exchange.URDFExportOptions
 		if ext == "urdf-glb" {

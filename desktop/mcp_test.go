@@ -11898,3 +11898,32 @@ func TestThumbnailGeometry(t *testing.T) {
 		t.Fatal("sheet bounds/clone")
 	}
 }
+
+func TestMCPBoardAndRobot(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "board.kicad_pcb")
+	if e := os.WriteFile(path, []byte(`(kicad_pcb (gr_rect(start 0 0)(end 10 5)(layer "Edge.Cuts")))`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	c.mustTool("workspace", map[string]any{"action": "open", "path": path})
+	s.mu.Lock()
+	tab := s.ws.activeTab()
+	valid := tab.dirty && tab.saveTarget() == "" && len(tab.partDoc.Sketches) == 1
+	s.mu.Unlock()
+	if !valid {
+		t.Fatal("expected unsaved editable PCB sketch")
+	}
+	c.mustTool("workspace", map[string]any{"action": "open", "path": "testdata/r5/limited-hinge.osa"})
+	for _, format := range []string{"mjcf", "sdf", "usda"} {
+		dst := filepath.Join(dir, "out."+format)
+		r := c.mustTool("export", map[string]any{"format": format, "path": dst})
+		if r["collision"] != "link-local-box" {
+			t.Fatal(r)
+		}
+		if info, e := os.Stat(dst); e != nil || info.Size() == 0 {
+			t.Fatal(e)
+		}
+	}
+}

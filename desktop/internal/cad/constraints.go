@@ -1066,6 +1066,10 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 	}
 	lambda := 1e-5
 	var jacobianScratch, normalScratch sketchMatrixScratch
+	// Retain the accepted state and reuse two independent trial buffers.
+	x := sol.readAll()
+	trial := make([]float64, len(x))
+	var trialResidual []float64
 	iters := 0
 	for iter := 0; iter < maxIter; iter++ {
 		iters = iter + 1
@@ -1073,7 +1077,6 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 		if cur <= tol {
 			return iters, cur
 		}
-		x := sol.readAll()
 		jac := sol.jacobianInto(active, r, includeDrag, &jacobianScratch)
 		hardRows := len(jac)
 		if includeDrag {
@@ -1100,12 +1103,12 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 				dx[i] *= limit / stepNorm
 			}
 		}
-		prev := slices.Clone(x)
+		copy(trial, x)
 		valid := true
 		for ai, vi := range active {
-			x[vi] += dx[ai]
+			trial[vi] += dx[ai]
 			kind := sol.varKind[vi]
-			if !isFinite(x[vi]) || kind < 0 && kind != -4 && x[vi] <= 0 {
+			if !isFinite(trial[vi]) || kind < 0 && kind != -4 && trial[vi] <= 0 {
 				valid = false
 				break
 			}
@@ -1117,21 +1120,21 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 			}
 			continue
 		}
-		sol.writeAll(x)
-		r2, _ := sol.residualsInto(includeDrag, nil, false)
-		if weightedSketchNorm(r2, w) < objective {
-			r = r2
+		sol.writeAll(trial)
+		trialResidual, _ = sol.residualsInto(includeDrag, trialResidual[:0], false)
+		if len(trialResidual) == len(r) && weightedSketchNorm(trialResidual, w) < objective {
+			x, trial = trial, x
+			r, trialResidual = trialResidual, r
 			lambda = math.Max(lambda*0.3, 1e-10)
 		} else {
-			sol.writeAll(prev)
+			sol.writeAll(x)
 			lambda *= 5
 		}
 		if lambda > 1e10 {
 			break
 		}
 	}
-	rFinal, _ := sol.residuals(includeDrag)
-	return iters, norm(rFinal)
+	return iters, norm(r)
 }
 
 // Solve uses coordinate differences for supported linear blocks, otherwise
@@ -1575,7 +1578,21 @@ func pivotedQRRowSpace(jac [][]float64, tol float64) (int, []int, [][]float64) {
 	return rank, order, qCols
 }
 
-func norm(v []float64) float64 { return math.Sqrt(squaredNorm(v)) }
+func norm(v []float64) float64 {
+	sum := squaredNorm(v)
+	if sum > 0 && !math.IsInf(sum, 1) {
+		return math.Sqrt(sum)
+	}
+	// Preserve tiny nonzero constraints and avoid overflowing while
+	// squaring a large, finite derivative.
+	var length float64
+	for _, x := range v {
+		if x != 0 {
+			length = math.Hypot(length, x)
+		}
+	}
+	return length
+}
 
 func squaredNorm(v []float64) float64 {
 	var s float64

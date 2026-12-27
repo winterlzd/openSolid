@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 	"github.com/winterlzd/openSolid/desktop/internal/exchange"
+	"github.com/winterlzd/openSolid/desktop/internal/pcb"
 )
 
 // DocKind classifies an open workspace document tab.
@@ -1378,6 +1379,20 @@ func (s *Solid) openDocumentData(path string, data []byte) (Snapshot, error) {
 }
 
 func (s *Solid) loadDocumentData(path string, data []byte, progress *progressJob) (Snapshot, error) {
+	if format := pcb.Format(path, data); format != "" {
+		doc, err := pcb.Import(path, format, data)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		tab := buildPartTab(doc, "", exchange.ActivatePart)
+		tab.dirty = true
+		tab.savedJSON = ""
+		tab.last = fmt.Sprintf("%s · 已导入 %d 个平面草图图元，仅机械参考，不含电气数据", format, len(doc.Sketches[0].Entities))
+		s.mu.Lock()
+		s.ws.attachPartIdentity(tab)
+		s.attachOpenedTabLocked(tab)
+		return s.unlockAndNotify(false), nil
+	}
 	kind := detectDocKind(path, data)
 	links := sourcePaths{dir: filepath.Dir(path)}
 

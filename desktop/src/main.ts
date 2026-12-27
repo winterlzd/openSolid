@@ -5943,6 +5943,7 @@ async function runCommand(id: string) {
         break;
       }
       case "export:step-exact":
+      case "export:brep":
       case "export:fcstd":
       case "export:f3d":
       case "export:sldprt":
@@ -5975,6 +5976,12 @@ async function runCommand(id: string) {
         await exportModelFile("glb");
         break;
 
+      case "export:mjcf":
+      case "export:sdf":
+      case "export:usda":
+        if (snap?.docType !== "assembly") throw new Error("请切换至装配体文档");
+        await exportModelFile(id.slice(7));
+        break;
       case "exportUrdf":
       case "export:urdf":
         if (!snap || snap.docType !== "assembly") throw new Error("URDF 导出仅适用于装配体文档");

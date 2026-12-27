@@ -23,7 +23,7 @@ func CheckPartHost(format string) error {
 func vendorRoot(format string) (string, error) {
 	var root string
 	switch format {
-	case "fcstd":
+	case "fcstd", "brep":
 		return "", nil
 	case "sldprt":
 		_, err := solidWorksReader()

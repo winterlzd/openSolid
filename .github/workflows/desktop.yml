@@ -59,6 +59,9 @@ jobs:
           OPEN_SOLID_MCP_DISABLED: "1"
         run: |
           set -euo pipefail
+          # The binding analyzer cannot resolve AppKit C handles. The
+          # packaged macOS host still uses cgo and its native Home tests.
+          if [[ "$RUNNER_OS" == macOS ]]; then export CGO_ENABLED=0; fi
           bun run generate
           git diff --exit-code -- src/mygo.ts
           bun x mygo vet
@@ -208,7 +211,12 @@ jobs:
             export OPEN_SOLID_TEST_ROOT=/opt/opensolid
             native=(xvfb-run -a -s "-screen 0 1920x1160x24 +extension GLX" dbus-run-session --)
           fi
-          ${native[@]+"${native[@]}"} go test -count=1 -timeout 240s -v -run '^TestPackagedDesktopSmoke$' .
+          if ! ${native[@]+"${native[@]}"} go test -count=1 -timeout 240s -v -run '^TestPackagedDesktopSmoke$' . 2>&1 | tee "$RUNNER_TEMP/desktop-smoke.log"; then
+            grep -E 'package_smoke_test.go:[0-9]+:|panic:|fatal error:' "$RUNNER_TEMP/desktop-smoke.log" | tail -4 | cut -c1-450 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            exit 1
+          fi
 
       - name: 验证 Windows WebView2 软件渲染及三维视口
         if: runner.os == 'Windows'

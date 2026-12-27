@@ -267,3 +267,20 @@ func TestSketchJacobianAnalyticAndStability(t *testing.T) {
 		t.Fatalf("empty residuals len = %d", len(j))
 	}
 }
+
+func TestExtremeSketchNorm(t *testing.T) {
+	for _, scale := range []float64{1e-210, 1e210} {
+		if got := norm([]float64{3 * scale, 4 * scale}) / scale; math.Abs(got-5) > 1e-12 || math.IsNaN(got) {
+			t.Fatal(got)
+		}
+	}
+}
+func BenchmarkSketchLMReuse(b *testing.B) {
+	sol, active := prepSolver(makeRotationInvariantRectSketch(30, 10, 15), SolveOptions{})
+	start := sol.readAll()
+	b.ReportAllocs()
+	for b.Loop() {
+		sol.writeAll(start)
+		sol.runLM(active, false, 30, 1e-8)
+	}
+}

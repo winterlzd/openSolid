@@ -30,18 +30,26 @@ func (b *BuildResult) liveFace(id TopoID) (TopoID, error) {
 		if slices.Contains(step.Deleted, id) {
 			return "", fmt.Errorf("面 %s 已删除，请重新选择参考", source)
 		}
-		for _, change := range step.Modified {
-			if change.OldTopoID != id {
-				continue
-			}
-			if change.WasSplit || len(change.NewTopoIDs) != 1 || change.NewTopoIDs[0] == "" {
-				return "", fmt.Errorf("面 %s 已分裂，请重新选择参考", source)
-			}
-			id = change.NewTopoIDs[0]
-			break
+		if len(step.Modified) == 0 {
+			continue
+		}
+		result := step.resolveExisting(id)
+		switch result.Status {
+		case TopoRefMerged:
+			return "", fmt.Errorf("面 %s 已合并，请重新选择参考", source)
+		case TopoRefSplit, TopoRefMissing:
+			return "", fmt.Errorf("面 %s 已分裂，请重新选择参考", source)
+		default:
+			id = result.NewTopoID
 		}
 	}
 	return id, nil
+}
+
+// A pick can originate at the feature that generated it.
+func (step FaceStep) resolveExisting(id TopoID) TopoRefOutcome {
+	step.Generated = nil
+	return step.ResolveTopoID(id, nil)
 }
 
 // Resolve aliases in reverse history order, once per selection set. Only a
@@ -57,18 +65,35 @@ func faceAliases(history []FaceStep) map[TopoID]TopoID {
 		if aliases == nil {
 			aliases = make(map[TopoID]TopoID)
 		}
-		for _, old := range step.Deleted {
-			aliases[old] = ""
-		}
-		for _, change := range step.Modified {
-			var target TopoID
-			if !change.WasSplit && len(change.NewTopoIDs) == 1 {
-				target = change.NewTopoIDs[0]
-				if next, ok := aliases[target]; ok {
-					target = next
+		// All replacements in a feature are simultaneous. Only follow
+		// descendants from later features, never another sibling rename.
+		nextStep := map[TopoID]TopoID{}
+		parents := map[TopoID]TopoID{}
+		for _, m := range step.Modified {
+			for _, child := range m.NewTopoIDs {
+				if old, ok := parents[child]; ok && old != m.OldTopoID {
+					parents[child] = ""
+				} else {
+					parents[child] = m.OldTopoID
 				}
 			}
-			aliases[change.OldTopoID] = target
+		}
+		for _, m := range step.Modified {
+			var target TopoID
+			if !m.WasSplit && len(m.NewTopoIDs) == 1 && parents[m.NewTopoIDs[0]] == m.OldTopoID {
+				target = m.NewTopoIDs[0]
+				if successor, ok := aliases[target]; ok {
+					target = successor
+				}
+			}
+			if prev, ok := nextStep[m.OldTopoID]; ok && prev != target {
+				target = ""
+			}
+			nextStep[m.OldTopoID] = target
+		}
+		maps.Copy(aliases, nextStep)
+		for _, old := range step.Deleted {
+			aliases[old] = ""
 		}
 	}
 	return aliases
@@ -145,21 +170,26 @@ func (b *BuildResult) FaceDescendants(id TopoID) TopoRefOutcome {
 		return outcome
 	}
 	ids := faceSet{id: true}
-	split := false
+	split, merged := false, false
 	for _, step := range b.FaceHistory {
-		for _, change := range step.Modified {
-			if !ids[change.OldTopoID] {
-				continue
-			}
-			delete(ids, change.OldTopoID)
-			for _, child := range change.NewTopoIDs {
-				ids[child] = true
-			}
-			split = split || change.WasSplit
+		if len(step.Deleted)+len(step.Modified) == 0 {
+			continue
 		}
-		for _, old := range step.Deleted {
-			delete(ids, old)
+		next := faceSet{}
+		for old := range ids {
+			result := step.resolveExisting(old)
+			switch result.Status {
+			case TopoRefSplit, TopoRefMerged:
+				split = split || result.Status == TopoRefSplit
+				merged = merged || result.Status == TopoRefMerged
+				for _, child := range result.Candidates {
+					next[child] = true
+				}
+			case TopoRefRemapped, TopoRefUnchanged:
+				next[result.NewTopoID] = true
+			}
 		}
+		ids = next
 	}
 	seen := faceSet{}
 	for _, body := range b.BodyTess {
@@ -184,6 +214,9 @@ func (b *BuildResult) FaceDescendants(id TopoID) TopoRefOutcome {
 	}
 	if split && len(seen) > 0 {
 		outcome.Status = TopoRefSplit
+		outcome.Candidates = slices.Sorted(maps.Keys(ids))
+	} else if merged && len(ids) > 0 {
+		outcome.Status = TopoRefMerged
 		outcome.Candidates = slices.Sorted(maps.Keys(ids))
 	} else if ids[id] {
 		outcome.Status, outcome.NewTopoID = TopoRefUnchanged, id

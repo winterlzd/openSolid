@@ -1232,6 +1232,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "exportStl", label: "导出 STL 网格…", icon: "export" },
       { id: "export:step-exact", label: "导出精确 STEP…", icon: "export" },
       { id: "export:iges", label: "导出精确 IGES…", icon: "export" },
+      { id: "export:brep", label: "导出 OCCT B-Rep (.brep)…", icon: "export" },
       { id: "export:fcstd", label: "导出 FreeCAD 零件 (.FCStd)…", icon: "export" },
       { id: "export:f3d", label: "导出 Autodesk Fusion (.f3d，需加载项)…", icon: "export" },
       { id: "export:solidworks", label: "导出 SOLIDWORKS 文件（实验性）…", icon: "export" },
@@ -1240,6 +1241,9 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
       { id: "export:3mf", label: "导出 3MF…", icon: "export" },
       { id: "export:glb", label: "导出 GLB (.glb)…", icon: "export" },
       { id: "export:urdf", label: "导出 URDF (.urdf)…", icon: "export" },
+      { id: "export:mjcf", label: "导出 MuJoCo (.xml)…", icon: "export" },
+      { id: "export:sdf", label: "导出 Gazebo (.sdf)…", icon: "export" },
+      { id: "export:usda", label: "导出 OpenUSD 物理代理 (.usda)…", icon: "export" },
       { id: "export:slicer", label: "发送到切片软件 (3MF/STL)…", icon: "export" },
       { separator: true },
       { id: "drw:exportSvg", label: "导出工程图 SVG…", icon: "export" },
@@ -1349,7 +1353,7 @@ const MENUBAR_MENUS: { id: string; label: string; items: ContextMenuItem[] }[] =
 
 let topbarInitialized = false;
 let latestTopBar: TopBarState;
-const exactExports = new Set(["step-exact", "iges", "fcstd", "sldprt", "sldasm", "f3d"]);
+const exactExports = new Set(["step-exact", "iges", "brep", "fcstd", "sldprt", "sldasm", "f3d"]);
 function exactUnavailable(s: SnapshotEx, partOnly = false): string {
   if (s.docType === "assembly" && partOnly) return "装配体精确交换请选择 STEP";
   if (s.docType !== "part" && s.docType !== "assembly") return "请切换至零件或装配体文档";
@@ -1500,7 +1504,7 @@ export function renderTopBar(state: TopBarState, onCommand: (cmd: string) => voi
           }
           return it;
         }
-        if (it.id === "export:urdf") {
+        if (["export:urdf","export:mjcf","export:sdf","export:usda"].includes(it.id ?? "")) {
           if (latestTopBar.snapshot.docType !== "assembly") {
             return { ...it, disabled: true, reason: "URDF 导出仅适用于装配体文档" };
           }

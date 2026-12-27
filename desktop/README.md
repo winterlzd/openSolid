@@ -158,3 +158,9 @@ Windows 优先使用 WebView2 的硬件渲染。三维视口创建失败时会�
 [法兰轴套总成示例](scripts/ai-flange/README.md)演示四种参数化零件、孔阵列驱动的安装件、精确配合间隙、工程图和 STEP 回读。`validate_drawing` 可按尺寸 ID 核对公称值，检查图框、尺寸引用和明细表。整组交付时，保存装配和工程图可用 `params.relativeSources:true` 保留同目录链接。自由文本说明仍需单独更新。
 
 [使用与验证指南](GUIDE.md) · [构建与测试](GUIDE.md#快速开始与验证) · [已实现能力](GUIDE.md#已实现能力) · [已知限制](GUIDE.md#已知边界与当前限制) · [MCP 工具参考](MCP.md)
+
+## 精确交换、PCB 和机器人（3.5）
+
+- 用「文件 → 打开」读取 OCCT 原生 `.brep`。零件可导出 B-Rep 并回读核对几何。FreeCAD 的已保存形状走同一 OCCT 路径。需要配套 OCCT 7.9.3 工作进程。对必须保留精确曲面的特征启用严格 B-Rep。网格 STEP 是单独的近似选项。
+- PCB 文件会创建未保存的零件和一张可编辑的 XY 草图。单位为毫米。检查闭环后自行指定板厚并拉伸。KiCad 读取板级 Edge.Cuts 的直线、矩形、圆和三点弧。嘉立创 EDA 标准版 PCB JSON 读取第 10 层 TRACK、CIRCLE 和顶层 HOLE、VIA。Gerber RS-274X 支持 FS 绝对坐标、毫米或英寸、直线和多象限圆弧中心线及圆形闪光。未实现铜皮布尔、焊盘堆叠、网络、封装内几何和嘉立创专业版工程。请用板框层做机械参考。
+- 装配体支持 MuJoCo MJCF、Gazebo SDF 1.9 和 OpenUSD USDA 物理代理。CLI 使用 `export model.osa --format mjcf --out robot.xml`，也可用 `sdf` 或 `usda` 和同名后缀。固定根连杆，沿用 URDF 配合生成树和 SI 单位。MJCF、SDF 引用相邻 meshes 目录中的显示 STL，需一起复制。碰撞体使用连杆局部包围盒，孔和凹槽被填平。USDA 只输出关节、刚体、质量、质心和盒形代理。闭环机构、控制器和真实接触参数需在仿真器中复核。

@@ -47,13 +47,14 @@ type TopoRefOutcome struct {
 type TopoRemapReport struct {
 	Outcomes []TopoRefOutcome `json:"outcomes,omitempty"`
 	Remapped int              `json:"remapped"`
+	Merges   int              `json:"merges"`
 	Splits   int              `json:"splits"`
 	Missing  int              `json:"missing"`
 }
 
 // HasConflicts reports whether any reference split or became missing.
 func (r TopoRemapReport) HasConflicts() bool {
-	return r.Splits > 0 || r.Missing > 0
+	return r.Merges > 0 || r.Splits > 0 || r.Missing > 0
 }
 
 // IsEmpty reports whether delta contains no modified, generated, or deleted records.
@@ -97,12 +98,27 @@ func (d *TopoHistoryDelta) ResolveTopoID(oldID TopoID, liveIDs map[TopoID]bool) 
 	case len(ids) == 0:
 	case split:
 		out.Status, out.Candidates = TopoRefSplit, ids
+	case modified && d.hasOtherParent(oldID, ids[0]):
+		out.Status, out.Candidates = TopoRefMerged, ids
 	case ids[0] == oldID:
 		out.Status, out.NewTopoID = TopoRefUnchanged, oldID
 	default:
 		out.Status, out.NewTopoID = TopoRefRemapped, ids[0]
 	}
 	return out
+}
+
+// A many-to-one mapping can silently move a downstream feature across
+// a former boundary. Require an explicit rebind, even if one ID survives.
+func (d *TopoHistoryDelta) hasOtherParent(old, child TopoID) bool {
+	if d != nil {
+		for _, m := range d.Modified {
+			if m.OldTopoID != "" && m.OldTopoID != old && slices.Contains(m.NewTopoIDs, child) && !slices.Contains(d.Deleted, m.OldTopoID) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ComposeDeltas tracks the original roots separately from generated entities.
@@ -271,6 +287,8 @@ func (t *Tessellation) RemapRefs(delta *TopoHistoryDelta, faceRefs []*FaceRef, e
 				refreshFaceRef(ref, fg)
 			}
 			report.Remapped++
+		case TopoRefMerged:
+			report.Merges++
 		case TopoRefSplit:
 			report.Splits++
 		case TopoRefMissing:
@@ -303,6 +321,8 @@ func (t *Tessellation) RemapRefs(delta *TopoHistoryDelta, faceRefs []*FaceRef, e
 				refreshEdgeRef(ref, eg)
 			}
 			report.Remapped++
+		case TopoRefMerged:
+			report.Merges++
 		case TopoRefSplit:
 			report.Splits++
 		case TopoRefMissing:
@@ -369,6 +389,9 @@ func (t *Tessellation) RemapSupportRefs(delta *TopoHistoryDelta, sketches []*Ske
 				applySupportFace(sk, faceRef, fg)
 			}
 			report.Remapped++
+		case TopoRefMerged:
+			report.Merges++
+			recordErr(sk.ID, fmt.Errorf("支撑面 %s 已合并至 %v，请重新绑定（support_merged）", res.OldTopoID, res.Candidates))
 		case TopoRefSplit:
 			report.Splits++
 			recordErr(sk.ID, fmt.Errorf("支撑面 %s 已分裂为多个子面 %v（support_split）", res.OldTopoID, res.Candidates))

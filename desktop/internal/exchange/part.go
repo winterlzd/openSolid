@@ -74,7 +74,7 @@ func deflateEntry(ctx context.Context, dst io.Writer, data []byte, level int) er
 }
 
 func IsPartFormat(format string) bool {
-	return format == "fcstd" || format == "sldprt" || format == "f3d"
+	return format == "brep" || format == "fcstd" || format == "sldprt" || format == "f3d"
 }
 
 func createPartFile(path string, write func(io.Writer) error) error {
@@ -119,20 +119,27 @@ func importForeignPart(ctx context.Context, path, format string) (*cad.ImportedB
 		return nil, err
 	}
 	step := filepath.Join(dir, "model.step")
-	if format == "fcstd" {
-		raw, e := freeCADShape(path)
+	if format == "fcstd" || format == "brep" {
+		var raw []byte
+		if format == "brep" {
+			var buf bytes.Buffer
+			err = copyPartFile(&buf, path)
+			raw = buf.Bytes()
+		} else {
+			raw, err = freeCADShape(path)
+		}
+		if err != nil {
+			return nil, err
+		}
+		// Keep the native shape and its topology through the worker boundary.
+		body, e := rebuildPartContext(ctx, &cad.ExactPlan{BRep: raw})
 		if e != nil {
 			return nil, e
 		}
-		// Reuse the isolated worker's analytic B-Rep reader and STEP
-		// validation. The normal STEP import supplies the display cache.
-		err = createPartFile(step, func(w io.Writer) error {
-			_, e := EvaluateContext(ctx, &cad.ExactPlan{BRep: raw}, "step", w)
-			return e
-		})
-	} else {
-		err = convertVendor(ctx, format, path, step)
+		body.Name, body.Format = filepath.Base(path), format
+		return body, nil
 	}
+	err = convertVendor(ctx, format, path, step)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +176,7 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 			return e
 		})
 	}
-	if retained != "" || pending != "" {
+	if retained != "" || pending != "" || format == "brep" || format == "fcstd" {
 		// Always inspect the current OCCT model, even for a pristine base.
 		report, err = EvaluateContext(ctx, plan, "", nil)
 	} else {
@@ -184,8 +191,8 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 	dst := filepath.Join(dir, "part."+format)
 	solidWorks := format == "sldprt"
 	var check *cad.ImportedBody
-	if format == "fcstd" {
-		body, _, e := importWithContext(ctx, step, "step", nil)
+	if format == "fcstd" || format == "brep" {
+		body, e := rebuildPartContext(ctx, plan)
 		if e != nil {
 			return Report{}, e
 		}
@@ -193,7 +200,13 @@ func exportForeignPart(ctx context.Context, plan *cad.ExactPlan, format string, 
 		if e != nil {
 			return Report{}, e
 		}
-		err = createPartFile(dst, func(out io.Writer) error { return writeFreeCAD(ctx, out, raw) })
+		err = createPartFile(dst, func(out io.Writer) error {
+			if format == "brep" {
+				_, e := out.Write(raw)
+				return e
+			}
+			return writeFreeCAD(ctx, out, raw)
+		})
 	} else if solidWorks {
 		style.Material = strings.TrimSpace(style.Material)
 		if style.Density == 0 {

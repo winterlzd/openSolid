@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "3.4.0"
+	mcpServerVersion = "3.5.0"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -379,14 +379,14 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "PDF/SVG/DXF. params.skipReadback for step-exact/iges. Offline SOLIDWORKS (experimental).",
+		Description: "OCCT brep, robot mjcf/sdf/usda, PDF/SVG/DXF. params.skipReadback for step-exact/iges. Offline SOLIDWORKS (experimental).",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",
 			"required": []string{"format", "path"},
 			"properties": map[string]any{
 				"params":   objT,
-				"format":   map[string]any{"enum": []string{"render", "design-csv", "cut-csv", "motion-csv", "cam-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "fcstd", "sldprt", "sldasm", "slddrw", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
+				"format":   map[string]any{"enum": []string{"render", "design-csv", "cut-csv", "motion-csv", "cam-csv", "pmi-csv", "flat-dxf", "flat-step", "flat-iges", "bend-csv", "step-exact", "iges", "brep", "urdf", "mjcf", "sdf", "usda", "fcstd", "sldprt", "sldasm", "slddrw", "f3d", "step", "stl", "3mf", "obj", "glb", "pdf", "pdf-all", "svg", "dxf"}},
 				"path":     strT,
 				"frameId":  strT,
 				"sketchId": strT,

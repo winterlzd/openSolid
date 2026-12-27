@@ -29,6 +29,7 @@ type URDFExportOptions struct {
 	MeshFormat     URDFMeshFormat // "stl" (default) or "glb"
 	MeshPackageURI string         // Prefix in <mesh filename="...">, default "meshes/"
 	UnitScale      float64        // mm -> m scale factor, default 0.001
+	BoxCollision   bool           // Use a separate local bounding box for contact.
 	IncludeHidden  bool           // Include Hidden components
 }
 
@@ -81,7 +82,8 @@ type urdfMeshRef struct {
 }
 
 type urdfGeometry struct {
-	Mesh *urdfMeshRef `xml:"mesh"`
+	Mesh *urdfMeshRef `xml:"mesh,omitempty"`
+	Box  *urdfBox     `xml:"box,omitempty"`
 }
 
 type urdfColor struct {
@@ -557,6 +559,15 @@ func ExportAssemblyURDF(asm *cad.AssemblyDoc, res *cad.AssemblyBuildResult, opts
 				Geometry: urdfGeometry{
 					Mesh: &urdfMeshRef{Filename: meshURI},
 				},
+			}
+			if opt.BoxCollision {
+				lo, hi := exportMesh.Bounds()
+				size := hi.Sub(lo)
+				if !(size.X > 0 && size.Y > 0 && size.Z > 0) {
+					return nil, fmt.Errorf("连杆 %s 无有效碰撞体积", lName)
+				}
+				link.Collision.Geometry = urdfGeometry{Box: &urdfBox{formatVec3(size)}}
+				link.Collision.Origin = urdfOriginFromVec(lo.Add(hi).Scale(.5).Add(offsetMM.Scale(scale)))
 			}
 		} else {
 			link.Inertial = &urdfInertial{

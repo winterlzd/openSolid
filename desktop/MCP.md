@@ -46,7 +46,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "3.4.0"`
+- **服务标识**：`name: "openSolid"`，`version: "3.5.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -2200,3 +2200,13 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 ```
 
 `inspect` 的 `what=sketches` 返回已标记自动关系的 `inferredIds`。通过 `add_relation` 重复添加同一关系会复用原标识。整线水平／竖直与对应两端点的同向关系等价，交换重合点顺序也不会重复添加。
+
+### 3.5 原生几何和仿真
+
+`workspace(action="open",path=...)` 可打开 .brep、.kicad_pcb、嘉立创标准版 PCB JSON 或 Gerber (.gbr/.ger/.gko/.gm1/.gtl/.gbl)。PCB 只生成机械参考草图。用 `export` 的 `format="brep"` 回读校验原生零件。严格建模使用 `requireExact=true`。
+
+装配体导出支持 urdf、mjcf、sdf 或 usda。MJCF 与 SDF 可在 params.drives 按 URDF 关节名设置非负 damping 与 friction。仅 MJCF 可用 mimic 指定同类关节，关系为当前关节坐标 = offset + ratio × 目标关节坐标，ratio 不能为零。角度用弧度，长度用米。示例需要装配中存在对应关节。
+
+```json
+{"format":"mjcf","path":"/path/to/robot.xml","params":{"drives":{"joint_1":{"damping":0.05,"friction":0.01}}}}
+```

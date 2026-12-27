@@ -108,8 +108,9 @@ func sketchSteps(e *Entity, x float64, kind int) (float64, float64) {
 // iterations; the next finite difference must start with zeroes, including
 // entries not written by the sparsity stencil.
 type sketchMatrixScratch struct {
-	rows [][]float64
-	data []float64
+	rows    [][]float64
+	data    []float64
+	perturb []float64
 }
 
 func (m *sketchMatrixScratch) reset(rows, cols int) [][]float64 {
@@ -133,10 +134,18 @@ func (sol *solver) jacobianInto(active []int, rBase []float64, drag bool, scratc
 		return jac
 	}
 	p := sol.stencilFor(active, len(rBase), drag)
-	rp, rm := make([]float64, 0, len(rBase)), make([]float64, 0, len(rBase))
+	// Keep perturbations private to this solve. Limit slice capacity so
+	// a changing residual count cannot overwrite the neighboring buffer.
+	n, m := len(active), len(rBase)
+	size := 2*(n+m) + sol.nvars()
+	scratch.perturb = slices.Grow(scratch.perturb[:0], size)[:size]
+	buf := scratch.perturb
+	plus, minus := buf[:n:n], buf[n:2*n:2*n]
+	buf = buf[2*n:]
+	rp, rm := buf[:0:m], buf[m:m:2*m]
 	base := sol.readAll()
-	x := slices.Clone(base)
-	plus, minus := make([]float64, len(active)), make([]float64, len(active))
+	x := buf[2*m:]
+	copy(x, base)
 	for ai, vi := range active {
 		plus[ai], minus[ai] = sketchSteps(sol.varEntity[vi], base[vi], sol.varKind[vi])
 	}
@@ -155,7 +164,7 @@ func (sol *solver) jacobianInto(active []int, rBase []float64, drag bool, scratc
 			ai := col.index
 			x[active[ai]] = base[active[ai]]
 			interval := plus[ai] - minus[ai]
-			if interval <= 0 {
+			if interval <= 0 || !isFinite(interval) || len(rp) != m || len(rm) != m {
 				continue
 			}
 			for _, r := range col.rows {
