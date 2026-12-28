@@ -63,7 +63,7 @@ func TestProfileNamesSurviveTraversalAndReplacement(t *testing.T) {
 	if _, err = ResolvePlanarFace(lost.Bodies, side); err == nil {
 		t.Fatal("retired face ID reused")
 	}
-	if raw, err = cp.Marshal(); err != nil || !strings.Contains(string(raw), `"version": 18`) {
+	if raw, err = cp.Marshal(); err != nil || !strings.Contains(string(raw), `"version": 53`) {
 		t.Fatal(err)
 	}
 	reopened, err := UnmarshalDocument(raw)
