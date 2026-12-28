@@ -26,7 +26,8 @@ namespace opensolid_desktop {
 // A meridian may close along a segment of the axis (e.g. the diameter
 // of a sphere). An isolated point of contact gives a pinched solid. Use
 // actual trimmed edges, including interior extrema between sketch points.
-inline void validateMeridian(const TopoDS_Face &face, const gp_Ax1 &axis) {
+// Report a quadratic at a pole so a full turn can avoid a periodic seam.
+inline bool validateMeridian(const TopoDS_Face &face, const gp_Ax1 &axis) {
     const auto plane = BRepAdaptor_Surface(face).Plane();
     const gp_Dir radial = plane.Axis().Direction().Crossed(axis.Direction());
     const auto project = [&](const gp_Pnt &p) {
@@ -34,6 +35,7 @@ inline void validateMeridian(const TopoDS_Face &face, const gp_Ax1 &axis) {
     };
     const double tol = Precision::Confusion();
     int side = 0;
+    bool quadraticPole = false;
     const auto observe = [&](double r) {
         if (!std::isfinite(r)) throw std::invalid_argument("旋转轮廓与轴线的间距无效");
         if (std::abs(r) <= tol) return;
@@ -98,6 +100,7 @@ inline void validateMeridian(const TopoDS_Face &face, const gp_Ax1 &axis) {
                 };
                 double A, B, C;
                 if (c->Degree() == 2) {
+                    quadraticPole |= startOn || endOn;
                     // For positive weights, D(t)^2 r'(t) / 2 equals
                     // d01 (1-t)^2 + d02 t (1-t) + d12 t^2.
                     const double w0 = c->Weight(1), w1 = c->Weight(2), w2 = c->Weight(3);
@@ -142,5 +145,6 @@ inline void validateMeridian(const TopoDS_Face &face, const gp_Ax1 &axis) {
     }
     if (!side || onAxis.Extent() != poles.Extent())
         throw std::invalid_argument("旋转轮廓仅允许以外环直线沿轴闭合");
+    return quadraticPole;
 }
 } // namespace opensolid_desktop

@@ -13,6 +13,37 @@ func (f *Feature) meridianNormal() Vec2 {
 	return V2(0, 1)
 }
 
+const meridianAxisTol = 1e-7
+
+// A single revolution face with both poles on the axis can fail OCCT's
+// validity checks. Keep one pole per face, including for partial turns so
+// that editing the angle does not change the subdivision. Only the native
+// wire is split: picking, moments and contour identities use the source.
+func (section chordSection) revolutionParams(normal Vec2) ([]float64, error) {
+	if err := checkQuadraticAxis(section.spans, Vec2{}, normal, true); err != nil {
+		return nil, err
+	}
+	if len(section.spans) == 1 {
+		q := section.spans[0]
+		if math.Abs(q.start.Dot(normal)) <= meridianAxisTol && math.Abs(q.end.Dot(normal)) <= meridianAxisTol {
+			section.spans = q.halves()
+		}
+	}
+	return section.encode(nil), nil
+}
+
+// Homogeneous de Casteljau at t=1/2 yields weights (1,h,h) and
+// (h,h,1), h=(1+w)/2. A geometric rescaling of each triple normalizes
+// its endpoints to 1 without changing the curve or its shared tangent.
+func (q quadraticSpan) halves() []quadraticSpan {
+	rho := q.weight / (1 + q.weight)
+	left := q.start.Add(q.control.Sub(q.start).Scale(rho))
+	right := q.end.Add(q.control.Sub(q.end).Scale(rho))
+	mid := left.Add(right.Sub(left).Scale(.5))
+	w := math.Sqrt((1 + q.weight) * .5)
+	return []quadraticSpan{{q.start, left, mid, w}, {mid, right, q.end, w}}
+}
+
 // The slot is the union of radius width/2 disks along the centre arc.
 // Its radial range includes both round caps. A smooth slot cannot terminate
 // with a straight edge along the axis, so even a single contact is invalid.
@@ -50,7 +81,7 @@ func checkArcSlotAxis(e *Entity, origin, normal Vec2) error {
 // even when the entire curve has positive clearance. Only the closing line
 // may lie along the axis. Internal span joins are never meridian poles.
 func checkQuadraticAxis(spans []quadraticSpan, origin, normal Vec2, chord bool) error {
-	const tol = 1e-7
+	const tol = meridianAxisTol
 	if len(spans) == 0 {
 		return fmt.Errorf("二次曲线旋转缺少有效的截面")
 	}

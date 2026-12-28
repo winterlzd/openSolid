@@ -163,19 +163,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: 在 Chrome 中验证 OCCT 选区、撤销重做和复杂特征重建
+      - name: 验证 OCCT 精确特征重建和选区，Linux 另测 Chrome 交互
         id: profile_checks
-        if: runner.os == 'Linux'
-        env:
-          OPEN_SOLID_E2E_BROWSER: "1"
-          OPEN_SOLID_E2E_FOCUS: advanced
-          OPEN_SOLID_E2E_TIMEOUT_MS: "45000"
+        shell: bash
         run: |
-          set -o pipefail
-          export OPEN_SOLID_OCCT_WORKER="$PWD/resources/linux-amd64/occt/opensolid-occt"
-          test -x "$OPEN_SOLID_OCCT_WORKER"
-          cases='^Test(BrowserInteractions$|NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap)'
-          go test -count=1 -timeout=600s -v -run "$cases" ./internal/exchange . 2>&1 | tee "$RUNNER_TEMP/desktop-tests.log"
+          set -euo pipefail
+          # stage-occt exports the host's absolute path. An empty path
+          # would let the native tests skip silently.
+          test -n "$OPEN_SOLID_OCCT_WORKER"
+          cases='NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap'
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export OPEN_SOLID_E2E_BROWSER=1 OPEN_SOLID_E2E_FOCUS=advanced OPEN_SOLID_E2E_TIMEOUT_MS=45000
+            cases='BrowserInteractions$|'"$cases"
+          fi
+          go test -count=1 -timeout=600s -v -run "^Test($cases)" ./internal/exchange . 2>&1 | tee "$RUNNER_TEMP/desktop-tests.log"
 
       - name: 验证 SLDPRT 两种导入模式、特征树和 Python 几何比较
         if: runner.os == 'Linux'

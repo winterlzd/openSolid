@@ -25,6 +25,33 @@ func conicMeridianPart(e *cad.Entity, a, b cad.Vec2) (*cad.Document, *cad.Featur
 // cold replay through the STEP writer and reader after a document save.
 func TestNativeConicRevolution(t *testing.T) {
 	requireOCCT(t)
+	t.Run("poles after angle and weight edits", func(t *testing.T) {
+		a, b := cad.V2(-6, 0), cad.V2(14, 0)
+		e := &cad.Entity{Kind: cad.EntityConic, Pts: []cad.Vec2{a, b, {X: 4, Y: 5}}, Rho: .5}
+		d, f := conicMeridianPart(e, a, b)
+		// Revolve the polynomial then the hyperbolic segment with the
+		// same poles. The integrals are pi * integral(y^2 dx).
+		prev := checkBodyHistory(t, d, nil, 1, 200*math.Pi/3, 4)
+		// A slender profile exposes a reversed periodic seam on STEP
+		// import if a face reaches the pole over the whole turn.
+		e.Pts[2].Y = 1
+		prev = checkBodyHistory(t, d, prev, 1, 8*math.Pi/3, 4)
+		e.Pts[2].Y = 5
+		e.Rho = 2. / 3
+		v := 4000 * math.Pi * (1 - math.Acosh(2)/math.Sqrt(3)) / 9
+		prev = checkBodyHistory(t, d, prev, 1, v, 4)
+		f.Angle = 150
+		checkBodyHistory(t, d, prev, 1, v*150/360, 4)
+	})
+	t.Run("circular segment on chord", func(t *testing.T) {
+		const r = 6.
+		a, b := cad.V2(-r, 0), cad.V2(r, 0)
+		w := math.Sqrt(.5)
+		d, f := conicMeridianPart(&cad.Entity{Kind: cad.EntityConic, Pts: []cad.Vec2{a, b, {Y: -r}}, Rho: w / (1 + w)}, a, b)
+		f.Axis, f.AxisEntityID = "entity", "chord"
+		// y = r - sqrt(2*r^2 - x^2), -r <= x <= r.
+		checkBodyHistory(t, d, nil, 1, math.Pi*r*r*r*(10./3-math.Pi), 0)
+	})
 	t.Run("parabolic two-direction", func(t *testing.T) {
 		a, b := cad.V2(-4, 12), cad.V2(12, 12)
 		d, f := conicMeridianPart(&cad.Entity{Kind: cad.EntityParabola, Pts: []cad.Vec2{{X: 4, Y: 12}, {X: 4, Y: 8}, a, b}}, a, b)

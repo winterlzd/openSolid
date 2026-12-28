@@ -1659,9 +1659,9 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 | `partial_ellipse` | `rx`、`ry`、`center`、`angleDeg`、`startAngleDeg`、`endAngleDeg` 和 `cw`。椭圆参数角随半轴一起旋转。 | 连接首尾端点 |
 | `centerpoint_arc_slot` | `center`、中心线 `radius`、总宽 `width`、起止角 `startAngleDeg` 和 `endAngleDeg`、顺时针 `cw`。 | 两段同心圆弧及两段半圆 |
 
-四种截面均支持直壁拉伸、旋转及对应的切除。前三项用一条曲线和它的弦闭合，截面不带孔，不使用薄壁或拔模。已有草图可以用 `sketchId`。以 `sketch(action="check_profile")` 的 `exact.area` 检查面积，`exact.quadratics` 是分段后的二次曲线数。圆弧槽按圆弧计数。`inspect(what="sketches")` 返回的 `startAngleRad` 和 `endAngleRad` 使用弧度。
+四种截面均支持直壁拉伸、旋转及对应的切除。前三项用一条曲线和它的弦闭合，截面不带孔，不使用薄壁或拔模。已有草图可以用 `sketchId`。以 `sketch(action="check_profile")` 的 `exact.area` 检查面积，`exact.quadratics` 是草图截面中的二次曲线段数。圆弧槽按圆弧计数。`inspect(what="sketches")` 返回的 `startAngleRad` 和 `endAngleRad` 使用弧度。
 
-旋转时，截面应位于轴的一侧。闭合弦可以整段在轴上，曲线内部和圆弧槽不得接触或穿过轴。可用草图 X、Y 轴，或以 `axis:"entity"` 和 `axisEntityId` 指定直线或中心线。下例把半椭圆绕长轴旋转一周，生成体积为 `60π` mm³ 的椭球。精确重建需使用配套的 OCCT 交换组件。
+旋转时，截面应位于轴的一侧。闭合弦可以整段在轴上，曲线内部和圆弧槽不得接触或穿过轴。单段二次曲线绕闭合弦旋转时，内核将曲线精确分成两段，使每个旋转面只包含一个轴上端点。旋转一整圈还会沿角度方向分割闭合接缝。草图的分段数与选区标识保持不变。可用草图 X、Y 轴，或以 `axis:"entity"` 和 `axisEntityId` 指定直线或中心线。下例把半椭圆绕长轴旋转一周，生成体积为 `60π` mm³ 的椭球。精确重建需使用配套的 OCCT 交换组件。
 
 ```json
 {"newPart":true,"requireExact":true,"ops":[{"type":"feature","params":{"kind":"revolve","plane":"front","axis":"x","angle":360,"profile":{"kind":"partial_ellipse","rx":5,"ry":3,"endAngleDeg":180}}}]}

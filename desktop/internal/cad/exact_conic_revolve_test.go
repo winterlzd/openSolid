@@ -11,6 +11,73 @@ func meridianSketch(curve *Entity, a, b Vec2) *Sketch {
 	return &Sketch{ID: "profile", Plane: PlaneXY(), Entities: []*Entity{curve, {ID: "chord", Kind: EntityLine, Pts: []Vec2{b, a}}}}
 }
 
+func TestConicRevolutionSubdivision(t *testing.T) {
+	eval := func(q quadraticSpan, u float64) Vec2 {
+		s := 1 - u
+		a, b, c := s*s, 2*q.weight*u*s, u*u
+		return q.start.Scale(a).Add(q.control.Scale(b)).Add(q.end.Scale(c)).Scale(1 / (a + b + c))
+	}
+	for _, w := range []float64{.02, .5, 1, 2, 50} {
+		q := quadraticSpan{V2(-12, 0), V2(3, 13), V2(7, 0), w}
+		parts := q.halves()
+		if len(parts) != 2 || parts[0].start != q.start || parts[1].end != q.end || parts[0].end != parts[1].start {
+			t.Fatal("disconnected meridian", parts)
+		}
+		for i, piece := range parts {
+			// Normalizing weights reparametrizes a half by this projective map.
+			lambda := math.Sqrt((1 + w) / 2)
+			if i == 0 {
+				lambda = 1 / lambda
+			}
+			for _, u := range []float64{0, .15, .5, .78, 1} {
+				v := .5 * (float64(i) + lambda*u/(1-u+lambda*u))
+				if err := eval(piece, u).Dist(eval(q, v)); !(err <= 1e-11) {
+					t.Fatalf("w=%g piece=%d u=%g error=%g", w, i, u, err)
+				}
+			}
+		}
+	}
+}
+
+func TestConicRevolutionPoles(t *testing.T) {
+	for _, tc := range []struct {
+		axis    string
+		a, b, c Vec2
+	}{
+		{"x", V2(-10, 0), V2(10, 0), V2(0, -5)},
+		{"y", V2(0, -10), V2(0, 10), V2(-5, 1)},
+		{"entity", V2(7, -9), V2(13, -1), V2(6, -2)},
+	} {
+		s := meridianSketch(&Entity{Kind: EntityConic, Pts: []Vec2{tc.a, tc.b, tc.c}, Rho: .65}, tc.a, tc.b)
+		f := &Feature{Kind: FeatRevolve, Op: "boss", Axis: tc.axis}
+		if f.Axis == "entity" {
+			f.AxisEntityID = "chord"
+		}
+		for _, angle := range []float64{360, 123} {
+			f.Angle = angle
+			step, err := exactSweep(f, s)
+			if err != nil {
+				t.Fatal(tc.axis, err)
+			}
+			p := step.Values
+			if len(p) != 62 || p[34] != 3 || p[35] != 4 || p[44] != 4 || p[53] != 0 ||
+				p[38] != p[45] || p[39] != p[46] || p[42] != p[51] {
+				t.Fatalf("invalid split pole wire on %s: %v", tc.axis, p)
+			}
+		}
+		// Angle edits must not leave a subdivision in the source.
+		if got := s.ExactProfile(); !got.Eligible || got.Quadratics != 1 || got.Lines != 1 {
+			t.Fatalf("source profile changed: %+v", got)
+		}
+	}
+	a, b := V2(-10, 3), V2(10, 3)
+	s := meridianSketch(&Entity{Kind: EntityConic, Pts: []Vec2{a, b, V2(0, 8)}}, a, b)
+	step, err := exactSweep(&Feature{Kind: FeatRevolve, Op: "boss", Axis: "x", Angle: 360}, s)
+	if err != nil || len(step.Values) != 53 || step.Values[34] != 2 {
+		t.Fatal("unnecessary off-axis subdivision", step, err)
+	}
+}
+
 func TestConicRevolutionHiddenAxis(t *testing.T) {
 	// The chosen spans place the radial minima strictly between display
 	// vertices, including at the seam of the two half-ellipse spans.

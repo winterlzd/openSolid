@@ -12175,6 +12175,7 @@ func TestMCPConicRevolution(t *testing.T) {
 		{obj{"kind": "partial_ellipse", "rx": 5, "ry": 3, "endAngleDeg": 180}, 60 * math.Pi},
 		{obj{"kind": "parabola", "points": [][]float64{{0, 7.5}, {0, -2.5}, {-10, 0}, {10, 0}}}, 200 * math.Pi / 3},
 		{obj{"kind": "conic", "points": [][]float64{{-10, 0}, {10, 0}, {0, 5}}, "rho": .5}, 200 * math.Pi / 3},
+		{obj{"kind": "conic", "points": [][]float64{{-6, 0}, {6, 0}, {0, 6}}, "rho": math.Sqrt2 - 1}, math.Pi * 216 * (10./3 - math.Pi)},
 	} {
 		t.Run(str(tc.profile, "kind"), func(t *testing.T) {
 			s := newSolid()

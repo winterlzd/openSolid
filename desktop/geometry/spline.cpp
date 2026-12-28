@@ -15,6 +15,7 @@
 #include <GeomConvert.hxx>
 #include <Geom_Circle.hxx>
 #include <Precision.hxx>
+#include <ShapeUpgrade_ShapeDivideClosed.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TColgp_Array1OfPnt.hxx>
 #include <TopLoc_Location.hxx>
@@ -249,12 +250,21 @@ TopoDS_Shape splineSolid(const TopoDS_Shape &base, const std::vector<double> &p)
               "样条轮廓旋转参数无效");
         const bool vertical = p[13] == 1;
         const gp_Ax1 axis(gp_Pnt(0, 0, 0), vertical ? gp_Dir(0, 1, 0) : gp_Dir(1, 0, 0));
-        validateMeridian(face, axis);
+        const bool quadraticPole = validateMeridian(face, axis);
         shift.SetRotation(axis, -sign*p[15]*pi/180);
         BRepPrimAPI_MakeRevol revol(face.Moved(TopLoc_Location(shift)), axis,
                                     sign*(p[14]+p[15])*pi/180, Standard_True);
         check(revol.IsDone(), "样条轮廓旋转失败");
         result = revol.Shape();
+        if (quadraticPole && p[14]+p[15] == 360) {
+            // A periodic seam ending at a pole can acquire a reversed
+            // boundary on STEP readback, especially on slender conics.
+            // Trim the same revolution surface into two angular patches.
+            ShapeUpgrade_ShapeDivideClosed divide(result);
+            divide.SetNbSplitPoints(1);
+            check(divide.Perform(), "无法分割二次曲线旋转面的闭合接缝");
+            result = divide.Result();
+        }
     }
     check(!result.IsNull() && BRepCheck_Analyzer(result, Standard_True).IsValid(), "样条特征未能形成有效实体");
     return result.Moved(TopLoc_Location(placement));

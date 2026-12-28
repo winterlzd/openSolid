@@ -413,10 +413,11 @@ func solidProfileSteps(f *Feature, s *Sketch, forceRuled bool) ([]ExactStep, err
 			return nil, err
 		}
 		if profile != nil {
-			if err := checkQuadraticAxis(profile.spans, Vec2{}, f.meridianNormal(), true); err != nil {
+			params, err := profile.revolutionParams(f.meridianNormal())
+			if err != nil {
 				return nil, err
 			}
-			step, err := encodeSolidSweep(f, s, profile.encode(nil))
+			step, err := encodeSolidSweep(f, s, params)
 			if err != nil {
 				return nil, err
 			}
