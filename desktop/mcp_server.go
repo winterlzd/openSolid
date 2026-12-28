@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	mcpServerVersion = "3.5.1"
+	mcpServerVersion = "3.5.2"
 
 	mcpResourceWorkspace = "opensolid://workspace"
 	mcpResourceActiveDoc = "opensolid://document/active"
@@ -273,6 +273,7 @@ func (a *mcpAdapter) registerTools() {
 				"regions":          objArr,
 				"profileSketchIds": strArr,
 				"plane":            strT,
+				"axis":             strT,
 				"attach":           map[string]any{},
 				"faceTopoId":       strT,
 				"offset":           numT,
@@ -295,7 +296,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Preview/apply batch.",
+		Description: "Batch/preview.",
 		Annotations: dest, // A batch may delete an existing feature or datum.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -316,7 +317,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "Edit or repair history.",
+		Description: "Edit/repair.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

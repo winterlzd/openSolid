@@ -154,10 +154,16 @@ func (s *Sketch) analyticProfileCells() ([]ProfileCell, bool) {
 		}
 		supports = append(supports, support)
 	}
-	if len(cells) == 1 && len(cells[0].loop) == 1 && cells[0].loop[0].kind == exactEllipse &&
-		len(supports) == 1 && supports[0].kind == 0 {
-		if caps, ok := s.ellipticCaps(cells[0].loop[0], supports[0]); ok {
-			return caps, true
+	if len(cells) == 1 && len(cells[0].loop) == 1 && cells[0].loop[0].kind == exactEllipse {
+		ellipse := cells[0].loop[0]
+		if len(supports) == 1 && supports[0].kind == 0 {
+			if caps, ok := s.ellipticCaps(ellipse, supports[0]); ok {
+				return caps, true
+			}
+		} else if len(supports) > 1 {
+			if parts, ok := s.ellipticPartition(ellipse, supports); ok {
+				return parts, true
+			}
 		}
 	}
 	for _, c := range cells {

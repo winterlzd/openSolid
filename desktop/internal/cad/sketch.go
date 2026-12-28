@@ -26,6 +26,7 @@ const (
 // the constraint solver can move point coordinates and analytic parameters.
 type Entity struct {
 	profileArcMin int            // only set on temporary profile supports
+	ellipticTrim  bool           // arc derived from a complete ellipse in the selection graph
 	Projection    *ProjectionRef `json:"projection,omitempty"`
 	ID            string         `json:"id"`
 	Kind          EntityKind     `json:"kind"`

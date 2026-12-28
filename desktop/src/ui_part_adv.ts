@@ -1,4 +1,4 @@
-import { sideLabel, sidePlane, type StandardPlaneID } from "./standard_planes";
+import { isStandardPlane, sideLabel, sidePlane, type StandardPlaneID } from "./standard_planes";
 import type {
   Curve3DInput,
   DraftAnalysisResult,
@@ -109,11 +109,38 @@ export function resizeRadiusStations(values: number[], count: number): number[] 
   });
 }
 
+// The button groups only know standard datums. Keep the actual named
+// references separately until the user explicitly replaces them.
+export function editFeatureDatums(p: Pick<FeatureInput, "kind" | "axis" | "mirrorPlane">):
+  Pick<FeatureDraft, "axis" | "mirrorPlane" | "refAxisId" | "refPlaneId"> {
+  const {axis, kind, mirrorPlane} = p;
+  const standardAxis = axis === "x" || axis === "y" || axis === "z";
+  return {
+    axis: standardAxis ? axis : kind === "revolve" ? "y" : "z",
+    refAxisId: kind === "circularPattern" && !standardAxis ? axis || undefined : undefined,
+    mirrorPlane: isStandardPlane(mirrorPlane) ? mirrorPlane : "Front",
+    refPlaneId: (kind === "mirror" || kind === "splitBody") && !isStandardPlane(mirrorPlane)
+      ? mirrorPlane || undefined : undefined,
+  };
+}
+
+function usesAxisScale(d: PartAdvDraftFields): boolean {
+  return d.nonUniformScale ?? !!(d.scaleX || d.scaleY || d.scaleZ);
+}
+
+export function scaleMode(d: FeatureDraft, uniform: boolean): Partial<FeatureDraft> {
+  const factor = d.scaleFactor || d.scaleX || d.scaleY || d.scaleZ || 1;
+  return uniform
+    ? {nonUniformScale:false, scaleFactor:factor, scaleX:0, scaleY:0, scaleZ:0}
+    : {nonUniformScale:true, scaleX:factor, scaleY:factor, scaleZ:factor};
+}
+
 export function applyPartAdvDraftToInput(d: FeatureDraft & PartAdvDraftFields, out: FeatureInput): FeatureInput {
   const origin = d.kind === "sketchPattern" ? d.patternOrigin : undefined;
   if (origin && ![origin.x, origin.y, origin.z].every(Number.isFinite)) {
     throw new Error("请输入有效的阵列定位点坐标");
   }
+  const axisScale = d.kind === "scale" && usesAxisScale(d);
   const variable = d.kind === "fillet" && d.filletType === "variable";
   const stations = variable && d.radiusStations?.length ? d.radiusStations : undefined;
   const legacy = variable && !stations;
@@ -131,9 +158,11 @@ export function applyPartAdvDraftToInput(d: FeatureDraft & PartAdvDraftFields, o
     loftContinuity: (d.kind === "loft" || d.kind === "boundary") && !d.ruled && !d.blendEnds?.length &&
       (d.loftContinuity === "natural" || (!d.guideSketchIds?.length && (d.profileSketchIds?.length || 2) === 2)) ? d.loftContinuity : undefined,
     blendEnds: d.kind === "loft" || d.kind === "boundary" ? d.blendEnds : undefined,
-    scaleX: d.nonUniformScale ? d.scaleX : undefined,
-    scaleY: d.nonUniformScale ? d.scaleY : undefined,
-    scaleZ: d.nonUniformScale ? d.scaleZ : undefined,
+    axis: d.kind === "circularPattern" ? d.refAxisId || d.axis : out.axis,
+    mirrorPlane: d.kind === "mirror" || d.kind === "splitBody" ? d.refPlaneId || d.mirrorPlane : out.mirrorPlane,
+    scaleX: axisScale ? d.scaleX : undefined,
+    scaleY: axisScale ? d.scaleY : undefined,
+    scaleZ: axisScale ? d.scaleZ : undefined,
     threadOp: d.threadOp,
     threadStandard: d.threadStandard,
     threadSize: d.threadSize,
@@ -450,7 +479,7 @@ export function renderPartAdvFeatureFields(
 
   // 6. Extended Scale (Uniform + Non-Uniform XYZ)
   if (draft.kind === "scale") {
-    const nonUni = !!draft.nonUniformScale || !!(draft.scaleX || draft.scaleY || draft.scaleZ);
+    const nonUni = usesAxisScale(draft);
     body.appendChild(makeAdvGroup("比例缩放（支持非均匀 XYZ）", `
       <label class="pm-check"><input type="checkbox" id="adv-uniform" ${!nonUni ? "checked" : ""}/>统一比例缩放</label>
       ${!nonUni ? `
@@ -463,12 +492,7 @@ export function renderPartAdvFeatureFields(
     `));
     body.querySelector<HTMLInputElement>("#adv-uniform")?.addEventListener("change", (e) => {
       const uni = (e.target as HTMLInputElement).checked;
-      update(uni ? { nonUniformScale: false, scaleX: 0, scaleY: 0, scaleZ: 0 } : {
-        nonUniformScale: true,
-        scaleX: draft.scaleFactor || 1,
-        scaleY: draft.scaleFactor || 1,
-        scaleZ: draft.scaleFactor || 1,
-      });
+      update(scaleMode(draft, uni));
     });
     body.querySelector<HTMLInputElement>("#adv-scale")?.addEventListener("change", (e) => update({ scaleFactor: Number((e.target as HTMLInputElement).value) }));
     body.querySelector<HTMLInputElement>("#adv-sx")?.addEventListener("change", (e) => update({ scaleX: Number((e.target as HTMLInputElement).value), nonUniformScale: true }));
@@ -654,7 +678,7 @@ export function renderPartAdvFeatureFields(
     body.appendChild(makeAdvGroup("分割范围", bodyCheckboxes(selected)));
     bindBodies();
     body.querySelectorAll<HTMLButtonElement>("[data-sp]").forEach((b) =>
-      b.addEventListener("click", () => update({ mirrorPlane: b.dataset.sp as StandardPlaneID, sketchId: "" })));
+      b.addEventListener("click", () => update({ mirrorPlane: b.dataset.sp as StandardPlaneID, refPlaneId: undefined, mirrorPlaneFace: undefined, sketchId: "" })));
     body.querySelector<HTMLSelectElement>("#adv-sketch")?.addEventListener("change", (e) => update({ sketchId: (e.target as HTMLSelectElement).value }));
     body.querySelector<HTMLInputElement>("#adv-consume")?.addEventListener("change", (e) => update({ consumeCut: (e.target as HTMLInputElement).checked }));
     return true;

@@ -833,3 +833,48 @@ func TestStrictSTEPDoesNotReplaceWithMesh(t *testing.T) {
 		t.Fatal("a failed exact export overwrote the destination", err)
 	}
 }
+
+// A blind drill entirely inside the scaled body could pass a volume-only
+// check. Inspect the number of shells and the area after a second STEP read.
+func TestCLIExactScaleRebuild(t *testing.T) {
+	requireOCCTWorker(t)
+	for _, tc := range []struct {
+		file         string
+		faces        uint32
+		volume, area float64
+	}{
+		{"scale-after-cut", 9, (2400-25*math.Pi)*18*8 - 2*math.Pi, (2*(2400-25*math.Pi)+(200+10*math.Pi)*18)*4 + 4*math.Pi},
+		{"scale-arc-wall", 6, 3198 * math.Pi, 400*math.Pi + (2*math.Pi+4)*160 + 4*math.Pi},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			path := testdataPath("advanced/" + tc.file + ".osd")
+			code, output, errOut := runCLI("inspect", path, "--exact", "--json")
+			if code != 0 {
+				t.Fatal("cold inspect", code, errOut)
+			}
+			var response struct {
+				Report exchange.Report `json:"exactReport"`
+			}
+			if err := json.Unmarshal([]byte(output), &response); err != nil {
+				t.Fatal(err)
+			}
+			out := filepath.Join(t.TempDir(), "scaled.step")
+			if code, _, msg := runCLI("export", path, "--format", "step-exact", "--out", out); code != 0 {
+				t.Fatal("cold STEP export", code, msg)
+			}
+			readback, err := exchange.Import(out, "step")
+			if err != nil {
+				t.Fatal(err)
+			}
+			metrics, _, err := readback.ExchangeData()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range []cad.ExactMetrics{response.Report.Model, metrics} {
+				if m.Solids != 1 || m.Shells != 1 || m.Faces != tc.faces || math.Abs(m.Volume-tc.volume) > 1e-5 || math.Abs(m.Area-tc.area) > 1e-5 {
+					t.Fatalf("scaled side drill not open on expected wall: %+v, want volume %g and area %g", m, tc.volume, tc.area)
+				}
+			}
+		})
+	}
+}

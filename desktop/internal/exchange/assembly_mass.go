@@ -126,7 +126,8 @@ func readProductMoments(data []byte, volume float64, plan *cad.ExactAssemblyPlan
 // A heterogeneous part is integrated once as a whole and independently
 // per matched solid. A missing body or a disagreement invalidates the mass.
 func readBodyMass(data []byte, model cad.ExactMetrics, densities []float64) (cad.ExactMass, error) {
-	if len(densities) != int(model.Solids) {
+	// One material row can name multiple solids after a verified partition.
+	if len(densities) > int(model.Solids) {
 		return cad.ExactMass{}, fmt.Errorf("精确实体和材料数量不一致")
 	}
 	parts, err := decodeMoments(data, len(densities), 0)

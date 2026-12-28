@@ -1,0 +1,19 @@
+{
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type": "feature", "params": {
+      "kind": "extrude", "plane": "front", "depth": 18,
+      "profile": {"kind": "rect", "width": 60, "height": 40}
+    }},
+    {"type": "feature", "params": {
+      "kind": "extrude", "op": "cut", "plane": "front", "offset": -1, "depth": 20,
+      "profile": {"kind": "circle", "center": [15, 0], "radius": 5}
+    }},
+    {"type": "feature", "params": {"kind": "scale", "scaleFactor": 2}},
+    {"type": "feature", "params": {
+      "kind": "extrude", "op": "cut", "attach": "right", "depth": 2,
+      "profile": {"kind": "circle", "radius": 1}
+    }}
+  ]
+}

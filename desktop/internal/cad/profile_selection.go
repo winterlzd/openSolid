@@ -323,6 +323,9 @@ func (d *Document) profileInputs(f *Feature, base *Sketch, display bool) (profil
 			}
 			result.unsupported = err
 		} else if multi {
+			if selected.hasProfileEntity(EntityPartialEllipse) {
+				return result, fmt.Errorf("椭圆弧分区需要单个草图")
+			}
 			selected.inProfilePlane(base.Plane)
 			result.sketch.Entities = append(result.sketch.Entities, selected.Entities...)
 		} else {

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { FeatureInput, Snapshot } from "../src/mygo";
 import { defaultDraft, type FeatureDraft } from "../src/ui";
-import { applyPartAdvDraftToInput, resizeRadiusStations } from "../src/ui_part_adv";
+import { applyPartAdvDraftToInput, editFeatureDatums, resizeRadiusStations, scaleMode } from "../src/ui_part_adv";
 import { activeFeatureCommand, canThicken, knitSources, replacedSheets, surfaceDraft, surfaceInput, surfaceUnavailable } from "../src/ui_surface";
 
 const snap = {
@@ -166,4 +166,24 @@ test("point pattern anchors survive preview and editing without leaking to other
   expect(applyPartAdvDraftToInput({...edited, patternOrigin:undefined}, preview).patternOrigin).toBeUndefined();
   expect(applyPartAdvDraftToInput({...edited, kind:"curvePattern"}, preview).patternOrigin).toBeUndefined();
   expect(()=>applyPartAdvDraftToInput({...edited, patternOrigin:{...origin,x:NaN}},preview)).toThrow("定位点");
+});
+
+test("reopening a scale preserves XYZ overrides without the transient UI flag", () => {
+  const d = {...defaultDraft("scale",null,snap), scaleFactor:2, scaleX:1.5, scaleY:.8, scaleZ:1.25};
+  const input = applyPartAdvDraftToInput(d,d as FeatureInput);
+  expect([input.scaleFactor,input.scaleX,input.scaleY,input.scaleZ]).toEqual([2,1.5,.8,1.25]);
+  const uniform = {...d,...scaleMode({...d,scaleFactor:0},true)};
+  const edited = applyPartAdvDraftToInput(uniform,uniform as FeatureInput);
+  expect([edited.scaleFactor,edited.scaleX,edited.scaleY,edited.scaleZ]).toEqual([1.5,undefined,undefined,undefined]);
+});
+
+test("reopening a named datum preserves the exact mirror plane and circular axis", () => {
+  for (const [kind,axis,mirrorPlane] of [
+    ["mirror","","plane-12"],["circularPattern","ax-6",""],["mirror","","Left"],["circularPattern","x",""],
+  ] as const) {
+    const d = {...defaultDraft(kind,null,snap),...editFeatureDatums({kind,axis,mirrorPlane})};
+    const input = applyPartAdvDraftToInput(d,d as FeatureInput);
+    if (kind==="mirror") expect(input.mirrorPlane).toBe(mirrorPlane);
+    else expect(input.axis).toBe(axis);
+  }
 });

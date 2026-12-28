@@ -343,7 +343,7 @@ func ClassifyFeature(d *Document, build *BuildResult, f *Feature, exactSourceEli
 			zh = "精确阵列需要可精确重建的源特征或实例"
 			en = "Exact patterns require a repeatable analytic source feature or instance"
 		} else if d != nil {
-			items, err := d.patternPlacements(f)
+			items, err := d.patternPlacementsAt(f, build)
 			if err != nil {
 				tier, zh, en = ExactSupportMeshOnly, err.Error(), "Check the requested pattern, analytic positions and path"
 			} else if len(items) > 2047 {

@@ -8,6 +8,7 @@ import (
 // ExtrudeOptions are a boss or cut extrusion's parameters.
 type ExtrudeOptions struct {
 	selected []LoopSet
+	inclined bool // Projected generators cannot represent curved wall intersections.
 	// Generated profiles may use matched angular samples on opposed
 	// walls. Retain the generating entity for each such display chord.
 	sampledSpans spanIndex
@@ -87,8 +88,16 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		spans = s.cornerSpans()
 	}
 	byEntity := !opts.Thin && !drafted && (opts.sampledSpans != nil || len(s.Corners) > 0 || s.hasProfileEntity(EntitySpline))
+	segmentDraft := drafted && s.hasProfileEntity(EntityArc)
 	traceArcs := !drafted && (s.hasProfileEntity(EntityArc) || s.hasConicWall())
 	for ri, reg := range regions {
+		if segmentDraft && len(spans) > 0 {
+			if handled, err := m.previewArcDraft(s, opts, stations, reg, ri, spans, featureID); err != nil {
+				return nil, err
+			} else if handled {
+				continue
+			}
+		}
 		loops := append([][]Vec2{reg.Outer}, reg.Holes...)
 		loops0, err := draftLoopsAt(loops, spans, stations[0].offset)
 		if err != nil {

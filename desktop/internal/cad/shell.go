@@ -473,6 +473,7 @@ func ScaleMesh(m *Mesh, factor float64, about Vec3) *Mesh {
 		for k, sf := range m.Faces {
 			sf.Origin = about.Add(sf.Origin.Sub(about).Scale(factor))
 			sf.Radius *= math.Abs(factor)
+			sf.MajorRadius *= math.Abs(factor)
 			out.Faces[k] = sf
 		}
 	}

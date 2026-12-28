@@ -60,9 +60,10 @@ type Sketch struct {
 
 // SupportRef records persistent parametric support lineage for a sketch.
 type SupportRef struct {
-	Kind string   `json:"kind"` // "standard" | "refPlane" | "refFrame" | "face"
-	ID   string   `json:"id"`   // "Front"|"Top"|"Right"|"Left" or RefPlane.ID / RefFrame.ID
-	Face *FaceRef `json:"face,omitempty"`
+	Kind  string              `json:"kind"` // "standard" | "refPlane" | "refFrame" | "face"
+	ID    string              `json:"id"`   // "Front"|"Top"|"Right"|"Left" or RefPlane.ID / RefFrame.ID
+	Face  *FaceRef            `json:"face,omitempty"`
+	Frame *SketchSupportFrame `json:"frame,omitempty"`
 }
 
 func (ref *SupportRef) Clone() *SupportRef {
@@ -70,6 +71,10 @@ func (ref *SupportRef) Clone() *SupportRef {
 		return nil
 	}
 	cp := *ref
+	if ref.Frame != nil {
+		frame := *ref.Frame
+		cp.Frame = &frame
+	}
 	if ref.Face != nil {
 		face := *ref.Face
 		cp.Face = &face

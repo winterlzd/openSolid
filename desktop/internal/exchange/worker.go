@@ -535,7 +535,11 @@ func evaluatePartContext(ctx context.Context, plan *cad.ExactPlan, format string
 	if err != nil {
 		return Report{}, err
 	}
-	return evaluateRequest(ctx, mode, format, w, nil, densities, nil, func(f io.Writer) error {
+	return evaluateRequest(ctx, mode, format, w, nil, densities, nil, partRequest(plan, supports))
+}
+
+func partRequest(plan *cad.ExactPlan, supports []float64) func(io.Writer) error {
+	return func(f io.Writer) error {
 		if err := writeRequest(f, plan); err != nil || len(supports) == 0 {
 			return err
 		}
@@ -543,7 +547,7 @@ func evaluatePartContext(ctx context.Context, plan *cad.ExactPlan, format string
 			return err
 		}
 		return binary.Write(f, binary.LittleEndian, supports)
-	})
+	}
 }
 
 // EvaluateAssembly reconstructs each part once. The OCCT job applies rigid

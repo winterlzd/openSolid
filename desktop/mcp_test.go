@@ -12281,3 +12281,172 @@ func TestMCPProfileNesting(t *testing.T) {
 		t.Fatal("incorrect nesting", levels)
 	}
 }
+
+func exactRebuildExample(t *testing.T, name string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/advanced/" + name + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch map[string]any
+	if err := json.Unmarshal(raw, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if batch["requireExact"] != true {
+		t.Fatalf("example %s lost strict mode", name)
+	}
+	batch["requireExact"] = exchange.Available()
+	return batch
+}
+
+func TestMCPArcDraftWithHole(t *testing.T) {
+	type obj = map[string]any
+	c := referenceClient(t, newSolid())
+	r := c.mustTool("build_part", exactRebuildExample(t, "arc-draft"))
+	// Integral of the changing circular segment minus the bore frustum.
+	const want = 835.3074120889
+	v := num(r["summary"].(obj), "volume")
+	if math.Abs(v-want) > 5 || exchange.Available() && math.Abs(v-want) > .001 {
+		t.Fatalf("arc with round bore: %g, want %g", v, want)
+	}
+}
+
+func TestMCPExactScale(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	// The off-centre bore changes the origin about which the solid scales.
+	// A subsequent blind hole must start on the displaced right wall.
+	batch := exactRebuildExample(t, "scale-after-cut")
+	result := c.mustTool("build_part", batch)
+	items := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)
+	if len(items) != 4 || num(items[2].(obj), "scaleFactor") != 2 {
+		t.Fatal("scale not described", items)
+	}
+	if exchange.Available() {
+		volume := num(result["summary"].(obj), "volume")
+		want := (2400-25*math.Pi)*18*8 - 2*math.Pi
+		if math.Abs(volume-want) > .001 {
+			t.Fatalf("scaled geometry %g, want %g", volume, want)
+		}
+		s.mu.Lock()
+		tab := s.ws.activeTab()
+		pos := tab.partDoc.Sketch(tab.partDoc.Features[3].SketchID).Plane.Origin.X
+		metrics := tab.partBuild.Kernel.Metrics
+		s.mu.Unlock()
+		wantX := 60 + 15*25*math.Pi/(2400-25*math.Pi)
+		if math.Abs(pos-wantX) > 1e-7 || metrics == nil || metrics.Shells != 1 || metrics.Faces != 9 {
+			t.Fatalf("wrong drill support at %g, want %g, model %+v", pos, wantX, metrics)
+		}
+	}
+	for _, p := range []obj{{"kind": "scale", "scaleX": 2}, {"kind": "scale", "scaleFactor": 1, "scaleY": -2}} {
+		if _, bad, _ := c.callTool("create_feature", p); !bad {
+			t.Fatalf("accepted invalid scale %+v", p)
+		}
+	}
+	c.mustTool("create_feature", obj{"kind": "scale", "scaleX": 1.05, "scaleY": 1, "scaleZ": 1})
+	items = c.mustTool("inspect", obj{"what": "features"})["features"].([]any)
+	if len(items) != 5 || num(items[4].(obj), "scaleX") != 1.05 || num(items[4].(obj), "scaleZ") != 1 {
+		t.Fatal("invalid trial changed history", items)
+	}
+}
+
+func TestMCPArcDraft(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+	c.mustTool("sketch", obj{"action": "add_entities", "entities": []obj{
+		{"kind": "circle", "pts": []obj{{"x": 0, "y": 0}}, "radius": 10},
+		{"kind": "line", "pts": []obj{{"x": -15, "y": 0}, {"x": 15, "y": 0}}},
+	}})
+	id := s.State().Sketch.ID
+	c.mustTool("sketch", obj{"action": "finish"})
+	angle := math.Atan(.17) * 180 / math.Pi
+	p := obj{"kind": "extrude", "sketchId": id, "contourPoints": [][]float64{{0, 4}}, "depth": 5, "draft": angle}
+	result := c.mustTool("build_part", obj{"requireExact": exchange.Available(), "ops": []obj{{"type": "feature", "params": p}}})
+	v := num(result["summary"].(obj), "volume")
+	if math.Abs(v-898.9328627778634) > 5 || exchange.Available() && math.Abs(v-898.9328627778634) > .001 {
+		t.Fatal("drafted segment volume", v)
+	}
+	feature := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj)
+	in, err := s.GetFeature(str(feature, "id"))
+	if err != nil || len(in.ContourIDs) != 1 || math.Abs(num(feature, "draft")-angle) > .0001 {
+		t.Fatal("lost cell or draft", feature, err)
+	}
+}
+
+func TestMCPInstanceDatum(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("build_part", obj{"newPart": true, "requireExact": exchange.Available(), "ops": []obj{
+		{"type": "ref_geom", "params": obj{"action": "add_axis", "kind": "twoPoint", "a": []int{20, 0, 0}, "b": []int{20, 0, 10}}},
+		{"type": "ref_geom", "params": obj{"action": "add_plane", "kind": "offset", "base": "right", "offset": 70}},
+		{"type": "primitive", "params": obj{"kind": "box", "plane": "front", "width": 8, "height": 4, "depth": 3}},
+		{"type": "feature", "params": obj{"kind": "circularPattern", "sourceFeature": "$last", "axis": "$ra1", "count": 2, "individualBodies": true}},
+		{"type": "feature", "params": obj{"kind": "mirror", "mirrorPlane": "$rp", "merge": false}},
+	}})
+	items := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)
+	s.mu.Lock()
+	doc := s.ws.activeTab().partDoc
+	axis, plane := doc.RefAxes[0].ID, doc.RefPlanes[0].ID
+	s.mu.Unlock()
+	if len(items) != 3 || str(items[1].(obj), "axis") != axis || str(items[2].(obj), "mirrorPlane") != plane || num(items[1].(obj), "angle") != 360 {
+		t.Fatal(items)
+	}
+	seed := str(items[0].(obj), "id")
+	for _, p := range []obj{
+		{"axisOrigin": []int{0, 1, 2}},
+		{"axisDir": []int{0, 0, 1}},
+		{"axisOrigin": []int{0, 0, 0}, "axisDir": []int{0, 0, 0}},
+		{"axis": "$ra", "axisOrigin": []int{0, 0, 0}, "axisDir": []int{0, 0, 1}},
+		{"axis": "$ra9"},
+	} {
+		p["kind"], p["sourceFeature"], p["count"] = "circularPattern", seed, 2
+		if _, bad, _ := c.callTool("create_feature", p); !bad {
+			t.Fatalf("invalid axis fell back to default: %v", p)
+		}
+	}
+	c.mustTool("create_feature", obj{"kind": "circularPattern", "sourceFeature": seed, "count": 2, "axisOrigin": []int{-20, 0, 0}, "axisDir": []int{0, 0, 3}})
+	items = c.mustTool("inspect", obj{"what": "features"})["features"].([]any)
+	if len(items) != 4 || items[3].(obj)["axisDir"].([]any)[2].(float64) != 1 || items[3].(obj)["axisOrigin"].([]any)[0].(float64) != -20 {
+		t.Fatal(items)
+	}
+}
+
+func TestMCPInclinedEllipse(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("ref_geom", obj{"action": "add_plane", "kind": "threePoint", "points": [][]int{{0, 0, 20}, {8, 0, 14}, {0, 10, 20}}})
+	base := c.mustTool("create_feature", obj{"kind": "extrude", "plane": "$rp", "depth": 24, "profile": obj{"kind": "rect", "width": 100, "height": 60}})
+	target := str(base, "createdId") + ":cap_bot"
+	profile := obj{"kind": "ellipse", "rx": 5, "ry": 3, "center": []int{2, -10}}
+	params := obj{"kind": "extrude", "plane": "front", "profile": profile, "merge": false, "targetFaceTopoId": target, "endCondition": "offsetFromSurface", "depth": 2}
+	batch := obj{"requireExact": exchange.Available(), "ops": []obj{{"type": "feature", "params": params}}}
+	result := c.mustTool("build_part", batch)
+	vol := num(result["summary"].(obj), "volume")
+	const plate = 100 * 60 * 24
+	const want = 15 * math.Pi * 16
+	s.mu.Lock()
+	tab := s.ws.activeTab()
+	plan, err := tab.partDoc.ExactHistory(tab.partBuild)
+	s.mu.Unlock()
+	if err != nil || len(plan.Steps) != 2 {
+		t.Fatalf("missing inclined extrusion %v", err)
+	}
+	// Even without the worker, the exact tool must carry the integral of
+	// the affine height over the ellipse. Only the preview is tessellated.
+	p := plan.Steps[1].Values
+	if len(p) < 11 || p[0] != 8 || p[10] != 0 || math.Abs(math.Ldexp(p[1], int(p[2]))-want) > 1e-9 {
+		t.Fatal("wrong inclined extrusion plan", p)
+	}
+	if math.Abs(vol-plate-want) > .02*want || exchange.Available() && math.Abs(vol-plate-want) > .001 {
+		t.Fatalf("inclined extrusion volume %g, want %g", vol-plate, want)
+	}
+	meta := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[1].(obj)
+	if str(meta, "targetFaceTopoId") != target || str(meta, "endCondition") != "offsetFromSurface" || math.Abs(meta["targetPlane"].(obj)["normal"].([]any)[2].(float64)+.8) > 1e-6 {
+		t.Fatal("wrong limit", meta)
+	}
+}

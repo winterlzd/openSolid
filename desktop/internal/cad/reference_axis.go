@@ -111,20 +111,16 @@ func edgeAxis(eg EdgeGroup, original Vec3) (Vec3, Vec3, error) {
 }
 
 func (d *Document) ResolveAxis(res *BuildResult, axis *RefAxis) error {
+	if axis.EdgeID == "" {
+		axis.Orientation = nil
+	}
 	switch {
 	case axis.EdgeID != "":
-		edge, _, err := res.resolveEdge(sourceTopology(res.Bodies), axis.EdgeID)
+		origin, dir, kind, err := res.datumEdgeAxis(axis.ID, axis.EdgeID, axis.EdgeKind, axis.Dir, &axis.Orientation)
 		if err != nil {
 			return err
 		}
-		if axis.EdgeKind != "" && axis.EdgeKind != edge.CurveKind {
-			return fmt.Errorf("边线 %s 的几何类型已改变", axis.EdgeID)
-		}
-		origin, dir, err := edgeAxis(edge, axis.Dir)
-		if err != nil {
-			return err
-		}
-		axis.Origin, axis.Dir, axis.EdgeKind = origin, dir, edge.CurveKind
+		axis.Origin, axis.Dir, axis.EdgeKind = origin, dir, kind
 	case axis.Plane1 != "" || axis.Plane2 != "":
 		p1, err := d.datumPlane(res, axis.Plane1)
 		if err != nil {
@@ -200,8 +196,10 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 			if err == nil && rp.Kind == "angle" && rp.SecondID != "" && rp.AxisRef == nil && axes[rp.SecondID] == nil {
 				err = fmt.Errorf("找不到旋转基准轴 %s", rp.SecondID)
 			}
-			if err == nil && rp.AxisRef != nil && rp.AxisRef.TopoID != "" {
-				err = updateEdgeAxis(res, rp.AxisRef)
+			if rp.AxisRef == nil || rp.AxisRef.TopoID == "" {
+				rp.Orientation = nil
+			} else if err == nil {
+				err = res.updateDatumAxis(rp.AxisRef, rp.ID, &rp.Orientation)
 			}
 			if err == nil {
 				err = BuildRefPlane(d, res, rp)
@@ -222,19 +220,15 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 }
 
 func updateEdgeAxis(res *BuildResult, axis *EdgeRef) error {
-	edge, _, err := res.resolveEdge(sourceTopology(res.Bodies), axis.TopoID)
+	return res.updateDatumAxis(axis, "", nil)
+}
+
+func (b *BuildResult) updateDatumAxis(axis *EdgeRef, owner string, saved **DatumAxisOrientation) error {
+	o, v, kind, err := b.datumEdgeAxis(owner, axis.TopoID, axis.CurveKind, axis.Dir(), saved)
 	if err != nil {
 		return err
 	}
-	if axis.CurveKind != "" && axis.CurveKind != edge.CurveKind {
-		return fmt.Errorf("边线 %s 的几何类型已改变", edge.ID)
-	}
-	axis.CurveKind = edge.CurveKind
-	o, v, err := edgeAxis(edge, axis.Dir())
-	if err != nil {
-		return err
-	}
-	axis.A, axis.B = o, o.Add(v)
+	axis.A, axis.B, axis.CurveKind = o, o.Add(v), kind
 	return nil
 }
 

@@ -12,6 +12,7 @@ add_executable(opensolid-occt
     assembly_style.cpp
     assembly_material.cpp
     operations.cpp
+    affine.cpp
     body_edit.cpp
     face_draft.cpp
     direct_faces.cpp

@@ -1546,6 +1546,7 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		}
 		if len(f.TargetFaces) == 1 && (f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface") {
 			item["targetFaceTopoId"], item["endCondition"] = f.TargetFaces[0].TopoID, f.EndCondition
+			item["targetPlane"] = map[string]any{"point": measurementXYZ(f.TargetFaces[0].Point), "normal": measurementXYZ(f.TargetFaces[0].Normal)}
 		}
 		if f.EndCondition == "upToNext" {
 			item["endCondition"] = f.EndCondition
@@ -1563,8 +1564,38 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		} else {
 			item["neutralPlane"] = f.MirrorPlane
 		}
+	case cad.FeatScale:
+		if f.ScaleFactor > 0 {
+			item["scaleFactor"] = f.ScaleFactor
+		}
+		if axes, err := f.ScaleAxes(); err == nil && (f.ScaleX != 0 || f.ScaleY != 0 || f.ScaleZ != 0) {
+			item["scaleX"], item["scaleY"], item["scaleZ"] = axes.X, axes.Y, axes.Z
+		}
+	case cad.FeatMirror:
+		if f.MirrorPlaneFace != nil {
+			item["faceTopoId"] = f.MirrorPlaneFace.TopoID
+		} else {
+			item["mirrorPlane"] = f.MirrorPlane
+		}
+		if f.SourceFeature != "" {
+			item["sourceFeature"] = f.SourceFeature
+		}
 	case cad.FeatPattern, cad.FeatCircular:
 		item["sourceFeature"], item["count"], item["individualBodies"] = f.SourceFeature, f.Count, f.IndividualBodies
+		if f.Kind == cad.FeatCircular {
+			if f.AxisRef != nil {
+				item["axisOrigin"], item["axisDir"] = measurementXYZ(f.AxisRef.A), measurementXYZ(f.AxisRef.Dir())
+			} else if f.Axis != "" {
+				item["axis"] = f.Axis
+			} else {
+				item["axis"] = "z"
+			}
+			if f.Angle <= 0 || f.Angle > 360 {
+				item["angle"] = 360
+			} else {
+				item["angle"] = f.Angle
+			}
+		}
 	case cad.FeatSketchPattern, cad.FeatCurvePattern:
 		item["individualBodies"] = f.IndividualBodies
 		if f.PatternOrigin != nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -96,8 +97,15 @@ func (r *diskPartResolver) ResolvePart(_ string, path string) (*cad.Document, *c
 		doc.Title = strings.TrimSuffix(filepath.Base(resolved), filepath.Ext(resolved))
 	}
 	build := doc.Rebuild()
+	if err := r.ResolveScaleCenters(doc, build); err != nil {
+		return nil, nil, err
+	}
 	r.parts[resolved] = cachedPart{doc: doc, build: build}
 	return doc, build, nil
+}
+
+func (r *diskPartResolver) ResolveScaleCenters(d *cad.Document, b *cad.BuildResult) error {
+	return exchange.ResolveScaleCenters(context.Background(), d, b)
 }
 
 func (r *diskPartResolver) ResolveAssembly(_ string, path string) (*cad.AssemblyDoc, *cad.AssemblyBuildResult, error) {
@@ -578,10 +586,10 @@ func cmdInspect(args []string, stdout, stderr io.Writer) int {
 	switch loaded.kind {
 	case kindPart:
 		build := loaded.part.Rebuild()
-		summary, caps := loaded.part.ExactReadiness(build)
 		if err := activateOutput(loaded.part, build); err != nil {
 			build.Warnings = append(build.Warnings, err.Error())
 		}
+		summary, caps := loaded.part.ExactReadiness(build)
 		mp := cad.ComputeDocumentMassProperties(loaded.part, build.OutputBodies(), *density)
 		feats := loaded.part.Summary(build)
 		ds := loaded.part.DesignState()
@@ -1012,6 +1020,10 @@ func exportPartSingle(doc *cad.Document, build *cad.BuildResult, format, outPath
 		build = doc.Rebuild()
 	}
 	switch format {
+	case "iges", "step-exact", "brep", "sldprt", "step", "stp":
+		if err := exchange.ResolveScaleCenters(context.Background(), doc, build); err != nil {
+			return "", 0, err
+		}
 	case "stl", "obj", "3mf", "glb":
 		if err := activateOutput(doc, build); err != nil {
 			return "", 0, err
@@ -1345,6 +1357,10 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	switch loaded.kind {
 	case kindPart:
 		build := loaded.part.Rebuild()
+		if err := activateOutput(loaded.part, build); err != nil {
+			failures = append(failures, err.Error())
+		}
+
 		if build.Error != "" {
 			failures = append(failures, "build error: "+build.Error)
 		}
@@ -1382,9 +1398,6 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 			if sheet.BoundaryLoops == 0 {
 				failures = append(failures, fmt.Sprintf("surface %s has no open boundary", sheet.ID))
 			}
-		}
-		if err := activateOutput(loaded.part, build); err != nil {
-			failures = append(failures, err.Error())
 		}
 		health := build.SolidCheck()
 		onlySurfaces := len(build.Bodies) == 0 && surfaceCount > 0

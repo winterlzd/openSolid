@@ -91,11 +91,11 @@ func TestInstanceExpansionLimits(t *testing.T) {
 	d := NewDocument()
 	f := &Feature{ID: "array", Kind: FeatPattern, Count: 1025, Spacing: V3(1, 0, 0)}
 	src := []ExactStep{{Kind: exactNewExtrude, Values: make([]float64, 33)}, {Kind: exactNewExtrude, Values: make([]float64, 33)}}
-	if _, err := d.exactPattern(f, src, false); err == nil {
+	if _, err := d.exactPattern(f, src, false, nil); err == nil {
 		t.Fatal("accepted more than 2047 expanded operations")
 	}
 	src[0].Values = make([]float64, 1025)
-	if _, err := d.exactPattern(f, src[:1], false); err == nil {
+	if _, err := d.exactPattern(f, src[:1], false, nil); err == nil {
 		t.Fatal("accepted too many parameters")
 	}
 	if err := placeInstanceTool(exactMirrorAll, []float64{1, 0, 0, 0, 1, 0, 0}, Identity4()); err == nil {

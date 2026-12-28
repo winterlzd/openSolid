@@ -15,6 +15,12 @@ func (d *Document) StageFeature(f *Feature, edit bool, previous *BuildResult) (*
 }
 
 func (d *Document) StageFeatureContext(ctx context.Context, f *Feature, edit bool, previous *BuildResult, progress func(int, int)) (*BuildResult, error) {
+	return d.StageFeatureWithProbe(ctx, f, edit, previous, progress, nil)
+}
+
+// StageFeatureWithProbe validates the new feature and every dependent
+// edit against the same scale origins that will be used for exchange.
+func (d *Document) StageFeatureWithProbe(ctx context.Context, f *Feature, edit bool, previous *BuildResult, progress func(int, int), probe ScaleProbe) (*BuildResult, error) {
 	if f == nil || f.ID == "" {
 		return nil, fmt.Errorf("缺少特征标识")
 	}
@@ -82,7 +88,7 @@ func (d *Document) StageFeatureContext(ctx context.Context, f *Feature, edit boo
 	if err := d.validateHistoryOrder(); err != nil {
 		return nil, err
 	}
-	res, err := d.RebuildContext(ctx, previous, progress)
+	res, err := d.RebuildWithProbe(ctx, previous, progress, probe)
 	if err != nil {
 		return nil, err
 	}

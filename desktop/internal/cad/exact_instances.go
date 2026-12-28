@@ -75,16 +75,16 @@ func instanceStepID(key string, src []ExactStep, i int) [16]byte {
 // M(op(M(base),tool)) is op(base,M(tool)). The entire prior part is
 // restored, not duplicated. This also works for through-all cuts and
 // counterbores whose direction depends on the handedness of their frame.
-func (d *Document) exactReflectedFeature(f *Feature, src []ExactStep) ([]ExactStep, error) {
-	pl := d.resolveMirrorPlane(f)
-	n := pl.Normal()
-	if n.Len() < .99 {
-		return nil, fmt.Errorf("缺少有效的镜像平面")
+func (b *BuildResult) exactReflectedFeature(f *Feature, src []ExactStep) ([]ExactStep, error) {
+	datum, err := b.mirrorDatum(f)
+	if err != nil {
+		return nil, err
 	}
+	o, n := datum.origin, datum.direction
 	if len(src) == 0 || len(src) > 2045 {
 		return nil, fmt.Errorf("镜像超出精确交换容量")
 	}
-	before := ExactStep{Kind: exactMirrorAll, Owner: f.ID, ID: stepID(f.ID + "/in"), Values: []float64{2, pl.Origin.X, pl.Origin.Y, pl.Origin.Z, n.X, n.Y, n.Z}}
+	before := ExactStep{Kind: exactMirrorAll, Owner: f.ID, ID: stepID(f.ID + "/in"), Values: []float64{2, o.X, o.Y, o.Z, n.X, n.Y, n.Z}}
 	after := before
 	after.ID = stepID(f.ID)
 	steps := make([]ExactStep, 0, len(src)+2)
@@ -100,8 +100,8 @@ func (d *Document) exactReflectedFeature(f *Feature, src []ExactStep) ([]ExactSt
 	return append(steps, after), nil
 }
 
-func (d *Document) exactPattern(f *Feature, src []ExactStep, merge bool) ([]ExactStep, error) {
-	items, err := d.patternPlacements(f)
+func (d *Document) exactPattern(f *Feature, src []ExactStep, merge bool, b *BuildResult) ([]ExactStep, error) {
+	items, err := d.patternPlacementsAt(f, b)
 	if err != nil {
 		return nil, err
 	}
@@ -335,6 +335,20 @@ func placeProfileTool(kind int32, p []float64, m Mat4) error {
 		}
 		return nil
 	}
+	if p[0] == ruledClippedCone {
+		n := int(p[1])
+		if n < 2 || n > maxArcDraftCuts || p[1] != float64(n) || len(p) < 5+6*n+4 {
+			return invalid
+		}
+		for i := range n {
+			transform(p[5+6*i:], false)
+			transform(p[8+6*i:], true)
+		}
+		p = p[5+6*n:]
+		if p[0] != 3 && p[0] != ruledContours {
+			return invalid
+		}
+	}
 	if p[0] == ruledToPlane {
 		if len(p) < 14 {
 			return invalid
@@ -342,6 +356,14 @@ func placeProfileTool(kind int32, p []float64, m Mat4) error {
 		transform(p[4:], false)
 		transform(p[7:], true)
 		p = p[10:]
+		if p[0] == 0 {
+			// A clipped prism carries one sketch-local loop table. Move its
+			// frame together with the plane, preserving all poles and radii.
+			if len(p) <= osBaseParamCount || p[2] != osProfileSplineLoop {
+				return invalid
+			}
+			return placeInstanceTool(exactSplineBody, p, m)
+		}
 	}
 	n := 1
 	if p[0] == ruledContours {

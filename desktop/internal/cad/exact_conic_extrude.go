@@ -57,7 +57,7 @@ func (sk *Sketch) chordSection() (*chordSection, error) {
 			chord = e
 		}
 	}
-	if conic == nil {
+	if conic == nil || conic.ellipticTrim && count > 2 {
 		return nil, nil
 	}
 	if count != 2 || chord == nil || len(chord.Pts) != 2 {

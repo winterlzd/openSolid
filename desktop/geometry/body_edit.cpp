@@ -24,7 +24,7 @@ namespace {
 // (role, count, support[7]...) per body. Counts above 256 encode count-256
 // typed supports (9 values including kind and detail).
 // The positions in this list never index the kernel's solid enumeration.
-enum Edit { filter, move, copy, subtract, join, common, split, decorate };
+enum Edit { filter, move, copy, subtract, join, common, split, decorate, scaleGroups };
 
 void require(bool ok, const char *message) {
     if (!ok) throw std::invalid_argument(message);
@@ -66,20 +66,31 @@ std::vector<AnalyticSupport> supports(const TopoDS_Shape &solid) {
 struct Body {
     int role;
     TopoDS_Shape solid;
+    size_t solids = 1;
 };
 
 // Require a unique geometric match for every body, including untouched
 // bodies. Never break ties by order, volume, nearest centre or a mesh index.
-std::vector<Body> identify(const TopoDS_Shape &base, Reader &input) {
+std::vector<Body> identify(const TopoDS_Shape &base, Reader &input, bool allowGroups = false) {
     const int n = input.integer(1, 256);
     TopTools_IndexedMapOfShape solids;
     TopExp::MapShapes(base, TopAbs_SOLID, solids);
-    require(solids.Extent() == n, "精确实体数量与输入历史不符，无法安全选择实体");
+    const int total = solids.Extent();
+    const bool grouped = allowGroups && total > n && total <= 4096;
+    require(total == n || grouped, "精确实体数量与输入历史不符，无法安全选择实体");
     std::vector<std::vector<AnalyticSupport>> descriptors;
-    for (int i=1; i<=n; ++i) descriptors.push_back(supports(solids(i)));
+    for (int i=1; i<=total; ++i) descriptors.push_back(supports(solids(i)));
     std::vector<Body> result;
-    std::vector<bool> used(n);
+    std::vector<bool> used(total);
     size_t comparisons = 0;
+    auto contains = [&](const auto &haystack, const auto &needles) {
+        return std::all_of(needles.begin(), needles.end(), [&](const auto &target) {
+            return std::any_of(haystack.begin(), haystack.end(), [&](const auto &face) {
+                require(++comparisons <= 16000000, "解析实体匹配超出容量");
+                return target.matches(face);
+            });
+        });
+    };
     for (int i=0; i<n; ++i) {
         const int role = input.integer(0, lastKind);
         const int tag = input.integer(n == 1 ? 0 : 1, 512);
@@ -97,16 +108,28 @@ std::vector<Body> identify(const TopoDS_Shape &base, Reader &input) {
                     (kind == 5 && detail > 0 && p[6] > 0), "实体解析支撑参数无效");
             expected.push_back({kind, gp_Pnt(p[0],p[1],p[2]), direction(p+3), p[6], detail});
         }
+        if (grouped) {
+            // A logical region set or legacy array can own more than one
+            // solid. Prove the entire partition in both directions: each
+            // solid belongs to exactly one row, and the union of its
+            // assigned supports must cover every support in that row.
+            std::vector<TopoDS_Shape> members;
+            std::vector<AnalyticSupport> covered;
+            for (int k=0; k<total; ++k) {
+                const auto &actual = descriptors[k];
+                if (actual.empty() || !contains(expected, actual)) continue;
+                require(!used[k], "实体分组的解析支撑有歧义");
+                used[k] = true;
+                members.push_back(solids(k+1));
+                covered.insert(covered.end(), actual.begin(), actual.end());
+            }
+            require(!members.empty() && contains(covered, expected), "实体分组缺少解析支撑");
+            result.push_back({role, group(members), members.size()});
+            continue;
+        }
         int found = -1;
         for (int k=0; k<n; ++k) {
-            const auto &actual = descriptors[k];
-            const bool match = std::all_of(expected.begin(), expected.end(), [&](const AnalyticSupport &target) {
-                return std::any_of(actual.begin(), actual.end(), [&](const AnalyticSupport &face) {
-                    require(++comparisons <= 16000000, "解析实体匹配超出容量");
-                    return target.matches(face);
-                });
-            });
-            if (!match) continue;
+            if (!contains(descriptors[k], expected)) continue;
             require(found == -1, "多个精确实体符合相同的解析支撑，无法唯一选择实体");
             found = k;
         }
@@ -114,6 +137,7 @@ std::vector<Body> identify(const TopoDS_Shape &base, Reader &input) {
         used[found] = true;
         result.push_back({role, solids(found+1)});
     }
+    require(std::all_of(used.begin(), used.end(), [](bool v) { return v; }), "存在未匹配的精确实体");
     return result;
 }
 
@@ -211,7 +235,7 @@ void splitSolid(const Body &body, const gp_Pnt &origin, const gp_Dir &normal,
 // only after a bijection has been established, even for coincident caps.
 std::vector<TopoDS_Shape> materialBodies(const TopoDS_Shape &base, const std::vector<double> &p) {
     Reader input{p};
-    const auto bodies = identify(base, input);
+    const auto bodies = identify(base, input, true);
     require(input.pos == p.size(), "实体质量表有多余参数");
     std::vector<TopoDS_Shape> result;
     for (const auto &body : bodies) {
@@ -223,10 +247,18 @@ std::vector<TopoDS_Shape> materialBodies(const TopoDS_Shape &base, const std::ve
 
 TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &p) {
     Reader input{p};
-    const int op = input.integer(filter, decorate);
-    const auto bodies = identify(base, input);
+    const int op = input.integer(filter, scaleGroups);
+    const auto bodies = identify(base, input, op == scaleGroups || op == filter || op == move || op == copy);
     std::vector<TopoDS_Shape> result;
-    if (op == filter) {
+    if (op == scaleGroups) {
+        const auto *s = input.take(3);
+        std::vector<double> factors = {1, s[0]};
+        if (s[0] != s[1] || s[1] != s[2]) factors.insert(factors.end(), {s[1], s[2]});
+        for (const auto &body : bodies) {
+            require(body.role == 0, "缩放分组不能包含其他编辑操作");
+            result.push_back(apply(body.solid, scaleAll, factors));
+        }
+    } else if (op == filter) {
         for (const auto &body : bodies) {
             require(body.role <= 1, "删除或保留实体的选项无效");
             if (body.role == 1) result.push_back(body.solid);
@@ -234,12 +266,19 @@ TopoDS_Shape editBodies(const TopoDS_Shape &base, const std::vector<double> &p) 
     } else if (op == move || op == copy) {
         const int count = input.integer(1, op == move ? 1 : 500);
         std::vector<TopoDS_Shape> selected;
+        size_t outputSolids = 0;
         for (const auto &body : bodies) {
             require(body.role <= 1, "移动或复制实体的选项无效");
-            if (body.role) selected.push_back(body.solid);
-            if (op == copy || !body.role) result.push_back(body.solid);
+            if (body.role) {
+                selected.push_back(body.solid);
+                outputSolids += body.solids * count;
+            }
+            if (op == copy || !body.role) {
+                result.push_back(body.solid);
+                outputSolids += body.solids;
+            }
         }
-        require(!selected.empty() && selected.size()*count + result.size() <= 4096,
+        require(!selected.empty() && outputSolids <= 4096,
                 "移动或复制的实体数量无效");
         const auto source = group(selected);
         for (int i=0; i<count; ++i) {

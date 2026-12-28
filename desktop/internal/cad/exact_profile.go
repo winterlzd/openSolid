@@ -22,7 +22,7 @@ const (
 
 type exactSeg struct {
 	sourceID     string  // originating entity on ordered sketch sections
-	kind         int     // 0=line, 1=arc, 2=cubic Bezier, 3=complete ellipse
+	kind         int     // 0=line, 1=arc, 2=cubic Bezier, 3=complete ellipse, 4=elliptic arc
 	p0, p1       Vec2    // 起点与终点
 	ctrl1, ctrl2 Vec2    // 三次贝塞尔内部控制点（kind=2）或椭圆半轴向量（kind=3）
 	center       Vec2    // 圆弧圆心
@@ -43,7 +43,7 @@ func (s exactSeg) reversed() exactSeg {
 	out := s
 	out.p0, out.p1 = s.p1, s.p0
 	switch out.kind {
-	case 1, exactEllipse:
+	case 1, exactEllipse, profileEllipticArc:
 		out.sweep = -out.sweep
 	case 2:
 		rev := s.cubicBezier().Reverse()
@@ -99,6 +99,11 @@ func collectExactRegions(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 			continue
 		}
 		switch e.Kind {
+		case EntityPartialEllipse:
+			if e.ellipticTrim {
+				return sk.ellipticMaterial(e, info, rings, regions)
+			}
+			return nil, fmt.Errorf("该椭圆弧需要一条直线闭合")
 		case EntitySpline:
 			// Check the budget before allocating the spans or traversing points.
 			n := len(e.Pts)
@@ -494,9 +499,17 @@ func encodeSplineLoops(loops [][]exactSeg) []float64 {
 
 	p = append(p, float64(len(loops)))
 	for _, lp := range loops {
+		count := len(p)
 		p = append(p, float64(len(lp)))
 		for _, seg := range lp {
 			switch seg.kind {
+			case profileEllipticArc:
+				spans := seg.ellipticSpans()
+				p[count] += float64(len(spans) - 1)
+				for _, span := range spans {
+					a, b, c := span.poles[0], span.poles[1], span.poles[2]
+					p = append(p, 4, a.X, a.Y, c.X, c.Y, b.X, b.Y, span.weight, 0)
+				}
 			case exactEllipse:
 				p = append(p, exactEllipse, seg.center.X, seg.center.Y, seg.ctrl1.X, seg.ctrl1.Y, seg.ctrl2.X, seg.ctrl2.Y, math.Copysign(1, seg.sweep), 0)
 			case 2:
@@ -561,6 +574,9 @@ func exactLoopBounds(segs []exactSeg) (minX, minY, maxX, maxY float64) {
 			r := seg.ellipseExtents()
 			include(seg.center.Sub(r))
 			include(seg.center.Add(r))
+		case profileEllipticArc:
+			seg.ellipticExtrema(V2(1, 0), include)
+			seg.ellipticExtrema(V2(0, 1), include)
 		case 2:
 			bMin, bMax := seg.cubicBezier().Bounds()
 			include(bMin)
@@ -680,6 +696,8 @@ func exactLoopSignedArea(segs []exactSeg) float64 {
 			area += 0.5 * q0.Cross(q1)
 			if seg.kind == 1 {
 				area += 0.5 * seg.radius * seg.radius * (seg.sweep - math.Sin(seg.sweep))
+			} else if seg.kind == profileEllipticArc {
+				area += .5 * seg.ctrl1.Cross(seg.ctrl2) * (seg.sweep - math.Sin(seg.sweep))
 			}
 		}
 	}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"math"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -49,6 +51,9 @@ func ActivatePartContext(ctx context.Context, d *cad.Document, b, previous *cad.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := resolveScaleCenters(ctx, d, b, previous); err != nil {
+		return err
+	}
 	return b.ActivateNative(d, previous, func(plan *cad.ExactPlan) (*cad.ImportedBody, *cad.ExactMetrics, error) {
 		body, err := rebuildPartContext(ctx, plan)
 		if errors.Is(err, ErrLegacyWorker) && !d.RequireExact {
@@ -57,4 +62,64 @@ func ActivatePartContext(ctx context.Context, d *cad.Document, b, previous *cad.
 		}
 		return body, nil, err
 	})
+}
+
+// ResolveScaleCenters completes provisional edit frames before native
+// evaluation. The same operation is available to cold CLI exporters.
+func ResolveScaleCenters(ctx context.Context, d *cad.Document, b *cad.BuildResult) error {
+	return resolveScaleCenters(ctx, d, b, nil)
+}
+
+func resolveScaleCenters(ctx context.Context, d *cad.Document, b, previous *cad.BuildResult) error {
+	if !b.NeedsScaleCenters() {
+		return ctx.Err()
+	}
+	return b.ResolveScaleCenters(ctx, d, previous, ScaleProbe(ctx))
+}
+
+// ScaleProbe supplies a cancellable evaluator for a private edit trial.
+// Pure-Go builds keep provisional previews when the worker is absent.
+func ScaleProbe(ctx context.Context) cad.ScaleProbe {
+	if !Available() {
+		return nil
+	}
+	return func(p *cad.ExactPlan, table []float64) ([]cad.Vec3, int, error) {
+		return scaleCenters(ctx, p, table)
+	}
+}
+
+// Integrate the entire prefix in a single worker call. Use unit-density
+// moments regardless of material overrides or component visibility.
+func scaleCenters(ctx context.Context, plan *cad.ExactPlan, table []float64) ([]cad.Vec3, int, error) {
+	count := 1
+	if len(table) > 0 {
+		count = int(table[0])
+	}
+	var out []cad.Vec3
+	var solids int
+	err := runContext(ctx, "inspect", prepareHistoryContext(ctx, partRequest(plan, table)), func(_ string, data []byte) error {
+		r := bytes.NewReader(data[4:])
+		model, err := cad.ReadShapeMetrics(r, string(data[:4]) == "OSM2")
+		if err != nil {
+			return err
+		}
+		solids = int(model.Solids)
+		if solids < count {
+			return fmt.Errorf("精确缩放输入缺少实体")
+		}
+		parts, err := decodeMoments(data[len(data)-r.Len():], count, model.Volume)
+		if err != nil {
+			return err
+		}
+		var sum float64
+		for _, part := range parts {
+			sum += part.Volume
+			out = append(out, part.Center)
+		}
+		if math.Abs(model.Volume-sum) > math.Max(1e-5, 1e-6*model.Volume) {
+			return fmt.Errorf("精确缩放输入分组的总体积不一致")
+		}
+		return nil
+	})
+	return out, solids, err
 }

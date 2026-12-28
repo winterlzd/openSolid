@@ -18,6 +18,7 @@ const (
 	scopeCommon
 	scopeSplit
 	scopeDetail
+	scopeScale
 )
 
 type bodyEdit struct {
@@ -84,24 +85,76 @@ func bodySupports(m *Mesh) ([]FaceSurface, error) {
 func (b *BuildResult) captureEdit(id string, input []*Mesh, op int, roles []int, arguments []float64) {
 	e := &bodyEdit{kind: exactScopedBodies}
 	b.rememberEdit(id, e)
-	if len(input) == 0 || len(input) > 256 || len(input) != len(roles) {
-		e.problem = "局部操作需要 1 至 256 个可识别的输入实体"
+	p, err := appendBodyTable([]float64{float64(op)}, input, roles)
+	if err != nil {
+		e.problem = err.Error()
 		return
 	}
-	p := []float64{float64(op), float64(len(input))}
-	for i, m := range input {
-		var supports []FaceSurface
-		if len(input) > 1 {
-			var err error
-			supports, err = bodySupports(m)
-			if err != nil {
-				e.problem = fmt.Sprintf("实体 %d，%v", i+1, err)
-				return
-			}
-		}
-		p = appendBodySupports(p, roles[i], supports)
-	}
 	e.values = append(p, arguments...)
+}
+
+// A scoped edit and the centre probe use the same selector table.
+// Preserve all supports, including duplicates, in the worker packet.
+func appendBodyTable(dst []float64, input []*Mesh, roles []int) ([]float64, error) {
+	if len(input) == 0 || len(input) > 256 || len(input) != len(roles) {
+		return nil, fmt.Errorf("局部操作需要 1 至 256 个可识别的输入实体")
+	}
+	dst = append(dst, float64(len(input)))
+	rows := make([][]FaceSurface, len(input))
+	for i, m := range input {
+		if len(input) > 1 {
+			supports, err := bodySupports(m)
+			if err != nil {
+				return nil, fmt.Errorf("实体 %d，%w", i+1, err)
+			}
+			rows[i] = supports
+		}
+		dst = appendBodySupports(dst, roles[i], rows[i])
+	}
+	if err := checkBodySelectors(rows); err != nil {
+		return nil, err
+	}
+	return dst, nil
+}
+
+// A row contained in another row cannot identify a unique solid. For
+// groups, every solid owned by the smaller row also fits the larger one.
+// OCCT still verifies the full partition against the actual B-Rep.
+func checkBodySelectors(rows [][]FaceSurface) error {
+	comparisons := 0
+	for i, row := range rows {
+	next:
+		for j, other := range rows {
+			if i == j {
+				continue
+			}
+			for _, face := range row {
+				found := false
+				for _, candidate := range other {
+					comparisons++
+					// Leave larger searches to the native matcher and its own
+					// limit. Work on preview rows can differ from actual solids.
+					if comparisons > 16_000_000 {
+						return nil
+					}
+					// Display mapping distinguishes face orientation. The
+					// worker compares infinite, unoriented supporting planes.
+					if face.Kind == SurfacePlane && face.Normal.Dot(candidate.Normal) < 0 {
+						candidate.Normal = candidate.Normal.Scale(-1)
+					}
+					if sameSupport(face, candidate) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					continue next
+				}
+			}
+			return fmt.Errorf("实体 %d 与实体 %d 的解析支撑有歧义，无法唯一匹配", i+1, j+1)
+		}
+	}
+	return nil
 }
 
 // Shared by scoped edits and per-body mass integration. The C++ side

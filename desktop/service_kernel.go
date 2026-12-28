@@ -155,7 +155,7 @@ func (s *Solid) checkedRebuildContext(parent context.Context, force bool, requir
 	var issueErr error
 	err = s.runPartJobLocked(parent, t, progress, func(ctx context.Context, activate partActivator) error {
 		var buildErr error
-		b, buildErr = d.RebuildContext(ctx, previous, progress.feature)
+		b, buildErr = d.RebuildWithProbe(ctx, previous, progress.feature, exchange.ScaleProbe(ctx))
 		if buildErr != nil {
 			return buildErr
 		}

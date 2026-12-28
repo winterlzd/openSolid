@@ -171,7 +171,7 @@ jobs:
           # stage-occt exports the host's absolute path. An empty path
           # would let the native tests skip silently.
           test -n "$OPEN_SOLID_OCCT_WORKER"
-          cases='NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap'
+          cases='NativeClippedCone|NativeEllipsePartition|NativeSketchSupportFrame|NativeScale|NativeGroupedScale|NativeArcDraft|NativeInclined|ExactInstanceDatum|NativeInstanceDatum|MCPExactScale|MCPArcDraft|MCPInclined|MCPInstanceDatum|NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap'
           if [[ "$RUNNER_OS" == Linux ]]; then
             export OPEN_SOLID_E2E_BROWSER=1 OPEN_SOLID_E2E_FOCUS=advanced OPEN_SOLID_E2E_TIMEOUT_MS=45000
             cases='BrowserInteractions$|'"$cases"

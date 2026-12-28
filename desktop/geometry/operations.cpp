@@ -15,7 +15,6 @@
 #include <gp_Trsf.hxx>
 #include <gp_GTrsf.hxx>
 #include <gp_Mat.hxx>
-#include <BRepBuilderAPI_GTransform.hxx>
 #include <algorithm>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -25,6 +24,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Solid.hxx>
 #include <gp_Ax1.hxx>
+#include <gp_Cone.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
@@ -83,11 +83,58 @@ TopoDS_Shape ruledTool(const std::vector<double> &p) {
     if (member)
         check(p[1] >= 0 && p[1] <= 2 && p[1] == std::trunc(p[1]) && p[2] > 0 && p[3] == 0,
               "构件端面数或截面参数无效");
-    const int trims = member ? static_cast<int>(p[1]) : (p[0] == 8 ? 1 : 0);
-    size_t at = member || trims ? 4 + 6 * trims : 0;
+    // OSG1 14/14: a full tapered disk, optional circular bores and a
+    // bounded list of side planes. The exponent follows the standard
+    // mode slot, so large volumes obey the per-parameter transport limit.
+    const bool clipped = p[0] == 14;
+    if (clipped)
+        check(p.size() >= 5 && p[1] >= 2 && p[1] <= 32 && p[1] == std::trunc(p[1]) &&
+              p[2] >= .5 && p[2] < 1 && (p[3] == 0 || p[3] == 1 || p[3] == 2) &&
+              p[4] >= -30 && p[4] <= 102 && p[4] == std::trunc(p[4]),
+              "单弧凸轮廓拔模的截面数、模式或期望体积无效");
+    const int trims = member || clipped ? static_cast<int>(p[1]) : (p[0] == 8 ? 1 : 0);
+    const size_t planes = clipped ? 5 : 4;
+    size_t at = member || trims ? planes + 6 * trims : 0;
     check(at+4 <= p.size(), "缺少平面终止截面");
+    int disks = 1;
+    if (clipped) {
+        size_t start = at;
+        if (p[at] == 7) {
+            check(p[at+1] >= 2 && p[at+1] <= 257 && p[at+1] == std::trunc(p[at+1]) &&
+                  p[at+2] == 0 && p[at+3] == 0, "单弧拔模的内孔数或截面标记无效");
+            disks = static_cast<int>(p[at+1]);
+            start += 4;
+        }
+        check(p.size() == start + 44 * disks, "单弧拔模的圆截面参数长度无效");
+        for (int i=0; i<disks; ++i) {
+            const auto *disk = p.data()+start+44*i;
+            check(disk[0] == 3 && disk[1] == 2 && disk[2] == 2 && disk[3] == 0 &&
+                  disk[4] == 1 && disk[14] == 1 && disk[24] == 1 && disk[34] == 1,
+                  "单弧拔模需要两组完整的圆弧截面");
+        }
+        for (int i=0; i<trims; ++i) {
+            const auto *n = p.data()+planes+6*i+3;
+            check(std::abs(gp_Vec(n[0],n[1],n[2]).Magnitude()-1) < 1.e-7,
+                  "单弧拔模的裁剪面法向无效");
+        }
+    }
     TopoDS_Shape tool;
-    if (p[at] == 7) {
+    // OSG1 14/8/0. The inner operation is a finite, one-directional
+    // analytic prism with its holes already formed. Only the outer wrapper
+    // can perform a boolean against existing work. The volume check uses
+    // an independently integrated section and the affine stopping height.
+    const bool curved = !member && trims == 1 && p[at] == 0;
+    if (curved) {
+        const std::vector<double> inner(p.begin()+at,p.end());
+        check(p[1] >= .5 && p[1] < 1 && p[2] >= -30 && p[2] <= 102 && p[2] == std::trunc(p[2]) &&
+              inner.size() > 34 && inner[1] == 0 && inner[2] == 9 &&
+              inner[8] > 0 && inner[9] == 0 && inner[12] == 0 && inner[18] == 0,
+              "倾斜终止需要完整的单向曲线拉伸截面");
+        const gp_Vec axis(inner[30],inner[31],inner[32]), normal(p[7],p[8],p[9]);
+        check(axis.Dot(normal)*(inner[11] == 0 ? 1 : -1) > 1.e-9,
+              "倾斜平面与拉伸方向不一致");
+        tool = splineSolid(TopoDS_Shape{},inner);
+    } else if (p[at] == 7) {
         const double count = p[at+1];
         check(count >= 2 && count <= 257 && count == std::trunc(count), "拔模轮廓数无效");
         at += 4;
@@ -127,7 +174,7 @@ TopoDS_Shape ruledTool(const std::vector<double> &p) {
         return ruledSolid(p);
     }
     for (int i=0; i<trims; ++i) {
-        const double *planeData = p.data()+4+6*i;
+        const double *planeData = p.data()+planes+6*i;
         const gp_Pnt origin(planeData[0],planeData[1],planeData[2]);
         const gp_Vec normal(planeData[3],planeData[4],planeData[5]);
         check(std::abs(normal.Magnitude()-1) < 1e-7, "终止面法向无效");
@@ -148,6 +195,70 @@ TopoDS_Shape ruledTool(const std::vector<double> &p) {
     }
     check(!tool.IsNull() && TopExp_Explorer(tool, TopAbs_SOLID).More() &&
           BRepCheck_Analyzer(tool, Standard_True).IsValid(), "拔模或终止后实体无效");
+    if (curved) {
+        const double expected = std::ldexp(p[1],static_cast<int>(p[2]));
+        TopExp_Explorer solids(tool,TopAbs_SOLID);
+        solids.Next();
+        check(!solids.More() && std::abs(solidVolume(tool)-expected) <= std::max(1.e-7,expected*1.e-7),
+              "曲线拉伸终止后实体个数或体积不符");
+        const gp_Pnt point(p[4],p[5],p[6]);
+        const gp_Dir normal(p[7],p[8],p[9]);
+        bool found = false;
+        for (TopExp_Explorer it(tool,TopAbs_FACE); it.More(); it.Next()) {
+            const BRepAdaptor_Surface surface(TopoDS::Face(it.Current()));
+            if (surface.GetType() != GeomAbs_Plane) continue;
+            const auto plane = surface.Plane();
+            if (plane.Distance(point) <= 1.e-7 && normal.IsParallel(plane.Axis().Direction(),1.e-10)) {
+                found = true;
+                break;
+            }
+        }
+        check(found, "曲线拉伸未在目标平面生成端面");
+    }
+    if (clipped) {
+        TopExp_Explorer solids(tool,TopAbs_SOLID);
+        solids.Next();
+        const double expected = std::ldexp(p[2],static_cast<int>(p[4]));
+        check(!solids.More() && std::abs(solidVolume(tool)-expected) <= std::max(1.e-7,expected*1.e-7),
+              "单弧拔模裁剪后实体个数或体积不符");
+        // No untrimmed auxiliary seam, fitted wall, duplicate cutter or
+        // vanished side can silently acquire the original sketch name.
+        int flatCount = 0, coneCount = 0;
+        std::vector<bool> found(trims,false);
+        gp_Dir axis;
+        double angle = 0;
+        for (TopExp_Explorer it(tool,TopAbs_FACE); it.More(); it.Next()) {
+            const BRepAdaptor_Surface surface(TopoDS::Face(it.Current()));
+            if (surface.GetType() == GeomAbs_Cone) {
+                const auto cone = surface.Cone();
+                if (coneCount++ == 0) {
+                    axis = cone.Axis().Direction();
+                    angle = std::abs(cone.SemiAngle());
+                }
+                check(axis.IsParallel(cone.Axis().Direction(),1.e-8) &&
+                      std::abs(angle-std::abs(cone.SemiAngle())) <= 1.e-8,
+                      "单弧拔模的孔壁与外圆锥不一致");
+                continue;
+            }
+            check(surface.GetType() == GeomAbs_Plane, "单弧拔模未得到解析侧壁");
+            const auto plane = surface.Plane();
+            ++flatCount;
+            for (int i=0; i<trims; ++i) {
+                const auto *q = p.data()+planes+6*i;
+                if (plane.Distance(gp_Pnt(q[0],q[1],q[2])) > 1.e-7 ||
+                    !plane.Axis().Direction().IsParallel(gp_Dir(q[3],q[4],q[5]),1.e-9)) continue;
+                check(!found[i], "单弧拔模产生了分裂的直边侧壁");
+                found[i] = true;
+            }
+        }
+        check(flatCount == trims+2 && coneCount >= disks && coneCount <= 2*disks-1,
+              "单弧拔模侧壁数与轮廓不一致");
+        for (int i=0; i<trims; ++i) {
+            const auto *n = p.data()+planes+6*i+3;
+            check(found[i] && std::abs(std::abs(axis.Dot(gp_Dir(n[0],n[1],n[2])))-std::sin(angle)) <= 1.e-8,
+                  "单弧拔模裁剪面缺失或斜率不一致");
+        }
+    }
     if (member) {
         TopExp_Explorer solids(tool,TopAbs_SOLID);
         solids.Next();
@@ -161,7 +272,7 @@ TopoDS_Shape ruledTool(const std::vector<double> &p) {
 // coverage against the actual trimmed B-Rep faces, then check the entire
 // swept interval. A tiny ray passing through a gap cannot prove either.
 TopoDS_Shape nextPlaneTool(const TopoDS_Shape &base, const std::vector<double> &p) {
-    check(!base.IsNull() && p.size()>=14 && (p[10]==3 || p[10]==7 || p[10]==8),
+    check(!base.IsNull() && p.size()>=14 && (p[10]==3 || p[10]==7 || p[10]==8 || p[10]==14),
           "成形到下一面需要先前实体和解析截面");
     const gp_Pnt point(p[4],p[5],p[6]);
     const gp_Vec axis(p[7],p[8],p[9]);
@@ -324,6 +435,8 @@ TopoDS_Shape transformBodies(const TopoDS_Shape &base, int kind, const std::vect
     if (kind == moveCopyAll) {
         check(p.size() >= 13 && p.size() <= 6001 && (p.size()-1)%12 == 0 &&
               ((p[0] == 0 && p.size() == 13) || p[0] == 1), "移动或复制参数无效");
+        check(solids.size() * ((p.size()-1)/12 + (p[0] == 1 ? 1 : 0)) <= 4096,
+              "移动或复制的实体数量超出限制");
         std::vector<TopoDS_Shape> result;
         if (p[0] == 1) result.push_back(base);
         for (size_t i=1; i<p.size(); i+=12) {
@@ -332,6 +445,11 @@ TopoDS_Shape transformBodies(const TopoDS_Shape &base, int kind, const std::vect
         }
         return group(result);
     }
+    // A single logical body includes all its disconnected solids.
+    // Scaling them independently would move their supports relative
+    // to each other and invalidate downstream faces and sketches.
+    if (kind == scaleAll && !p.empty() && p[0] == 1 && solids.size() > 1)
+        solids = {group(solids)};
     check((p.size() == 2 || (kind == scaleAll && p.size() == 4)) &&
           p[0] == static_cast<double>(solids.size()), "精确实体分组与特征历史不一致");
     if (kind == scaleAll && p.size() == 4) {
@@ -342,12 +460,11 @@ TopoDS_Shape transformBodies(const TopoDS_Shape &base, int kind, const std::vect
         for (auto &solid : solids) {
             const gp_XYZ center = exactCenter(solid).XYZ();
             const gp_GTrsf stretch(linear, gp_XYZ((1-sx)*center.X(), (1-sy)*center.Y(), (1-sz)*center.Z()));
-            BRepBuilderAPI_GTransform mapped(solid, stretch, Standard_True);
-            check(mapped.IsDone() && !mapped.Shape().IsNull(), "非等比缩放失败");
+            const auto result = stretchBody(solid, stretch);
             const double expected = solidVolume(solid) * determinant;
-            check(std::abs(solidVolume(mapped.Shape()) - expected) <= std::max(1e-7, expected * 1e-5),
+            check(std::abs(solidVolume(result) - expected) <= std::max(1e-7, expected * 1e-5),
                   "非等比缩放体积与变换行列式不符");
-            solid = mapped.Shape();
+            solid = result;
         }
         return group(solids);
     }

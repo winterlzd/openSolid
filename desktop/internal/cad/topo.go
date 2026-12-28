@@ -714,12 +714,19 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 		psegs := byPair[pk]
 		// Chain segments at shared vertices with same face pair and smooth direction (or circular loop).
 		chains := chainSegments(m.Verts, psegs)
-		var keys []TopoID
+		first, second := m.Faces[pk.f1], m.Faces[pk.f2]
+		var keys, branches []TopoID
+		if first.Kind == SurfaceCone || second.Kind == SurfaceCone {
+			branches = arcDraftBranches(first, second, m.Verts, chains)
+		}
 		var counts map[TopoID]int
 		if len(chains) > 1 {
 			counts = map[TopoID]int{}
-			for _, ch := range chains {
+			for ci, ch := range chains {
 				key := branchID(makeEdgeID(pk.f1, pk.f2, 0), ch.verts[0], ch.verts[len(ch.verts)-1])
+				if branches != nil {
+					key += branches[ci]
+				}
 				counts[key]++
 				keys = append(keys, key)
 			}
@@ -744,11 +751,12 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 			kind, center, norm, radius := classifyCurve(pts)
 			var rimEnds *[2]Vec3
 			exactArc := false
-			first, second := m.Faces[pk.f1], m.Faces[pk.f2]
-			if first.splineWall && second.profileCap || second.splineWall && first.profileCap {
+			if branches != nil || first.splineWall && second.profileCap || second.splineWall && first.profileCap {
 				kind, center, norm, radius = "polyline", Vec3{}, Vec3{}, 0
 			} else if c, axis, r, ok := sectionRing(pts, first, second); ok {
 				kind, center, norm, radius, length = "circle", c, axis, r, 2*math.Pi*r
+			} else if c, axis, r, span, ok := arcDraftRim(pts, first, second); ok {
+				kind, center, norm, radius, length = "arc", c, axis, r, span
 			} else if k, c, axis, r, ok := cylinderRim(pts, first, second); ok {
 				kind, center, norm, radius = k, c, axis, r
 				exactArc = k == "arc"

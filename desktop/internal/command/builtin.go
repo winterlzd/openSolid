@@ -2173,10 +2173,10 @@ func registerEvaluateCommands(r *Registry) {
 				return &HandlerResult{
 					Message: fmt.Sprintf("检查完成：valid=%v watertight=%v exactReady=%v", valid, watertight, ready.Ready),
 					Data: map[string]any{
-						"valid":         valid,
-						"watertight":    watertight,
-						"bodyCount":     len(state.PartBuild.Bodies),
-						"openEdges":     openEdges,
+						"valid":          valid,
+						"watertight":     watertight,
+						"bodyCount":      len(state.PartBuild.Bodies),
+						"openEdges":      openEdges,
 						"exactReadiness": ready,
 					},
 					Mutated: &mutated,
@@ -2268,7 +2268,7 @@ func registerEvaluateCommands(r *Registry) {
 			},
 		},
 		Undo: UndoMeta{Undoable: false, Kind: UndoKindNone, Scope: "evaluate"},
-		Execute: func(_ context.Context, state *State, raw json.RawMessage) (*HandlerResult, error) {
+		Execute: func(ctx context.Context, state *State, raw json.RawMessage) (*HandlerResult, error) {
 			p, err := decodeParams[struct {
 				Density float64 `json:"density"`
 			}](raw)
@@ -2280,6 +2280,9 @@ func registerEvaluateCommands(r *Registry) {
 			}
 			if state.PartBuild == nil {
 				state.PartBuild = state.Part.Rebuild()
+			}
+			if err := exchange.ResolveScaleCenters(ctx, state.Part, state.PartBuild); err != nil {
+				return nil, err
 			}
 			summary, _ := state.Part.ExactReadiness(state.PartBuild)
 			if !summary.Ready {

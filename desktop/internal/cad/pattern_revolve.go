@@ -8,11 +8,19 @@ import (
 // A custom axis has already been expressed as local +X by prepareSolidProfile.
 // A disconnected region can be on either side, but may not straddle the axis.
 func (f *Feature) crossesRevolveAxis(r profileRegion) bool {
+	if r.invalidEllipticAxis(Vec2{}, f.meridianNormal()) {
+		return true
+	}
 	x0, y0, x1, y1 := exactLoopBounds(r[0])
 	if f.AxisEntityID == "" && f.Axis != "x" {
 		y0, y1 = x0, x1
 	}
 	return y0 < -1e-7 && y1 > 1e-7
+}
+
+type regionMoments struct {
+	origin                   Vec2
+	area, mx, my, xx, xy, yy float64
 }
 
 // Integrate directly on the original oriented boundary. For a homogeneous
@@ -23,7 +31,7 @@ func (f *Feature) crossesRevolveAxis(r profileRegion) bool {
 // Translate near the region first to avoid subtracting large world-coordinate
 // moments. Rotating by -90 degrees puts a Y axis in the same (axial, radial)
 // coordinates as an X axis, without changing the orientation of the loops.
-func revolutionMoments(region profileRegion, yAxis bool) (volume, axial, radial float64) {
+func (region profileRegion) localMoments(yAxis bool) (m regionMoments) {
 	local := func(v Vec2) Vec2 {
 		if yAxis {
 			return V2(v.Y, -v.X)
@@ -31,7 +39,7 @@ func revolutionMoments(region profileRegion, yAxis bool) (volume, axial, radial 
 		return v
 	}
 	origin := region[0][0].p0
-	var area, mx, my, mxy, myy float64
+	m.origin = local(origin)
 	for _, ring := range region {
 		for _, e := range ring {
 			var curve func(float64) (Vec2, Vec2)
@@ -45,12 +53,15 @@ func revolutionMoments(region profileRegion, yAxis bool) (volume, axial, radial 
 				// The highest degree in the integrand is 11 for a cubic span.
 				c := CubicBezier2{e.p0.Sub(origin), e.ctrl1.Sub(origin), e.ctrl2.Sub(origin), e.p1.Sub(origin)}
 				curve = func(t float64) (Vec2, Vec2) { return c.Eval(t), c.Derivative(t) }
-			case 1, exactEllipse:
+			case 1, exactEllipse, profileEllipticArc:
 				center := e.center.Sub(origin)
 				u, v := e.ctrl1, e.ctrl2
 				if e.kind == 1 {
 					u = e.p0.Sub(e.center).Unit().Scale(e.radius)
 					v = u.Perp()
+				} else if e.kind == profileEllipticArc {
+					sn, cs := math.Sincos(e.ellipticStart())
+					u, v = u.Scale(cs).Add(v.Scale(sn)), v.Scale(cs).Sub(u.Scale(sn))
 				}
 				parts = max(1, int(math.Ceil(math.Abs(e.sweep)/(math.Pi/2))))
 				weights = gauss16Positive[:]
@@ -65,20 +76,26 @@ func revolutionMoments(region profileRegion, yAxis bool) (volume, axial, radial 
 						p, d := curve((float64(i) + (node+1)/2) / float64(parts))
 						da := p.Cross(d) * w[1] / (2 * float64(parts))
 						q := local(p)
-						area += da / 2
-						mx += q.X * da / 3
-						my += q.Y * da / 3
-						mxy += q.X * q.Y * da / 4
-						myy += q.Y * q.Y * da / 4
+						m.area += da / 2
+						m.mx += q.X * da / 3
+						m.my += q.Y * da / 3
+						m.xx += q.X * q.X * da / 4
+						m.xy += q.X * q.Y * da / 4
+						m.yy += q.Y * q.Y * da / 4
 					}
 				}
 			}
 		}
 	}
-	o := local(origin)
-	volume = my + o.Y*area
-	axial = mxy + o.Y*mx + o.X*volume
-	radial = myy + 2*o.Y*my + o.Y*o.Y*area
+	return
+}
+
+func revolutionMoments(region profileRegion, yAxis bool) (volume, axial, radial float64) {
+	m := region.localMoments(yAxis)
+	o := m.origin
+	volume = m.my + o.Y*m.area
+	axial = m.xy + o.Y*m.mx + o.X*volume
+	radial = m.yy + 2*o.Y*m.my + o.Y*o.Y*m.area
 	return
 }
 

@@ -617,6 +617,10 @@ func (t *docTab) isBlankUntouchedPart() bool {
 }
 
 // ResolvePart implements cad.PartResolver (open tab by ID -> open tab by path -> disk cache).
+func (wm *WorkspaceManager) ResolveScaleCenters(d *cad.Document, b *cad.BuildResult) error {
+	return exchange.ResolveScaleCenters(context.Background(), d, b)
+}
+
 func (wm *WorkspaceManager) ResolvePart(docID, path string) (*cad.Document, *cad.BuildResult, error) {
 	if docID != "" {
 		if t := wm.findTab(docID); t != nil && t.kind == DocKindPart && t.partDoc != nil {
@@ -650,6 +654,9 @@ func (wm *WorkspaceManager) ResolvePart(docID, path string) (*cad.Document, *cad
 				doc.Title = titleFromPath(clean)
 			}
 			build := doc.Rebuild()
+			if err := wm.ResolveScaleCenters(doc, build); err != nil {
+				return nil, nil, err
+			}
 			wm.diskPartCache[clean] = &cachedDiskPart{
 				modTime: st.ModTime(),
 				size:    st.Size(),

@@ -3703,8 +3703,8 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
 			return nil, fmt.Errorf("还没有实体，无法缩放")
 		}
-		if f.ScaleFactor <= 0 && f.ScaleX <= 0 && f.ScaleY <= 0 && f.ScaleZ <= 0 { // port-part-adv: non-uniform XYZ scale
-			return nil, fmt.Errorf("缩放比例必须大于 0")
+		if _, err := f.ScaleAxes(); err != nil {
+			return nil, err
 		}
 	case cad.FeatShell:
 		if t.partBuild == nil || len(t.partBuild.Bodies) == 0 {
@@ -4366,7 +4366,7 @@ func stageFeature(t *docTab, f *cad.Feature, edit bool) error {
 }
 
 func stageFeatureContext(ctx context.Context, t *docTab, f *cad.Feature, edit bool, progress func(int, int)) error {
-	build, err := t.partDoc.StageFeatureContext(ctx, f, edit, t.partBuild, progress)
+	build, err := t.partDoc.StageFeatureWithProbe(ctx, f, edit, t.partBuild, progress, exchange.ScaleProbe(ctx))
 	if err != nil {
 		return err
 	}

@@ -162,6 +162,7 @@ func (r *ResolvedComponent) resolvePart(resolver PartResolver, parts assemblyPar
 		}
 	}
 	r.SourcePart = doc
+	live := build
 	if doc != nil && doc == c.EmbeddedPart && (doc.Imported != nil || c.ToolboxSpec != nil || c.SolidWorks != nil && c.SolidWorks.Inferred) && build == nil {
 		doc, build, err = parts.resolveEmbedded(doc, c.ConfigurationID)
 	} else {
@@ -172,6 +173,22 @@ func (r *ResolvedComponent) resolvePart(resolver PartResolver, parts assemblyPar
 			r.ConfigurationError = err.Error()
 		}
 		return err
+	}
+	// Resolve embedded or configured parts before measuring their
+	// supports. A resolver can also return a shared, published build,
+	// which must remain immutable throughout the assembly revision.
+	if probe, ok := resolver.(interface {
+		ResolveScaleCenters(*Document, *BuildResult) error
+	}); ok && build != nil && build.pendingScale != "" {
+		if build == live {
+			doc, build, err = doc.RebuildCopy(nil)
+			if err != nil {
+				return err
+			}
+		}
+		if err = probe.ResolveScaleCenters(doc, build); err != nil {
+			return err
+		}
 	}
 	if build.OnlySurfaces() {
 		err := fmt.Errorf("零件 %q 仅含开放曲面，装配需要封闭实体", doc.Title)

@@ -170,7 +170,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			if len(src) == 0 {
 				break
 			}
-			reflected, e := d.exactReflectedFeature(f, src)
+			reflected, e := build.exactReflectedFeature(f, src)
 			if e == nil {
 				// A direct whole-body mirror is cheaper. Keep the tool
 				// sequence for a later instance of only this effect.
@@ -208,7 +208,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 				if err == nil && source != nil && len(sources[source.ID]) != 0 {
 					// A later array needs only the generated copies, not
 					// the prior part duplicated by the fast body operator.
-					if copies, e := d.exactPattern(f, sources[source.ID], false); e == nil {
+					if copies, e := d.exactPattern(f, sources[source.ID], false, build); e == nil {
 						sources[f.ID] = copies
 					}
 				}
@@ -221,7 +221,7 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 			if len(src) == 0 {
 				return nil, &KernelError{FeatureID: f.ID, Reason: f.Name + " 需要可精确重建的源特征或实例"}
 			}
-			copies, e := d.exactPattern(f, src, build.Ops[source.ID] == "merge")
+			copies, e := d.exactPattern(f, src, build.Ops[source.ID] == "merge", build)
 			if e != nil {
 				return nil, &KernelError{FeatureID: f.ID, Reason: fmt.Sprintf("%s，%v", f.Name, e)}
 			}
@@ -404,6 +404,9 @@ func solidProfileSteps(f *Feature, s *Sketch, forceRuled bool) ([]ExactStep, err
 	var rings [][]exactSeg
 	var regions []profileRegion
 	ruled := forceRuled || f.needsRuledExtrusion(s)
+	if ruled && !forceRuled && f.Kind == FeatExtrude && !f.Thin && f.Draft == 0 && f.Draft2 == 0 && s.hasCurvedLimitProfile() {
+		return exactInclinedSteps(f, s)
+	}
 	if f.Kind == FeatRevolve {
 		if ruled {
 			return nil, fmt.Errorf("旋转不支持拉伸拔模")
@@ -447,7 +450,10 @@ func solidProfileSteps(f *Feature, s *Sketch, forceRuled bool) ([]ExactStep, err
 		} else {
 			params := p
 			if params == nil {
-				params = r.encode()
+				params, err = r.sweepParams(f, s)
+				if err != nil {
+					return nil, err
+				}
 			}
 			steps[i], err = encodeSolidSweep(f, s, params)
 		}

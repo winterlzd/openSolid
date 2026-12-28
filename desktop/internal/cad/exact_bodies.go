@@ -21,26 +21,36 @@ func (d *Document) exactBodies(f *Feature, b *BuildResult) (ExactStep, error) {
 	if n == 0 {
 		return step, fmt.Errorf("缺少精确操作所需的前序实体")
 	}
+	if f.Kind == FeatScale && b.pendingScale == f.ID {
+		if b.scaleProblem != "" {
+			return step, fmt.Errorf("无法确定精确缩放质心，%s", b.scaleProblem)
+		}
+		// A single final group can be integrated as a whole by the worker.
+		// Multiple logical groups may themselves contain several solids.
+		// Confirm that partition before selecting the operation encoding.
+		if n > 1 {
+			return step, fmt.Errorf("多实体缩放需要先由 OCCT 确定分组和质心")
+		}
+		seen := false
+		for _, next := range d.Features {
+			if seen && !next.Suppressed && !b.RolledBack[next.ID] {
+				return step, fmt.Errorf("缩放后的特征需要先由 OCCT 确定输入实体质心")
+			}
+			seen = next.ID == f.ID || seen
+		}
+	}
 	if edit := b.bodyEdits[f.ID]; edit != nil {
 		return edit.step()
 	}
 	switch f.Kind {
 	case FeatScale:
-		s := f.ScaleFactor
-		axes := [3]float64{f.ScaleX, f.ScaleY, f.ScaleZ}
-		for i, x := range axes {
-			if x <= 0 {
-				axes[i] = s
-			}
+		axes, err := f.ScaleAxes()
+		if err != nil {
+			return step, err
 		}
-		for _, v := range axes {
-			if v <= 0 || !isFinite(v) {
-				return step, fmt.Errorf("各轴缩放比例必须为有限正数")
-			}
-		}
-		step.Kind, step.Values = exactScaleAll, []float64{float64(n), axes[0]}
-		if axes[0] != axes[1] || axes[1] != axes[2] {
-			step.Values = append(step.Values, axes[1], axes[2])
+		step.Kind, step.Values = exactScaleAll, []float64{float64(n), axes.X}
+		if axes.X != axes.Y || axes.Y != axes.Z {
+			step.Values = append(step.Values, axes.Y, axes.Z)
 		}
 	case FeatMirror:
 		if f.SourceFeature != "" {
@@ -64,16 +74,16 @@ func (d *Document) exactBodies(f *Feature, b *BuildResult) (ExactStep, error) {
 				return step, fmt.Errorf("精确镜像需要全部实体或唯一的基体特征")
 			}
 		}
-		pl := d.resolveMirrorPlane(f)
-		v := pl.Normal()
-		if v.Len() < .99 {
-			return step, fmt.Errorf("缺少有效的镜像平面")
+		datum, err := b.mirrorDatum(f)
+		if err != nil {
+			return step, err
 		}
+		o, v := datum.origin, datum.direction
 		mode := 0.
 		if f.Merge {
 			mode = 1
 		}
-		step.Kind, step.Values = exactMirrorAll, []float64{mode, pl.Origin.X, pl.Origin.Y, pl.Origin.Z, v.X, v.Y, v.Z}
+		step.Kind, step.Values = exactMirrorAll, []float64{mode, o.X, o.Y, o.Z, v.X, v.Y, v.Z}
 	case FeatMoveCopyBody:
 		if len(f.BodyIndices) != 0 {
 			seen := map[int]bool{}

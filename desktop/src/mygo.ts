@@ -881,6 +881,17 @@ export interface CutListItem {
 }
 
 /**
+ * DatumAxisOrientation preserves the first sense of an edge-backed datum
+ * when the displayed edge ends perpendicular or opposed to its input.
+ * Output distinguishes a deliberate reversal from an unchanged display.
+ */
+export interface DatumAxisOrientation {
+  edgeId: TopoID;
+  input: Vec3;
+  output: Vec3;
+}
+
+/**
  * DatumInput replaces the complete definition on edits. ID is empty for a
  * new point or frame. A missing edge fraction defaults to the midpoint.
  */
@@ -3249,6 +3260,7 @@ export interface RecoveryEntry {
 
 /** RefAxis is a reference axis in 3D model space. */
 export interface RefAxis {
+  orientation?: DatumAxisOrientation;
   plane1?: string;
   plane2?: string;
   edgeId?: TopoID;
@@ -3304,6 +3316,7 @@ export interface RefFrame {
 
 /** RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.). */
 export interface RefPlane {
+  orientation?: DatumAxisOrientation;
   id: string;
   name: string;
   /** "offset"|"angle"|"midplane"|"threePoint"|"normal" */
@@ -3856,6 +3869,19 @@ export interface SketchMoveInput {
   contacts?: RelationInput[];
 }
 
+/**
+ * SketchSupportFrame stores the placement before the support moved. Projecting
+ * the last X axis or a legacy origin on every rebuild accumulates drift.
+ * Output distinguishes a deliberate edit of the sketch placement from a
+ * support change. The stored key is the original reference, not a live alias.
+ */
+export interface SketchSupportFrame {
+  kind: string;
+  id: string;
+  input: Plane;
+  output: Plane;
+}
+
 /** SketchSupportInput describes a plane or face support for starting a sketch. */
 export interface SketchSupportInput {
   /** "standard" | "refPlane" | "face" */
@@ -4159,6 +4185,7 @@ export interface SupportRef {
   /** "Front"|"Top"|"Right"|"Left" or RefPlane.ID / RefFrame.ID */
   id: string;
   face?: FaceRef;
+  frame?: SketchSupportFrame;
 }
 
 /**

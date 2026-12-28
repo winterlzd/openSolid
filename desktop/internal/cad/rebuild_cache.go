@@ -22,19 +22,21 @@ const maxRebuildCacheBytes = 32 << 20
 // Keep private copies. Preview, undo, another document and a failed MCP
 // transaction must not be able to mutate an earlier checkpoint.
 type featureCheckpoint struct {
-	nextLimit  *FaceRef
-	edit       *bodyEdit
-	pipe       PipeInfo
-	surface    SurfaceBody
-	normalWall *NormalWallReport
-	picks      []detailPick // immutable selectors resolved at the input of this feature
-	walls      []wallPick
-	hash       [32]byte
-	effect     *Mesh
-	bodies     []*Mesh
-	op         string
-	bytes      int64
-	weldment   *WeldmentBuildState // port-weldments
+	pendingScale string
+	scaleProblem string
+	nextLimit    *FaceRef
+	edit         *bodyEdit
+	pipe         PipeInfo
+	surface      SurfaceBody
+	normalWall   *NormalWallReport
+	picks        []detailPick // immutable selectors resolved at the input of this feature
+	walls        []wallPick
+	hash         [32]byte
+	effect       *Mesh
+	bodies       []*Mesh
+	op           string
+	bytes        int64
+	weldment     *WeldmentBuildState // port-weldments
 }
 
 type rebuildCache struct {
@@ -144,28 +146,30 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 		wall = res.Surface(f.SourceFeature).NormalWall
 	}
 	cache.entries = append(cache.entries, &featureCheckpoint{
-		edit:       res.bodyEdits[f.ID],
-		nextLimit:  res.nextLimits[f.ID],
-		normalWall: wall,
-		pipe:       res.pipes[f.ID],
-		surface:    surface,
-		walls:      res.wallPicks[f.ID],
-		picks:      res.detailPicks[f.ID],
-		hash:       hash,
-		bodies:     copyBodies(res.Bodies),
-		effect:     res.Effects[f.ID].Clone(),
-		op:         res.Ops[f.ID],
-		bytes:      size,
-		weldment:   cloneWeldmentState(res.Weldment), // port-weldments
+		edit:         res.bodyEdits[f.ID],
+		pendingScale: res.pendingScale,
+		scaleProblem: res.scaleProblem,
+		nextLimit:    res.nextLimits[f.ID],
+		normalWall:   wall,
+		pipe:         res.pipes[f.ID],
+		surface:      surface,
+		walls:        res.wallPicks[f.ID],
+		picks:        res.detailPicks[f.ID],
+		hash:         hash,
+		bodies:       copyBodies(res.Bodies),
+		effect:       res.Effects[f.ID].Clone(),
+		op:           res.Ops[f.ID],
+		bytes:        size,
+		weldment:     cloneWeldmentState(res.Weldment), // port-weldments
 	})
 }
 
-func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Feature, res *BuildResult) bool {
+func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Feature, res *BuildResult, measuring bool) bool {
 	if previous == nil || previous.imported != cache.imported || len(cache.entries) >= len(previous.entries) {
 		return false
 	}
 	entry := previous.entries[len(cache.entries)]
-	if entry.hash != hash {
+	if entry.hash != hash || measuring && entry.pendingScale != "" {
 		return false
 	}
 	cache.entries = append(cache.entries, entry)
@@ -180,6 +184,8 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 			break
 		}
 	}
+	res.pendingScale = entry.pendingScale
+	res.scaleProblem = entry.scaleProblem
 	res.Effects[f.ID] = entry.effect.Clone()
 	res.Ops[f.ID] = entry.op
 	if f.Kind == FeatPipe {
@@ -234,15 +240,22 @@ func (d *Document) RebuildFrom(previous *BuildResult) *BuildResult {
 
 // RebuildContext is for a private document. Never publish a partial prefix.
 func (d *Document) RebuildContext(ctx context.Context, previous *BuildResult, progress func(int, int)) (*BuildResult, error) {
-	return d.rebuildContext(ctx, previous, progress, nil)
+	return d.RebuildWithProbe(ctx, previous, progress, nil)
 }
 
-func (d *Document) rebuildContext(ctx context.Context, previous *BuildResult, progress func(int, int), initial *decodedImport) (*BuildResult, error) {
+// RebuildWithProbe resolves unknown centres at the input of the scale.
+// This lets an editor check downstream references on their actual planes
+// before deciding whether to accept or roll back the trial.
+func (d *Document) RebuildWithProbe(ctx context.Context, previous *BuildResult, progress func(int, int), probe ScaleProbe) (*BuildResult, error) {
+	return d.rebuildContext(ctx, previous, progress, nil, probe)
+}
+
+func (d *Document) rebuildContext(ctx context.Context, previous *BuildResult, progress func(int, int), initial *decodedImport, probe ScaleProbe) (*BuildResult, error) {
 	var old *rebuildCache
 	if previous != nil {
 		old = previous.cache
 	}
-	result := d.rebuild(old, true, initial, ctx, progress)
+	result := d.rebuildWithScale(old, true, initial, ctx, progress, probe)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

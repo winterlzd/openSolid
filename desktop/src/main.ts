@@ -79,6 +79,7 @@ import {
 // port-part-adv: advanced part feature, 3D curve, material & draft analysis UI module
 import {
   applyPartAdvDraftToInput,
+  editFeatureDatums,
   defaultCurve3DDraft,
   renderCurve3DPanel,
   renderDraftAnalysisPanel,
@@ -1872,7 +1873,7 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
       schedulePreview();
       renderProps();
     } else if (fc?.faceRef) {
-      draft = { ...draft, mirrorPlaneFace: { ...fc.faceRef, topoId: fc.topoId } };
+      draft = { ...draft, refPlaneId: undefined, mirrorPlaneFace: { ...fc.faceRef, topoId: fc.topoId } };
       schedulePreview();
       renderProps();
     }
@@ -5273,9 +5274,8 @@ export async function openEditFeature(featureId: string, formKind?:string) {
       editingFeatureId: featureId,
       knitSolid: params.kind === "surfaceKnit" && params.op === "boss",
       op: (params.op === "cut" ? "cut" : "boss") as "boss" | "cut",
-      axis: (params.axis === "x" || params.axis === "y" || params.axis === "z" ? params.axis : params.kind === "revolve" ? "y" : "z") as "x" | "y" | "z",
+      ...editFeatureDatums(params),
       replacePlane: params.kind === "replaceFace" ? params.mirrorPlane ?? "" : undefined,
-      mirrorPlane: isStandardPlane(params.mirrorPlane) ? params.mirrorPlane : "Front",
       dir2Count: params.count2 ?? 1,
       dir2Spacing: params.spacing2 ?? { x: 0, y: 30, z: 0 },
       tangentPropagation: !!params.tangentProp,

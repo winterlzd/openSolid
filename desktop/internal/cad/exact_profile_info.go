@@ -103,6 +103,21 @@ func checkRevolveCurves(s *Sketch, origin, axis Vec2) error {
 		return checkQuadraticAxis(section.spans, origin, axis.Perp(), true)
 	}
 	for _, e := range s.Entities {
+		if e == nil || e.Construction || !e.ellipticTrim {
+			continue
+		}
+		regions, err := s.profileRegions()
+		if err != nil {
+			return err
+		}
+		for _, r := range regions {
+			if r.invalidEllipticAxis(origin, axis.Perp()) {
+				return fmt.Errorf("椭圆分区不能穿过旋转轴或与其孤立相切")
+			}
+		}
+		return nil
+	}
+	for _, e := range s.Entities {
 		if e == nil || e.Construction {
 			continue
 		}

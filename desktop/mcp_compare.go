@@ -134,6 +134,9 @@ func (a *mcpAdapter) inspectUndoComparison(args mcpInspectArgs) *mcp.ToolResult 
 	if err != nil {
 		return mcp.ErrorResult("previous revision: " + err.Error())
 	}
+	if err := exchange.ResolveScaleCenters(context.Background(), doc, build); err != nil {
+		return mcp.ErrorResult("previous revision: " + err.Error())
+	}
 	if ready, _ := doc.ExactReadiness(build); ready.MeshOnlyCount > 0 {
 		return mcp.ErrorResult("previous revision: " + ready.Warning)
 	}

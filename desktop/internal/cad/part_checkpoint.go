@@ -93,7 +93,7 @@ func (cp *PartCheckpoint) RestoreAndRebuild(ctx context.Context, previous *Build
 	if prepare != nil {
 		prepare(d)
 	}
-	build, err := d.rebuildContext(ctx, previous, nil, &initial)
+	build, err := d.rebuildContext(ctx, previous, nil, &initial, nil)
 	if err != nil {
 		return nil, nil, err
 	}

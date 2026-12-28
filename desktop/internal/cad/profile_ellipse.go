@@ -5,9 +5,8 @@ import (
 	"math"
 )
 
-// Elliptic arcs are selection intervals only. At the solid boundary they
-// are materialized as EntityPartialEllipse and encoded as rational spans by
-// chordSection. Never send a partial ellipse as the complete ellipse ABI.
+// A trimmed ellipse uses rational quadratic records in the solid boundary.
+// Never send it as the complete ellipse ABI.
 const profileEllipticArc = 4
 
 func (c ProfileCell) ellipticCap() bool {
@@ -18,7 +17,7 @@ func (e profileInterval) partialEllipse() *Entity {
 	start := e.ellipseLocal(e.p0).Angle()
 	return &Entity{ID: e.name(), Kind: EntityPartialEllipse, Pts: []Vec2{e.center},
 		Rx: e.ctrl1.Len(), Ry: e.ctrl2.Len(), Rotation: e.ctrl1.Angle(),
-		StartAngle: start, EndAngle: start + e.sweep}
+		StartAngle: start, EndAngle: start + e.sweep, ellipticTrim: true}
 }
 
 // A line cutting a full ellipse is a secant in the ellipse's unit disk.
@@ -58,13 +57,19 @@ func (s *Sketch) ellipticCaps(ellipse exactSeg, line profileSupport) ([]ProfileC
 		if !isFinite(area) || area <= exactAreaTol {
 			return nil, false
 		}
-		id := fmt.Sprintf("%s/trim/%x", s.ID, stepID(fmt.Sprintf("%q", []string{arc.name(), chord.name()})))
-		cells[i] = ProfileCell{ID: id, Area: area, parent: -1, intervals: []profileInterval{arc, chord}}
+		cells[i] = s.ellipticCap(arc, chord, area)
 		arc.begin, arc.end = arc.end, arc.begin
 		arc.p0, arc.p1 = arc.p1, arc.p0
 		arc.sweep = 2*math.Pi - arc.sweep
 	}
 	return cells, true
+}
+
+// Keep the original arc-first identity even when another secant splits
+// only the opposite side of this same chord.
+func (s *Sketch) ellipticCap(arc, chord profileInterval, area float64) ProfileCell {
+	id := fmt.Sprintf("%s/trim/%x", s.ID, stepID(fmt.Sprintf("%q", []string{arc.name(), chord.name()})))
+	return ProfileCell{ID: id, Area: area, parent: -1, intervals: []profileInterval{arc, chord}}
 }
 
 // The positive side of the closing chord intersected with the original
@@ -88,7 +93,11 @@ func (c ProfileCell) containsProfilePoint(p Vec2) (inside, boundary bool) {
 	}
 	if c.ellipticCap() {
 		return containsEllipticCap(c.intervals[0].exactSeg, p)
-
+	}
+	for _, e := range c.loop {
+		if e.kind == profileEllipticArc {
+			return c.inEllipticPartition(e, p)
+		}
 	}
 	if len(c.loop) == 0 {
 		return false, false

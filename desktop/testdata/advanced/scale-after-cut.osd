@@ -1,0 +1,534 @@
+{
+  "requireExact": true,
+  "version": 53,
+  "title": "偏心通孔与缩放后的侧壁盲孔",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk14",
+      "name": "基体截面",
+      "support": "",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e2",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -30,
+              "y": -20
+            },
+            {
+              "x": 30,
+              "y": -20
+            }
+          ]
+        },
+        {
+          "id": "e3",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 30,
+              "y": -20
+            },
+            {
+              "x": 30,
+              "y": 20
+            }
+          ]
+        },
+        {
+          "id": "e4",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 30,
+              "y": 20
+            },
+            {
+              "x": -30,
+              "y": 20
+            }
+          ]
+        },
+        {
+          "id": "e5",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -30,
+              "y": 20
+            },
+            {
+              "x": -30,
+              "y": -20
+            }
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k6",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e2"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k7",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e3"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k8",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e4"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k9",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e5"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k10",
+          "kind": "coincident",
+          "a": {
+            "entity": "e2",
+            "point": 1
+          },
+          "b": {
+            "entity": "e3",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k11",
+          "kind": "coincident",
+          "a": {
+            "entity": "e3",
+            "point": 1
+          },
+          "b": {
+            "entity": "e4",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k12",
+          "kind": "coincident",
+          "a": {
+            "entity": "e4",
+            "point": 1
+          },
+          "b": {
+            "entity": "e5",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k13",
+          "kind": "coincident",
+          "a": {
+            "entity": "e5",
+            "point": 1
+          },
+          "b": {
+            "entity": "e2",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "sk16",
+      "name": "偏心孔",
+      "support": "",
+      "supportRef": {
+        "kind": "face",
+        "id": "",
+        "face": {
+          "topoId": "f15:cap_top",
+          "point": {
+            "x": 0,
+            "y": 0,
+            "z": 18
+          },
+          "normal": {
+            "x": 0,
+            "y": 0,
+            "z": 1
+          }
+        }
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 18
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e17",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 15,
+              "y": 0
+            }
+          ],
+          "radius": 5
+        }
+      ],
+      "constraints": null
+    },
+    {
+      "id": "site",
+      "name": "侧壁孔位",
+      "support": "",
+      "supportRef": {
+        "kind": "face",
+        "id": "",
+        "face": {
+          "topoId": "f15:side:0:0:1",
+          "point": {
+            "x": 60.50748113337816,
+            "y": 0,
+            "z": 9
+          },
+          "normal": {
+            "x": 1,
+            "y": 0,
+            "z": 0
+          }
+        }
+      },
+      "plane": {
+        "origin": {
+          "x": 60.50748113337816,
+          "y": 0,
+          "z": 9
+        },
+        "xdir": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "ydir": {
+          "x": -0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "point",
+          "kind": "point",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            }
+          ]
+        }
+      ],
+      "constraints": null
+    }
+  ],
+  "features": [
+    {
+      "profileNames": {
+        "4:sk14:line:e2": "f15:side:0:0:0",
+        "4:sk14:line:e3": "f15:side:0:0:1",
+        "4:sk14:line:e4": "f15:side:0:0:2",
+        "4:sk14:line:e5": "f15:side:0:0:3"
+      },
+      "id": "f15",
+      "name": "矩形基体",
+      "kind": "extrude",
+      "sketchId": "sk14",
+      "op": "boss",
+      "depth": 18,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "profileNames": {
+        "4:sk16:circle:e17": "f18:side:0:0:0"
+      },
+      "id": "f18",
+      "name": "偏心通孔",
+      "kind": "extrude",
+      "sketchId": "sk16",
+      "op": "cut",
+      "depth": 18,
+      "reverse": true,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "id": "f19",
+      "name": "绕体积质心放大两倍",
+      "kind": "scale",
+      "sketchId": "",
+      "op": "",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "scaleFactor": 2,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "id": "hole",
+      "name": "侧壁盲孔",
+      "kind": "hole",
+      "sketchId": "site",
+      "op": "cut",
+      "depth": 2,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 2,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "drillPointAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 19,
+  "created": "2026-12-28T00:00:00Z"
+}

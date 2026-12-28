@@ -3,7 +3,7 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "version": "3.5.1",
+  "version": "3.5.2",
   "description": "openSolid — cross-platform parametric CAD part modeler (Go + mygo)",
   "scripts": {
     "dev": "bun scripts/mygo-host.ts dev",

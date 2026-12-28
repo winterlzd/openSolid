@@ -260,6 +260,7 @@ func (s repairSlot) resolve(ix repairIndex, id TopoID, apply bool) (ReferenceTar
 			refreshFaceRef(s.face, f)
 			if s.sketch != nil {
 				s.sketch.SupportRef.ID = string(id)
+				s.sketch.SupportRef.Frame = nil
 				s.sketch.Plane = Plane{}
 			}
 		}

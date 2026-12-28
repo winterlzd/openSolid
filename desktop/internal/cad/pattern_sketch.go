@@ -45,6 +45,16 @@ func ringMomentsFrom(edges []exactSeg, ref Vec2) (float64, Vec2) {
 		triangle := a.Cross(b) / 2
 		moment = moment.Add(a.Add(b).Scale(triangle / 3))
 		area += triangle
+		if edge.kind == profileEllipticArc {
+			// Apply the semiaxis matrix to the unit disk's chord moment.
+			det := edge.ctrl1.Cross(edge.ctrl2)
+			chord := edge.ellipseLocal(edge.p0).Sub(edge.ellipseLocal(edge.p1))
+			n := edge.ctrl2.Scale(chord.X).Sub(edge.ctrl1.Scale(chord.Y))
+			segment := det * (edge.sweep - math.Sin(edge.sweep)) / 2
+			moment = moment.Add(edge.center.Sub(origin).Scale(segment)).Add(n.Scale(det * chord.Dot(chord) / 12))
+			area += segment
+			continue
+		}
 		if edge.kind != 1 {
 			continue
 		}
@@ -60,12 +70,15 @@ func ringMomentsFrom(edges []exactSeg, ref Vec2) (float64, Vec2) {
 }
 
 // Compute the analytic projected mass center of a prismatic or tapered
-// seed. Over one linear draft interval area is quadratic and the first
-// moment is cubic, so integration at both ends and the midpoint is exact.
+// seed. After separating clipped cones, each linear interval has a
+// quadratic area and cubic first moment. Simpson's rule is then exact.
 func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 	s, err := prepareSolidProfile(f, s)
 	if err != nil {
 		return Vec3{}, err
+	}
+	if f.Draft == 0 && f.Draft2 == 0 && !f.Thin && f.needsRuledExtrusion(s) && s.hasCurvedLimitProfile() {
+		return inclinedAnchor(f, s)
 	}
 	section, err := s.chordSection()
 	if err != nil {
@@ -118,6 +131,24 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 	ref := rings[0][0].p0
 	var total float64
 	var sum Vec3
+	if f.Draft != 0 || f.Draft2 != 0 {
+		polynomial := rings[:0]
+		for _, ring := range rings {
+			arc, lines, ok := arcDraftProfile(ring)
+			if !ok {
+				polynomial = append(polynomial, ring)
+				continue
+			}
+			d, err := newArcDraft(arc, lines, stations)
+			if err != nil {
+				return Vec3{}, err
+			}
+			volume, moment := d.moments(ref)
+			total += volume
+			sum = sum.Add(moment)
+		}
+		rings = polynomial
+	}
 	for i := 1; i < len(stations); i++ {
 		a, b := stations[i-1], stations[i]
 		for j, w := range []float64{1, 4, 1} {

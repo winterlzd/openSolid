@@ -67,6 +67,11 @@ func ResolvePlanarFace(bodies []*Mesh, id TopoID) (FaceSurface, error) {
 		if !ok {
 			continue
 		}
+		// Use the stored supporting plane when it agrees with the entire
+		// live patch. Retriangulation must not move an inclined termination.
+		// Legacy faces and edits without a certified support keep the
+		// existing coplanarity check and oriented display normal.
+		origin, direction := sf.Origin, sf.Normal.Unit()
 		var tris []int
 		var normal Vec3
 		for ti, fid := range b.FaceIDs {
@@ -91,16 +96,27 @@ func ResolvePlanarFace(bodies []*Mesh, id TopoID) (FaceSurface, error) {
 		if found || !connectedFace(b, tris) {
 			return FaceSurface{}, fmt.Errorf("支撑面 %s 已分裂或有多个匹配", id)
 		}
-		if !sf.Planar || normal.Len() < 1e-10 {
+		if !sf.Planar || !isFiniteVec3(normal) || normal.Len() < 1e-10 {
 			return FaceSurface{}, fmt.Errorf("支撑面 %s 已不再是平面", id)
 		}
 		sf.Normal = normal.Unit()
+		supported := sf.Kind == SurfacePlane && isFiniteVec3(origin) && direction.Len() > .99 &&
+			direction.Cross(sf.Normal).Len() <= 1e-9
 		for _, ti := range tris {
 			for _, idx := range b.Tris[ti] {
 				if math.Abs(b.Verts[idx].Sub(sf.Origin).Dot(sf.Normal)) > 1e-5 {
 					return FaceSurface{}, fmt.Errorf("支撑面 %s 不共面", id)
 				}
+				if supported && math.Abs(b.Verts[idx].Sub(origin).Dot(direction)) > 1e-7 {
+					supported = false
+				}
 			}
+		}
+		if supported {
+			if direction.Dot(sf.Normal) < 0 {
+				direction = direction.Scale(-1)
+			}
+			sf.Origin, sf.Normal = origin, direction
 		}
 		result, found = sf, true
 	}
@@ -178,6 +194,7 @@ func (d *Document) refreshSketchSupportPlanes(res *BuildResult, refreshed map[st
 
 func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 	ref := s.SupportRef
+	s.resetChangedSupportFrame()
 	switch ref.Kind {
 	case "refFrame":
 		frame, err := d.ResolveFrame(res, ref.ID)
@@ -194,7 +211,7 @@ func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 		if msg := res.PlaneErrors[ref.ID]; msg != "" {
 			return fmt.Errorf("基准面 %s 失效：%s", rp.Name, msg)
 		}
-		s.Plane = projectSketchPlaneOnto(s.Plane, rp.Plane.Origin, rp.Plane.Normal())
+		return s.projectSupportPlane(rp.Plane.Origin, rp.Plane.Normal())
 	case "face":
 		if ref.Face == nil {
 			return fmt.Errorf("支撑面引用为空")
@@ -214,7 +231,9 @@ func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 		if err != nil {
 			return err
 		}
-		s.Plane = projectSketchPlaneOnto(s.Plane, sf.Origin, sf.Normal)
+		if err := s.projectSupportPlane(sf.Origin, sf.Normal); err != nil {
+			return err
+		}
 		ref.Face.Point, ref.Face.Normal = s.Plane.Origin, s.Plane.Normal()
 	}
 	return nil

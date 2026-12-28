@@ -46,7 +46,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "3.5.1"`
+- **服务标识**：`name: "openSolid"`，`version: "3.5.2"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -2167,7 +2167,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 `contourPoints` 也可选取单条抛物线、有理二次曲线或椭圆弧与弦闭合的区域，以及中心点圆弧槽。短弧和大于半圈的椭圆弧均按原始曲线判断，点选不能落在曲线或弦上。
 
-在同一草图中用一条非构造直线切开一个完整椭圆，线段须覆盖两个交点。任选一侧即可按椭圆弧与弦重建，选中两侧则恢复完整椭圆。旋转时可直接引用这条割线作为轴。多条割线、部分样条和带孔的椭圆弓形尚不支持。
+在同一草图中用一条非构造直线切开一个完整椭圆，线段须覆盖两个交点。任选一侧即可按椭圆弧与弦重建，选中两侧则恢复完整椭圆。旋转时可直接引用这条割线作为轴。相切割线、部分样条和带孔的椭圆弓形尚不支持。
 
 省略选区时，普通草图按包含层级自动填充，同一层的相邻分区共用一圈外边界。独立的闭合椭圆和样条可用作外环或孔。对于内联截面，未指定选区时 `holes` 应为外轮廓中的独立闭环。显式选区时可以用它提供参与分区的其他轮廓。下例选中两个半径 5 mm 的圆的交集，拉伸 3 mm。体积应为 `3 × (50 × acos(0.6) − 24)` mm³。
 
@@ -2179,6 +2179,24 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 ```json
 {"kind":"extrude","op":"cut","attach":"top","depth":5,"profile":{"kind":"circle","radius":10},"holes":[{"kind":"circle","radius":4}],"contourIds":["inner"]}
+```
+
+### 倾斜终止、拔模与缩放
+
+`extrude` 可用 `targetFaceTopoId` 和 `endCondition:"upToSurface"` 指定倾斜终止平面。使用 `"offsetFromSurface"` 时，`depth` 是沿终止平面法向留出的距离。椭圆、闭合样条、二次曲线加弦和圆弧槽支持单向、无拔模、非薄壁拉伸。只有整个轮廓位于终止面起始侧时才能完成。可用 `inspect what:"features"` 核对 `targetFaceTopoId` 与原始目标面的 `targetPlane.point`、`targetPlane.normal`。
+
+[圆弓拔模示例](testdata/advanced/arc-draft.json)可直接作为 `build_part` 参数。半径 10 mm 的半圆截面内有一个半径 2 mm 的圆孔，拉伸 5 mm，拔模角为 8°，预期体积约 835.30741 mm³。也可对圆和割线使用 `contourPoints` 选单侧后设置 `draft`。单条圆弧可与 1 至 32 条直边围成凸轮廓，允许一个连续斜率、平行端面和完整圆孔。不要把圆弓当作内孔。
+
+[偏心切除与缩放示例](testdata/advanced/scale-after-cut.json)先做偏心通孔，再放大两倍并在右侧壁打盲孔。`scaleFactor` 是统一比例。`scaleX`、`scaleY`、`scaleZ` 可分别设定，省略的轴沿用统一比例。请为每根轴提供有效正数。每个逻辑实体绕自己的体积质心缩放。多区域或成组阵列共用质心，阵列创建时选择 `individualBodies:true` 可让各副本独立缩放。若切除、合并等使质心需要重新积分，工作进程会测量此前的 B-Rep，成功后才会验证依赖它的特征。严格检查请使用 `requireExact:true` 和 `inspect what:"rebuild"`。若多组实体的解析支撑无法唯一配对，检查选区或调整分组。
+
+圆周阵列的 `axis` 可用 `x`、`y`、`z`、参考轴 ID、`$ra` 或 `$raN`。也可同时指定 `axisOrigin` 和非零的 `axisDir`，各含三个数，此时省略 `axis`。镜像的 `mirrorPlane` 可用基准面 ID、`$rp` 或 `$rpN`。无编号别名选最后一项，编号从 1 开始。每个特征使用执行当时的基准。以下 `build_part` 参数在 X = 20 mm 处建轴，将箱体绕轴转过 180° 生成一个独立副本。
+
+```json
+{"newPart":true,"requireExact":true,"ops":[
+  {"type":"ref_geom","params":{"action":"add_axis","kind":"twoPoint","a":[20,0,0],"b":[20,0,10]}},
+  {"type":"primitive","params":{"kind":"box","plane":"front","width":8,"height":4,"depth":3}},
+  {"type":"feature","params":{"kind":"circularPattern","sourceFeature":"$last","axis":"$ra","count":2,"individualBodies":true}}
+]}
 ```
 
 ### 薄壁与沿曲线文字

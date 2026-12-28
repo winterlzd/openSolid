@@ -419,16 +419,26 @@ func (t *Tessellation) RemapSupportRefs(delta *TopoHistoryDelta, sketches []*Ske
 			}
 		}
 		switch res.Status {
-		case TopoRefUnchanged:
-			if fg, ok := faceByID[faceRef.TopoID]; ok {
-				applySupportFace(sk, faceRef, fg)
-			}
-		case TopoRefRemapped:
-			faceRef.TopoID = res.NewTopoID
+		case TopoRefUnchanged, TopoRefRemapped:
 			if fg, ok := faceByID[res.NewTopoID]; ok {
-				applySupportFace(sk, faceRef, fg)
+				if err := sk.projectSupportPlane(fg.Origin, fg.Normal); err != nil {
+					recordErr(sk.ID, err)
+					break
+				}
+				refreshFaceRef(faceRef, fg)
+				faceRef.Point, faceRef.Normal = sk.Plane.Origin, sk.Plane.Normal()
 			}
-			report.Remapped++
+			if res.Status == TopoRefRemapped {
+				// A verified rename keeps the same underlying support.
+				if sk.SupportRef.ID == string(faceRef.TopoID) {
+					sk.SupportRef.ID = string(res.NewTopoID)
+				}
+				faceRef.TopoID = res.NewTopoID
+				if frame := sk.SupportRef.Frame; frame != nil {
+					frame.ID = string(res.NewTopoID)
+				}
+				report.Remapped++
+			}
 		case TopoRefMerged:
 			report.Merges++
 			recordErr(sk.ID, fmt.Errorf("支撑面 %s 已合并至 %v，请重新绑定（support_merged）", res.OldTopoID, res.Candidates))
@@ -458,15 +468,6 @@ func refreshEdgeRef(ref *EdgeRef, eg EdgeGroup) {
 	ref.B = eg.End
 	if eg.CurveKind != "" {
 		ref.CurveKind = eg.CurveKind
-	}
-}
-
-func applySupportFace(sk *Sketch, ref *FaceRef, fg FaceGroup) {
-	refreshFaceRef(ref, fg)
-	if fg.Planar && fg.Normal.Len() > 1e-9 {
-		sk.Plane = projectSketchPlaneOnto(sk.Plane, fg.Origin, fg.Normal)
-		ref.Point = sk.Plane.Origin
-		ref.Normal = sk.Plane.Normal()
 	}
 }
 

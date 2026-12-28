@@ -27,7 +27,7 @@ func targetDepth(sk *Sketch, f *Feature) (float64, error) {
 	}
 	target := f.TargetFaces[0]
 	if f.EndCondition != "upToVertex" {
-		if target.SurfaceKind != "" && target.SurfaceKind != SurfacePlane || target.Normal.Len() < 1e-9 || target.Normal.Unit().Cross(n).Len() >= 1e-12 {
+		if target.SurfaceKind != "" && target.SurfaceKind != SurfacePlane || !isFiniteVec3(target.Normal) || target.Normal.Len() < 1e-9 || target.Normal.Unit().Cross(n).Len() >= 1e-12 {
 			return 0, fmt.Errorf("倾斜或无效终止面暂不支持精确重建")
 		}
 	}

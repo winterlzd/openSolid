@@ -3530,12 +3530,18 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 		}
 
 	case cad.FeatCircular:
-		if len(args.AxisOrigin) == 3 && len(args.AxisDir) == 3 {
-			o := parseVec3(args.AxisOrigin)
-			d := parseVec3(args.AxisDir).Unit()
-			if d.Len() > 0.5 {
-				in.AxisRef = &cad.EdgeRef{A: o, B: o.Add(d.Scale(10))}
+		in.Axis = datumAlias(doc, strings.TrimSpace(args.Axis))
+		if args.AxisOrigin != nil || args.AxisDir != nil {
+			if in.Axis != "" || len(args.AxisOrigin) != 3 || len(args.AxisDir) != 3 {
+				return "", fmt.Errorf("use axis or both axisOrigin and axisDir each with three coordinates")
 			}
+			o, d := parseVec3(args.AxisOrigin), parseVec3(args.AxisDir).Unit()
+			end := o.Add(d.Scale(10))
+			// A finite unit direction must also survive translation by the requested origin.
+			if !(d.Len() >= .99 && end.Sub(o).Sub(d.Scale(10)).Len() < 1e-6) {
+				return "", fmt.Errorf("axisOrigin and axisDir must be finite and axisDir must be nonzero")
+			}
+			in.AxisRef = &cad.EdgeRef{A: o, B: end}
 		}
 
 	case cad.FeatMirror, cad.FeatSplitBody: // port-part-adv: SplitBody resolves split face/plane too

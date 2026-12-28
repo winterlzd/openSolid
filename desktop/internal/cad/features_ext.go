@@ -217,23 +217,20 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 			tf.Point, tf.Normal, tf.SurfaceKind = sf.Origin, sf.Normal, SurfacePlane
 			f.TargetFaces[0] = tf
 		}
-		tn := tf.Normal.Unit()
-		if tn.Dot(sn) < 0 {
-			tn = tn.Scale(-1)
+		limit, err := f.extrusionLimit(sn)
+		if err != nil {
+			return nil, err
 		}
-		cos := tn.Dot(sn)
-		if !isFinite(cos) || cos < 1e-10 {
-			return nil, fmt.Errorf("目标面法向无效或拉伸方向平行于目标面")
-		}
-		target := tf.Point
-		if f.EndCondition == "offsetFromSurface" {
-			target = target.Sub(tn.Scale(f.Depth))
-		}
-		if tn.Cross(sn).Len() < 1e-12 {
+		if limit.normal.Cross(sn).Len() < 1e-12 {
 			// Direct construction retains the cap ID and avoids a costly CSG operation.
-			opts.Depth = target.Sub(s.Plane.Origin).Dot(tn) / cos
+			opts.Depth = limit.point.Sub(s.Plane.Origin).Dot(limit.normal) / limit.speed
 		} else {
-			return extrudeToInclinedPlane(s, opts, f.ID, sn, tn, target)
+			if !opts.Thin && opts.Draft == 0 && opts.Draft2 == 0 && s.hasCurvedLimitProfile() {
+				if err := s.checkInclinedPreview(limit); err != nil {
+					return nil, err
+				}
+			}
+			return extrudeToInclinedPlane(s, opts, f.ID, sn, limit.normal, limit.point)
 		}
 	case "upToVertex":
 		if len(f.TargetFaces) != 1 {
@@ -302,6 +299,7 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 // prism this preserves face IDs and does not depend on the target body's size.
 func extrudeToInclinedPlane(s *Sketch, opts ExtrudeOptions, id string, sn, tn, target Vec3) (*Mesh, error) {
 	opts.Depth = 1
+	opts.inclined = true
 	m, err := ExtrudeSketchTagged(s, opts, id)
 	if err != nil {
 		return nil, err
@@ -310,35 +308,42 @@ func extrudeToInclinedPlane(s *Sketch, opts ExtrudeOptions, id string, sn, tn, t
 	if opts.Reverse {
 		capID = makeFaceID(id, "cap_bot")
 	}
-	// A drafted wall does not run parallel to the sketch normal. Recover the
-	// generator from each side quad's first triangle (base, next, next-top)
-	// and second triangle (base, next-top, top).
-	generators := map[int]Vec3{}
-	for i, tr := range m.Tris {
-		if m.FaceIDs[i] == capID {
-			continue
+	// Straight-wall generators are parallel to the sketch normal. A
+	// triangulated cap vertex need not occur in a side quad after welding.
+	// Only drafted walls need the base point from each side quad.
+	var generators map[int]Vec3
+	if opts.Draft != 0 || opts.Draft2 != 0 {
+		generators = map[int]Vec3{}
+		for i, tr := range m.Tris {
+			if m.FaceIDs[i] == capID {
+				continue
+			}
+			a, b, c := tr[0], tr[1], tr[2]
+			if math.Abs(m.Verts[a].Sub(m.Verts[c]).Dot(sn)) < 0.5 {
+				continue
+			}
+			if math.Abs(m.Verts[a].Sub(m.Verts[b]).Dot(sn)) < 0.5 {
+				a = b
+			}
+			if opts.Reverse {
+				a, c = c, a
+			}
+			generators[c] = m.Verts[a]
 		}
-		a, b, c := tr[0], tr[1], tr[2]
-		if math.Abs(m.Verts[a].Sub(m.Verts[c]).Dot(sn)) < 0.5 {
-			continue
-		}
-		if math.Abs(m.Verts[a].Sub(m.Verts[b]).Dot(sn)) < 0.5 {
-			a = b
-		}
-		if opts.Reverse {
-			a, c = c, a
-		}
-		generators[c] = m.Verts[a]
 	}
 	for i, p := range m.Verts {
 		if p.Sub(s.Plane.Origin).Dot(sn) < 0.5 {
 			continue
 		}
-		base, ok := generators[i]
-		if !ok {
-			return nil, fmt.Errorf("无法确定拉伸侧边")
+		base, v := p.Sub(sn), sn
+		if generators != nil {
+			var ok bool
+			base, ok = generators[i]
+			if !ok {
+				return nil, fmt.Errorf("无法确定拉伸侧边")
+			}
+			v = p.Sub(base)
 		}
-		v := p.Sub(base)
 		cos := v.Dot(tn)
 		depth := target.Sub(base).Dot(tn) / cos
 		if !isFinite(depth) || cos <= 0 || depth <= 0 {

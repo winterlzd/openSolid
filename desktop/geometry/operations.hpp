@@ -9,6 +9,7 @@
 #include <gp_Pnt.hxx>
 
 class GProp_GProps;
+class gp_GTrsf;
 
 namespace opensolid_desktop {
 // Codes beyond OSHistoryStep's shared ABI are private to the desktop worker.
@@ -77,6 +78,7 @@ TopoDS_Shape normalWall(const std::vector<double> &parameters);
 
 // Use the same integrations as the STEP/IGES round trip.
 double solidVolume(const TopoDS_Shape &shape);
+TopoDS_Shape stretchBody(const TopoDS_Shape &solid, const gp_GTrsf &stretch);
 bool trimmedPatchArea(const TopoDS_Face &face, double &result);
 double patchArea(const TopoDS_Face &face);
 bool addPatchMoments(const TopoDS_Face &face, const gp_Pnt &pivot, GProp_GProps &volume);

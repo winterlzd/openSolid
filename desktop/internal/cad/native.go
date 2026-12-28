@@ -349,17 +349,16 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 		}
 	}
 	// One logical feature body may contain several disjoint OCCT
-	// solids. Keep their native tessellations and mass together. Never
-	// infer a grouping when there are multiple logical candidates.
-	aggregate := len(b.Bodies) == 1 && cp.metrics.Solids > 1 && cp.metrics.SurfaceFaces == 0
-	if cp.metrics.Solids == 0 || !aggregate && int(cp.metrics.Solids) != len(b.Bodies) {
+	// solids. Multiple groups require a verified support partition.
+	aggregate := int(cp.metrics.Solids) > len(b.Bodies)
+	if len(b.Bodies) == 0 || int(cp.metrics.Solids) < len(b.Bodies) || aggregate && cp.metrics.SurfaceFaces != 0 {
 		return false
 	}
 	_, parts, sheet, _, areas, err := cp.body.decodeParts(true)
 	if err != nil || len(parts) != int(cp.metrics.Solids) {
 		return false
 	}
-	if aggregate {
+	if aggregate && len(b.Bodies) == 1 {
 		joined := &Mesh{}
 		for _, part := range parts {
 			joined.Append(part.mesh)
@@ -372,7 +371,11 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 		}
 	}
 	if len(parts) > 1 {
-		parts = matchNativeParts(b.Bodies, parts)
+		if aggregate {
+			parts = partitionNativeParts(b.Bodies, parts)
+		} else {
+			parts = matchNativeParts(b.Bodies, parts)
+		}
 		if len(parts) == 0 {
 			return false
 		}

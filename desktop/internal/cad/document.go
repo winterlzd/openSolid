@@ -11,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 52
+const DocumentVersion = 53
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -60,6 +60,8 @@ const (
 
 // RefPlane is a user-created reference plane (offset, angle, midplane, 3-pt, etc.).
 type RefPlane struct {
+	Orientation *DatumAxisOrientation `json:"orientation,omitempty"`
+
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
 	Kind     string   `json:"kind"` // "offset"|"angle"|"midplane"|"threePoint"|"normal"
@@ -77,6 +79,8 @@ type RefPlane struct {
 
 // RefAxis is a reference axis in 3D model space.
 type RefAxis struct {
+	Orientation *DatumAxisOrientation `json:"orientation,omitempty"`
+
 	Plane1   string `json:"plane1,omitempty"`
 	Plane2   string `json:"plane2,omitempty"`
 	EdgeID   TopoID `json:"edgeId,omitempty"`
@@ -395,7 +399,11 @@ type BuildResult struct {
 	// Only while building an individual feature. The grouped effect is
 	// retained for future patterns, and each copy becomes a selectable body.
 	instances        []*Mesh
+	instanceDatums   map[string]instanceDatum
+	axisStarts       map[string]Vec3
 	bodyInputs       map[string]int
+	pendingScale     string // first provisional centre, never a native checkpoint
+	scaleProblem     string
 	bodyEdits        map[string]*bodyEdit
 	Issues           []RebuildIssue
 	Retained         bool
@@ -439,6 +447,10 @@ func (d *Document) Rebuild() *BuildResult {
 }
 
 func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *decodedImport, ctx context.Context, progress func(int, int)) *BuildResult {
+	return d.rebuildWithScale(previous, keepCache, initial, ctx, progress, nil)
+}
+
+func (d *Document) rebuildWithScale(previous *rebuildCache, keepCache bool, initial *decodedImport, ctx context.Context, progress func(int, int), probe ScaleProbe) *BuildResult {
 	res := &BuildResult{
 		bodyInputs:    map[string]int{},
 		pipes:         map[string]PipeInfo{},
@@ -505,6 +517,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			res.Effects["import"] = sheet
 		}
 	}
+	scale := d.trackScaleInputs(len(res.Bodies), probe)
 	var record faceRecorder
 	if len(res.Bodies) != 0 {
 		record.capture(res, "import")
@@ -566,13 +579,17 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 		if err == nil {
 			err = f.resolveBodyReferences(res)
 		}
+		if err == nil {
+			err = d.captureInstanceDatum(f, res)
+		}
 		var digest [32]byte
 		if err == nil && res.cache != nil && res.cache.complete {
 			var hashErr error
 			digest, hashErr = d.featureDigest(f)
 			if hashErr != nil {
 				res.cache.complete = false
-			} else if res.cache.restore(previous, digest, f, res) {
+			} else if res.cache.restore(previous, digest, f, res, probe != nil) {
+				scale.record(idx, d, res, f)
 				record.capture(res, f.ID)
 				d.sampleEdgePoints(res, f.ID)
 				if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
@@ -597,6 +614,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 				mesh, surface, err = d.evaluateSurface(f, res)
 			case f.Kind == FeatThicken:
 				mesh, err = d.thickenMesh(f, res)
+			case f.Kind == FeatScale:
+				mesh, err = scale.apply(idx, d, res, f)
 			case f.Kind == FeatPlastic:
 				mesh, plasticBodies, err = buildPlastic(f, res)
 			case IsWeldmentFeature(f.Kind): // port-weldments
@@ -709,29 +728,8 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 				break
 			}
 			res.Bodies = mergeBodyIntoList(res.Bodies, mesh)
-		case ops == "replace":
-			if f.Kind != FeatScale {
-				res.Bodies = append(res.Bodies, mesh)
-				break
-			}
-			for i := range res.Bodies {
-				// port-part-adv: support non-uniform XYZ scale when ScaleX/Y/Z are provided
-				if f.ScaleX > 0 || f.ScaleY > 0 || f.ScaleZ > 0 {
-					sx, sy, sz := f.ScaleX, f.ScaleY, f.ScaleZ
-					if sx <= 0 {
-						sx = f.ScaleFactor
-					}
-					if sy <= 0 {
-						sy = f.ScaleFactor
-					}
-					if sz <= 0 {
-						sz = f.ScaleFactor
-					}
-					res.Bodies[i] = ScaleMeshXYZ(res.Bodies[i], V3(sx, sy, sz), res.Bodies[i].Center())
-				} else {
-					res.Bodies[i] = ScaleMesh(res.Bodies[i], f.ScaleFactor, res.Bodies[i].Center())
-				}
-			}
+		case f.Kind == FeatScale:
+			res.Bodies = instances
 		default:
 			if len(instances) != 0 {
 				res.Bodies = append(res.Bodies, instances...)
@@ -742,6 +740,7 @@ func (d *Document) rebuild(previous *rebuildCache, keepCache bool, initial *deco
 			}
 		}
 
+		scale.record(idx, d, res, f)
 		d.bindProfileDirections(f)
 		res.namePlanarBranches(f, ops)
 		record.capture(res, f.ID)
@@ -868,6 +867,10 @@ func mergeBodyIntoList(bodies []*Mesh, add *Mesh) []*Mesh {
 	return append(untouched, merged)
 }
 
+func usesProjectedSketchOrigin(p Plane, n Vec3) bool {
+	return p.Origin.Sub(n.Scale(p.Origin.Dot(n))).Len() < 1e-6
+}
+
 // projectSketchPlaneOnto moves cur.Origin along targetNormal onto the plane
 // (targetOrigin, targetNormal). When cur.Origin is already the orthogonal
 // projection of the 3D global origin (0,0,0) onto cur, the updated origin
@@ -883,9 +886,8 @@ func projectSketchPlaneOnto(cur Plane, targetOrigin, targetNormal Vec3) Plane {
 	if curN.Len() < 0.5 {
 		return AxisAlignedPlane(ProjectWorldOriginOntoPlane(targetOrigin, n), n)
 	}
-	inPlaneOffset := cur.Origin.Sub(curN.Scale(cur.Origin.Dot(curN)))
 	var projOrigin Vec3
-	if inPlaneOffset.Len() < 1e-6 {
+	if usesProjectedSketchOrigin(cur, curN) {
 		projOrigin = ProjectWorldOriginOntoPlane(targetOrigin, n)
 	} else {
 		// Preserve legacy in-plane origin offset for previously saved sketches.
@@ -894,7 +896,13 @@ func projectSketchPlaneOnto(cur Plane, targetOrigin, targetNormal Vec3) Plane {
 	if curN.Dist(n) <= 1e-13 {
 		return Plane{Origin: projOrigin, XDir: cur.XDir, YDir: cur.YDir}
 	}
-	return PlaneFromNormalHint(projOrigin, n, cur.XDir)
+	// A double cross product avoids subtracting nearly equal vectors when
+	// the new normal is almost parallel to the original sketch X axis.
+	if y := n.Cross(cur.XDir).Unit(); y.Len() > .5 {
+		x := y.Cross(n).Unit()
+		return Plane{Origin: projOrigin, XDir: x, YDir: n.Cross(x).Unit()}
+	}
+	return PlaneFromNormalHint(projOrigin, n, Vec3{})
 }
 
 func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
@@ -1096,33 +1104,6 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			out.Append(mirrored)
 		}
 		return out, nil
-	case FeatScale:
-		hasXYZ := f.ScaleX > 0 || f.ScaleY > 0 || f.ScaleZ > 0 // port-part-adv
-		if !hasXYZ && f.ScaleFactor <= 0 {
-			return nil, fmt.Errorf("缩放比例必须大于 0")
-		}
-		if len(res.Bodies) == 0 {
-			return nil, fmt.Errorf("缩放需要已有实体")
-		}
-		out := &Mesh{}
-		for _, b := range res.Bodies {
-			if hasXYZ {
-				sx, sy, sz := f.ScaleX, f.ScaleY, f.ScaleZ
-				if sx <= 0 {
-					sx = f.ScaleFactor
-				}
-				if sy <= 0 {
-					sy = f.ScaleFactor
-				}
-				if sz <= 0 {
-					sz = f.ScaleFactor
-				}
-				out.Append(ScaleMeshXYZ(b, V3(sx, sy, sz), b.Center()))
-			} else {
-				out.Append(ScaleMesh(b, f.ScaleFactor, b.Center()))
-			}
-		}
-		return out, nil
 	case FeatRib:
 		return buildRib(d.Sketch(f.SketchID), f, res)
 	case FeatMoveFace, FeatDeleteFace:
@@ -1305,7 +1286,12 @@ func (d *Document) forStorage() *Document {
 	if len(d.ModelDimensions) > 0 {
 		cp.Version = 12
 	}
-	for _, f := range d.Features {
+	for i, f := range d.Features {
+		// Prior readers reconstructed dependent sketches and selectors
+		// about a tessellated centre even when the scale itself was exact.
+		if f.Kind == FeatScale && i+1 < len(d.Features) || d.needsLimitVersion(f) {
+			cp.Version = max(cp.Version, 53)
+		}
 		if f.Kind.changesSheet() {
 			cp.Version = max(cp.Version, 40)
 		}
@@ -1438,7 +1424,23 @@ func (d *Document) forStorage() *Document {
 			cp.Version = max(cp.Version, 46)
 		}
 	}
-	for _, s := range d.Sketches {
+	copiedSketches := false
+	for i, s := range d.Sketches {
+		if s.SupportRef != nil && s.SupportRef.Frame != nil {
+			if s.supportPlacementChanged() {
+				// A checkpoint can be taken before the next rebuild.
+				if !copiedSketches {
+					cp.Sketches = append([]*Sketch(nil), d.Sketches...)
+					copiedSketches = true
+				}
+				edited := *s
+				edited.SupportRef = s.SupportRef.Clone()
+				edited.SupportRef.Frame = nil
+				cp.Sketches[i] = &edited
+			} else {
+				cp.Version = max(cp.Version, 53)
+			}
+		}
 		if len(s.ProfileDirections) > 0 || s.hasCurvedText() {
 			cp.Version = max(cp.Version, 52)
 		}
@@ -1450,6 +1452,16 @@ func (d *Document) forStorage() *Document {
 	}
 	if d.Imported.MeshOnly() {
 		cp.Version = max(cp.Version, 51)
+	}
+	for _, p := range d.RefPlanes {
+		if p.Orientation != nil {
+			cp.Version = max(cp.Version, 53)
+		}
+	}
+	for _, a := range d.RefAxes {
+		if a.Orientation != nil {
+			cp.Version = max(cp.Version, 53)
+		}
 	}
 	return &cp
 }
@@ -1744,10 +1756,20 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		if p == nil {
 			return fmt.Errorf("零件包含空基准面")
 		}
+		var edge TopoID
+		if p.AxisRef != nil {
+			edge = p.AxisRef.TopoID
+		}
+		if err := p.Orientation.validate(d.Version, edge); err != nil {
+			return err
+		}
 	}
 	for _, p := range d.RefAxes {
 		if p == nil {
 			return fmt.Errorf("零件包含空基准轴")
+		}
+		if err := p.Orientation.validate(d.Version, p.EdgeID); err != nil {
+			return err
 		}
 	}
 	for _, f := range d.RefFrames {
@@ -1763,6 +1785,9 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 	for _, s := range d.Sketches {
 		if s == nil {
 			return fmt.Errorf("零件包含空草图")
+		}
+		if err := s.validateSupportFrame(d.Version); err != nil {
+			return err
 		}
 		if err := s.validateProfileDirections(d.Version); err != nil {
 			return err
@@ -1952,6 +1977,10 @@ func (d *Document) circularStep(f *Feature) (origin, axis Vec3, step float64, er
 // Share placement and stable instance coordinates between rendering and exact
 // reconstruction. A count change on the second axis must not renumber a row.
 func (d *Document) patternPlacements(f *Feature) ([]patternPlacement, error) {
+	return d.patternPlacementsAt(f, nil)
+}
+
+func (d *Document) patternPlacementsAt(f *Feature, b *BuildResult) ([]patternPlacement, error) {
 	switch f.Kind {
 	case FeatCurvePattern:
 		return d.curvePlacements(f, false)
@@ -1976,9 +2005,20 @@ func (d *Document) patternPlacements(f *Feature) ([]patternPlacement, error) {
 			}
 		}
 	} else {
-		axOrig, axis, step, err := d.circularStep(f)
-		if err != nil {
-			return nil, err
+		var axOrig, axis Vec3
+		var step float64
+		if b != nil && !f.Suppressed && !b.RolledBack[f.ID] {
+			datum, ok := b.instanceDatums[f.ID]
+			if !ok || datum.count != count || datum.increment <= 0 {
+				return nil, fmt.Errorf("缺少圆周阵列的输入基准轴")
+			}
+			axOrig, axis, step = datum.origin, datum.direction, datum.increment
+		} else {
+			var err error
+			axOrig, axis, step, err = d.circularStep(f)
+			if err != nil {
+				return nil, err
+			}
 		}
 
 		for i := 1; i < count; i++ {

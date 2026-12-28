@@ -4496,15 +4496,18 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       handlers.update({ faces: [] });
     });
   } else if (draft.kind === "circularPattern") {
+    const axisLabel = draft.axisRef ? draft.axisRef.topoId || "自定义轴" :
+      snap.refAxes?.find(a => a.id === draft.refAxisId)?.name || draft.refAxisId;
     body.appendChild(makeGroupBox("f-cpat", "圆周阵列参数", `
       <div class="pm-row"><label>${t("要阵列特征")}</label><select id="f-src">${featureOptions || `<option value="">${t("（无）")}</option>`}</select></div>
       <div class="pm-row"><label>${t("阵列轴")}</label>
         <div class="pm-seg">
-          <button type="button" data-axis="x" class="${draft.axis === "x" ? "on" : ""}">X</button>
-          <button type="button" data-axis="y" class="${draft.axis === "y" ? "on" : ""}">Y</button>
-          <button type="button" data-axis="z" class="${draft.axis === "z" ? "on" : ""}">Z</button>
+          <button type="button" data-axis="x" class="${!axisLabel && draft.axis === "x" ? "on" : ""}">X</button>
+          <button type="button" data-axis="y" class="${!axisLabel && draft.axis === "y" ? "on" : ""}">Y</button>
+          <button type="button" data-axis="z" class="${!axisLabel && draft.axis === "z" ? "on" : ""}">Z</button>
         </div>
       </div>
+      ${axisLabel ? `<div class="pm-note">${escapeHTML(axisLabel)}</div>` : ""}
       <div class="pm-row"><label>${t("实例数")}</label><input type="number" id="f-count" value="${draft.count}" step="1" min="2"/></div>
       <div class="pm-row"><label>${t("角度")}</label><input type="number" id="f-angle" value="${draft.angle}" step="15" min="1" max="360"/><span class="unit">°</span></div>
     `));
@@ -4526,14 +4529,17 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   } else if (draft.kind === "loft") {
     renderSurfaceFields(body, snap, draft, units, handlers);
   } else if (draft.kind === "mirror") {
+    const planeLabel = draft.mirrorPlaneFace ? draft.mirrorPlaneFace.topoId || "实体平面" :
+      snap.refPlanes?.find(p => p.id === draft.refPlaneId)?.name || draft.refPlaneId;
     body.appendChild(makeGroupBox("f-mirror", "镜像基准面与实体", `
       <div class="pm-row"><label>${t("镜像面")}</label>
         <div class="pm-seg">
-          <button type="button" data-mirror="Front" class="${draft.mirrorPlane === "Front" ? "on" : ""}">${t("前视")}</button>
-          <button type="button" data-mirror="Top" class="${draft.mirrorPlane === "Top" ? "on" : ""}">${t("上视")}</button>
-          <button type="button" data-mirror="${sidePlane()}" class="${draft.mirrorPlane === sidePlane() ? "on" : ""}">${sideLabel()}</button>
+          <button type="button" data-mirror="Front" class="${!planeLabel && draft.mirrorPlane === "Front" ? "on" : ""}">${t("前视")}</button>
+          <button type="button" data-mirror="Top" class="${!planeLabel && draft.mirrorPlane === "Top" ? "on" : ""}">${t("上视")}</button>
+          <button type="button" data-mirror="${sidePlane()}" class="${!planeLabel && draft.mirrorPlane === sidePlane() ? "on" : ""}">${sideLabel()}</button>
         </div>
       </div>
+      ${planeLabel ? `<div class="pm-note">${escapeHTML(planeLabel)}</div>` : ""}
       <label class="pm-check"><input type="checkbox" id="f-merge" ${draft.merge ? "checked" : ""}/>${t("合并实体")}</label>
     `));
   } else if (draft.kind === "scale") {
@@ -4698,10 +4704,10 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     b.addEventListener("click", () => handlers.update({ op: b.dataset.op as "boss" | "cut" }));
   });
   body.querySelectorAll<HTMLButtonElement>("[data-axis]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ axis: b.dataset.axis as "x" | "y" | "z", axisEntityId: "" }));
+    b.addEventListener("click", () => handlers.update({ axis: b.dataset.axis as "x" | "y" | "z", axisEntityId: "", refAxisId: undefined, axisRef: undefined }));
   });
   body.querySelectorAll<HTMLButtonElement>("[data-mirror]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ mirrorPlane: b.dataset.mirror as StandardPlaneID }));
+    b.addEventListener("click", () => handlers.update({ mirrorPlane: b.dataset.mirror as StandardPlaneID, refPlaneId: undefined, mirrorPlaneFace: undefined }));
   });
   const applyHoleSpec = (standard: string, size: string, holeTypeRaw: string): Partial<FeatureDraft> => {
     const ht = normalizeHoleLookupType(holeTypeRaw);

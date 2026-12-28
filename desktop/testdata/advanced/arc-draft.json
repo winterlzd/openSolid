@@ -1,0 +1,24 @@
+{
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "feature",
+      "params": {
+        "kind": "extrude",
+        "name": "带圆孔的圆弓拔模",
+        "plane": "front",
+        "depth": 5,
+        "draft": 8,
+        "profile": {
+          "kind": "chain",
+          "segments": [
+            {"kind": "arc", "center": [0, 0], "start": [10, 0], "end": [-10, 0]},
+            {"kind": "line", "a": [-10, 0], "b": [10, 0]}
+          ],
+          "holes": [{"kind": "circle", "center": [0, 5], "radius": 2}]
+        }
+      }
+    }
+  ]
+}
