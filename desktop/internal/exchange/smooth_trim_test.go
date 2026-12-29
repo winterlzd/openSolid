@@ -3,6 +3,7 @@ package exchange
 import (
 	"bytes"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
@@ -338,5 +339,40 @@ func TestStreamedSheetValidation(t *testing.T) {
 				t.Fatal(metrics, err)
 			}
 		})
+	}
+}
+
+// The last three patches turn back above the first batch. Only the final
+// face intersects the first batch, away from any shared edge. Checking
+// independent batches alone would accept the crossing variant.
+func TestStreamedSheetInterference(t *testing.T) {
+	requireOCCT(t)
+	for _, z := range []float64{.5, -.5} {
+		const n = 131
+		plan := stripPlan(n, 1)
+		v := plan.Steps[0].Values
+		path := [][2]float64{{128, 0}, {128, 1}, {64.5, 1}, {64.5, z}}
+		for k := range 3 {
+			for y := range 2 {
+				for x := range 2 {
+					i := 4 + (128+k)*28 + 12 + 4*(2*y+x)
+					v[i], v[i+2] = path[k+x][0], path[k+x][1]
+				}
+			}
+		}
+		out, err := RebuildPart(plan)
+		if z < 0 {
+			if err == nil || !strings.Contains(err.Error(), "自相交") {
+				t.Fatalf("expected a self-intersection across batches, got %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, _, err := out.ExchangeData()
+		if err != nil || m.SurfaceFaces != n || math.Abs(m.SurfaceArea-193) > 1e-7 {
+			t.Fatal(m, err)
+		}
 	}
 }

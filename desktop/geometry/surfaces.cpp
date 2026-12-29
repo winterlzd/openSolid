@@ -311,7 +311,13 @@ TopoDS_Shape finishSheet(SurfaceSewing &sew, size_t patches, size_t loops, doubl
     check(!TopExp_Explorer(boundary.GetOpenWires(),TopAbs_WIRE).More() &&
           count(boundary.GetClosedWires(),TopAbs_WIRE)==loops,
           "精确曲面自由边界与截面不符");
-    BRepAlgoAPI_Check selfCheck(result,Standard_False,Standard_True);
+    // Validate the full sewn shell, including interactions between batches.
+    // Dense NURBS sheets spend most of this check in independent edge/face
+    // intersections. Select OCCT's own parallel checker before Perform().
+    BRepAlgoAPI_Check selfCheck;
+    selfCheck.SetData(result, Standard_False, Standard_True);
+    if (patches >= 128) selfCheck.SetRunParallel(Standard_True);
+    selfCheck.Perform();
     check(!selfCheck.HasErrors() && selfCheck.IsValid(), "精确曲面自相交");
     return result;
 }
