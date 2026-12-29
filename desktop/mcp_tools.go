@@ -4472,6 +4472,9 @@ func (a *mcpAdapter) compactAssemblyLocked(t *docTab, start, limit int) map[stri
 			if dof, ok := t.asmBuild.Solve.CompDOF[c.ID]; ok {
 				item["dofStatus"] = dof.Status
 				item["remainingDof"] = dof.RemainingDOF
+				if _, _, ok := t.dragAxis(c.ID); ok {
+					item["rotation"] = c.Pose.Rot
+				}
 			}
 		}
 		comps = append(comps, item)

@@ -167,7 +167,8 @@ DEVELOPER_DIR=/Volumes/Software2/Xcode.app/Contents/Developer ./build-dmg.sh --c
 - **边界**：建模内核在 `desktop/internal/cad/`（纯 Go、无 cgo、可交叉编译）；`desktop/service.go`
   是唯一绑定到前端的服务，持有文档、撤销栈与快照；`desktop/src/` 只负责界面与视口，
   不持有内核状态。数据流固定为「输入 → 命令 → 内核变更 → 快照 → 渲染」。
-- **构建入口**：`cd desktop && bun install && bun run build`；内核测试 `go test ./...`；
+- **测试范围**：本机禁止运行全量测试，包括 `go test ./...`、`go test -race ./...`、`bun test` 或其他全套回归脚本。全量测试仅在 GitHub Actions 运行。本机仅运行与改动直接相关的定向测试、类型检查和构建。
+- **构建入口**：`cd desktop && bun install && bun run build`；
   修改 Go 服务端结构或方法后必须运行 `bun run generate` 重新生成 `src/mygo.ts`。
   不把前端直接改文档数据当作功能实现。
 - **平台**：本机仅编译和打包 macOS 目标。Windows 和 Linux 的编译、交叉编译及打包只在 GitHub Actions 执行，禁止在本机进行。CI 在 Windows、macOS、Linux 上分别构建并交叉编译三个目标
@@ -178,5 +179,5 @@ DEVELOPER_DIR=/Volumes/Software2/Xcode.app/Contents/Developer ./build-dmg.sh --c
   1. 同步更新 `desktop/mcp_server.go`、`desktop/mcp_modeling.go`、`desktop/mcp_tools.go` 中的工具/资源 schema 与处理逻辑，优先提供无草图（sketchless）及 `build_part` 批处理入口；
   2. 严守 Token 效率约束：复用精简高杠杆工具，**严禁**在任何 MCP 响应中返回原始网格顶点、法线、索引或三角片数组；
   3. 在 `desktop/mcp_test.go`（及协议变更时在 `desktop/internal/mcp/server_test.go`）补充自动化回归测试，并同步更新 [desktop/MCP.md](desktop/MCP.md) 与 [desktop/README.md](desktop/README.md)；
-  4. 提交前运行 `cd desktop && go test -race ./...` 与 `bun run typecheck` 验证通过（若修改了 `Solid` 导出方法签名，先运行 `bun run generate` 同步 `desktop/src/mygo.ts`）。
+  4. 提交前在 `desktop/` 运行相关定向测试及 `bun run typecheck`，全量和全量 race 检查仅由 GitHub Actions 执行（若修改了 `Solid` 导出方法签名，先运行 `bun run generate` 同步 `desktop/src/mygo.ts`）。
 

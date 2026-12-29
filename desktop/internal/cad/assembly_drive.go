@@ -173,6 +173,77 @@ func (a *AssemblyDoc) ApplyMotion(trial *AssemblyDoc) {
 	}
 }
 
+// CommitRigidDrag reuses part-local meshes when the only edit is a solved
+// placement. Machining, feature-driven patterns and flexible children can change
+// the local geometry or its ownership and still require a normal rebuild.
+func (a *AssemblyDoc) CommitRigidDrag(trial *AssemblyDoc, build *AssemblyBuildResult) bool {
+	if build == nil || build.TreeError != "" || len(build.Warnings) != 0 || len(a.Features) != 0 ||
+		a.HasFlexible() || len(build.Roots) < len(a.Components) {
+		return false
+	}
+	for _, pat := range a.Patterns {
+		if pat != nil && !pat.Suppressed && pat.Kind == "pattern_driven" {
+			return false
+		}
+	}
+	direct, copies := build.Roots[:len(a.Components)], build.Roots[len(a.Components):]
+	for _, instance := range copies {
+		if !instance.IsPattern || build.ByID[instance.SourceID] == nil {
+			return false
+		}
+	}
+	for i, root := range direct {
+		if root.Comp != a.Components[i] {
+			return false
+		}
+	}
+	// Preview skipped DOF classification. Refresh mate readings and ranks
+	// without resolving source files or re-tessellating any parts.
+	settled := trial.MotionCopy()
+	solved := SolveAssembly(settled, AssemblySolveOptions{})
+	if !solved.Converged {
+		return false
+	}
+	var moved []*ResolvedComponent
+	for i, root := range direct {
+		if !root.Comp.Suppressed && root.Comp.Pose != settled.Components[i].Pose {
+			moved = append(moved, root)
+		}
+	}
+	a.ApplyMotion(settled)
+	build.Solve = solved
+	// Linear and circular copies use the same world transform as the preview.
+	// Roots are ordered by creation, so a copy can itself drive a later pattern.
+	for _, instance := range copies {
+		pose := instance.PatternTransform.Mul(build.ByID[instance.SourceID].Comp.Pose)
+		if instance.Comp.Pose != pose {
+			instance.Comp.Pose = pose
+			moved = append(moved, instance)
+		}
+	}
+	var leaves []*ResolvedComponent
+	for _, root := range moved {
+		if root.SubBuild == nil {
+			populateWorldGeometry(root, nil)
+			continue
+		}
+		// Bound only this occurrence, without scanning the full pattern for
+		// each copy. The child's own machining and volume stay unchanged.
+		leaves = leaves[:0]
+		for _, child := range root.SubBuild.Components {
+			if child == nil || child.Comp == nil || child.Comp.Suppressed {
+				continue
+			}
+			leaf := build.ByID[root.Comp.ID+"/"+child.Comp.ID]
+			leaf.Comp.Pose = root.Comp.Pose.Mul(leaf.RelativePose)
+			populateWorldGeometry(leaf, child)
+			leaves = append(leaves, leaf)
+		}
+		root.refreshLeafBounds(leaves)
+	}
+	return true
+}
+
 func spinAround(c *AssemblyComponent, axis MechanicalAxisState, step float64) {
 	origin := c.Pose.TransformPoint(axis.LocalPoint)
 	c.Pose.Rot = QuatFromAxisAngle(axis.WorldAxis, step).Mul(c.Pose.Rot).Normalize()

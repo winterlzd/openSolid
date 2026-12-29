@@ -557,6 +557,12 @@ export interface ComponentPlacement {
   worldMat4: number[];
 }
 
+export interface ComponentPointer {
+  grab: Vec3;
+  delta: Vec3;
+  ray: Vec3;
+}
+
 /**
  * ComponentPropertyPatch updates only the supplied fields. Empty strings
  * clear text and color. Density is always a finite positive value in kg/m³.
@@ -5060,6 +5066,11 @@ export const Solid = {
   dragComponentFrame: bind<[number, Vec3], ComponentDragFrame>("Solid.DragComponentFrame", (serial: number, targetPos: Vec3) => [serial, targetPos]),
   /** DragEntity pulls every movable point, using the original coordinate system. */
   dragEntity: bind<[string, Vec2], Snapshot>("Solid.DragEntity", (entity: string, delta: Vec2) => [entity, delta]),
+  /**
+   * Use the committed pose as the gesture origin, even when intermediate
+   * pointer events were coalesced or the solver stopped at a limit.
+   */
+  dragPickedComponentFrame: bind<[number, ComponentPointer], ComponentDragFrame>("Solid.DragPickedComponentFrame", (serial: number, pointer: ComponentPointer) => [serial, pointer]),
   /** DragPoint moves one handle toward a target without altering a frozen point. */
   dragPoint: bind<[string, number, Vec2], Snapshot>("Solid.DragPoint", (entity: string, point: number, pos: Vec2) => [entity, point, pos]),
   /** DragPoint3D drags a 3D entity control point softly under active 3D constraints. */

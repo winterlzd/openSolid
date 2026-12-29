@@ -26,6 +26,33 @@ type dragZeroDOFCache struct {
 	qCols    [][]float64
 }
 
+// FixedDragAxis describes a directly grounded revolute joint. The caller
+// checks the solved DOF count so sliding collars retain translational drag.
+func (doc *AssemblyDoc) FixedDragAxis(id string) (Vec3, Vec3, bool) {
+	c := doc.Component(id)
+	if c != nil && !c.Fixed && !c.Suppressed {
+		for _, m := range doc.Mates {
+			if m.Suppressed || len(m.BrokenRefs) != 0 || (m.Kind != MateHinge && m.Kind != MateConcentric) || m.LockRotation {
+				continue
+			}
+			a, b := m.RefA, m.RefB
+			if b.ComponentID == id {
+				a, b = b, a
+			}
+			if a.ComponentID != id || a.SubPath != "" {
+				continue
+			}
+			if other := doc.Component(b.ComponentID); b.ComponentID != "" && (other == nil || !other.Fixed || other.Suppressed) {
+				continue
+			}
+			if axis := localAxisOfRef(a); axis.Len() > .5 {
+				return c.Pose.TransformPoint(a.LocalPoint), c.Pose.TransformDir(axis).Unit(), true
+			}
+		}
+	}
+	return Vec3{}, Vec3{}, false
+}
+
 // clampDragTargetRot guards interactive DragTargetRot and DragTargetPos updates
 // on single-axis coaxial hinges against jumping across unsigned MateLimitAngle
 // forbidden zones (0° when Min > 0, or 180° when Max < 180°).

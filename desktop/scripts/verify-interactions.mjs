@@ -4687,6 +4687,109 @@ async function profileRecovery() {
   console.log("PASS profile diagnosis, repair preview, commit and undo");
 }
 
+async function rotorDrag() {
+  const base = await rpc("OpenPath", process.env.OPEN_SOLID_ROTOR_FIXTURE);
+  const rotor = base.assembly.components[1];
+  const page = await open("darwin", 1, "/canvas.html");
+  try {
+    const canvas = page.locator("#canvas");
+    const box = await canvas.boundingBox();
+    const x = box.x + box.width/2, y = box.y + box.height/2;
+    const reply = method => page.waitForResponse(r => r.url().endsWith(`/rpc/Solid.${method}`)).then(r => r.json());
+    // The horizontal strut belongs to the fixed frame. Grab the exposed lower rim.
+    const radius = Math.min(box.width, box.height)*.17;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await ready(page);
+    // Wait for the paged assembly and the front camera to settle on slower renderers.
+    await page.waitForFunction(async () => {
+      try { return !(await window.__openSolidCapture({})).error; }
+      catch { return false; }
+    }, undefined, {polling:250});
+    await page.evaluate(() => window.triggerAsync("command", "view:front"));
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await ready(page);
+    const arcPixels = async () => page.evaluate(async png => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,'+png;
+      await img.decode();
+      const ctx = new OffscreenCanvas(300,120).getContext('2d');
+      ctx.drawImage(img,150-img.width/2,-img.height/2-115);
+      const data = ctx.getImageData(0,0,300,120).data;
+      return Array.from({length:9000},(_,i)=>data[16*i+1]);
+    }, (await canvas.screenshot()).toString('base64'));
+    // Software WebGL can present the last camera frame after the transition
+    // flag clears. Wait only before picking, never retry post-release samples.
+    const deadline = Date.now()+10000;
+    while ((await arcPixels()).filter(v=>v<230).length<=3000) {
+      assert.ok(Date.now()<deadline,'lower rim not ready');
+    }
+    let starts = 0;
+    page.on('request', req => { if (req.url().endsWith('/rpc/Solid.StartComponentDrag')) starts++; });
+    await page.mouse.move(x+radius, y+12);
+    await page.mouse.down();
+    await page.mouse.move(x+radius+25, y+28);
+    await page.mouse.up();
+    assert.equal((await state()).revision,base.revision);
+    assert.equal(starts,0,'fixed frame started a component drag');
+    await page.mouse.move(x, y+radius);
+    await page.mouse.down();
+    const distance = (a,b) => 2*Math.acos(Math.min(1,Math.abs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w)));
+    let last = 0, finalPose, priorPixels;
+    for (const deg of [8, 18, 32, 55, 72]) {
+      const next = reply("DragPickedComponentFrame");
+      const angle = deg*Math.PI/180;
+      await page.mouse.move(x+radius*Math.sin(angle), y+radius*Math.cos(angle));
+      const frame = await next;
+      assert.ok(!frame.error, frame.error);
+      const placement = frame.result.placements[0];
+      assert.equal(placement.id, rotor.id);
+      finalPose = placement.pose.rot;
+      const turn = distance(finalPose,rotor.pose.rot);
+      assert.ok(turn>last);
+      last = turn;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const pixels = await arcPixels();
+      assert.ok(pixels.filter(v=>v<230).length>3000, 'rotor disappeared');
+      if (priorPixels) assert.ok(pixels.filter((v,i)=>Math.abs(v-priorPixels[i])>30).length>100, 'rotor did not redraw');
+      priorPixels = pixels;
+    }
+    let reloads = 0;
+    page.on('request', req => { if (req.url().endsWith('/rpc/Solid.ViewportPage')) reloads++; });
+    const finish = reply("FinishComponentDrag");
+    await page.mouse.up();
+    const result = (await finish).result;
+    assert.ok(last>.3 && distance(result.assembly.components[1].pose.rot, finalPose)<1e-6);
+    assert.equal(result.revision,base.revision+1);
+    assert.equal(result.bodyRev,base.bodyRev);
+    assert.equal(result.bodiesOmitted,true);
+    await page.waitForFunction(rev => document.querySelector('#canvas').dataset.revision === String(rev),result.revision);
+    for (let i=0;i<4;i++) {
+      const pixels = await arcPixels();
+      assert.ok(pixels.filter(v=>v<230).length>3000,'rotor disappeared after release');
+      assert.ok(pixels.filter((v,j)=>Math.abs(v-priorPixels[j])>30).length<100,'rotor jumped after release');
+    }
+    assert.equal(reloads,0,'release requested new mesh pages');
+    // Drag again immediately on the committed rotor, then abandon this turn.
+    await page.mouse.move(x,y+radius);
+    await page.mouse.down();
+    const again = reply('DragPickedComponentFrame');
+    await page.mouse.move(x-48,y+radius-10);
+    const second = (await again).result.placements[0];
+    assert.equal(second.id,rotor.id);
+    assert.ok(distance(second.pose.rot,finalPose)>.1);
+    const cancel = reply('FinishComponentDrag');
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    assert.equal((await cancel).result,null);
+    const restored = await state();
+    assert.equal(restored.revision,result.revision);
+    assert.ok(distance(restored.assembly.components[1].pose.rot,finalPose)<1e-6);
+    assert.equal(starts,2);
+    assert.equal(reloads,0);
+    console.log('PASS fixed frame, five rotor previews, four release samples, second drag + Esc, zero geometry page reloads');
+  } finally { await page.close(); }
+}
+
 async function componentDrag() {
   await reset();
   await rpc("NewDoc", "assembly");
@@ -4715,18 +4818,18 @@ async function componentDrag() {
       throw Error("block silhouette missing");
     }, (await canvas.screenshot()).toString("base64"));
     const startX = await edgeX();
-    for (const action of ["blur", "escape", "commit"]) {
+    for (const action of ["blur", "escape", "return", "commit"]) {
       await page.mouse.move(x, y);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await page.mouse.down();
-      const first = reply("DragComponentFrame");
+      const first = reply("DragPickedComponentFrame");
       await page.mouse.move(x+18, y);
       const frame = await first;
       assert.ok(!frame.error, frame.error);
       assert.equal(frame.result.placements[0].id, id);
       assert.equal(frame.result.snapshot, undefined);
       assert.equal((await state()).revision, base.revision);
-      const last = reply("DragComponentFrame");
+      const last = reply("DragPickedComponentFrame");
       await page.mouse.move(x+54, y);
       await last;
       const shifted = await edgeX();
@@ -4735,16 +4838,49 @@ async function componentDrag() {
       assert.ok(capture.error, "published a transient pose as a committed capture");
       const finish = reply("FinishComponentDrag");
       if (action === "blur") await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-      if (action === "escape") await page.keyboard.press("Escape");
+      if (action === "return") {
+        const back = reply("DragPickedComponentFrame");
+        await page.mouse.move(x,y);
+        await back;
+      }
+      if (action === "escape") {
+        // Hold a late preview and the cancel acknowledgement separately.
+        // Esc must restore immediately and the late preview must stay hidden.
+        const hold = async name => {
+          let signal;
+          const intercepted = new Promise(resolve => { signal = resolve; });
+          await page.route(`**/rpc/Solid.${name}`, route => signal(route), {times:1});
+          return {intercepted};
+        };
+        const late = await hold('DragPickedComponentFrame');
+        const cancel = await hold('FinishComponentDrag');
+        await page.mouse.move(x+72,y);
+        const request = await late.intercepted;
+        await page.keyboard.press("Escape");
+        assert.ok(Math.abs(await edgeX()-startX)<4, 'Esc waited for pending preview');
+        await request.continue();
+        const ack = await cancel.intercepted;
+        assert.ok(Math.abs(await edgeX()-startX)<4, 'stale preview flashed after Esc');
+        await ack.continue();
+      }
+      // A release can arrive beyond the last delivered move (coalesced input).
+      if (action === "commit") await canvas.evaluate((el, pos) => {
+        el.dispatchEvent(new PointerEvent('pointerup', {pointerId:1, isPrimary:true, pointerType:'mouse',
+          clientX:pos.x, clientY:pos.y, button:0, bubbles:true}));
+      }, {x:x+88,y});
       await page.mouse.up();
       const ended = await finish;
       assert.ok(!ended.error, ended.error);
       if (action !== "commit") {
         assert.equal(ended.result, null);
-        assert.deepEqual((await state()).assembly.components[0].pose, base.assembly.components[0].pose);
+        const unchanged = await state();
+        assert.equal(unchanged.revision,base.revision);
+        assert.deepEqual(unchanged.assembly.components[0].pose, base.assembly.components[0].pose);
       } else {
         const moved = await waitForDocument(page, d => d.revision > base.revision);
         assert.notDeepEqual(moved.assembly.components[0].pose, base.assembly.components[0].pose);
+        const edge = await edgeX();
+        assert.ok(Math.abs(edge-startX-88)<4, `release lost final pointer position: moved ${edge-startX}px, expected 88px`);
         await page.evaluate(() => window.trigger("command", "undo"));
         const restored = await waitForDocument(page, d => d.revision > moved.revision);
         assert.deepEqual(restored.assembly.components[0].pose, base.assembly.components[0].pose);
@@ -4754,7 +4890,7 @@ async function componentDrag() {
     }
     await page.mouse.move(x, y);
     await page.mouse.down();
-    const preview = reply("DragComponentFrame");
+    const preview = reply("DragPickedComponentFrame");
     await page.mouse.move(x+36, y);
     await preview;
     const cancel = reply("FinishComponentDrag");
@@ -4765,7 +4901,7 @@ async function componentDrag() {
     await page.keyboard.press("Control+Tab");
     const again = await waitForDocument(page, d => d.docId === base.docId);
     assert.deepEqual(again.assembly.components[0].pose, base.assembly.components[0].pose);
-    console.log("PASS component drag pixels, provisional placement, focus loss, Escape, commit, undo and tab switch");
+    console.log("PASS component drag pixels, focus loss, Esc with delayed preview, return without edits, 88px release after 54px move, undo and tab switch");
   } finally { await page.close(); }
 }
 
@@ -5615,7 +5751,11 @@ async function coreInteractions() {
 }
 
 try {
-  if (process.env.OPEN_SOLID_E2E_FOCUS === "context-menu") {
+  if (process.env.OPEN_SOLID_E2E_FOCUS === "component-drag") {
+    await componentDrag();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "rotor-drag") {
+    await rotorDrag();
+  } else if (process.env.OPEN_SOLID_E2E_FOCUS === "context-menu") {
     await canvasContextMenu();
   } else if (process.env.OPEN_SOLID_E2E_FOCUS === "orientation") {
     await viewOrientation();

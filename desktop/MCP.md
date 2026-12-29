@@ -2,6 +2,12 @@
 
 openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** 服务，允许外部 AI Agent 直接连接正在运行的 openSolid 桌面应用进行**无草图（Sketchless）参数化 3D 建模**、装配体管理、工程图生成、几何检查与多格式导出，并实时同步刷新桌面端 3D 视口与特征树。
 
+## 检查装配转动
+
+`assembly(action="inspect")` 对支持绕固定轴拖动的组件返回 `rotation` 四元数。指定 `componentId` 可读取 `dragAxis.point`（世界坐标，mm）和 `dragAxis.direction`（单位向量）。转轴通过零件原点时，旋转前后 `pos` 可保持不变，比较姿态时应考虑四元数 `q` 和 `-q` 表示同一旋转。
+
+普通刚性装配拖动提交后，文档 `revision` 更新，视口局部网格的 `bodyRev` 可保持不变。拖动直线或圆周阵列源件后，可按副本的 `componentId` 查询 `patternSourceId` 和更新后的 `pos`。取消拖动和返回原抓取点不会增加 `revision`。后续编辑仍需读取最新 `revision`。
+
 ## 新建和保存零件
 
 桌面应用无文档时，`workspace action=status` 和 `inspect what=summary` 返回 `docType: "home"`，活动文档 ID 为空。`inspect what=runtime` 及其 `kind=workspace` 简版提供 `homeUI`、`homeVisible` 和 `workspaceVisible`。macOS 标准构建启动后独立主页为 `appkit`，主页可见，MyGo 建模窗口隐藏。其他平台的主页为 `mygo`。先用 `workspace` 的 `new`、`open` 或 `recover` 进入文档，也可直接用 `build_part newPart:true` 预演并提交。关闭最后一个桌面标签会回到主页。独立 `--mcp-stdio` 和 `--mcp-http` 会话仍从空零件开始。

@@ -18,6 +18,90 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
+func TestEdgeOnDragAngle(t *testing.T) {
+	pivot, axis := cad.V3(12, 3, 4), cad.V3(0, 0, 1)
+	ptr := ComponentPointer{Grab: pivot.Add(cad.V3(10, 0, 2)), Delta: cad.V3(0, -5, 7), Ray: cad.V3(-1, 0, 0)}
+	if angle, ok := ptr.angle(pivot, axis); !ok || math.Abs(angle+.5) > 1e-8 {
+		t.Fatal(angle, ok)
+	}
+	ptr.Grab = pivot
+	if _, ok := ptr.angle(pivot, axis); ok {
+		t.Fatal("drag at pivot has no angular target")
+	}
+}
+
+func TestPickedRotorDrag(t *testing.T) {
+	s := newSolid()
+	var id string
+	if path := os.Getenv("OPEN_SOLID_ROTOR_FIXTURE"); path != "" {
+		snap, err := s.OpenPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = snap.Assembly.Components[1].ID
+	} else {
+		s, id, _ = limitFixture(t, true)
+	}
+	base := s.State()
+	start := findComp(t, base, id).Pose
+	original := s.ws.activeTab().asmBuild.ByID[id]
+	local := original.LocalTess[0]
+	world := original.WorldMeshes[0]
+	pivot, axis, ok := s.ws.activeTab().dragAxis(id)
+	if !ok {
+		t.Fatal("missing grounded axis")
+	}
+	serial, err := s.StartComponentDrag(base.DocID, base.Revision, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := axis.Cross(cad.V3(0, 1, 0)).Unit().Scale(45)
+	ray := cad.V3(1, 1, -1).Unit()
+	var last cad.Pose
+	for _, deg := range []float64{5, 25, 92, 166, 191, 270, 355, 390} {
+		turn := cad.QuatFromAxisAngle(axis, deg*math.Pi/180)
+		d := turn.Rotate(r).Sub(r)
+		frame, err := s.DragPickedComponentFrame(serial, ComponentPointer{pivot.Add(r), d.Sub(ray.Scale(d.Dot(ray))), ray})
+		if err != nil {
+			t.Fatal(deg, err)
+		}
+		if frame.Snapshot != nil {
+			last = findComp(t, *frame.Snapshot, id).Pose
+		} else {
+			last = frame.Placements[0].Pose
+		}
+		if last.Rot.Rotate(r).Sub(turn.Rotate(start.Rot.Rotate(r))).Len() > .02 || last.Pos.Sub(pivot.Add(turn.Rotate(start.Pos.Sub(pivot)))).Len() > .02 {
+			t.Fatalf("%v° preview drift: %+v start %+v", deg, last, start)
+		}
+	}
+	if s.State().Revision != base.Revision {
+		t.Fatal("preview committed early")
+	}
+	result, err := s.FinishComponentDrag(serial, true)
+	if err != nil || result == nil {
+		t.Fatal(err)
+	}
+	if findComp(t, *result, id).Pose.Rot.Rotate(r).Sub(last.Rot.Rotate(r)).Len() > 1e-5 {
+		t.Fatal("jump on release")
+	}
+	if result.BodyRev != base.BodyRev || !result.BodiesOmitted || !s.StateFor(base.BodyRev).BodiesOmitted {
+		t.Fatalf("release invalidated viewport geometry: rev %d -> %d, omitted=%v", base.BodyRev, result.BodyRev, result.BodiesOmitted)
+	}
+	placed := s.ws.activeTab().asmBuild.ByID[id]
+	if placed.LocalTess[0] != local || placed.WorldMeshes[0] == world {
+		t.Fatal("expected unchanged local tessellation and updated world geometry")
+	}
+	if placed.WorldMeshes[0].Verts[0].Dist(last.TransformPoint(placed.LocalMeshes[0].Verts[0])) > 1e-5 {
+		t.Fatal("world mesh disagrees with committed rotor placement")
+	}
+	if findComp(t, s.Undo(), id).Pose.Rot.Rotate(r).Sub(start.Rot.Rotate(r)).Len() > 1e-5 {
+		t.Fatal("undo failed")
+	}
+	if findComp(t, s.Redo(), id).Pose.Rot.Rotate(r).Sub(last.Rot.Rotate(r)).Len() > 1e-5 {
+		t.Fatal("redo failed")
+	}
+}
+
 func TestAssemblySTEPHistoryAndCache(t *testing.T) {
 	requireOCCT(t)
 	s := newSolid()
@@ -189,6 +273,9 @@ func TestAssemblyDragFrames(t *testing.T) {
 		t.Fatal("commit", err)
 	}
 	full := committed.Assembly
+	if !committed.BodiesOmitted || committed.BodyRev != base.BodyRev {
+		t.Fatal("rigid subassembly drag discarded local body data")
+	}
 	if full.Components[1].Pose.Pos.Dist(target) > .005 || full.Components[0].Pose != base.Assembly.Components[0].Pose {
 		t.Fatal("wrong root moved")
 	}
@@ -222,6 +309,62 @@ func TestAssemblyDragFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkTravel(t, *committed, 5, cad.LimitStatusLower)
+}
+
+func TestPatternSourceDragCommit(t *testing.T) {
+	for _, kind := range []string{"linear", "circular"} {
+		t.Run(kind, func(t *testing.T) {
+			s, _, base := rigidPair(t)
+			id := base.Assembly.Components[1].ID
+			base, err := s.AddComponentPattern(cad.ComponentPattern{Kind: kind, SourceIDs: []string{id}, Count1: 3, Dir1: cad.V3(1, 0, 0), Spacing1: 90, AxisDir: cad.V3(0, 0, 1), AngleDeg: 75})
+			if err != nil {
+				t.Fatal(err)
+			}
+			serial, err := s.StartComponentDrag(base.DocID, base.Revision, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview, err := s.DragComponentFrame(serial, cad.V3(140, 45, 1))
+			if err != nil || preview.Snapshot == nil {
+				t.Fatal("missing pattern preview", err)
+			}
+			end, err := s.FinishComponentDrag(serial, true)
+			if err != nil || end == nil || !end.BodiesOmitted || end.BodyRev != base.BodyRev {
+				t.Fatal("pattern drag reloaded geometry", err)
+			}
+			if len(end.Assembly.Leaves) != 6 {
+				t.Fatal("missing leaves")
+			}
+			for i, leaf := range end.Assembly.Leaves {
+				want := preview.Snapshot.Assembly.Leaves[i].Pose
+				rc := s.ws.activeTab().asmBuild.ByID[leaf.ID]
+				if leaf.Pose.Pos.Dist(want.Pos) > 1e-6 || rc.WorldMeshes[0].Verts[0].Dist(want.TransformPoint(rc.LocalMeshes[0].Verts[0])) > 1e-6 {
+					t.Fatal("stale patterned leaf", leaf.ID)
+				}
+			}
+			restored := s.Undo()
+			if restored.Assembly.Leaves[5].Pose.Pos.Dist(base.Assembly.Leaves[5].Pose.Pos) > 1e-6 {
+				t.Fatal("pattern undo")
+			}
+		})
+	}
+}
+
+func TestStationaryDragPreservesHistory(t *testing.T) {
+	s, _, base := rigidPair(t)
+	c := base.Assembly.Components[1]
+	serial, err := s.StartComponentDrag(base.DocID, base.Revision, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DragComponentFrame(serial, c.Pose.Pos); err != nil {
+		t.Fatal(err)
+	}
+	end, err := s.FinishComponentDrag(serial, true)
+	after := s.State()
+	if err != nil || end != nil || after.Revision != base.Revision || after.UndoLabel != base.UndoLabel || after.Dirty != base.Dirty {
+		t.Fatal("stationary drag changed history", err)
+	}
 }
 
 func TestAssemblyDragSessionInvalidation(t *testing.T) {

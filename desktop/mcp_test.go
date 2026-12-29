@@ -4541,11 +4541,41 @@ func TestMCPBendRulesAndTableTransaction(t *testing.T) {
 	check(0, 90+3.8*math.Pi)
 }
 
+func TestMCPPatternAfterSourceDrag(t *testing.T) {
+	s, _, base := rigidPair(t)
+	id := base.Assembly.Components[1].ID
+	base, err := s.AddComponentPattern(cad.ComponentPattern{Kind: "linear", SourceIDs: []string{id}, Count1: 2, Dir1: cad.V3(1, 0, 0), Spacing1: 90})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := referenceClient(t, s)
+	serial, err := s.StartComponentDrag(base.DocID, base.Revision, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DragComponentFrame(serial, cad.V3(140, 45, 1)); err != nil {
+		t.Fatal(err)
+	}
+	end, err := s.FinishComponentDrag(serial, true)
+	if err != nil || end == nil {
+		t.Fatal(err)
+	}
+	instance := base.Assembly.Components[2].ID
+	info := client.mustTool("assembly", map[string]any{"action": "inspect", "componentId": instance})
+	if info["patternSourceId"] != id || num(info, "revision") != float64(end.Revision) || math.Abs(info["pos"].([]any)[0].(float64)-230) > .01 {
+		t.Fatal(info)
+	}
+}
+
 func TestMCPTravelBoundsAndAtomicEdit(t *testing.T) {
 	type obj = map[string]any
 	for _, hinge := range []bool{false, true} {
 		s, component, in := limitFixture(t, hinge)
 		c := referenceClient(t, s)
+		info := c.mustTool("assembly", obj{"action": "inspect", "componentId": component})
+		if _, active := info["dragAxis"]; active != hinge {
+			t.Fatalf("unexpected drag axis for hinge=%v: %v", hinge, info)
+		}
 		args := obj{"action": "mate", "mateKind": in.Kind, "refA": in.RefA, "refB": in.RefB, "flip": in.Flip, "alignment": in.Alignment}
 		rev := s.State().Revision
 		for _, invalid := range []obj{nil, {"min": 1}, {"max": 5}, {"min": nil, "max": 5}, {"min": 2, "max": 3, "miin": 1}} {

@@ -37,6 +37,7 @@ import type {
   SketchView,
   BodyView,
   ComponentDragFrame,
+  ComponentPointer,
   AssemblySectionViewResult,
   FaceGroupView as MygoFaceGroupView,
   EdgeGroupView as MygoEdgeGroupView,
@@ -329,7 +330,7 @@ export interface ViewportHost extends PMIEvents {
   onTriadClick?(axis: "x" | "y" | "z" | "-x" | "-y" | "-z" | "iso", viewName: string): void;
   onZoomArea?(rect: { x: number; y: number; w: number; h: number } | null): void;
   onComponentDragStart?(compId: string): void;
-  onComponentDragMove?(compId: string, targetPos: Vec3): void;
+  onComponentDragMove?(compId: string, pointer: ComponentPointer): void;
   onComponentDragEnd?(compId: string, commit: boolean): void;
   onExplodeTriadDrag?(compIds: string[], direction: Vec3, distance: number): void;
   onExplodeTriadEnd?(compIds: string[], direction: Vec3, distance: number): void;
@@ -674,7 +675,6 @@ export class Viewport {
   private compDrag: {
     compId: string;
     pickWorld: THREE.Vector3;
-    startCompPos: THREE.Vector3;
     dragPlane: THREE.Plane;
     startX: number;
     startY: number;
@@ -1989,6 +1989,16 @@ export class Viewport {
     this.helpers.add(this.originGroup);
   }
 
+  private sendComponentPointer(x: number, y: number) {
+    const drag = this.compDrag;
+    if (!drag?.active) return;
+    this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
+    const hit = this.raycaster.ray.intersectPlane(drag.dragPlane, new THREE.Vector3());
+    if (hit) this.host.onComponentDragMove?.(drag.compId, {
+      grab: drag.pickWorld, delta: hit.sub(drag.pickWorld), ray: this.raycaster.ray.direction.clone(),
+    });
+  }
+
   private cancelInteraction = () => {
     this.wheel.reset();
     this.wheelHistoryAt = -Infinity;
@@ -2060,7 +2070,7 @@ export class Viewport {
       this.flushNavigation();
       // Finish Normal To / Fit for both sketch input and the context menu.
       // Otherwise a right-click can pick a different edge at the same pixel.
-      if (this.anim && this.snap?.sketch && (e.button === 0 || e.button === 2)) {
+      if (this.anim && (this.snap?.sketch || this.isAssemblyMode()) && (e.button === 0 || e.button === 2)) {
         this.finishCameraAnimation();
         this.updateCamera();
         this.invalidate();
@@ -2230,14 +2240,12 @@ export class Viewport {
           if (compHit) {
             const hitPart = this.assemblyLayer.getComponent(compHit.componentId);
             const comp = hitPart?.ownerId && !hitPart.movableMember ? this.assemblyLayer.getComponent(hitPart.ownerId) : hitPart;
-            const compPos = comp && this.assemblyLayer.getComponentWorldPosition(comp.id);
-            if (comp && !comp.fixed && !comp.suppressed && !comp.patternId && compPos) {
+            if (comp && !comp.fixed && !comp.suppressed && !comp.patternId) {
               const pickWorld = new THREE.Vector3(compHit.point.x, compHit.point.y, compHit.point.z);
               const camBack = new THREE.Vector3(0, 0, 1).applyQuaternion(this.quat).normalize();
               this.compDrag = {
                 compId: comp.id,
                 pickWorld,
-                startCompPos: new THREE.Vector3(compPos.x, compPos.y, compPos.z),
                 dragPlane: new THREE.Plane().setFromNormalAndCoplanarPoint(camBack, pickWorld),
                 startX: x,
                 startY: y,
@@ -2324,17 +2332,7 @@ export class Viewport {
         }
         if (this.compDrag.active) {
           this.cancelPendingPointerMove();
-          this.raycaster.setFromCamera(this.toNDC(x, y), this.camera);
-          const hitPt = new THREE.Vector3();
-          if (this.raycaster.ray.intersectPlane(this.compDrag.dragPlane, hitPt)) {
-            const delta = hitPt.sub(this.compDrag.pickWorld);
-            const target = this.compDrag.startCompPos.clone().add(delta);
-            this.host.onComponentDragMove?.(this.compDrag.compId, {
-              x: target.x,
-              y: target.y,
-              z: target.z,
-            });
-          }
+          this.sendComponentPointer(x, y);
           return;
         }
       }
@@ -2460,6 +2458,7 @@ export class Viewport {
 
       if (this.compDrag) {
         const cd = this.compDrag;
+        if (e.clientX !== this.lastX || e.clientY !== this.lastY) this.sendComponentPointer(x,y);
         this.compDrag = null;
         if (cd.active) {
           this.canvas.style.cursor = "";

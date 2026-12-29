@@ -5957,6 +5957,9 @@ func compactAssemblyTarget(t *docTab, id string, start, limit int) (map[string]a
 	limit = min(limit, 64)
 	out := map[string]any{"docId": t.id, "revision": t.rev, "id": id, "name": rc.Comp.Name, "pos": vec3Arr(rc.Comp.Pose.Pos), "rotation": rc.Comp.Pose.Rot, "volume": round4(rc.Volume)}
 	addAssemblyStyle(out, rc.Comp, true)
+	if pivot, axis, ok := t.dragAxis(id); ok {
+		out["dragAxis"] = map[string]any{"point": vec3Arr(pivot), "direction": vec3Arr(axis)}
+	}
 	addConfigurationSummary(out, rc)
 	if rc.Comp.PatternID != "" {
 		out["patternId"] = rc.Comp.PatternID

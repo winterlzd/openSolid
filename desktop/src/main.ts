@@ -47,6 +47,7 @@ import {
   type FeatureInput,
   type HoleStandardSpec,
   type ComponentView,
+  type ComponentPointer,
   type MateInput,
   type MateRef,
   type MateView,
@@ -561,9 +562,10 @@ interface AssemblyDrag {
   revision: number;
   compId: string;
   ready: Promise<number>;
-  next?: Vec3;
+  next?: ComponentPointer;
   running?: Promise<void>;
   ending?: boolean;
+  cancelled?: boolean;
 }
 let asmDragStarted: AssemblyDrag | null = null;
 let positionRequest = 0;
@@ -1149,10 +1151,10 @@ const vp = new Viewport(canvas, overlay, {
     });
   },
 
-  onComponentDragMove(compId: string, targetPos: Vec3) {
+  onComponentDragMove(compId: string, pointer: ComponentPointer) {
     const session = asmDragStarted;
     if (!session || session.ending || session.compId !== compId) return;
-    session.next = targetPos;
+    session.next = pointer;
     session.running ??= drainAsmDragQueue(session);
   },
 
@@ -7728,8 +7730,8 @@ async function drainAsmDragQueue(session: AssemblyDrag) {
       const target = session.next;
       session.next = undefined;
       try {
-        const frame = await Solid.dragComponentFrame(serial, target);
-        if (session !== asmDragStarted || !isCurrentDragDocument(session)) return;
+        const frame = await Solid.dragPickedComponentFrame(serial, target);
+        if (session.cancelled || session !== asmDragStarted || !isCurrentDragDocument(session)) return;
         if (vp.previewComponentDrag(frame)) continue;
         const preview = expandDragFrame(snap, frame);
         if (preview) applyFastAssemblyPose(preview);
@@ -7747,14 +7749,18 @@ async function drainAsmDragQueue(session: AssemblyDrag) {
 async function flushAndEndAsmDrag(session: AssemblyDrag, commit: boolean) {
   if (session.ending) return;
   session.ending = true;
-  if (!commit) session.next = undefined;
+  if (!commit) {
+    session.cancelled = true;
+    session.next = undefined;
+    if (snap && isCurrentDragDocument(session)) applyFastAssemblyPose(snap);
+  }
   try {
     const serial = await session.ready;
     await session.running;
     const result = await Solid.finishComponentDrag(serial, commit && isCurrentDragDocument(session));
     if (session !== asmDragStarted || !isCurrentDragDocument(session)) return;
     if (result) apply(result);
-    else if (snap) applyFastAssemblyPose(snap);
+    else if (commit && snap) applyFastAssemblyPose(snap);
   } catch (err) {
     if (session === asmDragStarted && isCurrentDragDocument(session)) {
       if (snap) applyFastAssemblyPose(snap);

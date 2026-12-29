@@ -399,7 +399,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Mate/BOM. properties params.excludeFromBom. Paged inspect.",
+		Description: "Mate/BOM. params.excludeFromBom. inspect: dragAxis.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

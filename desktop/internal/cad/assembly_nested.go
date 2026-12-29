@@ -11,7 +11,7 @@ func (b *AssemblyBuildResult) failTree(err error) {
 // meshes and tessellations in part coordinates and compose the poses once.
 func (b *AssemblyBuildResult) addRigidLeaves(root *ResolvedComponent) {
 	owner := root.Comp
-	bounded := false
+	start := len(b.Components)
 	for _, child := range root.SubBuild.Components {
 		if child == nil || child.Comp == nil || child.Comp.Suppressed {
 			continue
@@ -48,7 +48,14 @@ func (b *AssemblyBuildResult) addRigidLeaves(root *ResolvedComponent) {
 		b.Components = append(b.Components, &leaf)
 		b.ByID[c.ID] = &leaf
 		root.Volume += leaf.Volume
-		if len(leaf.WorldMeshes) == 0 {
+	}
+	root.refreshLeafBounds(b.Components[start:])
+}
+
+func (root *ResolvedComponent) refreshLeafBounds(leaves []*ResolvedComponent) {
+	bounded := false
+	for _, leaf := range leaves {
+		if leaf.OwnerID != root.Comp.ID || len(leaf.WorldMeshes) == 0 {
 			continue
 		}
 		if !bounded {

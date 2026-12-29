@@ -1375,17 +1375,92 @@ func (s *Solid) currentDrag(serial int) (*docTab, *componentDragPreview) {
 func (s *Solid) DragComponentFrame(serial int, targetPos cad.Vec3) (ComponentDragFrame, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.dragFrame(serial, targetPos, nil)
+}
+
+type ComponentPointer struct {
+	Grab  cad.Vec3 `json:"grab"`
+	Delta cad.Vec3 `json:"delta"`
+	Ray   cad.Vec3 `json:"ray"`
+}
+
+// Use the committed pose as the gesture origin, even when intermediate
+// pointer events were coalesced or the solver stopped at a limit.
+func (s *Solid) DragPickedComponentFrame(serial int, pointer ComponentPointer) (ComponentDragFrame, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, p := s.currentDrag(serial)
+	if p == nil {
+		return ComponentDragFrame{}, fmt.Errorf("拖动会话或装配体已更改")
+	}
+	start := t.asmDoc.MotionComponent(p.compID).Pose.Normalized()
+	// A soft solve has a small stay weight. Returning exactly to the grab
+	// point should restore the baseline, not leave that residual as an edit.
+	if pointer.Delta.Len() < 1e-8 {
+		p.motion, p.moved = t.asmDoc.MotionCopy(), false
+		snap := s.snapshot(true)
+		return ComponentDragFrame{DocID: t.id, Revision: t.rev, BodyRev: t.bodyRev, Snapshot: &snap}, nil
+	}
+	pivot, axis, ok := t.dragAxis(p.compID)
+	if !ok {
+		return s.dragFrame(serial, start.Pos.Add(pointer.Delta), nil)
+	}
+	angle, valid := pointer.angle(pivot, axis)
+	if !valid {
+		return ComponentDragFrame{}, fmt.Errorf("请在远离转轴的位置拖动")
+	}
+	turn := cad.QuatFromAxisAngle(axis, angle)
+	rot := turn.Mul(start.Rot).Normalize()
+	pos := pivot.Add(turn.Rotate(start.Pos.Sub(pivot)))
+	return s.dragFrame(serial, pos, &rot)
+}
+
+func (t *docTab) dragAxis(id string) (cad.Vec3, cad.Vec3, bool) {
+	if t.asmBuild != nil && t.explodeFactor == 0 {
+		dof := t.asmBuild.Solve.CompDOF[id]
+		if dof.Status == "under_defined" && dof.RemainingDOF == 1 && dof.RotDOF == 1 {
+			return t.asmDoc.FixedDragAxis(id)
+		}
+	}
+	return cad.Vec3{}, cad.Vec3{}, false
+}
+
+func (p ComponentPointer) angle(pivot, axis cad.Vec3) (float64, bool) {
+	r := p.Grab.Sub(pivot)
+	r = r.Sub(axis.Scale(r.Dot(axis)))
+	if r.Len() < 1e-6 {
+		return 0, false
+	}
+	// Intersect the cursor ray with the plane of the grabbed point's orbit.
+	// Edge-on the plane is singular, so use visible tangential travel.
+	ray := p.Ray.Unit()
+	if d := ray.Dot(axis); math.Abs(d) > 0.08 {
+		v := r.Add(p.Delta).Sub(ray.Scale(p.Delta.Dot(axis) / d))
+		return math.Atan2(axis.Dot(r.Cross(v)), r.Dot(v)), v.Len() > 1e-6
+	}
+	tangent := axis.Cross(r)
+	tangent = tangent.Sub(ray.Scale(tangent.Dot(ray)))
+	return p.Delta.Dot(tangent.Unit()) / r.Len(), tangent.Len() > 1e-6
+}
+
+func (s *Solid) dragFrame(serial int, targetPos cad.Vec3, targetRot *cad.Quat) (ComponentDragFrame, error) {
 	t, p := s.currentDrag(serial)
 	if p == nil {
 		return ComponentDragFrame{}, fmt.Errorf("拖动会话或装配体已更改")
 	}
 	compID := p.compID
-	moving, solve, err := solveComponentDrag(p.motion, compID, targetPos, nil)
+	moving, solve, err := solveComponentDrag(p.motion, compID, targetPos, targetRot)
 	if err != nil {
 		return ComponentDragFrame{}, err
 	}
 	p.moved = true
 	frame := ComponentDragFrame{DocID: t.id, BodyRev: t.bodyRev, Revision: t.rev}
+	// A single grounded hinge has no dependent motion or live limit readings.
+	// Reuse the scene and its selection instead of rebuilding it on each move.
+	if targetRot != nil && len(p.motion.Mates) == 1 && p.motion.Mates[0].Kind == cad.MateHinge &&
+		!p.motion.Mates[0].UseAngleLimits && !p.motion.HasFlexible() && len(p.motion.Components) == 2 {
+		moving = p.motion.Component(compID)
+	}
 	if moving == nil || len(t.asmDoc.Patterns) != 0 || t.asmBuild.ByID[compID] == nil {
 		solve.CompDOF, solve.TotalDOF = t.asmBuild.Solve.CompDOF, t.asmBuild.Solve.TotalDOF
 		snap := s.buildAssemblySnapshotWithOverrides(t, p.motion, solve, true)
@@ -1405,10 +1480,23 @@ func (s *Solid) DragComponentFrame(serial int, targetPos cad.Vec3) (ComponentDra
 	return frame, nil
 }
 
+func dragChanged(base, motion *cad.AssemblyDoc) bool {
+	for i, c := range base.Components {
+		m := motion.Components[i]
+		if c.Pose.Pos.Dist(m.Pose.Pos) > 1e-8 || cad.QuatToRotVec(c.Pose.Rot.Mul(m.Pose.Rot.Conj())).Len() > 1e-10 {
+			return true
+		}
+		if c.Flexible && !c.Suppressed && c.EmbeddedAssembly != nil && dragChanged(c.EmbeddedAssembly, m.EmbeddedAssembly) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Solid) FinishComponentDrag(serial int, commit bool) (*Snapshot, error) {
 	s.mu.Lock()
 	t, p := s.currentDrag(serial)
-	if p == nil || !commit || !p.moved {
+	if p == nil || !commit || !p.moved || !dragChanged(t.asmDoc, p.motion) {
 		if serial == s.dragSerial {
 			s.dragPreview = nil
 		}
@@ -1421,13 +1509,18 @@ func (s *Solid) FinishComponentDrag(serial int, commit bool) (*Snapshot, error) 
 		s.mu.Unlock()
 		return nil, err
 	}
-	t.asmDoc.ApplyMotion(p.motion)
 	t.recordComponentDrag(before)
-	s.rebuildAssemblyLocked(t, nil)
+	reuse := t.asmDoc.CommitRigidDrag(p.motion, t.asmBuild)
+	if reuse {
+		s.propagateAssemblyUpdateLocked(t.id, t.path)
+	} else {
+		t.asmDoc.ApplyMotion(p.motion)
+		s.rebuildAssemblyLocked(t, nil)
+		t.bodyRev++
+	}
 	t.syncDirty()
 	t.rev++
-	t.bodyRev++
-	snap := s.unlockAndNotify(false)
+	snap := s.unlockAndNotify(reuse)
 	return &snap, nil
 }
 

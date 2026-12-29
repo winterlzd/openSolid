@@ -289,13 +289,6 @@ export class AssemblyViewportLayer {
     return this.components.size;
   }
 
-  getComponentWorldPosition(compId: string): Vec3 | null {
-    const entry = this.components.get(compId);
-    if (!entry) return null;
-    const p = entry.group.position;
-    return { x: p.x, y: p.y, z: p.z };
-  }
-
   // Selection already detached the moving root and its children from the
   // instance buffers. If any still belong to a batch, refresh the whole view
   // instead. Check every entry before moving the first one.
