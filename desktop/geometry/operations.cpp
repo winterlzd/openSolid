@@ -77,7 +77,7 @@ TopoDS_Shape combine(const TopoDS_Shape &base, const TopoDS_Shape &body, double 
 TopoDS_Shape ruledTool(const std::vector<double> &p) {
     check(p.size() >= 4, "实体截面参数不完整");
     if (p[0] == 12) return frameSweepTool(p);
-    if (p[0] == 15 || p[0] == 16) return convexDraftTool(p);
+    if (p[0] == 15 || p[0] == 16 || p[0] == 17) return convexDraftTool(p);
     // A structural member may have two independent mitres. Build the
     // uncut section once, then clip it with outward-facing end planes.
     const bool member = p[0] == 11;
@@ -273,7 +273,7 @@ TopoDS_Shape ruledTool(const std::vector<double> &p) {
 // coverage against the actual trimmed B-Rep faces, then check the entire
 // swept interval. A tiny ray passing through a gap cannot prove either.
 TopoDS_Shape nextPlaneTool(const TopoDS_Shape &base, const std::vector<double> &p) {
-    check(!base.IsNull() && p.size()>=14 && (p[10]==3 || p[10]==7 || p[10]==8 || p[10]==14 || p[10]==15),
+    check(!base.IsNull() && p.size()>=14 && (p[10]==3 || p[10]==7 || p[10]==8 || p[10]==14 || p[10]==15 || p[10]==17),
           "成形到下一面需要先前实体和解析截面");
     const gp_Pnt point(p[4],p[5],p[6]);
     const gp_Vec axis(p[7],p[8],p[9]);

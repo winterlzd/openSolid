@@ -36,8 +36,7 @@ struct Boundary {
     double radius;
     double slope;
 
-    bool matches(const TopoDS_Face &face, const gp_Dir &axis) const {
-        const BRepAdaptor_Surface surface(face);
+    bool matches(const TopoDS_Face &face, const BRepAdaptor_Surface &surface, const gp_Dir &axis) const {
         if (!radius) {
             if (surface.GetType() != GeomAbs_Plane) return false;
             const auto plane = surface.Plane();
@@ -113,19 +112,24 @@ TopoDS_Shape draftBand(const std::vector<Boundary> &sides, size_t walls,
     return tool;
 }
 
+TopoDS_Edge sharedTrim(const TopoDS_Face &upper, const TopoDS_Face &lower) {
+    TopoDS_Edge rim;
+    for (TopExp_Explorer a(upper, TopAbs_EDGE); a.More(); a.Next()) {
+        for (TopExp_Explorer b(lower, TopAbs_EDGE); b.More(); b.Next()) {
+            if (!a.Current().IsSame(b.Current())) continue;
+            if (!rim.IsNull()) return {};
+            rim = TopoDS::Edge(a.Current());
+        }
+    }
+    return rim;
+}
+
 // A successful fuse must remove the internal cap and leave exactly one
 // analytic neutral edge between each pair of walls. Check its identity
 // and geometry before letting the tool modify any existing material.
 bool sharesRim(const TopoDS_Face &upper, const TopoDS_Face &lower,
                const Boundary &source, const gp_Dir &axis, bool bore) {
-    TopoDS_Edge rim;
-    for (TopExp_Explorer a(upper, TopAbs_EDGE); a.More(); a.Next()) {
-        for (TopExp_Explorer b(lower, TopAbs_EDGE); b.More(); b.Next()) {
-            if (!a.Current().IsSame(b.Current())) continue;
-            if (!rim.IsNull()) return false;
-            rim = TopoDS::Edge(a.Current());
-        }
-    }
+    const auto rim = sharedTrim(upper, lower);
     if (rim.IsNull()) return false;
     const BRepAdaptor_Curve curve(rim);
     if (source.radius == 0) {
@@ -144,10 +148,13 @@ bool sharesRim(const TopoDS_Face &upper, const TopoDS_Face &lower,
 // OSG1 14/15 starts at the bottom of one continuous taper.
 // OSG1 14/16 starts at the sketch and adds a negative-Z height and
 // slope after the frame. Both sides share the same neutral wall table.
+// OSG1 14/17 carries a signed stock height and an inclined stopping
+// plane (point and outward unit normal) before the neutral wall table.
 TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
     const bool split = !p.empty() && p[0] == 16;
-    const size_t header = split ? 19 : 17;
-    check(p.size() >= header && p[1] >= 2 && p[1] <= (split ? 33 : 32) && p[1] == std::trunc(p[1]) &&
+    const bool inclined = !p.empty() && p[0] == 17;
+    const size_t header = inclined ? 23 : split ? 19 : 17;
+    check(p.size() >= header && p[1] >= 2 && p[1] <= (split || inclined ? 33 : 32) && p[1] == std::trunc(p[1]) &&
           p[2] >= .5 && p[2] < 1 && (p[3] == 0 || p[3] == 1 || p[3] == 2) &&
           p[4] >= -30 && p[4] <= 102 && p[4] == std::trunc(p[4]) &&
           p[5] >= 0 && p[5] <= 256 && p[5] == std::trunc(p[5]),
@@ -163,12 +170,23 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
         return h > 1.e-6 && ((split && k == 0) ||
                (std::abs(k) > 1.e-10 && std::abs(k) < 1 && std::abs(k*h) > 1.e-7));
     };
-    check(valid(height,slope), "圆弧拔模的高度或斜率无效");
+    check(valid(inclined ? std::abs(height) : height, slope), "圆弧拔模的高度或斜率无效");
     if (split) {
         check(valid(lower,p[18]) && std::abs(std::atan(slope)-std::atan(p[18])) > 1.e-7 &&
               std::abs(slope-p[18])*std::min(height,lower) > 1.e-7, "双向圆弧拔模需要两段可区分的侧壁");
     }
-    const gp_Dir axis(z);
+    const gp_Dir axis(z), forward = height < 0 ? axis.Reversed() : axis;
+    gp_Dir endNormal = forward;
+    gp_Pnt endPoint = origin.Translated(z*height);
+    if (inclined) {
+        endPoint = gp_Pnt(p[17],p[18],p[19]);
+        const gp_Vec normal(p[20],p[21],p[22]);
+        const double transverse = normal.Crossed(z).Magnitude();
+        check(std::abs(normal.Magnitude()-1) < 1.e-9 && transverse > 1.e-9 &&
+              normal.Dot(gp_Vec(forward)) > std::abs(slope)*transverse + 1.e-9,
+              "圆弧拔模终止面的方向无效或与锥面不成椭圆");
+        endNormal = gp_Dir(normal);
+    }
     std::vector<Boundary> sides;
     auto band = [&](double h, double taper) {
         size_t arcs = 0;
@@ -185,7 +203,7 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
             if (r && i < walls) ++arcs;
             bounds.push_back({point, gp_Dir(r ? direction : direction-z*k), r, k});
         }
-        check((arcs >= 2 && walls <= 32) || (split && arcs == 1),
+        check((arcs >= 2 && walls <= 32) || ((split || inclined) && arcs == 1),
               "圆弧拔模的弧面数或直边数无效");
         sides.insert(sides.end(), bounds.begin(), bounds.end());
         return draftBand(bounds, walls, axis, h);
@@ -194,6 +212,12 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
     if (split) {
         const auto other = band(-lower, p[18]);
         tool = combine(tool, other, 1);
+    } else if (inclined) {
+        BRepBuilderAPI_MakeFace plane{gp_Pln(endPoint, endNormal)};
+        check(plane.IsDone(), "圆弧拔模无法构建倾斜终止面");
+        BRepPrimAPI_MakeHalfSpace half(plane.Face(), endPoint.Translated(-gp_Vec(endNormal)));
+        check(half.IsDone(), "圆弧拔模无法构建倾斜终止半空间");
+        tool = intersect(tool, half.Solid());
     }
     TopExp_Explorer solids(tool, TopAbs_SOLID);
     check(solids.More() && BRepCheck_Analyzer(tool, Standard_True).IsValid(), "圆弧拔模实体无效");
@@ -204,14 +228,15 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
 
     // Require a bijection with the authored supports. A split by a seam,
     // a vanished side or a second face on an old support must fail closed.
-    sides.push_back({origin.Translated(z*(-lower)), axis.Reversed(), 0, 0});
-    sides.push_back({origin.Translated(z*height), axis, 0, 0});
+    sides.push_back({origin.Translated(z*(-lower)), forward.Reversed(), 0, 0});
+    sides.push_back({endPoint, endNormal, 0, 0});
     std::vector<TopoDS_Face> foundFaces(sides.size());
     for (TopExp_Explorer it(tool, TopAbs_FACE); it.More(); it.Next()) {
         const auto &face = TopoDS::Face(it.Current());
+        const BRepAdaptor_Surface surface(face);
         size_t found = sides.size();
         for (size_t i=0; i<sides.size(); ++i) {
-            if (!sides[i].matches(face, axis)) continue;
+            if (!sides[i].matches(face, surface, axis)) continue;
             check(foundFaces[i].IsNull() && found == sides.size(), "圆弧拔模支撑面分裂或匹配不唯一");
             found = i;
         }
@@ -223,6 +248,16 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
         for (size_t i=0; i<count; ++i)
             check(sharesRim(foundFaces[i], foundFaces[count+i], sides[i], axis, i >= walls),
                   "双向圆弧拔模未保留准确的中性面腰线");
+    } else if (inclined) {
+        // No vanishing wall, missed hole or auxiliary end of the stock may
+        // remain. Check both its original trim and its new conic section.
+        for (size_t i=0; i<count; ++i) {
+            const auto rim = sharedTrim(foundFaces[i], foundFaces[count+1]);
+            check(sharesRim(foundFaces[i], foundFaces[count], sides[i], axis, i >= walls) &&
+                  !rim.IsNull() && BRepAdaptor_Curve(rim).GetType() ==
+                  (sides[i].radius ? GeomAbs_Ellipse : GeomAbs_Line),
+                  "倾斜圆弧拔模未保留完整的两端解析边界");
+        }
     }
     return tool;
 }
