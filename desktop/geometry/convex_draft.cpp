@@ -101,22 +101,22 @@ TopoDS_Shape diskIntersection(std::vector<TopoDS_Shape> &disks) {
 // Each outward offset decreases a bore's radius by the same amount.
 // The worst clearance is at its largest radius. Two cutters only coexist
 // up to the shorter span. Reject tangency before any Boolean operation.
-void checkInclinedBores(const std::vector<Boundary> &sides, size_t walls) {
+void checkDraftBores(const std::vector<Boundary> &sides, size_t walls) {
     for (size_t i=walls; i<sides.size(); ++i) {
         const auto &hole = sides[i];
         const double growth = std::max(0., hole.height*hole.slope);
         check(hole.radius+std::min(0., hole.height*hole.slope) > 1.e-5,
-              "倾斜拔模的圆孔半径无效");
+              "圆弧拔模的圆孔半径无效");
         for (size_t j=0; j<i; ++j) {
             const auto &other = sides[j];
             if (j < walls) {
                 const double gap = other.radius ? other.radius-hole.point.Distance(other.point)
                     : gp_Vec(hole.point, other.point).Dot(gp_Vec(other.direction))*std::hypot(1., other.slope);
-                check(gap > hole.radius+2*growth+1.e-6, "倾斜拔模使圆孔与外壁相交或相切");
+                check(gap > hole.radius+2*growth+1.e-6, "圆弧拔模使圆孔与外壁相交或相切");
             } else {
                 const double both = std::min(growth, std::max(0., other.height*other.slope));
                 check(hole.point.Distance(other.point) > hole.radius+other.radius+2*both+1.e-6,
-                      "倾斜拔模使圆孔重叠或相切");
+                      "圆弧拔模使圆孔重叠或相切");
             }
         }
     }
@@ -262,8 +262,7 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
     const Boundary top{endPoint, endNormal, 0, 0};
     const double axial = endNormal.Dot(forward);
     const double radial = gp_Vec(endNormal).Crossed(gp_Vec(forward)).Magnitude();
-    std::vector<Boundary> sides;
-    auto band = [&](double h, double taper) {
+    auto boundaries = [&](double h, double taper) {
         size_t arcs = 0;
         std::vector<Boundary> bounds;
         bounds.reserve(count);
@@ -292,14 +291,17 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
         }
         check((arcs >= 2 && walls <= 32) || ((split || inclined) && arcs == 1),
               "圆弧拔模的弧面数或直边数无效");
-        if (inclined) checkInclinedBores(bounds, walls);
-        sides.insert(sides.end(), bounds.begin(), bounds.end());
-        return draftBand(bounds, walls, axis, inclined ? &top : nullptr);
+        checkDraftBores(bounds, walls);
+        return bounds;
     };
-    TopoDS_Shape tool = band(height, slope);
+    // Validate both bands before building any solid. A tiny breakout at
+    // a far cap can pass both the volume and face-count checks.
+    auto sides = boundaries(height, slope);
+    const auto below = split ? boundaries(-lower, p[18]) : std::vector<Boundary>{};
+    TopoDS_Shape tool = draftBand(sides, walls, axis, inclined ? &top : nullptr);
     if (split) {
-        const auto other = band(-lower, p[18]);
-        tool = combine(tool, other, 1);
+        tool = combine(tool, draftBand(below, walls, axis, nullptr), 1);
+        sides.insert(sides.end(), below.begin(), below.end());
     }
     TopExp_Explorer solids(tool, TopAbs_SOLID);
     check(solids.More() && BRepCheck_Analyzer(tool, Standard_True).IsValid(), "圆弧拔模实体无效");

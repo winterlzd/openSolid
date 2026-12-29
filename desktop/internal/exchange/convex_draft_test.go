@@ -53,6 +53,60 @@ func TestNativeConvexDraftProtocol(t *testing.T) {
 	}
 }
 
+// A bore can touch or slightly breach a wall and still yield a valid
+// solid, the expected face count and an indistinguishable volume. Test
+// contact explicitly for both a single taper and a tapered lower band
+// under a cylindrical upper band, independently of the Go encoder.
+func TestNativeConvexDraftBoreClearance(t *testing.T) {
+	requireOCCT(t)
+	plan := func(p []float64) *cad.ExactPlan {
+		return &cad.ExactPlan{Steps: []cad.ExactStep{{Kind: 14, ID: [16]byte{1}, Values: p}}}
+	}
+	for _, split := range []bool{false, true} {
+		for _, count := range []int{1, 2} {
+			volume := lensBandVolume(-.2, 5) - float64(count)*pilotFrustum(.5, -.2, 5)
+			p := []float64{15, 2, 0, 0, 0, float64(count), 5, -.2, 0, 0, 0, 0, 0, 1, 1, 0, 0}
+			cylinders := 0
+			if split {
+				p[0], p[6], p[7] = 16, 3, 0
+				p = append(p, 5, .2)
+				volume += lensBandVolume(0, 3) - float64(count)*pilotFrustum(.5, 0, 3)
+				cylinders = 2 + count
+			}
+			m, e := math.Frexp(volume)
+			p[2], p[4] = m, float64(e)
+			p = append(p, -6, 0, -1, 0, 10, 6, 0, 1, 0, 10)
+			for _, gap := range []float64{.001, 0, -.001} {
+				// At the far cap the outer radii are 9 and each pilot
+				// radius is 1.5. A gap of zero gives exact tangency.
+				var q []float64
+				reason := "圆孔与外壁相交或相切"
+				if count == 1 {
+					q = append(slices.Clone(p), 1.5-gap, 0, 1, 0, .5)
+				} else {
+					y := 1.5 + gap/2
+					q = append(slices.Clone(p), 0, -y, 1, 0, .5, 0, y, 1, 0, .5)
+					reason = "圆孔重叠或相切"
+				}
+				if gap <= 0 {
+					if _, err := Evaluate(plan(q), "", nil); err == nil || !strings.Contains(err.Error(), reason) {
+						t.Errorf("split=%v pilots=%d gap=%g missing %q: %v", split, count, gap, reason, err)
+					}
+					continue
+				}
+				var out bytes.Buffer
+				r, err := Evaluate(plan(q), "step", &out)
+				b := r.Readback
+				if err != nil || b == nil || b.Solids != 1 || b.Faces != uint32(4+count+cylinders) ||
+					b.Planes != 2 || b.Cylinders != uint32(cylinders) {
+					t.Fatalf("split=%v pilots=%d gap=%g STEP: %+v %v", split, count, gap, b, err)
+				}
+				assertRelNear(t, "near-clearance pilot STEP", b.Volume, volume, 1e-7)
+			}
+		}
+	}
+}
+
 func nativeLens(t *testing.T, withBore bool) *cad.Document {
 	t.Helper()
 	d := cad.NewDocument()
