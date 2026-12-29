@@ -31,6 +31,7 @@ add_executable(opensolid-occt
     patch_moments.cpp
     pipe.cpp
     spline.cpp
+    faceted_strip.cpp
     GeometryBridge.cpp
     GeometryDataExchange.cpp)
 target_compile_features(opensolid-occt PRIVATE cxx_std_17)

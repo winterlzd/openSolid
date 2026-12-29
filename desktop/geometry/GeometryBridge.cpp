@@ -1,5 +1,6 @@
 #include "opensolid_geometry.h"
 #include "revolution.hpp"
+#include "faceted_strip.hpp"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -1394,12 +1395,14 @@ void appendEdges(const TopoDS_Shape &shape, double deflection, std::vector<doubl
 }
 
 void appendTriangles(const TopoDS_Shape &shape, std::vector<double> &positions,
-                     std::vector<double> &normals, std::vector<uint32_t> &indices, std::vector<uint32_t> *faceIds = nullptr) {
+                     std::vector<double> &normals, std::vector<uint32_t> &indices, std::vector<uint32_t> *faceIds = nullptr,
+                     const opensolid_desktop::DisplayStrips &strips = {}) {
     uint32_t faceId = 0;
     for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next(), ++faceId) {
         const auto face = TopoDS::Face(explorer.Current());
         TopLoc_Location location;
-        const auto triangulation = BRep_Tool::Triangulation(face, location);
+        const auto triangulation = faceId < strips.size() && !strips[faceId].IsNull()
+            ? strips[faceId] : BRep_Tool::Triangulation(face, location);
         if (triangulation.IsNull()) continue;
 
         BRepAdaptor_Surface surface(face);
@@ -1458,12 +1461,11 @@ void tessellateShapeToMesh(const TopoDS_Shape &shape, double deflection, OSGeome
     BRepGProp::VolumeProperties(shape, properties);
     const double volume = std::abs(properties.Mass());
 
-    BRepMesh_IncrementalMesh mesher(shape, deflection, Standard_False, 0.25, Standard_True);
-    if (!mesher.IsDone()) throw std::runtime_error("特征网格化失败");
+    const auto strips = opensolid_desktop::meshForDisplay(shape, deflection);
 
     std::vector<double> positions, normals, edges;
     std::vector<uint32_t> indices, faceIds, edgeIds;
-    appendTriangles(shape, positions, normals, indices, &faceIds);
+    appendTriangles(shape, positions, normals, indices, &faceIds, strips);
     appendEdges(shape, deflection, edges, &edgeIds);
 
     TopTools_IndexedMapOfShape vertices;
