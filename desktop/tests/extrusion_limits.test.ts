@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { FeatureDraft } from "../src/ui";
-import { changeExtrusionEnd, changeSecondDirection, extrusionInput, extrusionMode, extrusionTarget, missingLimit, pickingLimit, twoDirections } from "../src/extrusion_limits";
+import type { FeatureSummary } from "../src/mygo";
+import { changeExtrusionEnd, changeSecondDirection, extrusionInput, extrusionLimitPoint, extrusionMode, extrusionTarget, extrusionVertexMarker, missingLimit, pickingLimit, twoDirections } from "../src/extrusion_limits";
 
 const face = { topoId: "f:top", point: { x: 0, y: 0, z: 10 }, normal: { x: 0, y: 0, z: 1 } };
 const edge = { topoId: "edge:f:a|f:b#0", endpoint: "end", a: { x: 0, y: 3, z: 1 }, b: { x: 0, y: 3, z: 10 } };
@@ -63,4 +64,23 @@ test("non-extrusion tools keep their original end controls", () => {
     expect(pickingLimit(d)).toBeNull();
     expect(missingLimit(d)).toBe(false);
   }
+});
+
+test("the stop marker follows a current pick or a resolved vertex, never a stale position", () => {
+  const saved = { ...blind, endCondition: "upToVertex", editingFeatureId: "f", targetFaces: [{ ...face, topoId: "vertex:a|b|c" }] };
+  const feature = { id: "f", kind: "extrude", suppressed: false } as FeatureSummary;
+  expect(extrusionLimitPoint(saved)).toEqual(face.point);
+  expect(extrusionVertexMarker(saved, [feature])).toEqual(face.point);
+  expect(extrusionVertexMarker(saved, [])).toBeNull();
+  for (const stale of [{ error: "lost" }, { suppressed: true }, { rolledBack: true }]) {
+    expect(extrusionVertexMarker(saved, [{ ...feature, ...stale }])).toBeNull();
+  }
+  const live = { ...saved, targetVertex: edge };
+  expect(extrusionVertexMarker(live, [{ ...feature, error: "lost" }])).toEqual(edge.b);
+  expect(extrusionVertexMarker({ ...live, targetVertex: { ...edge, endpoint: "start" } }, [])).toEqual(edge.a);
+  expect(extrusionVertexMarker({ ...live, targetVertex: { ...edge, endpoint: "" } }, [])).toBeNull();
+  expect(extrusionVertexMarker({ ...live, targetVertex: { ...edge, b: { ...edge.b, y: NaN } } }, [])).toBeNull();
+  expect(extrusionVertexMarker({ ...live, endCondition: "upToSurface" }, [feature])).toBeNull();
+  expect(extrusionLimitPoint({ ...live, endCondition: "upToSurface" })).toEqual(face.point);
+  expect(extrusionVertexMarker(null, [])).toBeNull();
 });

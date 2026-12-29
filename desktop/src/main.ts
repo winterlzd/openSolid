@@ -10,7 +10,7 @@ import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model
 import "./macos.css";
 import { filterKeys, filterLabels, renderFilterBar } from "./selection_filters";
 import { defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
-import { extrusionInput, extrusionTarget, missingLimit, pickingLimit } from "./extrusion_limits";
+import { extrusionInput, extrusionTarget, extrusionVertexMarker, missingLimit, pickingLimit } from "./extrusion_limits";
 import "./windows.css";
 import "./cad-popups.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
@@ -3861,6 +3861,8 @@ async function inspectExact(density: number, frame: string, indices?: number[]) 
 
 function renderProps() {
   if (!snap) return;
+  const stop = snap.docType === "part" && !snap.sketch && !snap.sketch3d ? extrusionVertexMarker(draft, snap.features) : null;
+  vp.setExtrusionStop(stop, stop ? t("终止顶点") : "");
   if(nativeCanvas){nativeHandlers={};scheduleNative()}
   const panel = nativeCanvas ? null! : $("#panel-props");
   const units = currentUnits();

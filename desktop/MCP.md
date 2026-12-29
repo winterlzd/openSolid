@@ -52,7 +52,7 @@ openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** �
 - **健康检查**：`GET http://127.0.0.1:1206/health`
 - **协议实现**：标准 MCP Streamable HTTP（`POST` / `GET` / `DELETE` / `OPTIONS /mcp`，JSON-RPC 2.0），并附带兼容旧客户端的 Legacy SSE 回退端点（`GET /sse` + `POST /message`）
 - **协议版本协商**：支持 `2025-06-18`（默认）、`2025-03-26`、`2024-11-05`，支持 `Mcp-Session-Id` 会话管理与 `MCP-Protocol-Version`
-- **服务标识**：`name: "openSolid"`，`version: "3.5.2"`
+- **服务标识**：`name: "openSolid"`，`version: "3.6.0"`
 - **实时 GUI 同步**：所有通过 MCP 执行的变更均写入参数化 `cad.Document`、进入标准撤销/重做栈，并经单调递增工作区修订号触发 `document:changed` 事件，打开的 openSolid 窗口会实时刷新 3D 模型与特征树，同时向已连接的 SSE 客户端推送 `notifications/resources/updated`。
 
 ### 启动独立建模进程
@@ -1160,7 +1160,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"kind":"extrude","plane":"front","profile":{"kind":"rect","center":[24,3],"width":3,"height":2},"merge":false,"targetVertexId":"<startVertexId>"}
 ```
 
-`targetVertexId` 隐含 `endCondition:"upToVertex"`，不能同时指定终止面、贯穿、中面或方向 2。`inspect what="features"` 返回原始 ID 和当前 `targetPoint`。`manage_feature action="update"` 可以在 `params` 中改选顶点，或用 `{"endCondition":"blind","depth":3}` 改回固定深度。保存的特征只依赖顶点名称和历史，不依赖视口边线编号。
+`targetVertexId` 隐含 `endCondition:"upToVertex"`，不能同时指定终止面、贯穿、中面或方向 2。`inspect what="features"` 保留原始 `targetVertexId`。只有当前重建能解析终止位置时才返回 `targetPoint` 和 `stopDepth`。压缩特征时不返回上一次的坐标。`manage_feature action="update"` 可以在 `params` 中改选顶点，或用 `{"endCondition":"blind","depth":3}` 改回固定深度。保存的特征只依赖顶点名称和历史，不依赖视口边线编号。
 
 查看 `inspect what="schema" kind="edge_point"` 获取参考点参数。比例 0、1 对应端点，其他比例按长度计算。直边在两端可命名时保留起点，圆弧和斜截椭圆弧要求两端均可命名。旧文件的直边中点可省略 `startVertexId`。改成非对称内部比例时，若能确认方向和两个端点，则记录起点。两侧壁之间的非圆弧分支交线只接受端点。用 `inspect what="references"` 核对 `vertexId` 或 `startVertexId`。丢失起点时可从原边的两个端点中重选，用 `manage_feature action="repair"` 单独修复，比例不变。
 
@@ -2299,6 +2299,8 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 [双孔斜面透镜](testdata/advanced/lens-inclined-pilots.json)使用法向为 `[0,0.4,1]` 的底板、斜率 0.2 和位于不同高度的两处圆孔。每个孔按自身与端面的交线检查，合并体积约 3155.195679 mm³。将第一孔半径从 0.95 mm 缩小到 0.76 mm 会使孔尖恰好落在端面上，整批拒绝。单段和双段拔模也会检查孔间及孔壁间隙。
 
 独立保留该凸台时，`inspect what="edges"` 中已验证的斜截边类型为 `ellipseArc` 或 `ellipse`。可读取 `length`、`center`、`normal`、`majorRadius` 和 `minorRadius`。用 `inspect what="select" kind="edge"` 配合 `params.geometry="ellipseArc"` 和 `furthest` 寻找某方向的最远弧线。对已验证的截线会在真实弧段内求极值，结果给出长轴方向 `majorAxis`。用 `ref_geom action="point" kind="center"` 取椭圆中心。两端唯一命名的 `ellipseArc` 还可用 `kind="edge"` 与 `datum.fraction` 指定弧长比例。完整椭圆没有固定接缝，不能指定比例。
+
+[双向拔模与随动量柱](testdata/advanced/draft-gauges.osd)是可打开的零件文件。在 `inspect what="features"` 中可看到后两个拉伸的 `targetVertexId` 和 `stopDepth`。按首个特征的 ID 用 `manage_feature` 的 `action="update"` 和 `params={"depth":7}` 修改深度。左柱的 `atOrigin` 仍为 7，右柱由 12 变为 14。对照修改前后的两个顶点 ID，它们应保持不变。
 
 [双向透镜拔模](testdata/advanced/lens-split-draft.json)在同一草图两侧设置 `both:true`、`depth:5`、`depth2:3`、`draft:8`、`draft2:12`。也可用 `endCondition:"twoDir"` 启用方向 2。`depth2` 省略时沿用主深度。第一角以草图正法向为基准，`reverse:true` 会反转主方向。`draft2` 非零时以第二侧向外的距离为基准，正值使外壁扩张、孔收缩。零值延续第一侧斜率。斜率不同才在中性面形成腰线。示例体积约 791.16471 mm³，有两个端面和六个锥面。用 `manage_feature action="update"` 修改第二角度，或传 `params:{"both":false}` 退出双向模式。
 

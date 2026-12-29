@@ -1551,12 +1551,13 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 			item["targetFaceTopoId"], item["endCondition"] = f.TargetFaces[0].TopoID, f.EndCondition
 			item["targetPlane"] = map[string]any{"point": measurementXYZ(f.TargetFaces[0].Point), "normal": measurementXYZ(f.TargetFaces[0].Normal)}
 		}
+		// The name persists through suppression. describeStopDepth adds
+		// the point only when this rebuild resolved the termination.
 		if len(f.TargetFaces) == 1 && f.EndCondition == "upToVertex" {
 			item["endCondition"] = f.EndCondition
 			if id := f.TargetFaces[0].TopoID; id != "" {
 				item["targetVertexId"] = id
 			}
-			item["targetPoint"] = measurementXYZ(f.TargetFaces[0].Point)
 		}
 		if f.EndCondition == "upToNext" {
 			item["endCondition"] = f.EndCondition

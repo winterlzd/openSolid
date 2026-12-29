@@ -11,7 +11,7 @@ import { planeName, sideLabel, sidePlane, sideView, standardPlanes, type Standar
 import { orientationCube, orientationFaceIcon } from "./view_orientation";
 import type { Quaternion, Vector3 } from "three";
 import { coplanar, regionPatch, selectedCells } from "./extrude_regions";
-import { changeExtrusionEnd, changeSecondDirection, extrusionMode, extrusionTarget, missingLimit, pickingLimit, twoDirections } from "./extrusion_limits";
+import { changeExtrusionEnd, changeSecondDirection, extrusionLimitPoint, extrusionMode, extrusionTarget, missingLimit, pickingLimit, twoDirections } from "./extrusion_limits";
 import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
@@ -4308,8 +4308,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     const endCond = extrusionMode(draft);
     const both = twoDirections(draft);
     const limit = extrusionTarget(draft);
-    const picked = draft.targetVertex;
-    const point = picked ? (picked.endpoint === "end" ? picked.b : picked.a) : draft.targetFaces?.[0]?.point;
+    const point = extrusionLimitPoint(draft);
     const label = limit === "vertex" ? t("终止顶点") : t("终止平面");
     const prompt = limit === "vertex" ? t("在视口单击实体边线的端点") : t("在视口单击实体上的平面");
     const hint = point ? [point.x, point.y, point.z].map(v => toUserUnit(v, units)).join(", ") + " " + u : prompt;

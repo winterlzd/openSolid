@@ -16,6 +16,8 @@ openSolid is a cross-platform parametric CAD prototype that preserves **SolidWor
 
 [MCP Guide & Tool Reference](desktop/MCP.md) · [Running Desktop](#running--project-structure)
 
+**Try linked geometry in 3.6.** Open the [two-direction draft sample](desktop/testdata/advanced/draft-gauges.osd) in the desktop app. Change the first extrusion depth from 5 to 7 mm. The left post ends at the neutral section and stays 7 mm tall. The right post follows a top vertex and grows from 12 to 14 mm. [More examples](desktop/README.md#试用精确建模和拓扑引用) · [Benchmarks](desktop/MODELING_PERFORMANCE.md)
+
 The native MyGo [Home dialog](docs/images/desktop-home.png) opens at startup. Create a part, assembly or drawing, or browse recent files and folders. The ten most recent entries include recovery copies, which open as unsaved documents.
 
 To change the interface language, click the gear on Home or in the title bar. Choose **设置 → 外观 → 语言** (Settings → Appearance → Language), select **English**, **日本語** or **简体中文**, then click **确定** (OK). Your choice is saved locally.

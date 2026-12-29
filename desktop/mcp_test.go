@@ -13416,6 +13416,13 @@ func TestMCPLensVertexLimit(t *testing.T) {
 		}
 	}
 	check(start, 5)
+	toggle := obj{"action": "suppress", "featureId": second["id"]}
+	c.mustTool("manage_feature", toggle)
+	if inactive := features()[1].(obj); inactive["targetVertexId"] != start || inactive["targetPoint"] != nil || inactive["stopDepth"] != nil {
+		t.Fatal("inactive extrusion reported a live endpoint", inactive)
+	}
+	c.mustTool("manage_feature", toggle)
+	check(start, 5)
 	patch := func(f obj, params obj) {
 		c.mustTool("manage_feature", obj{"action": "update", "featureId": f["id"], "params": params})
 	}
@@ -13823,6 +13830,86 @@ func TestMCPInclinedShallowAndShortSlot(t *testing.T) {
 					t.Fatal("created a cone beyond its apex")
 				}
 			}
+		})
+	}
+}
+
+// These are native desktop parts. A geometry-only import would match the
+// first volume while losing the two distinct, independently driven stops.
+func TestMCPDraftReferenceParts(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	check := func(t *testing.T, snap Snapshot, bodies int, volume float64) {
+		t.Helper()
+		if snap.Kernel == nil || snap.Kernel.Source != "occt" || snap.Kernel.Metrics == nil || len(snap.Bodies) != bodies || math.Abs(snap.reportedVolume()-volume) > 1e-5 {
+			t.Fatalf("expected %d solids and %.10f mm³, got %d and %.10f, kernel %+v", bodies, volume, len(snap.Bodies), snap.reportedVolume(), snap.Kernel)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		bodies int
+		volume float64
+	}{
+		{"lens-inclined-pilots", 1, 3155.195679050715},
+		{"short-slot-inclined-draft", 2, 866.310268221296},
+		{"draft-gauges", 3, 905.164705279635},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSolid()
+			snap, err := s.OpenPath(filepath.Join("testdata", "advanced", tc.name+".osd"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, snap, tc.bodies, tc.volume)
+			c := referenceClient(t, s)
+			dst := filepath.Join(t.TempDir(), tc.name+".step")
+			readback := c.mustTool("export", obj{"format": "step-exact", "path": dst})["exact"].(obj)["readback"].(obj)
+			if math.Abs(num(readback, "volume")-tc.volume) > 1e-4 {
+				t.Fatal("STEP changed the volume", readback)
+			}
+			if tc.name != "draft-gauges" {
+				return
+			}
+			var targets [2]string
+			gauges := func(c *mcpTestClient, depth float64) {
+				t.Helper()
+				rows := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)
+				if len(rows) != 3 {
+					t.Fatal("lost feature history", rows)
+				}
+				for i, h := range []float64{7, 7 + depth} {
+					row := rows[i+1].(obj)
+					id := str(row, "targetVertexId")
+					if id == "" || targets[i] != "" && id != targets[i] || len(cad.TopoID(id).SupportFaces()) != 4-i || math.Abs(num(row["stopDepth"].(obj), "atOrigin")-h) > 1e-9 {
+						t.Fatal("lost gauge", i, row)
+					}
+					targets[i] = id
+				}
+			}
+			gauges(c, 5)
+			if len(snap.Datums) != 1 || snap.Datums[0].VertexID != cad.TopoID(targets[0]) {
+				t.Fatal("datum lost the waist", snap.Datums)
+			}
+			// Integrate 2*r²*acos(6/r)-12*sqrt(r²-36)-π*(11.4-r)² over
+			// both draft bands, then add two 3×2 prisms of height 7 and 14.
+			const edited = 1161.432676763163
+			c.mustTool("manage_feature", obj{"action": "update", "featureId": snap.Features[0].ID, "params": obj{"depth": 7}})
+			check(t, s.State(), 3, edited)
+			gauges(c, 7)
+			saved := filepath.Join(t.TempDir(), "量柱.osd")
+			if err := s.SavePath(saved); err != nil {
+				t.Fatal(err)
+			}
+			fresh := newSolid()
+			reopened, err := fresh.OpenPath(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, reopened, 3, edited)
+			gauges(referenceClient(t, fresh), 7)
+			c.mustTool("workspace", obj{"action": "undo"})
+			check(t, s.State(), 3, tc.volume)
+			gauges(c, 5)
 		})
 	}
 }

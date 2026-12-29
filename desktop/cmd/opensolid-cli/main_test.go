@@ -878,3 +878,46 @@ func TestCLIExactScaleRebuild(t *testing.T) {
 		})
 	}
 }
+
+// Independent horizontal slices of the three v54 parts. At each height
+// the lens width is 2*sqrt(r²-y²)-12, the slot width 2*sqrt(r²-y²)+.4.
+// Clip at y=(5-z)/slope on the inclined parts and subtract each offset
+// disk at its own height. Integrate the width and its first moments,
+// then include the inclined plate or the two independent gauge posts.
+func TestCLIDraftReferenceMoments(t *testing.T) {
+	requireOCCTWorker(t)
+	const density = 2700.
+	for _, tc := range []struct {
+		file   string
+		solids uint32
+		volume float64
+		center cad.Vec3
+	}{
+		{"draft-gauges", 3, 905.164705279634, cad.V3(.29828825453, -.06464234643, .69465012080)},
+		{"lens-inclined-pilots", 1, 3155.195679050717, cad.V3(0, 1.49568294519, 5.06003761231)},
+		{"short-slot-inclined-draft", 2, 866.310268221296, cad.V3(0, .27118127550, 3.90316531960)},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			path := testdataPath("advanced/" + tc.file + ".osd")
+			if code, out, msg := runCLI("check", path, "--strict-exact", "--json"); code != 0 {
+				t.Fatalf("strict check: %s %s", msg, out)
+			}
+			code, out, msg := runCLI("inspect", path, "--exact", "--density", "2700", "--json")
+			if code != 0 {
+				t.Fatal(msg)
+			}
+			var got struct {
+				Volume, Mass float64
+				CenterOfMass cad.Vec3
+				ExactReport  exchange.Report
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.ExactReport.Model.Solids != tc.solids || math.Abs(got.Volume-tc.volume) > 1e-5 ||
+				math.Abs(got.Mass-density*tc.volume*1e-9) > 1e-10 || got.CenterOfMass.Dist(tc.center) > 1e-6 {
+				t.Fatalf("got %d solids, %.12g mm³, %.12g kg, center %v. Expected %d, %.12g mm³, center %v", got.ExactReport.Model.Solids, got.Volume, got.Mass, got.CenterOfMass, tc.solids, tc.volume, tc.center)
+			}
+		})
+	}
+}

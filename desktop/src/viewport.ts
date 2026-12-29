@@ -588,6 +588,9 @@ export class Viewport {
   setWitnesses(points: Vec3[]) {
     if (this.datumOverlay.setWitnesses(points)) this.invalidate();
   }
+  setExtrusionStop(point: Vec3 | null, label: string) {
+    if (this.datumOverlay.setExtrusionStop(point, label)) this.invalidate();
+  }
   setDatumPreview(datum: DatumView | null) {
     if (this.datumOverlay.setPreview(datum)) this.invalidate();
   }

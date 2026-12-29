@@ -2824,6 +2824,9 @@ func describeStopDepth(t *docTab, f *cad.Feature, item map[string]any) {
 	if sk := t.partDoc.Sketch(f.SketchID); sk != nil {
 		if d, g, ok := t.partBuild.ExtrusionStopDepth(f, sk.Plane); ok {
 			item["stopDepth"] = map[string]float64{"atOrigin": d, "du": g.X, "dv": g.Y}
+			if f.EndCondition == "upToVertex" {
+				item["targetPoint"] = measurementXYZ(f.TargetFaces[0].Point)
+			}
 		}
 	}
 }

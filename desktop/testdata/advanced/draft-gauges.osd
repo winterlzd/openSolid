@@ -1,0 +1,799 @@
+{
+  "requireExact": true,
+  "version": 54,
+  "title": "双向拔模与随动量柱",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "透镜与偏心孔",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "arc",
+          "pts": [
+            {
+              "x": -6,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": -8
+            },
+            {
+              "x": 0,
+              "y": 8
+            }
+          ],
+          "radius": 10
+        },
+        {
+          "id": "e4",
+          "kind": "arc",
+          "pts": [
+            {
+              "x": 6,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": 8
+            },
+            {
+              "x": 0,
+              "y": -8
+            }
+          ],
+          "radius": 10
+        },
+        {
+          "id": "e7",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": 0,
+              "y": 2
+            }
+          ],
+          "radius": 1.4
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k5",
+          "kind": "coincident",
+          "a": {
+            "entity": "e3",
+            "point": 1
+          },
+          "b": {
+            "entity": "e4",
+            "point": 2
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k6",
+          "kind": "coincident",
+          "a": {
+            "entity": "e3",
+            "point": 2
+          },
+          "b": {
+            "entity": "e4",
+            "point": 1
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "id": "sk10",
+      "name": "左量柱截面",
+      "support": "前视基准面 -7.00mm",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": -7
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e11",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -10.5,
+              "y": -1
+            },
+            {
+              "x": -7.5,
+              "y": -1
+            }
+          ]
+        },
+        {
+          "id": "e12",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -7.5,
+              "y": -1
+            },
+            {
+              "x": -7.5,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "id": "e13",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -7.5,
+              "y": 1
+            },
+            {
+              "x": -10.5,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "id": "e14",
+          "kind": "line",
+          "pts": [
+            {
+              "x": -10.5,
+              "y": 1
+            },
+            {
+              "x": -10.5,
+              "y": -1
+            }
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k15",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e11"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k16",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e12"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k17",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e13"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k18",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e14"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k19",
+          "kind": "coincident",
+          "a": {
+            "entity": "e11",
+            "point": 1
+          },
+          "b": {
+            "entity": "e12",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k20",
+          "kind": "coincident",
+          "a": {
+            "entity": "e12",
+            "point": 1
+          },
+          "b": {
+            "entity": "e13",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k21",
+          "kind": "coincident",
+          "a": {
+            "entity": "e13",
+            "point": 1
+          },
+          "b": {
+            "entity": "e14",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k22",
+          "kind": "coincident",
+          "a": {
+            "entity": "e14",
+            "point": 1
+          },
+          "b": {
+            "entity": "e11",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ],
+      "hidden": true
+    },
+    {
+      "id": "sk24",
+      "name": "右量柱截面",
+      "support": "前视基准面 -7.00mm",
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": -7
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e25",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 7.5,
+              "y": -1
+            },
+            {
+              "x": 10.5,
+              "y": -1
+            }
+          ]
+        },
+        {
+          "id": "e26",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 10.5,
+              "y": -1
+            },
+            {
+              "x": 10.5,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "id": "e27",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 10.5,
+              "y": 1
+            },
+            {
+              "x": 7.5,
+              "y": 1
+            }
+          ]
+        },
+        {
+          "id": "e28",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 7.5,
+              "y": 1
+            },
+            {
+              "x": 7.5,
+              "y": -1
+            }
+          ]
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k29",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e25"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k30",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e26"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k31",
+          "kind": "horizontal",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e27"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k32",
+          "kind": "vertical",
+          "a": {
+            "entity": "",
+            "point": 0
+          },
+          "b": {
+            "entity": "",
+            "point": 0
+          },
+          "refs": [
+            "e28"
+          ],
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k33",
+          "kind": "coincident",
+          "a": {
+            "entity": "e25",
+            "point": 1
+          },
+          "b": {
+            "entity": "e26",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k34",
+          "kind": "coincident",
+          "a": {
+            "entity": "e26",
+            "point": 1
+          },
+          "b": {
+            "entity": "e27",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k35",
+          "kind": "coincident",
+          "a": {
+            "entity": "e27",
+            "point": 1
+          },
+          "b": {
+            "entity": "e28",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k36",
+          "kind": "coincident",
+          "a": {
+            "entity": "e28",
+            "point": 1
+          },
+          "b": {
+            "entity": "e25",
+            "point": 0
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ],
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "profileNames": {
+        "draft+:3:sk2:arc:e3": "f8:side:draft+:0:0:0",
+        "draft+:3:sk2:arc:e4": "f8:side:draft+:0:0:1",
+        "draft+:3:sk2:circle:e7": "f8:side:draft+:0:1:0",
+        "draft-:3:sk2:arc:e3": "f8:side:draft-:0:0:0",
+        "draft-:3:sk2:arc:e4": "f8:side:draft-:0:0:1",
+        "draft-:3:sk2:circle:e7": "f8:side:draft-:0:1:0"
+      },
+      "id": "f8",
+      "name": "带偏心孔的双向透镜拔模",
+      "kind": "extrude",
+      "sketchId": "sk2",
+      "op": "boss",
+      "depth": 5,
+      "depth2": 3,
+      "endCondition": "both",
+      "reverse": false,
+      "midplane": false,
+      "both": true,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "draft": 8,
+      "draft2": 12,
+      "merge": true,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "profileNames": {
+        "4:sk10:line:e11": "f23:side:0:0:0",
+        "4:sk10:line:e12": "f23:side:0:0:1",
+        "4:sk10:line:e13": "f23:side:0:0:2",
+        "4:sk10:line:e14": "f23:side:0:0:3"
+      },
+      "id": "f23",
+      "name": "左量柱 · 至腰线角点",
+      "kind": "extrude",
+      "sketchId": "sk10",
+      "op": "boss",
+      "depth": 0,
+      "endCondition": "upToVertex",
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "targetFaces": [
+        {
+          "topoId": "vertex:f8:side:draft+:0:0:0|f8:side:draft-:0:0:0|f8:side:draft+:0:0:1|f8:side:draft-:0:0:1|waist+",
+          "point": {
+            "x": 0,
+            "y": 8,
+            "z": 0
+          },
+          "normal": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        }
+      ],
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "profileNames": {
+        "4:sk24:line:e25": "f37:side:0:0:0",
+        "4:sk24:line:e26": "f37:side:0:0:1",
+        "4:sk24:line:e27": "f37:side:0:0:2",
+        "4:sk24:line:e28": "f37:side:0:0:3"
+      },
+      "id": "f37",
+      "name": "右量柱 · 至上端角点",
+      "kind": "extrude",
+      "sketchId": "sk24",
+      "op": "boss",
+      "depth": 0,
+      "endCondition": "upToVertex",
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "targetFaces": [
+        {
+          "topoId": "vertex:f8:cap_top|f8:side:draft+:0:0:0|f8:side:draft+:0:0:1|rim+",
+          "point": {
+            "x": 0,
+            "y": 8.862723995798937,
+            "z": 5
+          },
+          "normal": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        }
+      ],
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "refPoints": [
+    {
+      "vertexId": "vertex:f8:side:draft+:0:0:0|f8:side:draft-:0:0:0|f8:side:draft+:0:0:1|f8:side:draft-:0:0:1|waist+",
+      "kind": "edge",
+      "afterId": "f8",
+      "edgeId": "edge:f8:side:draft+:0:0:0|f8:side:draft-:0:0:0#0",
+      "edgeKind": "arc",
+      "forward": {
+        "x": 0,
+        "y": 1,
+        "z": 0
+      },
+      "fraction": 1,
+      "id": "pt9",
+      "name": "腰线角点",
+      "pos": {
+        "x": 0,
+        "y": 8,
+        "z": 0
+      }
+    }
+  ],
+  "nextId": 37,
+  "created": "2026-12-29T19:28:34.490979462Z"
+}

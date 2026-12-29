@@ -716,7 +716,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"contourPoints": "local [[x,y],...] inside straight/circular cells or an ellipse split by a line, stored as IDs. One non-thin sketch, omit contourIds and regions",
 			"contourIds":    "region IDs from inspect sketches, or inner/outer (depth 1/0)", "profileSketchIds": "additional coplanar sketch IDs",
 			"offset": "number", "midplane": "bool", "both": "bool", "depth2": "number", "through": "bool",
-			"targetVertexId":   "Use startVertexId or endVertexId from inspect edges, including neutralSection edges on a split draft. Implies upToVertex (one direction).",
+			"targetVertexId":   "Use startVertexId or endVertexId from inspect edges, including neutralSection edges on a split draft. Implies upToVertex (one direction). Inspect features for the resolved targetPoint and stopDepth.",
 			"targetFaceTopoId": "upToSurface or offsetFromSurface end plane. Inclined planes also support a single tapered convex circular profile with optional circular holes. Omit thin walls and direction 2. Offset along plane normal. Alternatively use faceFilter",
 			"endCondition":     "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption. Inspect features stopDepth to evaluate atOrigin + du*u + dv*v in mm along the extrusion axis at sketch (u,v)",
 			"reverse":          "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "thinType": "one|reverse|midplane|two. For circles one offsets outward, reverse inward. Line/arc corners use exact miters", "holes": "profile[]", "merge": "bool", "strict": "bool",

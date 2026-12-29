@@ -1,5 +1,5 @@
 import type { FeatureDraft } from "./ui";
-import type { FeatureInput } from "./mygo";
+import type { FeatureInput, FeatureSummary, Vec3 } from "./mygo";
 
 // Stored files may use "both" or "twoDir". Direction 2 is a separate
 // checkbox on the blind extrusion panel, never a second termination.
@@ -16,6 +16,28 @@ export function extrusionTarget(d: FeatureDraft): "vertex" | "face" | null {
   if (d.kind !== "extrude") return null;
   if (d.endCondition === "upToVertex") return "vertex";
   return d.endCondition === "upToSurface" || d.endCondition === "offsetFromSurface" ? "face" : null;
+}
+
+// The property panel and the screen marker must agree on the current
+// endpoint. A pick replaces the saved point until it has been committed.
+export function extrusionLimitPoint(d: FeatureDraft): Vec3 | null {
+  const target = extrusionTarget(d);
+  if (!target) return null;
+  const pick = target === "vertex" ? d.targetVertex : undefined;
+  const p = pick ? (pick.endpoint === "end" ? pick.b : pick.endpoint === "start" ? pick.a : null)
+    : d.targetFaces?.length === 1 ? d.targetFaces[0]?.point : null;
+  return p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) ? p : null;
+}
+
+export function extrusionVertexMarker(d: FeatureDraft | null, features: readonly FeatureSummary[]): Vec3 | null {
+  if (!d || extrusionTarget(d) !== "vertex") return null;
+  // Do not turn the last known position of a broken reference into a
+  // visual confirmation. A fresh pick can still repair that reference.
+  if (!d.targetVertex && d.editingFeatureId) {
+    const feature = features.find(f => f.id === d.editingFeatureId);
+    if (!feature || feature.error || feature.suppressed || feature.rolledBack) return null;
+  }
+  return extrusionLimitPoint(d);
 }
 
 export function pickingLimit(d: FeatureDraft) {

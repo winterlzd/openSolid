@@ -10,10 +10,22 @@ export function datumItem(d: DatumView): SelectionItem {
     : { kind: "refPoint", id: d.id, label: d.name, point: d.pos };
 }
 
+// A temporary marker must never collide with a user-supplied datum ID.
+const stopKey = Symbol("extrusionStop");
+type StopLabel = { id: typeof stopKey; pos: Vec3; name: string };
+
 // Screen-space annotations have a constant hit area. Project the entire
 // basis into camera space so a foreshortened axis never changes handedness.
 export class DatumOverlay {
-  private readonly labels = new Map<string, HTMLButtonElement>();
+  private readonly labels = new Map<string | typeof stopKey, HTMLElement>();
+  private stop: StopLabel | null = null;
+
+  setExtrusionStop(point: Vec3 | null, name: string) {
+    if (point ? this.stop?.pos === point && this.stop.name === name : !this.stop) return false;
+    this.stop = point ? { id: stopKey, pos: point, name } : null;
+    return true;
+  }
+
   private segment?: SVGSVGElement;
   private witnesses: Vec3[] = [];
   setWitnesses(points: Vec3[]) {
@@ -41,7 +53,7 @@ export class DatumOverlay {
 
   update(host: HTMLElement, snap: Snapshot | null, camera: THREE.Camera, width: number, height: number,
     hidden: Set<string>, selected: SelectionItem[], choose: (item: SelectionItem, e: PointerEvent) => void) {
-    const hasDatums = !!(snap?.docType === "part" && !snap.sketch && ((snap.datums && snap.datums.length > 0) || this.preview));
+    const hasDatums = !!(snap?.docType === "part" && !snap.sketch && ((snap.datums && snap.datums.length > 0) || this.preview || this.stop));
     if (!this.massPosition && this.witnesses.length !== 2 && !hasDatums && !this.massMarker && !this.segment && this.labels.size === 0) {
       return;
     }
@@ -76,22 +88,29 @@ export class DatumOverlay {
         `<path d="${line}" stroke="white" stroke-width="4"/><path d="${line}" stroke="#c34d00" stroke-width="2" stroke-dasharray="6 2"/>
         ${dots.map(d => `<circle cx="${d.x}" cy="${d.y}" r="4" stroke="#a7400b" stroke-width="2" fill="#fff2b5"/>`).join("")}`;
     } else if (this.segment) { this.segment.remove(); this.segment = undefined; }
-    const items = snap?.docType === "part" && !snap.sketch
+    const items: (DatumView | StopLabel)[] = snap?.docType === "part" && !snap.sketch
       ? (snap.datums ?? []).filter(d => !d.hidden && !d.error && d.id !== this.preview?.id &&
           !hidden.has(d.id) && !hidden.has(d.kind + ":" + d.id)) : [];
     if (this.preview && !snap?.sketch && snap?.docType === "part") items.push(this.preview);
-    const keep = new Set<string>();
+    if (this.stop && snap?.docType === "part" && !snap.sketch && !snap.sketch3d) items.push(this.stop);
+    const keep = new Set<string | typeof stopKey>();
     const positions: {x: number; y: number}[] = [];
     for (const d of items) {
       const ndc = v(d.pos).project(camera);
       if (Math.abs(ndc.z) > 1 || Math.abs(ndc.x) > 1 || Math.abs(ndc.y) > 1) continue;
       const x = (1 + ndc.x) * width / 2, y = (1 - ndc.y) * height / 2;
-      const frame = d.kind === "refFrame", trial = d === this.preview;
+      const stop = d.id === stopKey;
+      const frame = !stop && d.kind === "refFrame", trial = d === this.preview;
       const key = trial ? "_preview" : d.id;
       let el = this.labels.get(key);
       if (!el) {
-        el = document.createElement("button");
-        el.type = "button";
+        el = document.createElement(stop ? "span" : "button");
+        if (stop) {
+          el.dataset.extrusionStop = "vertex";
+          el.setAttribute("role", "img");
+        } else {
+          el.setAttribute("type", "button");
+        }
         el.style.left = "0px";
         el.style.top = "0px";
         el.style.willChange = "transform";
@@ -100,18 +119,21 @@ export class DatumOverlay {
         this.labels.set(key, el);
       }
       keep.add(key);
-      if (el.dataset.datum !== key) el.dataset.datum = key;
-      const nextCls = ["datum-marker", frame ? "frame" : "point", trial ? "trial" : "",
-        selected.some(i => i.kind === d.kind && i.id === d.id) ? "selected" : ""].join(" ");
+      if (key !== stopKey && el.dataset.datum !== key) el.dataset.datum = key;
+      const nextCls = ["datum-marker", frame ? "frame" : "point", trial || stop ? "trial" : "",
+        !stop && selected.some(i => i.kind === d.kind && i.id === d.id) ? "selected" : ""].join(" ");
       if (el.className !== nextCls) el.className = nextCls;
-      el.onpointerdown = e => {
+      el.onpointerdown = stop ? null : e => {
         if (trial || e.button !== 0) return;
         e.stopPropagation();
         e.preventDefault();
         choose(datumItem(d), e);
       };
       const label = el.querySelector("span")!;
-      if (label.textContent !== d.name) label.textContent = d.name;
+      if (label.textContent !== d.name) {
+        label.textContent = d.name;
+        if (stop) el.setAttribute("aria-label", d.name);
+      }
       const dx = x > width - 124 ? -1 : 1;
       let yLabel = y + (frame ? 38 : -22);
       if (yLabel > height - 20 || yLabel < 12) yLabel = y - (frame ? 42 : -22);

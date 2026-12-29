@@ -118,6 +118,45 @@ async function extrusionLimits() {
   assert.match(neutral.vertexId,/\|waist[+-]$/);
   assert.ok(Math.abs(neutral.pos.z)<1e-7 && Math.abs(Math.abs(neutral.pos.y)-8)<1e-6);
 
+  // The two gauge posts share a base plane. Only the post attached
+  // to the top rim should move when the first extrusion gets longer.
+  await reset();
+  const gauges = await rpc("OpenPath","testdata/advanced/draft-gauges.osd");
+  await open();
+  await page.locator('[data-key="feature:'+gauges.features[0].id+'"]').first().dispatchEvent("dblclick");
+  await page.locator("#pm-ok").waitFor();
+  assert.equal(Number(await page.inputValue("#f-depth")),5);
+  await number("#f-depth",7);
+  await page.locator("#pm-ok").click();
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+  const checkGauges = (state,z,v) => {
+    assert.equal(state.kernel?.source,"occt",state.kernel?.reason);
+    assert.equal(state.kernel.metrics.solids,3);
+    assert.ok(Math.abs(state.kernel.metrics.volume-v)<1e-5);
+    for (const i of [1,2]) {
+      const stop = state.featureDetails[i].params.targetFaces[0];
+      assert.equal(stop.topoId,gauges.featureDetails[i].params.targetFaces[0].topoId);
+      assert.ok(Math.abs(stop.point.z-(i===1?0:z))<1e-7);
+    }
+  };
+  checkGauges(await rpc("State"),7,1161.43267676);
+  checkGauges(await rpc("Undo"),5,905.16470528);
+  await open();
+  await page.locator('[data-key="feature:'+gauges.features[2].id+'"]').first().dispatchEvent("dblclick");
+  const marker = page.locator('[data-extrusion-stop="vertex"]');
+  await marker.waitFor();
+  assert.equal(await marker.getAttribute("aria-label"),"终止顶点");
+  assert.equal(await marker.evaluate(e => getComputedStyle(e).pointerEvents),"none");
+  assert.equal(await page.inputValue("#f-endcond"),"upToVertex");
+  const initialMarker = await marker.evaluate(e => e.style.transform);
+  await page.evaluate(() => window.trigger("view:front"));
+  await page.waitForFunction(initial => {
+    const el = document.querySelector("[data-extrusion-stop]");
+    return el && el.style.transform !== initial && !document.querySelector("#canvas[data-camera-transition]");
+  }, initialMarker);
+  await page.click("#pm-cancel");
+  await marker.waitFor({state:"detached"});
+
   // An L has an unambiguous concave corner at the centre of its fitted
   // front view. Both the planar target and the vertex must be mouse picks.
   await reset();
@@ -152,11 +191,14 @@ async function extrusionLimits() {
   assert.equal(await page.isDisabled("#pm-ok"),true);
   await page.mouse.click(x,y);
   await page.locator("#f-limit.populated").waitFor();
+  await marker.waitFor();
   await page.click("#f-clear-limit");
+  await marker.waitFor({state:"detached"});
   assert.equal(await page.isDisabled("#pm-ok"),true);
   await page.mouse.click(x,y);
   await page.locator("#f-limit.populated").waitFor();
   const target = (await commit("extrude")).params;
+  await marker.waitFor({state:"detached"});
   assert.equal(target.endCondition,"upToVertex");
   assert.match(target.targetFaces[0].topoId,/^vertex:/);
   assert.equal(target.targetFaces[0].point.z,10);
