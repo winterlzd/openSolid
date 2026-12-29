@@ -26,11 +26,11 @@ func TestNativeConvexDraftMany(t *testing.T) {
 	plan := func(values []float64) *cad.ExactPlan {
 		return &cad.ExactPlan{Steps: []cad.ExactStep{{Kind: 14, ID: [16]byte{1}, Values: values}}}
 	}
-	for _, n := range []int{8, 9} {
+	for _, n := range []int{16, 17} {
 		// The odd case leaves only .001 mm radial clearance at z=1.
 		const count = 256
 		offset := 5.
-		if n == 9 {
+		if n == 17 {
 			offset = 9.899
 		}
 		want := 0.
@@ -56,12 +56,12 @@ func TestNativeConvexDraftMany(t *testing.T) {
 			t.Fatalf("%d supports, STEP readback: %+v %v", n, b, err)
 		}
 		assertRelNear(t, "regular disk intersection", b.Volume, want, 1e-7)
-		if n == 8 {
-			// Every initial pair still intersects. The first and
-			// third pair now have disjoint interiors.
+		if n == 16 {
+			// Translate both disks of the first pair. Every initial
+			// intersection exists but the second layer is empty.
 			bad := slices.Clone(p)
 			bad[19] += 80
-			bad[19+5*4] += 80
+			bad[19+5*(n/2)] += 80
 			if _, err := Evaluate(plan(bad), "", nil); err == nil || !strings.Contains(err.Error(), "支撑面交集无效") {
 				t.Fatalf("missing empty-intersection diagnostic: %v", err)
 			}

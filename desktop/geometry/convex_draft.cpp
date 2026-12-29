@@ -82,7 +82,9 @@ TopoDS_Shape intersect(const TopoDS_Shape &a, const TopoDS_Shape &b) {
 // volume, exact supports and trim validation are independent of order.
 TopoDS_Shape diskIntersection(std::vector<TopoDS_Shape> &disks) {
     check(!disks.empty(), "圆弧拔模缺少圆弧支撑体");
-    if (disks.size() < 8) {
+    // Small ring sets are faster or comparable with one growing tool.
+    // Reserve the layered intersection for larger support tables.
+    if (disks.size() < 16) {
         auto tool = disks.front();
         for (size_t i=1; i<disks.size(); ++i) tool = intersect(tool, disks[i]);
         return tool;
