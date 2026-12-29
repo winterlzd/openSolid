@@ -13469,8 +13469,36 @@ func TestMCPLensInclinedDraft(t *testing.T) {
 	}) {
 		t.Fatal("lost arc-length origin", refs)
 	}
+	measure := func(native bool, items ...obj) obj {
+		t.Helper()
+		return c.mustTool("inspect", obj{"what": "measure", "requireExact": native, "refs": items})
+	}
+	ref := obj{"edgeTopoId": edited["topoId"]}
+	analytic := measure(false, ref)
+	if analytic["basis"] != "analytic" || math.Abs(num(analytic, "length")-num(edited, "length")) > .0001 {
+		t.Fatal("wrong section length", analytic, edited)
+	}
+	center := measure(false, obj{"edgeTopoId": edited["topoId"], "mode": "center"})
+	axis := measure(false, obj{"edgeTopoId": edited["topoId"], "mode": "axis"})
+	if center["kind"] != "point" || axis["kind"] != "axis" || !reflect.DeepEqual(center["center"], axis["center"]) || !reflect.DeepEqual(center["center"], analytic["center"]) {
+		t.Fatal("wrong section frame", center, axis)
+	}
+	direction := axis["direction"].([]any)
+	if math.Abs(math.Abs(direction[2].(float64))-1/math.Hypot(1, .2)) > 1e-10 {
+		t.Fatal("section normal confused with cone axis", axis)
+	}
+	probe := obj{"point": []float64{7.537, 1.23, 9.11}}
+	pair := measure(false, ref, probe)
+	reverse := measure(false, probe, ref)
+	if pair["basis"] != "analytic" || num(pair, "distance") != num(reverse, "distance") || !reflect.DeepEqual(pair["closest"].([]any)[0], reverse["closest"].([]any)[1]) {
+		t.Fatal("wrong witness order", pair, reverse)
+	}
 	if exchange.Available() {
-		measured := c.mustTool("inspect", obj{"what": "measure", "requireExact": true, "refs": []obj{{"edgeTopoId": edited["topoId"]}}})
+		measured := measure(true, ref)
+		nearest := measure(true, ref, probe)
+		if nearest["basis"] != "occt" || math.Abs(num(nearest, "distance")-num(pair, "distance")) > 1e-6 {
+			t.Fatal("section witness disagrees with trimmed edge", nearest, pair)
+		}
 		if measured["basis"] != "occt" || math.Abs(num(measured, "length")-num(edited, "length")) > .0001 {
 			t.Fatal("inconsistent occt section", measured, edited)
 		}

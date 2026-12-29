@@ -15,9 +15,9 @@ const (
 // AsReference converts a resolved measurement target into an analytic reference
 // target according to mode:
 //   - "" or "geometry": returns t unchanged.
-//   - "center": resolves a circular edge, a spherical face or a toroidal face.
+//   - "center": resolves a circular or elliptic edge, a spherical face or a toroidal face.
 //   - "apex": returns the vertex of a resolved cone.
-//   - "axis": supports analytic cylinder/cone/torus faces, resolved circle/arc edge normal axes,
+//   - "axis": supports analytic cylinder/cone/torus faces, resolved conic edge normal axes,
 //     straight edge extension lines, and existing axis targets.
 func (t MeasureTarget) AsReference(mode string) (MeasureTarget, error) {
 	switch mode {
@@ -37,7 +37,13 @@ func (t MeasureTarget) AsReference(mode string) (MeasureTarget, error) {
 			return MeasureTarget{Kind: "point", Point: t.Face.Point}, nil
 		}
 		if t.curve == nil || (t.Kind != "" && t.Kind != "edge") {
-			return MeasureTarget{}, fmt.Errorf("中心参考需要已解析的圆边、圆弧边、球面或圆环面")
+			return MeasureTarget{}, fmt.Errorf("中心参考需要已解析的圆边、圆弧边、椭圆截线、球面或圆环面")
+		}
+		if t.curve.profileEllipse != nil {
+			if !isFiniteVec3(t.curve.Center) {
+				return MeasureTarget{}, fmt.Errorf("椭圆中心无效")
+			}
+			return MeasureTarget{Kind: "point", Point: t.curve.Center}, nil
 		}
 		if t.curve.CurveKind != "circle" && t.curve.CurveKind != "arc" {
 			return MeasureTarget{}, fmt.Errorf("圆心参考仅支持圆或圆弧边，当前类型为 %q", t.curve.CurveKind)
@@ -79,15 +85,20 @@ func (t MeasureTarget) AsReference(mode string) (MeasureTarget, error) {
 			}, nil
 		case "edge":
 			if t.curve != nil {
-				if t.curve.CurveKind != "circle" && t.curve.CurveKind != "arc" {
-					return MeasureTarget{}, fmt.Errorf("曲线边提取轴线仅支持圆或圆弧，当前类型为 %q", t.curve.CurveKind)
+				if t.curve.profileEllipse == nil {
+					if t.curve.CurveKind != "circle" && t.curve.CurveKind != "arc" {
+						return MeasureTarget{}, fmt.Errorf("曲线边提取法轴仅支持圆、圆弧或椭圆截线，当前类型为 %q", t.curve.CurveKind)
+					}
+					if !isFinite(t.curve.Radius) || t.curve.Radius <= curveEps {
+						return MeasureTarget{}, fmt.Errorf("圆或圆弧的半径参数无效")
+					}
 				}
-				if !isFiniteVec3(t.curve.Center) || !isFinite(t.curve.Radius) || t.curve.Radius <= curveEps {
-					return MeasureTarget{}, fmt.Errorf("圆或圆弧的圆心或半径参数无效")
+				if !isFiniteVec3(t.curve.Center) {
+					return MeasureTarget{}, fmt.Errorf("曲线中心无效")
 				}
 				dir, ok := datumSafeUnit(t.curve.Normal)
 				if !ok {
-					return MeasureTarget{}, fmt.Errorf("圆或圆弧法轴方向无效或为零向量")
+					return MeasureTarget{}, fmt.Errorf("曲线法轴方向无效或为零向量")
 				}
 				return MeasureTarget{
 					Kind:   "axis",
@@ -328,6 +339,16 @@ func measureAxisPlane(o, u Vec3, planeTarget MeasureTarget, swapped bool) (Measu
 }
 
 func measureAxisEdge(o, u Vec3, edgeTarget MeasureTarget, swapped bool) (MeasureOutput, error) {
+	if edgeTarget.curve != nil && edgeTarget.curve.profileEllipse != nil {
+		pEdge, pAxis, err := edgeTarget.curve.profileEllipse.closest(MeasureTarget{Kind: "axis", Point: o, Normal: u})
+		if err != nil {
+			return MeasureOutput{}, err
+		}
+		if swapped {
+			return axisMeasuredDistance("distance", pEdge, pAxis)
+		}
+		return axisMeasuredDistance("distance", pAxis, pEdge)
+	}
 	if edgeTarget.curve != nil || edgeTarget.Radius > 0 || edgeTarget.Edge.CurveKind == "circle" || edgeTarget.Edge.CurveKind == "arc" {
 		return MeasureOutput{}, fmt.Errorf("不支持轴线与圆或圆弧圆周直接测量，请改选圆心或轴线")
 	}

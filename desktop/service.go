@@ -436,6 +436,7 @@ type MeasureRef struct {
 
 // MeasureResult summarizes a measurement between 1 or 2 geometric entities.
 type MeasureResult struct {
+	Direction    *cad.Vec3  `json:"direction,omitempty"`
 	Basis        string     `json:"basis,omitempty"`
 	Perimeter    float64    `json:"perimeter,omitempty"`
 	Volume       float64    `json:"volume,omitempty"`
@@ -4365,6 +4366,7 @@ func measureRefs(refs []MeasureRef, build *cad.BuildResult, assembly *cad.Assemb
 		return MeasureResult{}, fmt.Errorf("请选择一个或两个要测量的点、边线或面")
 	}
 	var targets [2]cad.MeasureTarget
+	basis := ""
 	for i, r := range refs {
 		item := cad.MeasureTarget{Kind: r.Kind, Point: r.Point, Normal: r.Normal, Edge: r.Edge, Face: r.Face, Area: r.Area, Radius: r.Radius}
 		var target cad.MeasureTarget
@@ -4380,6 +4382,10 @@ func measureRefs(refs []MeasureRef, build *cad.BuildResult, assembly *cad.Assemb
 			target, err = item.Resolve(build, m)
 		}
 		if err == nil {
+			if target.Kind == "edge" && (target.Edge.CurveKind == "ellipse" || target.Edge.CurveKind == "ellipseArc") {
+				// Resolve verified the finite conic on the current model.
+				basis = "analytic"
+			}
 			target, err = target.AsReference(r.Mode)
 		}
 		if err != nil {
@@ -4395,8 +4401,15 @@ func measureRefs(refs []MeasureRef, build *cad.BuildResult, assembly *cad.Assemb
 	if err != nil {
 		return MeasureResult{}, err
 	}
+	var direction *cad.Vec3
+	if out.Kind == "axis" {
+		n := targets[0].Normal
+		direction = &n
+	}
 	center := targets[0].Center()
 	return MeasureResult{
+		Direction: direction,
+		Basis:     basis,
 		Kind:      out.Kind,
 		AreaBasis: out.AreaBasis, MajorRadius: out.MajorRadius, HalfAngleDeg: out.HalfAngleDeg,
 		Closest:  out.Closest,

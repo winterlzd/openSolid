@@ -5353,10 +5353,16 @@ func compactDatums(t *docTab, id, frameID string, limit int) (map[string]any, er
 	return map[string]any{"references": items, "count": count, "truncated": count > len(items), "frameId": frameID}, nil
 }
 
-func measureWitnesses(points []cad.Vec3) []any {
-	out := make([]any, 0, len(points))
+// Keep full precision for analytic sections and OCCT, including points
+// close to the end of a trim where rounding can move a witness off the edge.
+func measureWitnesses(points []cad.Vec3, precise bool) [][3]float64 {
+	out := make([][3]float64, 0, len(points))
+	xyz := vec3Arr
+	if precise {
+		xyz = measurementXYZ
+	}
 	for _, p := range points {
-		out = append(out, vec3Arr(p))
+		out = append(out, xyz(p))
 	}
 	return out
 }

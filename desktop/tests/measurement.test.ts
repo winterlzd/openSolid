@@ -43,3 +43,16 @@ test("measurement choices distinguish paths, modes and round geometry", () => {
   const dim = measurementFields({kind:"axis-axis",label:"间距",distance:105,dy:1.42e-15,dz:0.000004,angle:0});
   expect(dim).toMatchObject({distance:105,dy:0,dz:0.000004,angle:0});
 });
+
+test("elliptic section modes require live topology and distinguish the normal from a cone axis", () => {
+  const p = {x:0,y:0,z:0};
+  for (const curveKind of ["ellipse","ellipseArc"]) {
+    const edge = {curveKind, topoId:"section", a:p, b:{...p,x:2}};
+    const [row] = measurementRows([{label:"A",ref:{kind:"edge",edge}}]);
+    expect(row?.mode).toBe("geometry");
+    expect(row?.options.map(o=>o.id)).toEqual(["geometry","center","axis","trimmed"]);
+    expect(row?.options[2]?.label).toBe("截面法轴");
+    const [unresolved] = measurementRows([{label:"A",ref:{kind:"edge",edge:{...edge,topoId:""}}}]);
+    expect(unresolved?.options.map(o=>o.id)).toEqual(["geometry"]);
+  }
+});

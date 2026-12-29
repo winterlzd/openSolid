@@ -2824,6 +2824,7 @@ export interface MeasureRef {
 
 /** MeasureResult summarizes a measurement between 1 or 2 geometric entities. */
 export interface MeasureResult {
+  direction?: Vec3;
   basis?: string;
   perimeter?: number;
   volume?: number;

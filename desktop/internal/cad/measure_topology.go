@@ -6,7 +6,7 @@ import (
 )
 
 // Resolve a measurement against the current model. End points supplied by
-// the viewport are insufficient to distinguish chords from circular arcs.
+// the viewport are insufficient to distinguish chords from circular or elliptic arcs.
 // Assembly geometry is resolved against the selected physical instance.
 func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error) {
 	switch t.Kind {
@@ -34,10 +34,18 @@ func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error
 				if e.profileEllipse == nil {
 					return t, fmt.Errorf("当前仅能测量直线、圆、圆弧和已验证的椭圆截线")
 				}
-				// Rigid assembly placements preserve the verified arc length.
-				e.Center = m.Transform(e.profileEllipse.center)
+				// Rigid placements preserve arc length and sweep. The shared
+				// local-space rim belongs to the source tessellation.
+				r := *e.profileEllipse
+				r.center, r.u, r.v = m.Transform(r.center), m.TransformDir(r.u), m.TransformDir(r.v)
+				e.profileEllipse = &r
+				e.Center, e.Normal = r.center, m.TransformDir(e.Normal)
+				e.Start, e.End = m.Transform(e.Start), m.Transform(e.End)
 				t.curve = &e
 			}
+		}
+		if t.unresolvedEllipse() {
+			return t, fmt.Errorf("测量椭圆截线需要已验证的完整边线引用")
 		}
 		if t.curve == nil && (t.Radius > 0 || t.Edge.CurveKind == "arc" || t.Edge.CurveKind == "circle") {
 			return t, fmt.Errorf("测量圆弧需要完整的边线引用")
@@ -96,6 +104,10 @@ func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error
 	return t, nil
 }
 
+func (t MeasureTarget) unresolvedEllipse() bool {
+	return t.Kind == "edge" && isEllipseKind(t.Edge.CurveKind) && (t.curve == nil || t.curve.profileEllipse == nil)
+}
+
 func (t MeasureTarget) Center() Vec3 {
 	if t.curve != nil {
 		return t.curve.Center
@@ -130,7 +142,12 @@ func curveMeasurement(a, b MeasureTarget) (MeasureOutput, error) {
 	var err error
 	switch {
 	case b.curve != nil:
+		if a.curve.profileEllipse != nil || b.curve.profileEllipse != nil {
+			return MeasureOutput{}, fmt.Errorf("请使用实际边界测量两条曲线间的距离")
+		}
 		p, q, err = ClosestParallelCircles(*a.curve, *b.curve)
+	case a.curve.profileEllipse != nil:
+		p, q, err = a.curve.profileEllipse.closest(b)
 	case b.Kind == "edge":
 		p, q, err = ClosestCircleSegment(*a.curve, b.Edge.A, b.Edge.B)
 	case b.Kind == "face":

@@ -58,12 +58,14 @@ export function measurementRows(items: MeasureChoice[]): MeasureRow[] {
   return items.map(({label, ref}) => {
     const curve = ref.edge?.curveKind;
     const round = curve === "arc" || curve === "circle";
+    const section = !!ref.edge?.topoId && (curve === "ellipse" || curve === "ellipseArc");
     const surface = ref.face?.surfaceKind;
     const axial = surface === "cylinder" || surface === "cone" || surface === "torus";
-    const options = [{id:"geometry", label: ref.kind === "face" ? (surface === "plane" ? "支撑平面" : "面") : round ? "圆边" : "边线"}];
+    const options = [{id:"geometry", label: ref.kind === "face" ? (surface === "plane" ? "支撑平面" : "面") : section ? "椭圆截线" : round ? "圆边" : "边线"}];
     if (surface === "sphere" || surface === "torus") options.push({id:"center",label:surface === "sphere" ? "球心" : "圆环中心"});
     if (surface === "cone") options.push({id:"apex",label:"锥顶"});
     if (round) options.push({id:"center",label:"圆心"});
+    if (section) options.push({id:"center",label:"椭圆中心"}, {id:"axis",label:"截面法轴"});
     if (round || curve === "line" || axial) options.push({id:"axis",label:curve === "line" ? "延长线" : "轴线"});
     if (ref.face?.topoId || ref.edge?.topoId && (!round || items.length === 2 || trimmed)) {
       options.push({id:"trimmed", label:"实际边界 (OCCT)"});

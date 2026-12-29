@@ -53,11 +53,7 @@ func (e *EdgeGroup) ConicExtent(dir Vec3) (lo, hi float64, ok bool) {
 	x, y := at(start), at(start+sweep)
 	lo, hi = min(x, y), max(x, y)
 	contains := func(t float64) bool {
-		d := math.Mod((t-start)*math.Copysign(1, sweep), 2*math.Pi)
-		if d < 0 {
-			d += 2 * math.Pi
-		}
-		return d <= math.Abs(sweep)
+		return withinSweep(t, start, sweep)
 	}
 	t := math.Atan2(b, a)
 	if contains(t) {
@@ -67,4 +63,8 @@ func (e *EdgeGroup) ConicExtent(dir Vec3) (lo, hi float64, ok bool) {
 		lo = c - r
 	}
 	return lo, hi, true
+}
+
+func withinSweep(t, start, sweep float64) bool {
+	return mod2Pi((t-start)*math.Copysign(1, sweep)) <= math.Abs(sweep)
 }

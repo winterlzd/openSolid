@@ -132,8 +132,20 @@ func TestInclinedDraftLength(t *testing.T) {
 			if err != nil || got.Kind != "edge" || math.Abs(got.Length-rim.length) > 1e-10 || got.Radius != 0 || target.Center().Dist(tr.Transform(rim.center)) > 1e-9 {
 				t.Fatalf("bad length %+v %v", got, err)
 			}
-			if _, err := MeasureItems(target, &MeasureTarget{Kind: "point", Point: Vec3{}}); err == nil {
-				t.Fatal("unverified ellipse distance accepted as a chord or circle")
+			onEdge := tr.Transform(rim.point(rim.start + rim.sweep*.371))
+			normal := tr.TransformDir(rim.u.Cross(rim.v).Unit())
+			probe := MeasureTarget{Kind: "point", Point: onEdge.Add(normal.Scale(3.25))}
+			pair, err := MeasureItems(target, &probe)
+			if err != nil || len(pair.Closest) != 2 || pair.Closest[0].Dist(onEdge) > 1e-9 || pair.Closest[1] != probe.Point || math.Abs(pair.Distance-3.25) > 1e-9 {
+				t.Fatalf("wrong instance witness %+v %v", pair, err)
+			}
+			axis, err := target.AsReference("axis")
+			if err != nil || axis.Normal.Dist(normal) > 1e-9 || axis.Point.Dist(tr.Transform(rim.center)) > 1e-9 {
+				t.Fatalf("wrong instance normal %+v %v", axis, err)
+			}
+			local, err := input.Resolve(b, Identity4())
+			if err != nil || local.Center().Dist(rim.center) > 1e-9 || local.curve.profileEllipse.u != rim.u {
+				t.Fatal("changed shared local ellipse", err)
 			}
 		}
 		if count != 3 || closed != 1 {

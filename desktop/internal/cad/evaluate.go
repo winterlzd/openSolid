@@ -267,6 +267,9 @@ type MeasureOutput struct {
 
 // MeasureItems computes exact measurements for 1 or 2 selected geometric items.
 func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
+	if a.unresolvedEllipse() || b != nil && b.unresolvedEllipse() {
+		return MeasureOutput{}, fmt.Errorf("测量椭圆截线需要已验证的完整边线引用")
+	}
 	if a.Kind == "axis" || b != nil && b.Kind == "axis" {
 		return MeasureWithAxis(a, b)
 	}

@@ -1212,6 +1212,16 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 `inspect.what=measure` 接受一或两个 `refs`。每项的 `mode` 默认为 `geometry`。圆或圆弧的 `center` 表示圆心，`axis` 表示过圆心的法轴。圆柱、圆锥和圆环面可选 `axis` 量轴线，直边可选 `axis` 量延长线。平面及轴线无限延伸，边线按实际有限段取最近点。轴与平面的夹角以平面为准，轴与直线、另一轴或平面的夹角范围均为 0–90°。
 
+对 `inspect what=edges` 中由模型确认的 `ellipse` 和 `ellipseArc`，`geometry` 单选返回实际周长或弧长。`center` 返回椭圆中心，`axis` 返回通过该中心且垂直于截面的直线。斜截圆锥时，这条直线通常与圆锥轴线不同。单选轴线时 `center` 为轴上一点，`direction` 为单位方向。
+
+椭圆截线可与点、有限直线段、支撑平面或轴线配对。输出 `basis=analytic`，`closest` 中的最近点按输入顺序给出。有限弧仅使用有效角度范围和两个端点。例如，先从边列表中复制截线的 `topoId`，再测量到给定点的最短距离。
+
+```json
+{"what":"measure","refs":[{"edgeTopoId":"<椭圆截线 topoId>"},{"point":[7.537,1.23,9.11]}]}
+```
+
+测量两条曲线之间的距离，或需要把平面限制在面边界内时，使用 `requireExact=true` 请求 OCCT 实际边界。两条相邻面的公共边须能唯一匹配。只有端点和曲线类型的引用无法还原椭圆截线。
+
 装配中先调用 `assembly.inspect` 查到具体零件的完整实例路径与局部拓扑。将完整路径作为 `componentId`，与配合用的父组 ID 和 `subPath` 分开。带 `componentId` 的点为零件局部坐标，面与边需指定 `faceTopoId` 或 `edgeTopoId`。不带实例路径的显式点为装配坐标。返回的 `closest` 按输入顺序排列，始终使用未爆炸的装配位置。装配不接受零件 `frameId`，不接受隐藏、压缩或失效的零件。
 
 打开[双工位样件](testdata/r5/rigid-guide.osa) 后调用下列 `inspect` 参数，预期 `kind=axis-axis`、`distance=105`、`angle=0`。

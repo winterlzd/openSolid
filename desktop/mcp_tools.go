@@ -1294,22 +1294,22 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if mRes.Radius != 0 {
 			res["radius"] = round4(mRes.Radius)
 		}
-		if mRes.Center != (cad.Vec3{}) || mRes.Kind == "point" || mRes.Kind == "face" {
+		if mRes.Direction != nil {
+			res["center"], res["direction"] = measurementXYZ(mRes.Center), measurementXYZ(*mRes.Direction)
+		} else if mRes.Basis == "analytic" && len(mRefs) == 1 {
+			res["center"] = measurementXYZ(mRes.Center)
+		} else if mRes.Center != (cad.Vec3{}) || mRes.Kind == "point" || mRes.Kind == "face" {
 			res["center"] = vec3Arr(mRes.Center)
 		}
-		if w := measureWitnesses(mRes.Closest); len(w) > 0 {
+		precise := mRes.Basis == "occt" || mRes.Basis == "analytic"
+		if w := measureWitnesses(mRes.Closest, precise); len(w) > 0 {
 			res["closest"] = w
 		}
-		if mRes.Basis == "occt" {
+		if precise {
 			res["docId"], res["revision"], res["basis"] = id, rev, mRes.Basis
 			switch mRes.Kind {
 			case "distance":
 				res["distance"], res["dx"], res["dy"], res["dz"] = mRes.Distance, mRes.Dx, mRes.Dy, mRes.Dz
-				witness := make([][3]float64, 0, 2)
-				for _, p := range mRes.Closest {
-					witness = append(witness, [3]float64{p.X, p.Y, p.Z})
-				}
-				res["closest"] = witness
 			case "edge":
 				res["length"] = mRes.Length
 			case "face":
