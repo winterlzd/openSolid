@@ -64,7 +64,9 @@ func (d *Document) profilePivot(f *Feature, b *BuildResult) scalePivot {
 // Record the same operation on a cache hit and on a fresh evaluation.
 // Transforms are resolved at the feature, before a later operation can
 // move an axis, support sketch or mirror plane.
-func (t *scaleInputs) record(i int, d *Document, b *BuildResult, f *Feature) {
+// A profile centre is local to this exact feature input. If no scale was
+// active when the checkpoint was built, compute the missing centre now.
+func (t *scaleInputs) record(i int, d *Document, b *BuildResult, f *Feature, cached scalePivot) (profile scalePivot) {
 	if t == nil || i >= t.last {
 		return
 	}
@@ -83,7 +85,11 @@ func (t *scaleInputs) record(i int, d *Document, b *BuildResult, f *Feature) {
 	var result scalePivot
 	switch f.Kind {
 	case FeatExtrude, FeatRevolve:
-		result = d.profilePivot(f, b)
+		profile = cached
+		if !profile.known {
+			profile = d.profilePivot(f, b)
+		}
+		result = profile
 	case FeatPattern, FeatCircular, FeatSketchPattern, FeatCurvePattern:
 		src := t.sources[f.SourceFeature]
 		if f.SourceFeature == "" && old == 1 {
@@ -176,6 +182,7 @@ func (t *scaleInputs) record(i int, d *Document, b *BuildResult, f *Feature) {
 	}
 	t.pivots = append(t.pivots, result)
 	t.sources[f.ID] = result
+	return
 }
 
 // ScaleAxes returns the factors actually used by both preview and B-Rep.

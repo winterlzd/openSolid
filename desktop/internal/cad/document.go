@@ -590,8 +590,8 @@ func (d *Document) rebuildWithScale(previous *rebuildCache, keepCache bool, init
 			digest, hashErr = d.featureDigest(f)
 			if hashErr != nil {
 				res.cache.complete = false
-			} else if res.cache.restore(previous, digest, f, res, probe != nil) {
-				scale.record(idx, d, res, f)
+			} else if entry := res.cache.restore(previous, digest, f, res, probe != nil); entry != nil {
+				scale.record(idx, d, res, f, entry.profilePivot)
 				record.capture(res, f.ID)
 				d.sampleEdgePoints(res, f.ID)
 				if d.RollbackAfter != "" && f.ID == d.RollbackAfter {
@@ -748,7 +748,7 @@ func (d *Document) rebuildWithScale(previous *rebuildCache, keepCache bool, init
 			}
 		}
 
-		scale.record(idx, d, res, f)
+		pivot := scale.record(idx, d, res, f, scalePivot{})
 		d.bindProfileDirections(f)
 		res.namePlanarBranches(f, ops)
 		record.capture(res, f.ID)
@@ -759,13 +759,18 @@ func (d *Document) rebuildWithScale(previous *rebuildCache, keepCache bool, init
 			switch f.Kind {
 			case FeatExtrude, FeatRevolve, FeatSketchPattern, FeatChamfer, FeatFillet, FeatShell, FeatDraft, FeatReplaceFace, FeatSplitBody:
 				if current, err := d.featureDigest(f); err == nil {
+					if current != digest && pivot.known {
+						// Cache the centre of the saved profile. Binding a
+						// selector may have updated it since evaluation.
+						pivot = d.profilePivot(f, res)
+					}
 					digest = current
 				} else {
 					res.cache.complete = false
 				}
 			}
 			if res.cache.complete {
-				res.cache.remember(digest, f, res)
+				res.cache.remember(digest, f, res, pivot)
 			}
 		}
 		if d.RollbackAfter != "" && f.ID == d.RollbackAfter {

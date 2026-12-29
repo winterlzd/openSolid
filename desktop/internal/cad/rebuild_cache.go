@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"slices"
+	"unsafe"
 )
 
 // RebuildStats counts active features only. A suppressed or rolled-back
@@ -22,6 +23,7 @@ const maxRebuildCacheBytes = 32 << 20
 // Keep private copies. Preview, undo, another document and a failed MCP
 // transaction must not be able to mutate an earlier checkpoint.
 type featureCheckpoint struct {
+	profilePivot scalePivot
 	pendingScale string
 	scaleProblem string
 	nextLimit    *FaceRef
@@ -72,8 +74,20 @@ func copyDisplay(src []*Tessellation) []*Tessellation {
 		c.Edges = slices.Clone(t.Edges)
 		c.FaceGroups = slices.Clone(t.FaceGroups)
 		c.EdgeGroups = slices.Clone(t.EdgeGroups)
-		for j, e := range t.EdgeGroups {
-			c.EdgeGroups[j].Points = slices.Clone(e.Points)
+		// One coordinate buffer per body. Clip every slice to its own
+		// length so appending points cannot overwrite the next edge.
+		n := 0
+		for j := range t.EdgeGroups {
+			n += len(t.EdgeGroups[j].Points)
+		}
+		points := make([]Vec3, n)
+		for j := range c.EdgeGroups {
+			edge := &c.EdgeGroups[j]
+			if edge.Points != nil {
+				count := copy(points, edge.Points)
+				edge.Points = points[:count:count]
+				points = points[count:]
+			}
 		}
 		out[i] = &c
 	}
@@ -109,15 +123,17 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 			input.Sketches3D = append(input.Sketches3D, s)
 		}
 	}
-	data, err := json.Marshal(input)
+	data, err := json.Marshal(&input)
 	if err != nil {
 		return [32]byte{}, err
 	}
 	return sha256.Sum256(data), nil
 }
 
-func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult) {
-	size := int64(360+len(res.detailPicks[f.ID])*192+len(res.wallPicks[f.ID])*88) + meshBytes(res.Effects[f.ID])
+func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult, pivot scalePivot) {
+	size := int64(unsafe.Sizeof(featureCheckpoint{})) + meshBytes(res.Effects[f.ID])
+	size += int64(len(res.detailPicks[f.ID])) * int64(unsafe.Sizeof(detailPick{}))
+	size += int64(len(res.wallPicks[f.ID])) * int64(unsafe.Sizeof(wallPick{}))
 	for _, pick := range res.detailPicks[f.ID] {
 		if pick.repeat != nil {
 			size += 128
@@ -146,6 +162,7 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 		wall = res.Surface(f.SourceFeature).NormalWall
 	}
 	cache.entries = append(cache.entries, &featureCheckpoint{
+		profilePivot: pivot,
 		edit:         res.bodyEdits[f.ID],
 		pendingScale: res.pendingScale,
 		scaleProblem: res.scaleProblem,
@@ -164,13 +181,13 @@ func (cache *rebuildCache) remember(hash [32]byte, f *Feature, res *BuildResult)
 	})
 }
 
-func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Feature, res *BuildResult, measuring bool) bool {
+func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Feature, res *BuildResult, measuring bool) *featureCheckpoint {
 	if previous == nil || previous.imported != cache.imported || len(cache.entries) >= len(previous.entries) {
-		return false
+		return nil
 	}
 	entry := previous.entries[len(cache.entries)]
 	if entry.hash != hash || measuring && entry.pendingScale != "" {
-		return false
+		return nil
 	}
 	cache.entries = append(cache.entries, entry)
 	cache.bytes += entry.bytes
@@ -214,15 +231,27 @@ func (cache *rebuildCache) restore(previous *rebuildCache, hash [32]byte, f *Fea
 	}
 	res.Weldment = cloneWeldmentState(entry.weldment) // port-weldments
 	res.Stats.Reused++
-	return true
+	return entry
 }
 
 func (cache *rebuildCache) rememberDisplay(src []*Tessellation) {
+	// Sizeof counts the slice headers and pointers in each record. Charge
+	// their coordinate data and immutable analytic trims separately.
 	size := cache.bytes
 	for _, t := range src {
-		size += 256 + int64(len(t.Positions)+len(t.Edges)+len(t.Normals))*8 + int64(len(t.FaceGroups))*176 + int64(len(t.EdgeGroups))*240
-		for _, e := range t.EdgeGroups {
-			size += int64(len(e.Points)) * 24
+		size += int64(unsafe.Sizeof(t) + unsafe.Sizeof(*t))
+		size += int64(len(t.Positions)+len(t.Edges)+len(t.Normals)) * 8
+		size += int64(len(t.FaceGroups)) * int64(unsafe.Sizeof(FaceGroup{}))
+		size += int64(len(t.EdgeGroups)) * int64(unsafe.Sizeof(EdgeGroup{}))
+		for j := range t.EdgeGroups {
+			e := &t.EdgeGroups[j]
+			size += int64(len(e.Points)) * int64(unsafe.Sizeof(Vec3{}))
+			if e.profileEllipse != nil {
+				size += int64(unsafe.Sizeof(*e.profileEllipse))
+			}
+			if e.rimEnds != nil {
+				size += int64(unsafe.Sizeof(*e.rimEnds))
+			}
 		}
 	}
 	if size <= maxRebuildCacheBytes {
