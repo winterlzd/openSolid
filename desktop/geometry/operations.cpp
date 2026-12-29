@@ -77,7 +77,7 @@ TopoDS_Shape combine(const TopoDS_Shape &base, const TopoDS_Shape &body, double 
 TopoDS_Shape ruledTool(const std::vector<double> &p) {
     check(p.size() >= 4, "实体截面参数不完整");
     if (p[0] == 12) return frameSweepTool(p);
-    if (p[0] == 15) return convexDraftTool(p);
+    if (p[0] == 15 || p[0] == 16) return convexDraftTool(p);
     // A structural member may have two independent mitres. Build the
     // uncut section once, then clip it with outward-facing end planes.
     const bool member = p[0] == 11;
