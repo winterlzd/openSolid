@@ -1362,6 +1362,7 @@ func TestMCPVertexHistoryDisplayAndCancelRebuild(t *testing.T) {
 	if num(budget["estimated"].(obj), "sources") != 1 || num(budget["estimated"].(obj), "gpuBytes") <= 0 {
 		t.Fatal(budget)
 	}
+	c.mustTool("build_part", obj{"ops": []obj{{"type": "feature", "kind": "fillet", "radius": 2, "edgeFilter": "vertical"}}})
 	before := s.State()
 	entered, release := make(chan struct{}), make(chan struct{})
 	s.activatePart = func(context.Context, *cad.Document, *cad.BuildResult, *cad.BuildResult) error {
@@ -1467,6 +1468,30 @@ func TestMCPHistoryCancellation(t *testing.T) {
 	c.mustTool("workspace", obj{"action": "redo", "docId": before.DocID, "ifRevision": before.Revision})
 	if s.State().Units != "cm" {
 		t.Fatal("lost redo after cancel")
+	}
+}
+
+func TestMCPCancelFilletBatch(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "plane": "front", "width": 20, "height": 15, "depth": 8})
+	before := s.State()
+	a := &mcpAdapter{svc: s}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	feature := obj{"type": "feature", "kind": "fillet", "radius": 2, "edgeFilter": "vertical"}
+	raw, err := json.Marshal(obj{"title": "cancelled fillet", "ops": []obj{feature}, "rollbackOnError": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.handleBuildPart(ctx, raw)
+	if err != nil || !res.IsError || !strings.Contains(res.Content[0].Text, context.Canceled.Error()) {
+		t.Fatal(res, err)
+	}
+	after := s.State()
+	if after.Title != before.Title || after.Revision != before.Revision || after.UndoLabel != before.UndoLabel || after.Volume != before.Volume {
+		t.Fatal("cancelled fillet batch changed the active part")
 	}
 }
 

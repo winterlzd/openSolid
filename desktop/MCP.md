@@ -1782,6 +1782,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 #### 取消零件重建与检查显示预算
 
 - 零件重建期间，可从另一会话调用 `inspect {"what":"rebuild"}`。如有 `runningRevision`，把它和 `docId` 传给 `workspace`，例如 `{"action":"cancel_rebuild","docId":"part1","ifRevision":5}`。请替换示例值。`cancelRequested:true` 表示已向匹配的任务发出取消请求。未找到任务或活动文档、修订号已变化时返回 `false`。原请求结束后再检查结果。已取消的任务不会写入模型或移动历史位置。该操作不覆盖装配体、工程图或任意批处理。
+- `create_feature`、`manage_feature` 的 `update` 以及 `build_part` 的特征计算（含圆角网格布尔运算）及最终 OCCT 校验会响应原 HTTP 请求的取消。取消事务时会回滚本次请求中的改动。
 - 在草图编辑期间撤销或重做时，`inspect {"what":"rebuild"}` 仅返回 `docId`、`revision`、`runningRevision`，便于另一个会话取消操作。结束草图编辑后再查询已提交的几何与重建诊断。
 - `inspect {"what":"runtime","kind":"progress"}` 返回原生进度窗口的 `visible`，显示时可读 `progress.cancelable`。`inspect {"what":"runtime","kind":"geometry"}` 查询零件或装配体的 `bodyRev`、`paged`、`policy` 和 `estimated`。`policy` 记录 `lightweight`、`memoryMiB` 和 `gpuMiB`，默认预算为 512 和 256 MiB。`estimated` 按共享源统计 `sources`、`triangles`、`memoryBytes` 和 `gpuBytes`，包括尚未加载的源。这是完整显示几何的估算值，不代表进程或驱动实际占用。
 - 在树中多选时，视口按整组所需的源几何核算预算，包括尚未请求的页。总量超出任一预算时保留已有可见几何。无头 `--mcp-stdio` 会话默认没有画布，`paged` 为 `false`，仍可查询估算值。

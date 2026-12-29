@@ -66,7 +66,7 @@ func TestSplitCylinderGeneratorBinding(t *testing.T) {
 	}
 	res := &BuildResult{Bodies: []*Mesh{after}}
 	f := &Feature{ID: "roll", Kind: FeatFillet, Radius: 4, Edges: refs}
-	if _, err := NewDocument().detailMesh(f, res); err != nil {
+	if _, err := NewDocument().detailMesh(t.Context(), f, res); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range res.detailPicks[f.ID] {
@@ -102,11 +102,11 @@ func TestCylinderRootRequiresSingleContactBand(t *testing.T) {
 	d := NewDocument()
 	f := &Feature{ID: "root", Kind: FeatFillet, Radius: 8, Edges: []EdgeRef{ref}}
 	res := &BuildResult{Bodies: []*Mesh{base}}
-	if _, err := d.detailMesh(f, res); err == nil || res.Bodies[0] != base || len(res.detailPicks) != 0 {
+	if _, err := d.detailMesh(t.Context(), f, res); err == nil || res.Bodies[0] != base || len(res.detailPicks) != 0 {
 		t.Fatal("clipped contact must not commit")
 	}
 	f.Radius = 1.5
-	if _, err := d.detailMesh(f, res); err != nil {
+	if _, err := d.detailMesh(t.Context(), f, res); err != nil {
 		t.Fatal("narrow roll", err)
 	}
 }

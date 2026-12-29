@@ -54,7 +54,7 @@ func ActivatePartContext(ctx context.Context, d *cad.Document, b, previous *cad.
 	if err := resolveScaleCenters(ctx, d, b, previous); err != nil {
 		return err
 	}
-	return b.ActivateNative(d, previous, func(plan *cad.ExactPlan) (*cad.ImportedBody, *cad.ExactMetrics, error) {
+	err := b.ActivateNative(d, previous, func(plan *cad.ExactPlan) (*cad.ImportedBody, *cad.ExactMetrics, error) {
 		body, err := rebuildPartContext(ctx, plan)
 		if errors.Is(err, ErrLegacyWorker) && !d.RequireExact {
 			report, err := evaluatePartContext(ctx, plan, "", nil, 0)
@@ -62,6 +62,10 @@ func ActivatePartContext(ctx context.Context, d *cad.Document, b, previous *cad.
 		}
 		return body, nil, err
 	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // ResolveScaleCenters completes provisional edit frames before native

@@ -1,7 +1,10 @@
 package cad
 
 import (
+	"cmp"
+	"context"
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -23,6 +26,15 @@ func booleanOp(a, b *Mesh, op boolOp) *Mesh {
 // The second result distinguishes a union with shared material or a common
 // face from two disjoint solids, even when their bounding boxes overlap.
 func refineBoolean(a, b *Mesh, op boolOp) (*Mesh, bool) {
+	return refineBooleanContext(context.Background(), a, b, op)
+}
+
+// A cancelled refinement returns no mesh. The rebuild trial owns the context
+// and discards its private geometry before publishing a result.
+func refineBooleanContext(ctx context.Context, a, b *Mesh, op boolOp) (*Mesh, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	emptyA := a == nil || len(a.Tris) == 0
 	emptyB := b == nil || len(b.Tris) == 0
 	if emptyA && emptyB {
@@ -69,9 +81,13 @@ func refineBoolean(a, b *Mesh, op boolOp) (*Mesh, bool) {
 	mb.Orient()
 
 	eng := newCorefineEngine(ma, mb)
+	eng.ctx = ctx
 	eng.intersectAll()
 	subA, subB := eng.retriangulate()
 	out, contact := eng.classifyAndAssemble(subA, subB, op)
+	if ctx.Err() != nil {
+		return nil, false
+	}
 	if out.Volume() < 1e-9 && op != boolUnion {
 		return &Mesh{}, false
 	}
@@ -158,6 +174,7 @@ type triData struct {
 }
 
 type corefineEngine struct {
+	ctx       context.Context
 	pool      *vertPool
 	ma, mb    *Mesh
 	trisA     []triData
@@ -219,6 +236,7 @@ func newCorefineEngine(ma, mb *Mesh) *corefineEngine {
 	ta, intA := buildTris(ma)
 	tb, intB := buildTris(mb)
 	return &corefineEngine{
+		ctx:       context.Background(),
 		pool:      pool,
 		ma:        ma,
 		mb:        mb,
@@ -274,8 +292,14 @@ func (e *corefineEngine) intersectFaces(selected map[TopoID]bool) {
 	})
 
 	for _, ia := range activeA {
+		if e.ctx.Err() != nil {
+			return
+		}
 		ta := &e.trisA[ia]
-		for _, ib := range activeB {
+		for i, ib := range activeB {
+			if i%256 == 0 && e.ctx.Err() != nil {
+				return
+			}
 			tb := &e.trisB[ib]
 			if tb.min.X > ta.max.X+eps {
 				break
@@ -547,6 +571,9 @@ func (e *corefineEngine) retriangulate() ([]subTri, []subTri) {
 func (e *corefineEngine) subdivideMesh(tris []triData, edgePts map[edgeKey][]int) []subTri {
 	var out []subTri
 	for i := range tris {
+		if e.ctx.Err() != nil {
+			return nil
+		}
 		td := &tris[i]
 		if td.normal.Len() < 0.5 {
 			continue
@@ -654,6 +681,9 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 	// AND against boundary edges/vertices (without mutating boundary segments!).
 	intSplits := make([][]float64, len(rawInt))
 	for i := 0; i < len(rawInt); i++ {
+		if e.ctx.Err() != nil {
+			return nil
+		}
 		sa := rawInt[i]
 		a0, a1 := p2(sa.a), p2(sa.b)
 		da := a1.Sub(a0)
@@ -662,6 +692,9 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 			continue
 		}
 		for j := i + 1; j < len(rawInt); j++ {
+			if j%256 == 0 && e.ctx.Err() != nil {
+				return nil
+			}
 			sb := rawInt[j]
 			if sa.a == sb.a || sa.a == sb.b || sa.b == sb.a || sa.b == sb.b {
 				continue
@@ -988,6 +1021,9 @@ const (
 )
 
 func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) (*Mesh, bool) {
+	if e.ctx.Err() != nil {
+		return nil, false
+	}
 	// Mark edges shared across subA and subB as boundary seams.
 	edgesA := make(map[edgeKey]bool, len(subA)*2)
 	for _, t := range subA {
@@ -1004,12 +1040,11 @@ func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) (*M
 		}
 	}
 
-	// Build AABB spatial index for fast coplanar detection against opposite mesh.
-	bBoxes := buildTriBoxes(e.pool, subB)
-	aBoxes := buildTriBoxes(e.pool, subA)
-
-	clsA := e.classifySubTris(subA, subB, bBoxes)
-	clsB := e.classifySubTris(subB, subA, aBoxes)
+	clsA := e.classifySubTris(subA, subB)
+	clsB := e.classifySubTris(subB, subA)
+	if e.ctx.Err() != nil {
+		return nil, false
+	}
 
 	out := &Mesh{
 		Verts: append([]Vec3{}, e.pool.verts...),
@@ -1106,27 +1141,108 @@ func buildTriBoxes(pool *vertPool, tris []subTri) []triBox {
 	return out
 }
 
-func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri, otherBoxes []triBox) []patchClass {
+// Leave the original triangle order intact so coincident candidates still
+// resolve to the same first match as a linear scan.
+type triBoxNode struct {
+	min, max    Vec3
+	left, right *triBoxNode
+	indices     []int
+}
+
+func indexTriBoxes(boxes []triBox, indices []int) *triBoxNode {
+	if len(indices) == 0 {
+		return nil
+	}
+	first := boxes[indices[0]]
+	node := &triBoxNode{min: first.min, max: first.max}
+	for _, i := range indices[1:] {
+		box := boxes[i]
+		node.min = V3(min(node.min.X, box.min.X), min(node.min.Y, box.min.Y), min(node.min.Z, box.min.Z))
+		node.max = V3(max(node.max.X, box.max.X), max(node.max.Y, box.max.Y), max(node.max.Z, box.max.Z))
+	}
+	if len(indices) <= 16 {
+		node.indices = indices
+		return node
+	}
+	span := node.max.Sub(node.min)
+	axis := 0
+	if span.Y > span.X && span.Y >= span.Z {
+		axis = 1
+	} else if span.Z > span.X {
+		axis = 2
+	}
+	center := func(i int) float64 {
+		p := boxes[i].min.Add(boxes[i].max)
+		return [3]float64{p.X, p.Y, p.Z}[axis]
+	}
+	slices.SortFunc(indices, func(a, b int) int {
+		return cmp.Compare(center(a), center(b))
+	})
+	mid := len(indices) / 2
+	node.left = indexTriBoxes(boxes, indices[:mid])
+	node.right = indexTriBoxes(boxes, indices[mid:])
+	return node
+}
+
+func (node *triBoxNode) candidates(p Vec3, out []int) []int {
+	if node == nil || !containsTriBoxPoint(node.min, node.max, p) {
+		return out
+	}
+	out = append(out, node.indices...)
+	out = node.left.candidates(p, out)
+	return node.right.candidates(p, out)
+}
+
+func containsTriBoxPoint(min, max, p Vec3) bool {
+	const eps = 1e-5
+	return p.X >= min.X-eps && p.X <= max.X+eps &&
+		p.Y >= min.Y-eps && p.Y <= max.Y+eps &&
+		p.Z >= min.Z-eps && p.Z <= max.Z+eps
+}
+
+func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri) []patchClass {
 	res := make([]patchClass, len(tris))
-	if len(tris) == 0 {
+	if len(tris) == 0 || e.ctx.Err() != nil {
 		return res
 	}
+	otherBoxes := buildTriBoxes(e.pool, other)
+	indices := make([]int, len(otherBoxes))
+	for i := range indices {
+		indices[i] = i
+	}
+	var index *triBoxNode
+	// On small cutters the linear scan costs less than constructing a tree.
+	if len(otherBoxes) > 64 && len(tris)*len(otherBoxes) > 250_000 {
+		index = indexTriBoxes(otherBoxes, indices)
+	}
+	var candidates []int
 	// First tag coplanar triangles explicitly (so coplanar patches don't merge with non-coplanar patches).
 	isCoplanar := make([]bool, len(tris))
 	for i, t := range tris {
+		if e.ctx.Err() != nil {
+			return nil
+		}
 		a, b, c := e.pool.verts[t.v[0]], e.pool.verts[t.v[1]], e.pool.verts[t.v[2]]
 		centroid := a.Add(b).Add(c).Scale(1.0 / 3.0)
 		n := b.Sub(a).Cross(c.Sub(a)).Unit()
 		if n.Len() < 0.5 {
 			continue
 		}
-		for j, ob := range otherBoxes {
-			if ob.normal.Len() < 0.5 {
+		first := len(other)
+		if index == nil {
+			candidates = indices
+		} else {
+			candidates = index.candidates(centroid, candidates[:0])
+		}
+		for jIndex, j := range candidates {
+			if jIndex%256 == 0 && e.ctx.Err() != nil {
+				return nil
+			}
+			if j >= first {
 				continue
 			}
-			if centroid.X < ob.min.X-1e-5 || centroid.X > ob.max.X+1e-5 ||
-				centroid.Y < ob.min.Y-1e-5 || centroid.Y > ob.max.Y+1e-5 ||
-				centroid.Z < ob.min.Z-1e-5 || centroid.Z > ob.max.Z+1e-5 {
+			ob := otherBoxes[j]
+			if !containsTriBoxPoint(ob.min, ob.max, centroid) || ob.normal.Len() < 0.5 {
 				continue
 			}
 			dot := n.Dot(ob.normal)
@@ -1139,13 +1255,16 @@ func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri, otherBox
 			// Check if centroid lies inside triangle other[j] in 2D.
 			oa, obp, oc := e.pool.verts[other[j].v[0]], e.pool.verts[other[j].v[1]], e.pool.verts[other[j].v[2]]
 			if pointInTri3D(centroid, oa, obp, oc, ob.normal) {
+				first = j
 				isCoplanar[i] = true
 				if dot > 0 {
 					res[i] = clsCoplanarSame
 				} else {
 					res[i] = clsCoplanarOpp
 				}
-				break
+				if index == nil {
+					break
+				}
 			}
 		}
 	}
@@ -1175,6 +1294,9 @@ func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri, otherBox
 		bestTri := seed
 		bestArea := -1.0
 		for head := 0; head < len(queue); head++ {
+			if head%256 == 0 && e.ctx.Err() != nil {
+				return nil
+			}
 			cur := queue[head]
 			t := tris[cur]
 			a, b, c := e.pool.verts[t.v[0]], e.pool.verts[t.v[1]], e.pool.verts[t.v[2]]
@@ -1200,7 +1322,7 @@ func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri, otherBox
 		a, b, c := e.pool.verts[t.v[0]], e.pool.verts[t.v[1]], e.pool.verts[t.v[2]]
 		pt := a.Add(b).Add(c).Scale(1.0 / 3.0)
 		cls := clsOutside
-		if windingNumber(pt, e.pool, other) > 0.5 {
+		if windingNumber(e.ctx, pt, e.pool, other) > 0.5 {
 			cls = clsInside
 		}
 		for _, ti := range queue {
@@ -1225,9 +1347,12 @@ func pointInTri3D(p, a, b, c, n Vec3) bool {
 
 // windingNumber computes the exact solid-angle winding number of p wrt closed mesh tris.
 // Inside a closed outward mesh it equals ~1.0; outside it equals ~0.0.
-func windingNumber(p Vec3, pool *vertPool, tris []subTri) float64 {
+func windingNumber(ctx context.Context, p Vec3, pool *vertPool, tris []subTri) float64 {
 	var total float64
-	for _, t := range tris {
+	for i, t := range tris {
+		if i%256 == 0 && ctx.Err() != nil {
+			return 0
+		}
 		a := pool.verts[t.v[0]].Sub(p)
 		b := pool.verts[t.v[1]].Sub(p)
 		c := pool.verts[t.v[2]].Sub(p)

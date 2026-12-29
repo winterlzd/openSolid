@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -229,12 +230,15 @@ func (b *BuildResult) ActivateNative(d *Document, previous *BuildResult, evaluat
 		}
 		var legacy *ExactMetrics
 		match, legacy, err = run(request)
-		if err != nil && request != plan {
+		if err != nil && request != plan && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			// A failed incremental job gets one clean replay, never stale output.
 			rejected = resume
 			b.Kernel.Retried = true
 			b.Kernel.ReusedSteps = 0
 			match, legacy, err = run(plan)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
 		}
 		if err != nil {
 			return fail(err)

@@ -73,6 +73,7 @@ type docTab struct {
 	savedPart       *cad.PartCheckpoint      // imported part baseline, in place of savedJSON
 	partDoc         *cad.Document
 	partBuild       *cad.BuildResult
+	preview         *partPreviewJob
 	wallScan        *wallScanCache
 	editID          string
 	sketchSession   *sketchSession

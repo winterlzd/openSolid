@@ -2029,7 +2029,7 @@ type mcpManageFeatureArgs struct {
 	Params    json.RawMessage `json:"params,omitempty"`
 }
 
-func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	var route struct {
 		Action string `json:"action"`
 	}
@@ -2128,7 +2128,7 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 				return nil, mcp.InvalidParamsError("invalid params patch: %v", err)
 			}
 		}
-		if _, err := a.svc.UpdateFeature(args.FeatureID, cur); err != nil {
+		if _, err := a.svc.applyFeature(ctx, args.FeatureID, cur, true); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
@@ -2208,7 +2208,7 @@ func (a *mcpAdapter) handleManageFeature(_ context.Context, raw json.RawMessage)
 	}
 }
 
-func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArgs) (string, error) {
+func (a *mcpAdapter) execManageFeatureLocked(ctx context.Context, t *docTab, args mcpManageFeatureArgs) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	switch action {
 	case "repair":
@@ -2257,7 +2257,7 @@ func (a *mcpAdapter) execManageFeatureLocked(t *docTab, args mcpManageFeatureArg
 		if err != nil {
 			return "", err
 		}
-		if err := stageFeature(t, updated, true); err != nil {
+		if err := stageFeatureContext(ctx, t, updated, true, nil); err != nil {
 			return "", err
 		}
 		return existing.ID, nil

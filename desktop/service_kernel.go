@@ -13,6 +13,8 @@ type rebuildJob struct {
 	cancel context.CancelFunc
 }
 
+type partPreviewJob struct{ cancel context.CancelFunc }
+
 type partActivator func(context.Context, *cad.Document, *cad.BuildResult, *cad.BuildResult) error
 
 func (s *Solid) partActivator() partActivator {
@@ -38,8 +40,15 @@ func (s *Solid) CancelRebuild(docID string, revision int) bool {
 // Enter and return with the lock held. The only shared geometry that work
 // may read is the immutable checkpoint captured before dropping the lock.
 func (s *Solid) runPartJobLocked(parent context.Context, t *docTab, progress *progressJob, work func(context.Context, partActivator) error) error {
+	if err := parent.Err(); err != nil {
+		return fmt.Errorf("重建已取消，保留原模型：%w", err)
+	}
 	if _, busy := s.rebuilds[t]; busy {
 		return fmt.Errorf("此零件已有重建任务")
+	}
+	if t.preview != nil {
+		t.preview.cancel()
+		t.preview = nil
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()

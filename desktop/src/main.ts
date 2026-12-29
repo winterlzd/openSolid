@@ -5084,6 +5084,7 @@ function schedulePreview() {
 }
 
 async function runLivePreview() {
+  if (rebuilding) return;
   if (wmDraft ? !weldmentReady(wmDraft) || !wmDraft.previewVisible :
       !draft || draft.sheetInvalid || draft.surfaceInvalid || !parameterPreviewReady(draft)) return;
   // A large rebuild can take several debounces. Keep a single kernel
@@ -7093,16 +7094,16 @@ function onKey(e: KeyboardEvent) {
   if (openingDocument || externalOpens) return;
   if (!snap || e.defaultPrevented) return;
   if (snap.docType === "home") return;
+  if (e.key === "Escape" && !e.isComposing && rebuilding?.docId === snap.docId && rebuilding.revision === snap.revision) {
+    e.preventDefault();
+    if (!e.repeat) void Solid.cancelRebuild(snap.docId,snap.revision).then(ok=>{ if(ok)showToast("已请求取消重建"); }).catch(showToast);
+    return;
+  }
   if (isNewDocDialogOpen() || document.querySelector("dialog[open]")) return;
   if (motionEditor && !hasOpenPopup() && motionEditor.key(e)) return;
   if (closeFlatView && e.key==="Escape" && !e.isComposing) {
     e.preventDefault();
     closeFlatView();
-    return;
-  }
-  if (e.key === "Escape" && rebuilding?.docId === snap.docId && rebuilding.revision === snap.revision) {
-    e.preventDefault();
-    if (!e.repeat) void Solid.cancelRebuild(snap.docId,snap.revision).then(ok=>{ if(ok)showToast("已请求取消重建"); }).catch(showToast);
     return;
   }
   if (isEditableElement(e.target)) {

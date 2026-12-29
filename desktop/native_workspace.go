@@ -483,6 +483,11 @@ func flat(label string) ui.Element {
 	b := ui.ButtonBase().Style(style.Align(style.Center), style.Justify(style.Center), style.Radius(2)).Label(label).Tooltip(label)
 	return b.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
 }
+
+// AppKit draws the window controls above the workspace overlay. Keep
+// toolbar tips below their anchors so they clear the native title bar.
+var toolbarTooltip = ui.Placement{Side: ui.SideBottom, Align: style.Center, Offset: 6}
+
 func (s *nativeWorkspace) glyph(name, label string, size float32) {
 	if s.catalog.Peek().Icons[name] == "" {
 		ui.Text(label).Style(style.NoWrap(true))
@@ -520,7 +525,7 @@ func (s *nativeWorkspace) tool(a commandSpec, mode string) {
 		}
 		return tr(s.state.Get().Disabled[a.ID])
 	}
-	b := flat(a.Label).Disabled(func() bool { return reason() != "" }).Tooltip(func() string { return strings.TrimSpace(a.Label + " " + a.Hint + " " + reason()) }).
+	b := flat(a.Label).Disabled(func() bool { return reason() != "" }).Tooltip(func() string { return strings.TrimSpace(a.Label + " " + a.Hint + " " + reason()) }).TooltipPlacement(toolbarTooltip).
 		Checked(func() bool {
 			st := s.state.Get()
 			if p := s.studios[st.DocID]; p != nil && st.Tab == "render" && strings.HasPrefix(a.ID, "render:") {
@@ -551,7 +556,7 @@ func (s *nativeWorkspace) tool(a commandSpec, mode string) {
 		if mode == "small" {
 			h = 22
 		}
-		flat(a.Label+tr("选项")).Style(style.Width(12), style.Height(h)).PopoverMenuButton(s.menuItems(a.Flyout)).Children(func() { ui.Text("▾").Style(style.FontSize(9), style.TextColor(style.Palette.TextMuted)) })
+		flat(a.Label+tr("选项")).TooltipPlacement(toolbarTooltip).Style(style.Width(12), style.Height(h)).PopoverMenuButton(s.menuItems(a.Flyout)).Children(func() { ui.Text("▾").Style(style.FontSize(9), style.TextColor(style.Palette.TextMuted)) })
 	}
 }
 
@@ -583,7 +588,7 @@ func (s *nativeWorkspace) saveMenu(m *ui.Menu) {
 }
 
 func (s *nativeWorkspace) arrow(label string, build func(*ui.Menu)) {
-	flat(tr(label)).Style(style.Width(14), style.Height(25)).PopoverMenuButton(build).Children(func() {
+	flat(tr(label)).TooltipPlacement(toolbarTooltip).Style(style.Width(14), style.Height(25)).PopoverMenuButton(build).Children(func() {
 		ui.Text("▾").Style(style.FontSize(10), style.TextColor(style.Palette.TextMuted))
 	})
 }
@@ -602,7 +607,7 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 	}
 	narrow := width-left-right < 820
 	button := func(id, label, icon string) ui.Element {
-		return flat(tr(label)).Style(style.Width(25), style.Height(25), style.NoShrink(true)).Children(func() { s.icon(icon, 17) }).OnClick(func() {
+		return flat(tr(label)).TooltipPlacement(toolbarTooltip).Style(style.Width(25), style.Height(25), style.NoShrink(true)).Children(func() { s.icon(icon, 17) }).OnClick(func() {
 			s.run(id)
 		})
 	}
@@ -623,7 +628,7 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 			s.applicationMenu()
 		}
 		ui.Show(s.fullScreen.Get, func() {
-			flat(tr("退出全屏视图 (F11)")).Style(style.Height(25), style.Padding(0, 7), style.NoShrink(true)).Children(func() {
+			flat(tr("退出全屏视图 (F11)")).TooltipPlacement(toolbarTooltip).Style(style.Height(25), style.Padding(0, 7), style.NoShrink(true)).Children(func() {
 				ui.Text(tr("退出全屏")).Style(style.FontSize(12), style.NoWrap(true))
 			}).OnClick(func() { s.toggleWorkspace("F11") })
 		})
@@ -688,7 +693,7 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 			})
 		})
 		if !narrow {
-			flat(tr("搜索命令 (W)")).Style(style.Width(186), style.Height(25), style.Padding(0, 8), style.Justify(style.Start), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(2)).Children(func() {
+			flat(tr("搜索命令 (W)")).TooltipPlacement(toolbarTooltip).Style(style.Width(186), style.Height(25), style.Padding(0, 8), style.Justify(style.Start), style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Radius(2)).Children(func() {
 				row().Children(func() {
 					s.icon("zoomArea", 14)
 					ui.Text(tr("搜索命令 (W)…")).Style(style.TextColor(style.Palette.TextMuted), style.FontSize(11))
@@ -702,7 +707,7 @@ func (s *nativeWorkspace) titleBar(platform string, empty bool) {
 		button("app:settings", "设置", "settings")
 		button("help:shortcuts", "快捷键与帮助", "help")
 		ui.Show(s.toolsHidden.Get, func() {
-			flat(tr("显示工具栏 (F10)")).Style(style.Width(24), style.Height(24)).Children(func() {
+			flat(tr("显示工具栏 (F10)")).TooltipPlacement(toolbarTooltip).Style(style.Width(24), style.Height(24)).Children(func() {
 				ui.Text("⌄").Style(style.FontSize(15))
 			}).OnClick(func() { s.toggleWorkspace("F10") })
 		})

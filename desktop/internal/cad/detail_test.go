@@ -1,9 +1,43 @@
 package cad
 
 import (
+	"context"
 	"math"
 	"testing"
 )
+
+type cancelDuringRefinement struct {
+	context.Context
+	cancel    context.CancelFunc
+	remaining int
+}
+
+func (c *cancelDuringRefinement) Err() error {
+	c.remaining--
+	if c.remaining == 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestFilletCancellationInsideBoolean(t *testing.T) {
+	d := detailHistory(t, FeatFillet)
+	f := d.Features[len(d.Features)-1]
+	d.Features = d.Features[:len(d.Features)-1]
+	base := d.Rebuild()
+	body := base.Bodies[0]
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Cancel after the Boolean has begun, without depending on machine speed.
+	trial := &cancelDuringRefinement{Context: ctx, cancel: cancel, remaining: len(f.Edges) + 8}
+	_, _ = d.detailMesh(trial, f, base)
+	if ctx.Err() != context.Canceled || base.Bodies[0] != body || len(base.detailPicks) != 0 {
+		t.Fatal("interrupted fillet published partial geometry")
+	}
+	if _, err := d.detailMesh(t.Context(), f, base); err != nil || base.Bodies[0] == body {
+		t.Fatalf("fillet could not be retried: %v", err)
+	}
+}
 
 func box20(t *testing.T) *Mesh {
 	t.Helper()

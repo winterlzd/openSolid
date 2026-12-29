@@ -3146,10 +3146,10 @@ func (s *Solid) dragSketch(id string, options cad.SolveOptions) (Snapshot, error
 
 // AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature.
 func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
-	return s.applyFeature("", in, false)
+	return s.applyFeature(context.Background(), "", in, false)
 }
 
-func (s *Solid) applyFeature(id string, in FeatureInput, edit bool) (out Snapshot, resultErr error) {
+func (s *Solid) applyFeature(parent context.Context, id string, in FeatureInput, edit bool) (out Snapshot, resultErr error) {
 	progress := s.startProgress("重建特征", "正在准备参数…")
 	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
@@ -3184,7 +3184,7 @@ func (s *Solid) applyFeature(id string, in FeatureInput, edit bool) (out Snapsho
 		label = "修改"
 	}
 	previous := trial.partBuild
-	err = s.runPartJobLocked(context.Background(), t, progress, func(ctx context.Context, activate partActivator) error {
+	err = s.runPartJobLocked(parent, t, progress, func(ctx context.Context, activate partActivator) error {
 		doc, err := before.Restore()
 		if err != nil {
 			return err
@@ -3243,7 +3243,7 @@ func (s *Solid) GetFeature(id string) (FeatureInput, error) {
 
 // UpdateFeature edits a feature's parameters and rebuilds the history.
 func (s *Solid) UpdateFeature(id string, in FeatureInput) (Snapshot, error) {
-	return s.applyFeature(id, in, true)
+	return s.applyFeature(context.Background(), id, in, true)
 }
 
 // PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature.
@@ -3254,13 +3254,44 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 		s.mu.Unlock()
 		return FeaturePreview{Bodies: []BodyView{}, Op: in.Op, Error: err.Error(), Warnings: []string{}}, nil
 	}
+	if _, busy := s.rebuilds[t]; busy {
+		s.mu.Unlock()
+		return FeaturePreview{}, context.Canceled
+	}
+	doc, err := t.partDoc.RebuildInput()
+	if err != nil {
+		s.mu.Unlock()
+		return FeaturePreview{}, err
+	}
+	trial := docTab{partDoc: doc, partBuild: t.partBuild, editID: t.editID}
+	consumed := make(map[string]bool)
+	if in.EditID != "" && t.partBuild != nil {
+		for _, surface := range t.partBuild.Surfaces {
+			consumed[surface.ID] = surface.ConsumedBy != ""
+		}
+	}
+	if t.preview != nil {
+		t.preview.cancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &partPreviewJob{cancel: cancel}
+	t.preview = job
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		if t.preview == job {
+			t.preview = nil
+		}
+		s.mu.Unlock()
+	}()
+
 	previewID := in.EditID
 	if previewID == "" {
 		previewID = "preview"
 	}
-	f, err := s.featureFromInput(t, previewID, in)
+	f, err := s.featureFromInput(&trial, previewID, in)
 	if err != nil {
-		s.mu.Unlock()
 		return FeaturePreview{
 			Bodies:   []BodyView{},
 			Op:       in.Op,
@@ -3269,14 +3300,17 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 		}, nil
 	}
 	f.Name = "预览"
-	res, err := t.partDoc.PreviewFeature(f)
-	boundaries := t.partDoc.BlendBoundaryPaths(f)
+	boundaries := doc.BlendBoundaryPaths(f)
+	res, err := doc.StageFeatureContext(ctx, f, doc.Feature(f.ID) != nil, trial.partBuild, nil)
+	if ctx.Err() != nil {
+		return FeaturePreview{}, ctx.Err()
+	}
 	var sources []BodyView
 	if err == nil && len(boundaries) > 0 && in.EditID != "" {
 		// A downstream knit has hidden the source sheets. Use the
 		// original inputs for context without changing their visibility.
 		for _, id := range f.SurfaceIDs {
-			if prior := t.partBuild.Surface(id); prior != nil && prior.ConsumedBy != "" {
+			if consumed[id] {
 				if info := res.Surface(id); info != nil {
 					view := surfaceView(nil, res, *info)
 					view.Hidden = false
@@ -3285,7 +3319,6 @@ func (s *Solid) PreviewFeature(in FeatureInput) (FeaturePreview, error) {
 			}
 		}
 	}
-	s.mu.Unlock()
 	if err != nil {
 		var warn []string
 		if res != nil {
@@ -4360,10 +4393,6 @@ func (s *Solid) RaiseMessage(text string) Snapshot {
 }
 
 // --- internals ---
-
-func stageFeature(t *docTab, f *cad.Feature, edit bool) error {
-	return stageFeatureContext(context.Background(), t, f, edit, nil)
-}
 
 func stageFeatureContext(ctx context.Context, t *docTab, f *cad.Feature, edit bool, progress func(int, int)) error {
 	build, err := t.partDoc.StageFeatureWithProbe(ctx, f, edit, t.partBuild, progress, exchange.ScaleProbe(ctx))

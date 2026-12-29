@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"fmt"
 	"math"
 )
@@ -110,7 +111,7 @@ func (p detailPick) roundCutter(id string) (*Mesh, float64) {
 
 // BuildFullRoundFillet resolves the side, centre and opposite side on
 // the unmodified input, then removes a single circular-section cutter.
-func (d *Document) BuildFullRoundFillet(f *Feature, res *BuildResult) (*Mesh, error) {
+func (d *Document) buildFullRoundFillet(ctx context.Context, f *Feature, res *BuildResult) (*Mesh, error) {
 	refs := f.Faces
 	if len(refs) == 0 {
 		refs = f.TargetFaces
@@ -136,7 +137,10 @@ func (d *Document) BuildFullRoundFillet(f *Feature, res *BuildResult) (*Mesh, er
 		if cutter == nil || cutter.Volume() <= 1e-9 {
 			return nil, fmt.Errorf("完整圆角切削体退化")
 		}
-		result := Subtract(body, cutter)
+		result, _ := refineBooleanContext(ctx, body, cutter, boolSubtract)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if result == nil || result.Volume() < 1e-9 || math.Abs(body.Volume()-result.Volume()-want) > math.Max(1e-5, want*1e-4) {
 			return nil, fmt.Errorf("完整圆角切削超出邻面或受到孔、凹槽干涉")
 		}

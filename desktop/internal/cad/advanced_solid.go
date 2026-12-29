@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math"
@@ -229,7 +230,7 @@ func stationRadii(stations, slopes []float64) []float64 {
 
 // The selected logical edge runs Start to End. Structural edges may be
 // reversed to keep adjacent face normals in winding order.
-func applyStationFillet(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRef) (*Mesh, error) {
+func applyStationFillet(ctx context.Context, f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRef) (*Mesh, error) {
 	picks := make([]detailPick, len(hits))
 	exactable := true
 	stations, slopes, maxR := f.filletLaw()
@@ -273,9 +274,12 @@ func applyStationFillet(f *Feature, res *BuildResult, hits []detailEdge, refs []
 		body := bodies[h.body]
 		var result *Mesh
 		if h.straight.Convex {
-			result = Subtract(body, tool)
+			result, _ = refineBooleanContext(ctx, body, tool, boolSubtract)
 		} else {
-			result = Union(body, tool)
+			result, _ = refineBooleanContext(ctx, body, tool, boolUnion)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		delta := body.Volume() - result.Volume()
 		if !h.straight.Convex {

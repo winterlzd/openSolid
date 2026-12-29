@@ -625,8 +625,11 @@ func (d *Document) rebuildWithScale(previous *rebuildCache, keepCache bool, init
 			case f.SourceFeature != "" && res.Surface(f.SourceFeature) != nil:
 				err = fmt.Errorf("实体特征不能使用未封闭的源曲面")
 			default:
-				mesh, err = d.featureMesh(f, res)
+				mesh, err = d.featureMeshContext(ctx, f, res)
 			}
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 		if err == nil {
 			err = f.bindProfileNames(mesh)
@@ -710,7 +713,10 @@ func (d *Document) rebuildWithScale(previous *rebuildCache, keepCache bool, init
 				break
 			}
 			for i := range res.Bodies {
-				res.Bodies[i] = Subtract(res.Bodies[i], mesh)
+				res.Bodies[i], _ = refineBooleanContext(ctx, res.Bodies[i], mesh, boolSubtract)
+				if ctx.Err() != nil {
+					return nil
+				}
 			}
 		case ops == "detail":
 			// already applied in place
@@ -906,6 +912,10 @@ func projectSketchPlaneOnto(cur Plane, targetOrigin, targetNormal Vec3) Plane {
 }
 
 func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
+	return d.featureMeshContext(context.Background(), f, res)
+}
+
+func (d *Document) featureMeshContext(ctx context.Context, f *Feature, res *BuildResult) (*Mesh, error) {
 	switch f.Kind {
 	case FeatSheet:
 		if f.Sheet == nil || d.Imported != nil || d.Features[0].ID != f.ID {
@@ -961,10 +971,10 @@ func (d *Document) featureMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		return res.patternCopies(f, src, items)
 	case FeatChamfer, FeatFillet:
 		if len(res.Bodies) <= 1 {
-			return d.detailMesh(f, res)
+			return d.detailMesh(ctx, f, res)
 		}
 		before := slices.Clone(res.Bodies)
-		effect, err := d.detailMesh(f, res)
+		effect, err := d.detailMesh(ctx, f, res)
 		if err == nil {
 			res.captureEdges(f, before)
 		}

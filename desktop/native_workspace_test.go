@@ -156,7 +156,20 @@ func TestNativeSketchFlyoutIcon(t *testing.T) {
 		}}, "large")
 	}, 480, 360)
 	defer checkBindings(t, tt)
-	if err := tt.Click("矩形" + tr("选项")); err != nil {
+	label := tr("矩形") + tr("选项")
+	button, ok := tt.Find(label)
+	if !ok {
+		t.Fatal("missing rectangle flyout button")
+	}
+	if err := tt.Hover(label); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	tip, ok := tt.AccessByRole(ui.RoleTooltip, label)
+	if !ok || tip.Bounds.Y < button.Y+button.H {
+		t.Fatalf("flyout tooltip should open below the button: button=%v tooltip=%v", button, tip.Bounds)
+	}
+	if err := tt.Click(label); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)

@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"fmt"
 	"math"
 )
@@ -307,6 +308,10 @@ func FilletCutter(e StructuralEdge, r float64) *Mesh {
 // applyCurvedChainDetail sweeps a chamfer or rolling-ball fillet smoothly along a
 // curved EdgeGroup (circle/arc/polyline) and applies it to body.
 func applyCurvedChainDetail(body *Mesh, eg EdgeGroup, isFillet bool, d1, d2 float64, featureID string) (*Mesh, *Mesh, error) {
+	return applyCurvedChainDetailContext(context.Background(), body, eg, isFillet, d1, d2, featureID)
+}
+
+func applyCurvedChainDetailContext(ctx context.Context, body *Mesh, eg EdgeGroup, isFillet bool, d1, d2 float64, featureID string) (*Mesh, *Mesh, error) {
 	if len(eg.Points) < 2 {
 		return body, nil, fmt.Errorf("曲线边线点数不足")
 	}
@@ -503,11 +508,11 @@ func applyCurvedChainDetail(body *Mesh, eg EdgeGroup, isFillet bool, d1, d2 floa
 	isConvex := convexCount >= concaveCount
 	var updated *Mesh
 	if isConvex {
-		updated = Subtract(body, tool)
+		updated, _ = refineBooleanContext(ctx, body, tool, boolSubtract)
 	} else {
-		updated = Union(body, tool)
+		updated, _ = refineBooleanContext(ctx, body, tool, boolUnion)
 	}
-	return updated, tool, nil
+	return updated, tool, ctx.Err()
 }
 
 // MatchEdge finds any structural edge (convex OR concave) matching ref by TopoID or proximity.

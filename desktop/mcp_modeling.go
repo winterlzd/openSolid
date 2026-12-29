@@ -434,7 +434,7 @@ func beginPartTrial(t *docTab, state *cad.PartCheckpoint) (func(), error) {
 
 // Run OCCT once for the completed batch, including previews, before any
 // undo frame, notification or linked-document update becomes observable.
-func validateMCPKernel(t *docTab, previous *cad.BuildResult, require, strict bool) *mcp.ToolResult {
+func validateMCPKernel(ctx context.Context, t *docTab, previous *cad.BuildResult, require, strict bool) *mcp.ToolResult {
 	if require {
 		t.partDoc.RequireExact = true
 	}
@@ -443,7 +443,10 @@ func validateMCPKernel(t *docTab, previous *cad.BuildResult, require, strict boo
 		guarded := *t.partBuild
 		previous = &guarded
 	}
-	if err := exchange.ActivatePart(t.partDoc, t.partBuild, previous); err != nil {
+	if err := exchange.ActivatePartContext(ctx, t.partDoc, t.partBuild, previous); err != nil {
+		if ctx.Err() != nil {
+			return mcp.ErrorResult(ctx.Err().Error())
+		}
 		k := t.partBuild.Kernel
 		return mcp.JSONErrorResult("exact_rebuild_failed", err.Error(), map[string]any{
 			"featureId": k.FeatureID, "rolledBack": true, "retried": k.Retried, "reusedSteps": k.ReusedSteps,
@@ -489,7 +492,7 @@ func (a *mcpAdapter) publishChangeLocked(omitBodies bool) int {
 	return change.Revision
 }
 
-func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+func (a *mcpAdapter) handleCreatePrimitive(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, decodeRep, err := decodePrimitiveArgs(raw)
 	if err != nil {
 		return nil, err
@@ -536,7 +539,7 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 		return mcp.ErrorResult(msg), nil
 	}
 
-	if failure := validateMCPKernel(t, previousBuild, args.RequireExact, args.Strict); failure != nil {
+	if failure := validateMCPKernel(ctx, t, previousBuild, args.RequireExact, args.Strict); failure != nil {
 		rollback()
 		a.svc.mu.Unlock()
 		return failure, nil
@@ -563,7 +566,7 @@ func (a *mcpAdapter) handleCreatePrimitive(_ context.Context, raw json.RawMessag
 	return mcp.JSONResult(summary), nil
 }
 
-func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
+func (a *mcpAdapter) handleCreateFeature(ctx context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
 	args, decodeRep, err := decodeFeatureArgs(raw)
 	if err != nil {
 		return nil, err
@@ -589,7 +592,7 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 	if args.RequireExact {
 		t.partDoc.RequireExact = true
 	}
-	fid, err := a.execFeatureLocked(t, args)
+	fid, err := a.execFeatureLocked(ctx, t, args)
 	if err != nil {
 		rollback()
 		msg := appendDecodeWarningsToError(formatGuidanceErrorLocked(t, "create_feature", args.Kind, err), decodeRep.Warnings)
@@ -610,7 +613,7 @@ func (a *mcpAdapter) handleCreateFeature(_ context.Context, raw json.RawMessage)
 		return mcp.ErrorResult(msg), nil
 	}
 
-	if failure := validateMCPKernel(t, previousBuild, args.RequireExact, args.Strict); failure != nil {
+	if failure := validateMCPKernel(ctx, t, previousBuild, args.RequireExact, args.Strict); failure != nil {
 		rollback()
 		a.svc.mu.Unlock()
 		return failure, nil
@@ -868,7 +871,12 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		// Keep the previous immutable build for diagnostics without scanning
 		// every mesh on the successful path.
 		previousBuild := t.partBuild
-		id, opWarns, oerr := a.execBatchOpLocked(t, opType, payload, args.Strict, opIDs[:idx])
+		id, opWarns, oerr := a.execBatchOpLocked(ctx, t, opType, payload, args.Strict, opIDs[:idx])
+		if ctx.Err() != nil {
+			rollbackBatchLocked()
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(ctx.Err().Error()), nil
+		}
 		if oerr != nil {
 			if undoOp != nil {
 				undoOp()
@@ -930,7 +938,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
 	}
-	if failure := validateMCPKernel(t, previousBuild, args.RequireExact, args.Strict); failure != nil {
+	if failure := validateMCPKernel(ctx, t, previousBuild, args.RequireExact, args.Strict); failure != nil {
 		rollbackBatchLocked()
 		a.svc.mu.Unlock()
 		return failure, nil
@@ -1093,7 +1101,7 @@ func resolveDesignRefs(doc *cad.Document, previous []string, parameters map[stri
 	return nil
 }
 
-func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.RawMessage, strict bool, previous []string) (string, []string, error) {
+func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType string, payload json.RawMessage, strict bool, previous []string) (string, []string, error) {
 	switch opType {
 	case "primitive":
 		p, rep, err := decodePrimitiveArgs(payload)
@@ -1172,7 +1180,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if f.RequireExact {
 			t.partDoc.RequireExact = true
 		}
-		id, err := a.execFeatureLocked(t, f)
+		id, err := a.execFeatureLocked(ctx, t, f)
 		if err != nil {
 			return "", rep.Warnings, err
 		}
@@ -1249,7 +1257,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		}
 		return doc.Design.ActiveID, nil, nil
 	case "pmi":
-		id, err := a.execManageFeatureLocked(t, mcpManageFeatureArgs{Action: "pmi", Params: payload})
+		id, err := a.execManageFeatureLocked(ctx, t, mcpManageFeatureArgs{Action: "pmi", Params: payload})
 		return id, nil, err
 	case "manage_feature":
 		var m mcpManageFeatureArgs
@@ -1262,7 +1270,7 @@ func (a *mcpAdapter) execBatchOpLocked(t *docTab, opType string, payload json.Ra
 		if m.FeatureID == "$last" && len(t.partDoc.Features) > 0 {
 			m.FeatureID = t.partDoc.Features[len(t.partDoc.Features)-1].ID
 		}
-		id, err := a.execManageFeatureLocked(t, m)
+		id, err := a.execManageFeatureLocked(ctx, t, m)
 		return id, nil, err
 	case "sketch":
 		sk, rep, err := decodeSketchArgs(payload)
@@ -2423,7 +2431,7 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 	} else {
 		feat.Name = a.svc.featureName(t, feat)
 	}
-	return a.appendAndRebuildFeatureLocked(t, feat)
+	return a.appendAndRebuildFeatureLocked(context.Background(), t, feat)
 }
 
 // --- Sketchless / Parametric Feature Execution ---
@@ -2703,7 +2711,7 @@ func mcpResolveProfilePoints(sk *cad.Sketch, coords [][]*float64) ([]string, err
 	return sk.PickProfileCells(points)
 }
 
-func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, error) {
+func (a *mcpAdapter) execFeatureLocked(ctx context.Context, t *docTab, args mcpFeatureArgs) (string, error) {
 	doc := t.partDoc
 	kind := cad.FeatureKind(strings.TrimSpace(args.Kind))
 	if args.ContourPoints != nil && (kind != cad.FeatExtrude && kind != cad.FeatRevolve || args.Thin || args.ContourIDs != nil || len(args.ProfileSketchIDs) > 0 || args.Regions != nil) {
@@ -3696,11 +3704,11 @@ func (a *mcpAdapter) execFeatureLocked(t *docTab, args mcpFeatureArgs) (string, 
 	} else {
 		feat.Name = a.svc.featureName(t, feat)
 	}
-	return a.appendAndRebuildFeatureLocked(t, feat)
+	return a.appendAndRebuildFeatureLocked(ctx, t, feat)
 }
 
-func (a *mcpAdapter) appendAndRebuildFeatureLocked(t *docTab, f *cad.Feature) (string, error) {
-	if err := stageFeature(t, f, false); err != nil {
+func (a *mcpAdapter) appendAndRebuildFeatureLocked(ctx context.Context, t *docTab, f *cad.Feature) (string, error) {
+	if err := stageFeatureContext(ctx, t, f, false, nil); err != nil {
 		return "", err
 	}
 	t.editID, t.sketchSession, t.dragSession = "", nil, nil
@@ -4900,7 +4908,7 @@ func (a *mcpAdapter) updateDimension(args mcpSketchArgs, guard mcpRevisionGuard,
 	}
 	var delta *float64
 	if rebuild {
-		if failure := validateMCPKernel(t, previous, false, false); failure != nil {
+		if failure := validateMCPKernel(context.Background(), t, previous, false, false); failure != nil {
 			rollback()
 			s.mu.Unlock()
 			return failure

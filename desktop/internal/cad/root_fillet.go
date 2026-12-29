@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -210,7 +211,7 @@ func (rr rootRoll) preview(m *Mesh, e StructuralEdge) (*Mesh, error) {
 // On transformed parts two coincident end caps can differ by a few ulps
 // in world coordinates. If co-refinement leaves an open seam, work in the
 // support frame and snap only floating-point noise well below weld tolerance.
-func (rr rootRoll) mergePreview(base, tool *Mesh) *Mesh {
+func (rr rootRoll) mergePreview(ctx context.Context, base, tool *Mesh) *Mesh {
 	validate := func(b *Mesh, contact bool) bool {
 		if !contact || b == nil {
 			return false
@@ -218,8 +219,11 @@ func (rr rootRoll) mergePreview(base, tool *Mesh) *Mesh {
 		d := b.Diagnose()
 		return !d.Inverted && d.OpenEdges == 0 && d.NonManifoldEdges == 0 && d.Volume > base.Volume()
 	}
-	if b, contact := refineBoolean(base, tool, boolUnion); validate(b, contact) {
+	if b, contact := refineBooleanContext(ctx, base, tool, boolUnion); validate(b, contact) {
 		return b
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	z := rr.flat.Normal.Unit()
 	y := z.Cross(rr.side).Unit()
@@ -233,7 +237,7 @@ func (rr rootRoll) mergePreview(base, tool *Mesh) *Mesh {
 		return t
 	}
 	a, b := transform(base), transform(tool)
-	merged, contact := refineBoolean(a, b, boolUnion)
+	merged, contact := refineBooleanContext(ctx, a, b, boolUnion)
 	if !validate(merged, contact) {
 		// Near the tangent line, two intersections can fall into a single
 		// absolute weld cell. Use a finer cell by changing units only in
@@ -255,7 +259,7 @@ func (rr rootRoll) mergePreview(base, tool *Mesh) *Mesh {
 		}
 		rescale(a, scale)
 		rescale(b, scale)
-		merged, contact = refineBoolean(a, b, boolUnion)
+		merged, contact = refineBooleanContext(ctx, a, b, boolUnion)
 		if merged == nil {
 			return nil
 		}

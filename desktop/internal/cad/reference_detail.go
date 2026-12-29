@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -177,9 +178,8 @@ type detailEdge struct {
 	curve     *EdgeGroup
 }
 
-func resolveDetailEdges(res *BuildResult, refs []EdgeRef) ([]detailEdge, []EdgeRef, error) {
+func resolveDetailEdges(ctx context.Context, res *BuildResult, refs []EdgeRef, set topologySet) ([]detailEdge, []EdgeRef, error) {
 	bodies := res.Bodies
-	var set topologySet
 	structural := make(map[int][]StructuralEdge)
 	edges := func(i int) []StructuralEdge {
 		if _, ok := structural[i]; !ok {
@@ -191,10 +191,10 @@ func resolveDetailEdges(res *BuildResult, refs []EdgeRef) ([]detailEdge, []EdgeR
 	var hits []detailEdge
 	seen := map[TopoID]bool{}
 	for i, ref := range refs {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		if ref.TopoID != "" {
-			if set == nil {
-				set = sourceTopology(bodies)
-			}
 			eg, bi, err := res.resolveEdge(set, ref.TopoID)
 			if err != nil {
 				return nil, nil, err
@@ -233,17 +233,21 @@ func resolveDetailEdges(res *BuildResult, refs []EdgeRef) ([]detailEdge, []EdgeR
 
 // Resolve all selectors against the same prefix. Do not publish any new
 // body or update any stored selector if a later cutter fails.
-func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
+func (d *Document) detailMesh(ctx context.Context, f *Feature, res *BuildResult) (*Mesh, error) {
 	// port-part-adv: Full-Round Fillet across 3 adjacent faces.
 	if f.Kind == FeatFillet && f.FilletType == "full_round" {
-		return d.BuildFullRoundFillet(f, res)
+		return d.buildFullRoundFillet(ctx, f, res)
 	}
 	if len(f.Edges) == 0 {
 		return nil, fmt.Errorf("未选择边线")
 	}
 	fillet := f.Kind == FeatFillet
 	isVarFillet := fillet && f.FilletType == "variable" // port-part-adv
-	hits, refs, err := resolveDetailEdges(res, f.Edges)
+	var set topologySet
+	if slices.ContainsFunc(f.Edges, func(ref EdgeRef) bool { return ref.TopoID != "" }) {
+		set = sourceTopology(res.Bodies)
+	}
+	hits, refs, err := resolveDetailEdges(ctx, res, f.Edges, set)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +256,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		// minimum radius retain the previous preview-only behavior.
 		stations, _, _ := f.filletLaw()
 		if len(f.RadiusStations) > 0 || stations != nil && !slices.ContainsFunc(hits, func(h detailEdge) bool { return h.curve != nil }) {
-			return applyStationFillet(f, res, hits, refs)
+			return applyStationFillet(ctx, f, res, hits, refs)
 		}
 		if f.RadiusStart <= 0 && f.RadiusEnd <= 0 {
 			return nil, fmt.Errorf("变量圆角起始或结束半径必须大于 0")
@@ -261,12 +265,15 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		effect := &Mesh{}
 		straightIndex := 0
 		for _, hit := range hits {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			if hit.curve != nil {
 				r := math.Max(f.RadiusStart, f.RadiusEnd)
 				if f.RadiusMid > r {
 					r = f.RadiusMid
 				}
-				b, tool, cerr := applyCurvedChainDetail(bodies[hit.body], *hit.curve, true, r, r, f.ID)
+				b, tool, cerr := applyCurvedChainDetailContext(ctx, bodies[hit.body], *hit.curve, true, r, r, f.ID)
 				if cerr != nil {
 					return nil, fmt.Errorf("边线 %s，%w", hit.curve.ID, cerr)
 				}
@@ -284,9 +291,12 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 			retagMeshFeature(tool, f.ID, fmt.Sprintf("e%d", straightIndex))
 			straightIndex++
 			if hit.straight.Convex {
-				bodies[hit.body] = Subtract(bodies[hit.body], tool)
+				bodies[hit.body], _ = refineBooleanContext(ctx, bodies[hit.body], tool, boolSubtract)
 			} else {
-				bodies[hit.body] = Union(bodies[hit.body], tool)
+				bodies[hit.body], _ = refineBooleanContext(ctx, bodies[hit.body], tool, boolUnion)
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			effect.Append(tool)
 		}
@@ -296,7 +306,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		res.Bodies, f.Edges = bodies, refs
 		return effect, nil
 	}
-	if effect, handled, e := trySmoothRim(f, res, hits, refs); handled {
+	if effect, handled, e := trySmoothRim(f, res, hits, refs, set); handled {
 		return effect, e
 	}
 	picks := make([]detailPick, len(hits))
@@ -337,7 +347,7 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		if hit.curve == nil {
 			continue
 		}
-		b, tool, err := applyCurvedChainDetail(bodies[hit.body], *hit.curve, fillet, picks[hit.index].d1, picks[hit.index].d2, f.ID)
+		b, tool, err := applyCurvedChainDetailContext(ctx, bodies[hit.body], *hit.curve, fillet, picks[hit.index].d1, picks[hit.index].d2, f.ID)
 		if err != nil {
 			return nil, fmt.Errorf("边线 %s，%w", hit.curve.ID, err)
 		}
@@ -349,6 +359,9 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 	}
 	straightIndex := 0
 	for _, hit := range hits {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if hit.curve != nil {
 			continue
 		}
@@ -370,14 +383,14 @@ func (d *Document) detailMesh(f *Feature, res *BuildResult) (*Mesh, error) {
 		retagMeshFeature(tool, f.ID, fmt.Sprintf("e%d", straightIndex))
 		straightIndex++
 		if hit.straight.Convex {
-			bodies[hit.body] = Subtract(bodies[hit.body], tool)
+			bodies[hit.body], _ = refineBooleanContext(ctx, bodies[hit.body], tool, boolSubtract)
 		} else if roll, ok := rolls[hit.index]; ok {
-			bodies[hit.body] = roll.mergePreview(bodies[hit.body], tool)
+			bodies[hit.body] = roll.mergePreview(ctx, bodies[hit.body], tool)
 			if bodies[hit.body] == nil {
 				return nil, fmt.Errorf("第 %d 条边线的柱根圆角未形成封闭的单一接触区域", hit.index+1)
 			}
 		} else {
-			bodies[hit.body] = Union(bodies[hit.body], tool)
+			bodies[hit.body], _ = refineBooleanContext(ctx, bodies[hit.body], tool, boolUnion)
 		}
 		effect.Append(tool)
 	}

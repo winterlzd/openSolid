@@ -289,7 +289,7 @@ func smoothHollow(b *Mesh, f *Feature, refs []FaceRef) (*Mesh, *Mesh, error) {
 	return nil, nil, nil
 }
 
-func trySmoothRim(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRef) (*Mesh, bool, error) {
+func trySmoothRim(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRef, set topologySet) (*Mesh, bool, error) {
 	if len(hits) == 0 || refs[0].TopoID == "" {
 		return nil, false, nil
 	}
@@ -300,7 +300,7 @@ func trySmoothRim(f *Feature, res *BuildResult, hits []detailEdge, refs []EdgeRe
 		}
 	}
 	body := res.Bodies[bi]
-	b := body.BuildTessellation("detail")
+	b := set[bi]
 	for _, seed := range b.EdgeGroups {
 		if seed.ID != refs[0].TopoID {
 			continue
