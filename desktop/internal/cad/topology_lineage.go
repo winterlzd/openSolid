@@ -25,7 +25,7 @@ func (id TopoID) SupportFaces() []TopoID {
 		return []TopoID{a, b}
 	}
 	if vertex, ok := parseVertexName(id); ok {
-		return vertex.faces[:]
+		return vertex.supports()
 	}
 	return nil
 }
@@ -104,7 +104,7 @@ func (b *BuildResult) resolveVertex(set topologySet, id TopoID) (Vec3, TopoID, e
 }
 
 // A vertex selected by name does not own a particular incident edge. Find
-// the canonical edge, then verify all three supports at one of its ends.
+// the canonical edge, then verify every support at one of its ends.
 // For a curved rim the cap is always first, avoiding the branched joint.
 func (b *BuildResult) vertexSource(set topologySet, id TopoID) (Vec3, TopoID, EdgeGroup, error) {
 	if b != nil && (b.Retained || b.HistoryLimited) {
@@ -115,7 +115,7 @@ func (b *BuildResult) vertexSource(set topologySet, id TopoID) (Vec3, TopoID, Ed
 		return Vec3{}, "", EdgeGroup{}, err
 	}
 	faces := live.SupportFaces()
-	if len(faces) != 3 {
+	if len(faces) < 3 {
 		return Vec3{}, "", EdgeGroup{}, fmt.Errorf("顶点 %s 的来源面无效", id)
 	}
 	e, i, err := set.edge(makeEdgeID(faces[0], faces[1], 0))
@@ -258,7 +258,7 @@ func (b *BuildResult) faceLineage(id TopoID) TopoRefOutcome {
 // Intersect actual trimmed boundaries, never the Cartesian product of split
 // faces. Even if there is only one surviving endpoint it is a manual choice.
 func (b *BuildResult) boundaryCandidates(out TopoRefOutcome, names ...TopoID) TopoRefOutcome {
-	var groups [3]faceSet
+	var groups [4]faceSet
 	status := TopoRefSplit
 	for i, name := range names {
 		v := b.faceLineage(name)
@@ -301,6 +301,24 @@ func (b *BuildResult) boundaryCandidates(out TopoRefOutcome, names ...TopoID) To
 			// Each supporting face must explain a different incident plane.
 			// Two old supports may have merged into the same survivor.
 			faces := vertex.SupportFaces()
+			if len(faces) != len(names) {
+				continue
+			}
+			if len(faces) == 4 {
+				// Keep upper/lower pairs together, preserving the signed
+				// branch under a swap of both pairs.
+				old, _ := parseVertexName(out.OldTopoID)
+				next, _ := parseVertexName(vertex)
+				offset := 0
+				if old.rim != next.rim {
+					offset = 2
+				}
+				if groups[0][faces[offset]] && groups[1][faces[offset+1]] &&
+					groups[2][faces[2-offset]] && groups[3][faces[3-offset]] {
+					out.Candidates = append(out.Candidates, vertex)
+				}
+				continue
+			}
 			for i, f := range faces {
 				p, q := faces[(i+1)%3], faces[(i+2)%3]
 				if groups[2][f] && (groups[0][p] && groups[1][q] || groups[0][q] && groups[1][p]) {
@@ -328,7 +346,7 @@ func (b *BuildResult) Descendants(id TopoID) TopoRefOutcome {
 		}
 		_, live, err := b.resolveVertex(b.BodyTess, id)
 		if err != nil {
-			if names := id.SupportFaces(); len(names) == 3 {
+			if names := id.SupportFaces(); len(names) >= 3 {
 				return b.boundaryCandidates(out, names...)
 			}
 			return out

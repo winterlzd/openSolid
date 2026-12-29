@@ -106,6 +106,18 @@ async function extrusionLimits() {
   assert.match(point.startVertexId,/^vertex:/);
   assert.ok(Math.abs(point.pos.z-5)<1e-6);
 
+  const seam = lensState.bodies[0].edgeGroups.find(e=>e.curveKind==="arc" && Math.abs(e.a.z)<1e-7 && Math.abs(e.b.z)<1e-7);
+  assert.ok(seam?.topoId);
+  await command("ref:point");
+  await page.selectOption("#datum-kind","edge");
+  await page.selectOption("#datum-edgeId",seam.topoId);
+  await page.click("[data-percent='0']");
+  await page.click("#pm-ok");
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+  const neutral = (await rpc("State")).datums.find(d=>d.input.edgeId===seam.topoId);
+  assert.match(neutral.vertexId,/\|waist[+-]$/);
+  assert.ok(Math.abs(neutral.pos.z)<1e-7 && Math.abs(Math.abs(neutral.pos.y)-8)<1e-6);
+
   // An L has an unambiguous concave corner at the centre of its fitted
   // front view. Both the planar target and the vertex must be mouse picks.
   await reset();

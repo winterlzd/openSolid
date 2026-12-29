@@ -2816,7 +2816,7 @@ func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage
 }
 
 func checkMCPVertexTarget(in *FeatureInput) error {
-	if len(in.TargetFaces) != 1 || len(in.TargetFaces[0].TopoID.SupportFaces()) != 3 || in.Both || in.Through || in.Midplane || in.Depth2 != 0 || in.Draft2 != 0 {
+	if len(in.TargetFaces) != 1 || len(in.TargetFaces[0].TopoID.SupportFaces()) < 3 || in.Both || in.Through || in.Midplane || in.Depth2 != 0 || in.Draft2 != 0 {
 		return fmt.Errorf("到顶点需要单向拉伸和 inspect edges 返回的一个顶点 ID（targetVertexId）")
 	}
 	return nil

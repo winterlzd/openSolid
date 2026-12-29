@@ -19,7 +19,7 @@ func TestNativeRimVertex(t *testing.T) {
 			f.Both, f.Depth2, f.Draft2 = true, 3, 11
 		}
 		var previous *cad.BuildResult
-		var names [4]cad.TopoID
+		var names [6]cad.TopoID
 		for pass, draft := range []float64{8, 0, -4, 7} {
 			f.Draft, f.Depth = draft, 5+float64(pass)/2
 			slices.Reverse(s.Entities)
@@ -42,21 +42,29 @@ func TestNativeRimVertex(t *testing.T) {
 				}
 				for _, p := range []cad.Vec3{e.Start, e.End} {
 					z := p.Sub(s.Plane.Origin).Dot(s.Plane.Normal())
-					if split && math.Abs(z) < 1e-7 { // Four walls meet at the neutral section.
-						if got := display.VertexID(p); got != "" {
-							t.Fatalf("ambiguous waist %s", got)
-						}
-						continue
+					walls := 3
+					if split && math.Abs(z) < 1e-7 {
+						walls = 4
 					}
 					id := display.VertexID(p)
-					if id == "" || id != goTess.VertexID(p) || len(id.SupportFaces()) != 3 {
+					if id == "" || id != goTess.VertexID(p) || len(id.SupportFaces()) != walls {
 						t.Fatalf("split=%v draft=%g %s %v: native=%q authoring=%q", split, draft, e.ID, p, id, goTess.VertexID(p))
 					}
 					slot := 0
 					if s.Plane.ToLocal(p).Y > 0 {
 						slot++
 					}
-					if z > 1 {
+					if walls == 4 {
+						slot += 4
+						end := "start"
+						if p == e.End {
+							end = "end"
+						}
+						ref, err := b.VertexReference(cad.EdgeRef{TopoID: e.ID, A: e.Start, B: e.End, Endpoint: end})
+						if err != nil || ref.TopoID != id || ref.Point.Dist(p) > 1e-7 {
+							t.Fatal("native vertex pick", ref, id, err)
+						}
+					} else if z > 1 {
 						slot += 2
 					}
 					if pass > 0 && names[slot] != id {
@@ -66,8 +74,12 @@ func TestNativeRimVertex(t *testing.T) {
 					seen[id] = true
 				}
 			}
-			if len(seen) != 4 {
-				t.Fatal("missing cap corners", seen)
+			want := 4
+			if split {
+				want = 6
+			}
+			if len(seen) != want {
+				t.Fatal("missing corners", seen)
 			}
 			previous = b
 		}

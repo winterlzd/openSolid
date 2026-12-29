@@ -153,7 +153,7 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		}
 		sources := strings.Split(name, "|")
 		if v, ok := parseVertexName(id); ok {
-			sources = []string{string(v.faces[0]), string(v.faces[1]), string(v.faces[2])}
+			sources = sources[:len(v.supports())]
 		}
 		for _, face := range sources {
 			last := -1

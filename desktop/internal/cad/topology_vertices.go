@@ -10,11 +10,19 @@ import (
 const vertexTol = 1e-7
 
 // Keep the original ordered triple for three planes. At an extrusion
-// rim the cap comes first. The remaining two supports are sorted, and
-// the sign selects one of the two intersections of the section curves.
+// rim the cap comes first. At a split draft waist the faces are paired
+// by profile entity, with the positive sketch side first in each pair.
+// In both cases the first two faces define an unbranched lookup edge.
 type vertexName struct {
-	faces [3]TopoID
+	faces [4]TopoID
 	rim   int8
+}
+
+func (v *vertexName) supports() []TopoID {
+	if v.faces[3] != "" {
+		return v.faces[:]
+	}
+	return v.faces[:3]
 }
 
 func parseVertexName(id TopoID) (vertexName, bool) {
@@ -25,15 +33,27 @@ func parseVertexName(id TopoID) (vertexName, bool) {
 	a, s, _ := strings.Cut(s, "|")
 	b, s, _ := strings.Cut(s, "|")
 	c, side, marked := strings.Cut(s, "|")
-	if a == "" || b == "" || b >= c || a == b || a == c {
+	if a == "" || b == "" || c == "" || a == b || a == c || b == c {
 		return vertexName{}, false
 	}
-	v := vertexName{faces: [3]TopoID{TopoID(a), TopoID(b), TopoID(c)}}
-	switch {
-	case !marked && a < b:
-	case marked && side == "rim+":
+	v := vertexName{faces: [4]TopoID{TopoID(a), TopoID(b), TopoID(c)}}
+	if !marked {
+		return v, a < b && b < c
+	}
+	prefix := "rim"
+	if d, tag, fourth := strings.Cut(side, "|"); fourth {
+		if a >= c || d == "" || d == a || d == b || d == c {
+			return vertexName{}, false
+		}
+		v.faces[3] = TopoID(d)
+		prefix, side = "waist", tag
+	} else if b >= c {
+		return vertexName{}, false
+	}
+	switch side {
+	case prefix + "+":
 		v.rim = 1
-	case marked && side == "rim-":
+	case prefix + "-":
 		v.rim = -1
 	default:
 		return vertexName{}, false
@@ -42,13 +62,18 @@ func parseVertexName(id TopoID) (vertexName, bool) {
 }
 
 func (v vertexName) id() TopoID {
-	var suffix TopoID
-	if v.rim > 0 {
-		suffix = "|rim+"
-	} else if v.rim < 0 {
-		suffix = "|rim-"
+	base := "vertex:" + v.faces[0] + "|" + v.faces[1] + "|" + v.faces[2]
+	if v.rim == 0 {
+		return base
 	}
-	return "vertex:" + v.faces[0] + "|" + v.faces[1] + "|" + v.faces[2] + suffix
+	sign := TopoID("+")
+	if v.rim < 0 {
+		sign = "-"
+	}
+	if v.faces[3] != "" {
+		return base + "|" + v.faces[3] + "|waist" + sign
+	}
+	return base + "|rim" + sign
 }
 
 func (id TopoID) vertexVersion() int {
@@ -70,7 +95,7 @@ func (b *BuildResult) liveVertex(id TopoID) (TopoID, error) {
 		return id, nil
 	}
 	before := v.faces
-	for i, f := range v.faces {
+	for i, f := range v.supports() {
 		next, err := b.liveFace(f)
 		if err != nil {
 			return "", fmt.Errorf("顶点 %s 的相邻%w", id, err)
@@ -83,12 +108,19 @@ func (b *BuildResult) liveVertex(id TopoID) (TopoID, error) {
 	if before == v.faces {
 		return id, nil
 	}
-	f := &v.faces
-	if f[0] == f[1] || f[0] == f[2] || f[1] == f[2] {
-		return "", fmt.Errorf("顶点 %s 的来源面重复或已合并", id)
+	f := v.supports()
+	for i, face := range f {
+		if slices.Contains(f[:i], face) {
+			return "", fmt.Errorf("顶点 %s 的来源面重复或已合并", id)
+		}
 	}
 	if v.rim == 0 {
-		slices.Sort(f[:])
+		slices.Sort(f)
+	} else if len(f) == 4 {
+		if f[0] > f[2] {
+			f[0], f[1], f[2], f[3] = f[2], f[3], f[0], f[1]
+			v.rim = -v.rim
+		}
 	} else if f[1] > f[2] {
 		// Renaming can swap the order of the side supports. Their
 		// cross product changes sign, but the physical corner does not.
@@ -106,15 +138,15 @@ func (t *Tessellation) VertexID(p Vec3) TopoID {
 
 type vertexHit struct {
 	p     Vec3
-	edges [3]*EdgeGroup
+	edges [4]*EdgeGroup
 	n     int
 }
 
 func (v *vertexHit) add(e *EdgeGroup) {
-	if v.n > 3 || v.n > 0 && v.edges[v.n-1] == e {
+	if v.n > len(v.edges) || v.n > 0 && v.edges[v.n-1] == e {
 		return
 	}
-	if v.n < 3 {
+	if v.n < len(v.edges) {
 		v.edges[v.n] = e
 	}
 	v.n++
@@ -226,11 +258,11 @@ func (t *Tessellation) VertexIDs(points []Vec3) map[Vec3]TopoID {
 	faces := make(map[TopoID]*FaceGroup, min(len(t.FaceGroups), len(hits)*3))
 	for i := range hits {
 		v := &hits[i]
-		if v.n != 3 {
+		if v.n != 3 && v.n != 4 {
 			delete(out, v.p)
 			continue
 		}
-		for _, e := range v.edges {
+		for _, e := range v.edges[:v.n] {
 			faces[e.FaceIDs[0]], faces[e.FaceIDs[1]] = nil, nil
 		}
 	}
@@ -250,10 +282,43 @@ func (t *Tessellation) VertexIDs(points []Vec3) map[Vec3]TopoID {
 	for i := range hits {
 		v := &hits[i]
 		if v.n == 3 {
-			out[v.p] = cornerName(v.p, v.edges, faces)
+			out[v.p] = cornerName(v.p, [3]*EdgeGroup(v.edges[:3]), faces)
+		} else if v.n == 4 {
+			out[v.p] = waistCorner(v.p, v.edges, faces)
 		}
 	}
 	return out
+}
+
+// Reject arbitrary branch hashes. Only the tessellator can certify
+// the two signed intersections of the same pair of authored sides.
+func cornerSupports(e *EdgeGroup) (TopoID, TopoID, bool) {
+	if e.Ambiguous || vertexNear(e.Start, e.End) {
+		return "", "", false
+	}
+	key := e.ID
+	if e.profileBranch {
+		const n = 1 + 24 + 3 // @ + endpoint digest + signed branch
+		if len(key) <= n || key[len(key)-n] != '@' {
+			return "", "", false
+		}
+		switch key[len(key)-3:] {
+		case "@p+", "@p-", "@j+", "@j-":
+		default:
+			return "", "", false
+		}
+		for _, c := range key[len(key)-n+1 : len(key)-3] {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return "", "", false
+			}
+		}
+		key = key[:len(key)-n]
+	}
+	a, b, ok := edgeSupports(key)
+	if !ok || e.FaceIDs != [2]TopoID{a, b} && e.FaceIDs != [2]TopoID{b, a} {
+		return "", "", false
+	}
+	return a, b, true
 }
 
 // Each of the three pairs must occur exactly once. A branch can be
@@ -266,29 +331,8 @@ func cornerName(p Vec3, edges [3]*EdgeGroup, faces map[TopoID]*FaceGroup) TopoID
 	}
 	var pairs [3]pair
 	for i, e := range edges {
-		if e.Ambiguous || vertexNear(e.Start, e.End) {
-			return ""
-		}
-		key := e.ID
-		if e.profileBranch {
-			const n = 1 + 24 + 3 // @ + endpoint digest + signed branch
-			if len(key) <= n || key[len(key)-n] != '@' {
-				return ""
-			}
-			switch key[len(key)-3:] {
-			case "@p+", "@p-", "@j+", "@j-":
-			default:
-				return ""
-			}
-			for _, c := range key[len(key)-n+1 : len(key)-3] {
-				if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-					return ""
-				}
-			}
-			key = key[:len(key)-n]
-		}
-		a, b, ok := edgeSupports(key)
-		if !ok || e.FaceIDs != [2]TopoID{a, b} && e.FaceIDs != [2]TopoID{b, a} {
+		a, b, ok := cornerSupports(e)
+		if !ok {
 			return ""
 		}
 		pairs[i] = pair{a, b, e}
@@ -329,7 +373,7 @@ func cornerName(p Vec3, edges [3]*EdgeGroup, faces map[TopoID]*FaceGroup) TopoID
 	if !(math.Abs(fs[0].Normal.Unit().Cross(fs[1].Normal.Unit()).Dot(fs[2].Normal.Unit())) >= 1e-7) {
 		return ""
 	}
-	return vertexName{faces: [3]TopoID{a, b, c}}.id()
+	return vertexName{faces: [4]TopoID{a, b, c}}.id()
 }
 
 // opposite[i] joins the other two faces. Require an authored cap, both
@@ -377,7 +421,7 @@ func rimCorner(p Vec3, faces [3]*FaceGroup, opposite [3]*EdgeGroup) TopoID {
 	if turn < 0 {
 		sign = -1
 	}
-	return vertexName{faces: [3]TopoID{cap.ID, a.ID, b.ID}, rim: sign}.id()
+	return vertexName{faces: [4]TopoID{cap.ID, a.ID, b.ID}, rim: sign}.id()
 }
 
 func rimNormal(p, axis Vec3, wall *FaceGroup, rim *EdgeGroup) (Vec3, bool) {

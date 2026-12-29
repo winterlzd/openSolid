@@ -377,7 +377,7 @@ func (s repairSlot) vertexChoices(set, current *BuildResult) map[TopoID]endpoint
 			// on the same canonical edge used by resolveVertex.
 			if s.point == nil {
 				faces := id.SupportFaces()
-				if len(faces) != 3 || edges[i/2].ID != makeEdgeID(faces[0], faces[1], 0) {
+				if len(faces) < 3 || edges[i/2].ID != makeEdgeID(faces[0], faces[1], 0) {
 					continue
 				}
 			}

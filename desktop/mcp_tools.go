@@ -1978,7 +1978,8 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 		}
 		first := len(out)
 		var points []cad.Vec3
-		var endpoints []int
+		type endpointRow struct{ row, edge int }
+		var endpoints []endpointRow
 		for ei, eg := range ts.EdgeGroups {
 			if featureID != "" && eg.FeatureID != featureID && !strings.Contains(string(eg.ID), featureID+":") {
 				continue
@@ -2006,7 +2007,7 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 			} else if eg.CylinderRoot {
 				item["cylinderRoot"] = true
 			} else if eg.CurveKind == "line" || eg.CurveKind == "arc" || eg.CurveKind == "ellipseArc" || eg.CurveKind == "polyline" {
-				endpoints = append(endpoints, len(out)-first)
+				endpoints = append(endpoints, endpointRow{len(out) - first, ei})
 				points = append(points, eg.Start, eg.End)
 			}
 			if eg.Radius > 0 {
@@ -2023,13 +2024,16 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 			}
 		}
 		vertices := ts.VertexIDs(points)
-		for i, offset := range endpoints {
-			item := out[first+offset]
+		for i, pick := range endpoints {
+			item := out[first+pick.row]
 			if id := vertices[points[i*2]]; id != "" {
 				item["startVertexId"] = id
 			}
 			if id := vertices[points[i*2+1]]; id != "" {
 				item["endVertexId"] = id
+				if ts.EdgeGroups[pick.edge].IsDraftSeam(vertices[points[i*2]], id) {
+					item["neutralSection"] = true
+				}
 			}
 		}
 		if limit > 0 && len(out) >= limit {

@@ -1150,7 +1150,9 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"what":"references","kind":"history","id":"f4:cap_top"}
 ```
 
-`events` 按特征顺序给出 `generated`、`split`、`replaced`、`deleted`，最后追加相邻两次重建中核实的 `merged` 事件。`featureId` 限定产生变化的特征，`start/limit` 按事件分页，每页最多 64 条。用 `inspect` 的 `{"what":"edges","limit":8}` 取得边的 `topoId`，可核对的直边、圆弧和轮廓交线端点另有 `startVertexId`、`endVertexId`。将其中一个值作为 `history` 查询的 `id`，即可查看对应的支撑面事件和该边或顶点的 `resolution`。三平面顶点仍使用 v46 命名。拉伸轮廓的端面和两张解析侧壁可共同定位圆弧端点。三个支撑相同时，`|rim+`、`|rim-` 按截面方向区分两个交点。相切、分裂、重复或四面相交时不自动给出顶点名称。带这种顶点或弧长起点的文件需要 v54。
+`events` 按特征顺序给出 `generated`、`split`、`replaced`、`deleted`，最后追加相邻两次重建中核实的 `merged` 事件。`featureId` 限定产生变化的特征，`start/limit` 按事件分页，每页最多 64 条。用 `inspect` 的 `{"what":"edges","limit":8}` 取得边的 `topoId`，可核对的直边、圆弧和轮廓交线端点另有 `startVertexId`、`endVertexId`。将其中一个值作为 `history` 查询的 `id`，即可查看对应的支撑面事件和该边或顶点的 `resolution`。三平面顶点仍使用 v46 命名。拉伸轮廓的端面和两张解析侧壁可共同定位圆弧端点。三个支撑相同时，`|rim+`、`|rim-` 按截面方向区分两个交点。相切、分裂或重复的支撑不自动命名。带分支顶点或弧长起点的文件需要 v54。
+
+双向拔模的腰线直边或弧线在两个端点均能确认时，`inspect what="edges"` 返回 `neutralSection:true`。每个端点对应四张侧壁，由同一特征的两条源图元分别生成正、负两侧，`|waist+`、`|waist-` 区分截面交点。可直接将返回的顶点 ID 用于 `targetVertexId`、`ref_geom` 或测量。对[双向带孔透镜](testdata/advanced/lens-split-draft.json)，两角点间距为 16 mm。切换至连续斜率时腰线消失，不会自动改绑到端盖。
 
 在 `create_feature` 或 `build_part` 的 `feature` 操作中传 `targetVertexId`，即可按该顶点在拉伸轴上的投影确定终止位置。例如在[透镜样例](testdata/advanced/lens-draft.json)之后，从上端面圆弧取实际的 `startVertexId` 填入下例。新矩形的面积是 6 mm²，深度随透镜变化。此处使用 Front 草图平面。
 

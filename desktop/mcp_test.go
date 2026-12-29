@@ -13251,18 +13251,33 @@ func TestMCPLensSplitDraft(t *testing.T) {
 	if first["both"] != true || num(first, "depth2") != 3 || num(first, "draft2") != 12 || num(first, "draft") != 8 {
 		t.Fatal(first)
 	}
+	var waistIDs []string
 	waist := func() []string {
-		var keys []string
+		var keys, ids []string
 		for _, raw := range c.mustTool("inspect", obj{"what": "edges", "limit": 24})["edges"].([]any) {
 			e := raw.(obj)
 			if e["kind"] != "arc" && e["kind"] != "circle" || math.Abs(e["center"].([]any)[2].(float64)) > 1e-6 {
 				continue
 			}
-			if e["startVertexId"] != nil || e["endVertexId"] != nil {
-				t.Fatal("unnamed four-wall junction", e)
+			if e["kind"] == "circle" {
+				if e["startVertexId"] != nil || e["endVertexId"] != nil || e["neutralSection"] != nil {
+					t.Fatal("closed bore has no corners", e)
+				}
+			} else {
+				a, z := str(e, "startVertexId"), str(e, "endVertexId")
+				if a == z || len(cad.TopoID(a).SupportFaces()) != 4 || len(cad.TopoID(z).SupportFaces()) != 4 || e["neutralSection"] != true {
+					t.Fatal("missing waist names", e)
+				}
+				ids = append(ids, a, z)
 			}
 			keys = append(keys, str(e, "topoId"))
 		}
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		if len(ids) != 2 || waistIDs != nil && !slices.Equal(waistIDs, ids) {
+			t.Fatal("changed waist", waistIDs, ids)
+		}
+		waistIDs = ids
 		slices.Sort(keys)
 		return keys
 	}
@@ -13294,6 +13309,28 @@ func TestMCPLensSplitDraft(t *testing.T) {
 	c.mustTool("manage_feature", update(obj{"endCondition": "twoDir", "depth2": 3, "draft2": 12}))
 	if other := waist(); !slices.Equal(keys, other) {
 		t.Fatalf("lost original waist after re-enabling: %v -> %v", keys, other)
+	}
+	for _, id := range waistIDs {
+		history := c.mustTool("inspect", obj{"what": "references", "kind": "history", "id": id})
+		if len(history["events"].([]any)) != 4 || history["resolution"].(obj)["newTopoId"] != id {
+			t.Fatal(history)
+		}
+	}
+	vertex := func(id string) obj { return obj{"kind": "vertex", "id": id} }
+	m := c.mustTool("inspect", obj{"what": "measure", "refs": []obj{vertex(waistIDs[0]), vertex(waistIDs[1])}})
+	if math.Abs(num(m, "distance")-16) > 1e-7 {
+		t.Fatal("neutral span", m)
+	}
+	ops := []obj{
+		{"type": "ref_geom", "params": obj{"action": "point", "kind": "vertex", "datum": obj{"refs": waistIDs[:1]}}},
+		{"type": "feature", "params": obj{"kind": "extrude", "plane": "front", "offset": -7, "profile": obj{"kind": "rect", "center": []int{30, 0}, "width": 3, "height": 2}, "merge": false, "targetVertexId": waistIDs[0]}},
+	}
+	batch := c.mustTool("build_part", obj{"ops": ops, "requireExact": exchange.Available()})
+	if v := num(batch["summary"].(obj), "volume"); math.Abs(v-got-42) > .001 {
+		t.Fatal("bad waist termination", v, got)
+	}
+	if k := s.State().Datums[0]; k.VertexID != cad.TopoID(waistIDs[0]) || math.Abs(k.Pos.Z) > 1e-7 {
+		t.Fatal(k)
 	}
 }
 
