@@ -7317,6 +7317,9 @@ func TestMCPFilteredSketchInspection(t *testing.T) {
 		if rels := get("relations", sk.Entities[0].ID); len(rels) != 1 || rels[0].(obj)["kind"] != "fixed" {
 			t.Fatal(rels)
 		}
+		if rows := get("projections", ""); len(rows) != 0 {
+			t.Fatal("ordinary geometry returned as a projection", rows)
+		}
 		if ents := get("segments", ""); len(ents) != 2 {
 			t.Fatal(ents)
 		}
@@ -13725,6 +13728,33 @@ func TestMCPProjectionExplicitEnds(t *testing.T) {
 		}
 	}
 	check("start")
+	page := func(args obj) ([]any, obj) {
+		t.Helper()
+		out := c.mustTool("inspect", args)
+		detail := out["sketches"].([]any)[0].(obj)
+		rows := detail["projections"].([]any)
+		if detail["id"] != sid || detail["entities"] != nil || detail["constraints"] != nil || num(detail, "count") != float64(len(rows)) {
+			t.Fatal(detail)
+		}
+		for _, raw := range rows {
+			row := raw.(obj)
+			if row["pts"] != nil || row["sourceKind"] != "line" || row["edgeTopoId"] != edge["topoId"] {
+				t.Fatal("unexpected source detail", row)
+			}
+		}
+		if calls, ok := out["nextInspect"].([]any); ok {
+			return rows, calls[0].(obj)
+		}
+		return rows, nil
+	}
+	first, next := page(obj{"what": "sketches", "kind": "projections", "limit": 1})
+	if len(first) != 1 || first[0].(obj)["id"] != entity || first[0].(obj)["startVertexId"] != edge["startVertexId"] ||
+		next["kind"] != "projections" || next["ifRevision"] != float64(current.Revision) || next["sketchId"] != sid || next["start"] != 1.0 {
+		t.Fatal(first, next)
+	}
+	if last, more := page(next); len(last) != 1 || more != nil || last[0].(obj)["id"] != point || last[0].(obj)["vertexId"] != edge["startVertexId"] {
+		t.Fatal(last, more)
+	}
 	rebind := func(id, end string) obj {
 		return obj{"action": "rebind", "entityIds": []string{id}, "edgeTopoId": edge["topoId"], "edgeEndpoint": end}
 	}
@@ -13742,7 +13772,13 @@ func TestMCPProjectionExplicitEnds(t *testing.T) {
 		c.mustTool("sketch", rebind(id, "end"))
 	}
 	check("end")
+	if _, failed, msg := c.callTool("inspect", next); !failed || !strings.Contains(msg, "revision") {
+		t.Fatal("rebound projections accepted a stale page", msg)
+	}
 	c.mustTool("sketch", obj{"action": "finish"})
+	if saved, more := page(obj{"what": "sketches", "kind": "projections", "sketchId": sid, "id": "$last"}); len(saved) != 1 || more != nil || saved[0].(obj)["vertexId"] != edge["endVertexId"] || saved[0].(obj)["edgeEndpoint"] != "end" {
+		t.Fatal(saved, more)
+	}
 	op := func(args obj) obj { return obj{"type": "sketch", "params": args} }
 	batch := []obj{op(obj{"action": "edit", "sketchId": sid}), op(rebind(point, "start")), op(rebind(entity, "start")), op(obj{"action": "finish"})}
 	rev := s.State().Revision
@@ -13764,6 +13800,14 @@ func TestMCPProjectionExplicitEnds(t *testing.T) {
 	check("start")
 	c.mustTool("workspace", obj{"action": "undo"})
 	check("end")
+	c.mustTool("sketch", obj{"action": "edit", "sketchId": sid})
+	c.mustTool("sketch", obj{"action": "detach", "entityIds": []string{entity}})
+	if rows, more := page(obj{"what": "sketches", "kind": "projections", "limit": 1}); len(rows) != 1 || more != nil || rows[0].(obj)["id"] != point {
+		t.Fatal("detached curve counted in filtered page", rows, more)
+	}
+	if rows, _ := page(obj{"what": "sketches", "kind": "projections", "id": "$1"}); len(rows) != 0 {
+		t.Fatal("detached curve still projected", rows)
+	}
 }
 
 // The partial disks above the first point of contact with z+a*y=c

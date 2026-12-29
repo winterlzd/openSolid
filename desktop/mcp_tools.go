@@ -1839,22 +1839,7 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 }
 
 func describeEntity(e *cad.Entity) map[string]any {
-	item := map[string]any{"id": e.ID, "kind": string(e.Kind)}
-	if ref := e.Projection; ref != nil {
-		item["edgeTopoId"] = ref.EdgeID
-		if ref.Endpoint != "" {
-			item["edgeEndpoint"] = ref.Endpoint
-		}
-		if ref.VertexID != "" {
-			item["vertexId"] = ref.VertexID
-		}
-		if ref.StartVertexID != "" {
-			item["startVertexId"] = ref.StartVertexID
-		}
-		if ref.FaceID != "" {
-			item["faceTopoId"] = ref.FaceID
-		}
-	}
+	item := describeEntitySource(e)
 	if e.Kind == cad.EntityEllipse || e.Kind == cad.EntityPartialEllipse {
 		item["rx"], item["ry"], item["rotation"] = sketchScalar(e.Rx), sketchScalar(e.Ry), e.Rotation
 	}

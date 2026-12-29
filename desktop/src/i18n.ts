@@ -40,6 +40,19 @@ export function displayTitle(title: string): string {
   return title === "*零件" ? t(title) : title;
 }
 
+// Sketch supports can be user-named planes or frames. Only translate built-in
+// labels, including the numeric offset in older free-standing sketches.
+export function displaySupport(
+  sketch: {support: string; supportRef?: {kind: string}},
+  language = typeof document === "undefined" ? "zh-CN" : document.documentElement.lang,
+): string {
+  const { support, supportRef } = sketch;
+  if (supportRef?.kind === "refPlane" || supportRef?.kind === "refFrame") return support;
+  if (support === "实体平面") return translate(support, language);
+  const match = /^(前视基准面|上视基准面|左视基准面|右视基准面)( [+-]?\d+(?:\.\d+)?mm)?$/.exec(support);
+  return match ? translate(match[1]!, language) + (match[2] ?? "") : support;
+}
+
 // Prefer the kernel's English summary. Japanese uses the same counts, so
 // feature names and numerical values never need to be parsed from prose.
 export function readinessText(report: import("./mygo").ExactReadinessSummary, showWarning = false): string {

@@ -191,6 +191,9 @@ func (a *mcpAdapter) inspectPage(args mcpInspectArgs, what string) *mcp.ToolResu
 				detail, more = sketchPage(sk, start, limit)
 			}
 			describeSketchSource(t.partDoc, sk, detail, false)
+			if t.partBuild != nil && t.partBuild.SupportErrors[sk.ID] != "" {
+				detail["supportError"] = t.partBuild.SupportErrors[sk.ID]
+			}
 			if sk.ID == t.editID {
 				detail["solved"], detail["dof"], detail["status"] = t.solve.Solved, t.solve.DOF, t.solve.Status
 			}
@@ -341,9 +344,9 @@ func filteredSketchPage(sk *cad.Sketch, kind, id string, start, limit int) (map[
 		kind = "entities"
 	}
 	switch kind {
-	case "entities", "segments", "points", "relations", "dimensions":
+	case "entities", "segments", "points", "projections", "relations", "dimensions":
 	default:
-		return nil, false, fmt.Errorf("sketches kind must be entities, segments, points, dimensions or relations")
+		return nil, false, fmt.Errorf("sketches kind must be entities, segments, points, projections, dimensions or relations")
 	}
 	constraints := kind == "dimensions" || kind == "relations"
 	if id != "" {
@@ -399,6 +402,9 @@ func filteredSketchPage(sk *cad.Sketch, kind, id string, start, limit int) (map[
 			if kind == "segments" && (e.Kind == cad.EntityPoint || e.Kind == cad.EntityText) {
 				continue
 			}
+			if kind == "projections" && e.Projection == nil {
+				continue
+			}
 			if kind == "points" {
 				if skip >= len(e.Pts) {
 					skip -= len(e.Pts)
@@ -424,6 +430,12 @@ func filteredSketchPage(sk *cad.Sketch, kind, id string, start, limit int) (map[
 					break
 				}
 			} else if take() {
+				if kind == "projections" {
+					item := describeEntitySource(e)
+					item["sourceKind"] = e.Projection.CurveKind
+					rows = append(rows, item)
+					continue
+				}
 				item := describeEntity(e)
 				if sk.SolidWorks != nil && slices.Contains(sk.SolidWorks.ReferenceIDs, e.ID) {
 					item["sourceReference"] = true

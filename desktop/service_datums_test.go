@@ -142,21 +142,43 @@ func TestFrameDrivenCutRebuildAndHistory(t *testing.T) {
 		t.Fatal("expected a named origin", err)
 	}
 	// Files written before named origins save this fixture as v11.
-	// Recover its direction on first rebuild without changing the frame.
-	stored.RefPointByID(origin).StartVertexID = ""
+	// The midpoint already has a direction. Opening and saving it must not
+	// add a dependency on an endpoint or change the frame or file version.
+	savedPoint := stored.RefPointByID(origin)
+	if savedPoint.Forward == nil || savedPoint.StartVertexID != edited.Datums[0].StartVertexID {
+		t.Fatal("missing saved edge direction", savedPoint)
+	}
+	savedPoint.StartVertexID = ""
 	legacy, err := stored.Marshal()
 	if err != nil || !bytes.Contains(legacy, []byte("\"version\": 11")) {
 		t.Fatal("legacy file version", err)
 	}
 	reopened, rebuilt, err := cad.OpenDocument(legacy)
-	if err != nil || len(rebuilt.Warnings) != 0 || math.Abs(rebuilt.Volume-edited.Volume) > 1e-5 ||
-		reopened.RefPointByID(origin).StartVertexID != edited.Datums[0].StartVertexID {
-		t.Fatal("lost legacy point or frame", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rebuilt.Warnings) != 0 || math.Abs(rebuilt.Volume-edited.Volume) > 1e-5 {
+		t.Fatal("legacy notch", rebuilt.Warnings, rebuilt.Volume, edited.Volume)
+	}
+	mid := reopened.RefPointByID(origin)
+	if mid == nil || mid.StartVertexID != "" || mid.Fraction != .5 || mid.Pos.Dist(savedPoint.Pos) > 1e-8 ||
+		mid.Forward == nil || mid.Forward.Dist(*savedPoint.Forward) > 1e-8 || !mid.Hidden {
+		t.Fatal("legacy midpoint", mid, savedPoint)
+	}
+	local := reopened.RefFrameByID(frame)
+	if local == nil || local.OriginID != origin || local.Plane.Origin.Dist(mid.Pos) > 1e-8 ||
+		local.Plane.XDir.Dist(edited.Datums[2].XDir) > 1e-8 || local.Plane.YDir.Dist(edited.Datums[2].YDir) > 1e-8 {
+		t.Fatal("legacy frame", local)
+	}
+	resaved, err := reopened.Marshal()
+	if err != nil || !bytes.Contains(resaved, []byte(`"version": 11`)) {
+		t.Fatal("legacy save changed the file version", err)
 	}
 	s = newSolid()
 	z, err := s.OpenPath(file)
-	if err != nil || len(z.Datums) != 3 || !z.Datums[0].Hidden || z.Datums[2].ID != frame || math.Abs(z.Volume-edited.Volume) > 1e-5 || len(z.Warnings) > 0 {
-		t.Fatal("reopen", err, z.Warnings)
+	if err != nil || len(z.Datums) != 3 || !z.Datums[0].Hidden || z.Datums[2].ID != frame ||
+		z.Datums[0].StartVertexID != edited.Datums[0].StartVertexID || math.Abs(z.Volume-edited.Volume) > 1e-5 || len(z.Warnings) > 0 {
+		t.Fatal("reopen", err, z.Warnings, z.Datums)
 	}
 	z, err = s.ChangeHistory(cad.HistoryChange{Action: "delete", ID: origin, Cascade: true}, z.DocID, z.Revision)
 	if err != nil || len(z.Datums) != 1 || len(z.Features) != 1 || len(z.Sketches) != 1 || len(s.Undo().Datums) != 3 {

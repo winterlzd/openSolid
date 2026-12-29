@@ -242,15 +242,34 @@ func (t *Tessellation) VertexIDs(points []Vec3) map[Vec3]TopoID {
 	if capacity >= len(t.EdgeGroups) {
 		capacity = capacity/3 + 1
 	}
-	out := make(map[Vec3]TopoID, capacity)
-	hits := make([]vertexHit, 0, capacity)
+	batch := newVertexBatch(capacity)
 	for _, p := range points {
-		if _, seen := out[p]; seen || !isFiniteVec3(p) {
-			continue
-		}
-		out[p] = ""
-		hits = append(hits, vertexHit{p: p})
+		batch.add(p)
 	}
+	return t.nameVertices(batch)
+}
+
+// Deduplicate as edges are matched. Keep the first-seen order so that
+// checking incident edges touches neighboring corners together.
+type vertexBatch struct {
+	names map[Vec3]TopoID
+	hits  []vertexHit
+}
+
+func newVertexBatch(hint int) vertexBatch {
+	return vertexBatch{make(map[Vec3]TopoID, hint), make([]vertexHit, 0, hint)}
+}
+
+func (b *vertexBatch) add(p Vec3) {
+	if _, seen := b.names[p]; seen || !isFiniteVec3(p) {
+		return
+	}
+	b.names[p] = ""
+	b.hits = append(b.hits, vertexHit{p: p})
+}
+
+func (t *Tessellation) nameVertices(batch vertexBatch) map[Vec3]TopoID {
+	out, hits := batch.names, batch.hits
 	if len(hits) == 0 {
 		return out
 	}

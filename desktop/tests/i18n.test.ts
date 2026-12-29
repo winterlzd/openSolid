@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { displayTitle, translate } from "../src/i18n";
+import { displaySupport, displayTitle, translate } from "../src/i18n";
 import { defaultSettings, normalizeSettings, settingsPages } from "../src/settings";
 import { COMMAND_GROUPS, TAB_LABELS } from "../src/ui";
 import messages from "../src/translations.json";
@@ -44,4 +44,30 @@ test("all settings pages and command captions have both translations", () => {
       expect(text.match(/%(?:\.\d+)?[sdf%]/g)).toEqual(source.match(/%(?:\.\d+)?[sdf%]/g));
     }
   }
+});
+
+test("extrusion contours and vertex stops include localized labels and a count", () => {
+  for (const [language, title, stop, region] of [
+    ["en", "Selected contours (12)", "End vertex", "Inner region"],
+    ["ja", "選択した輪郭（12）", "終端の頂点", "内側の領域"],
+  ] as const) {
+    expect(translate("所选轮廓（%d）", language).replace("%d", "12")).toBe(title);
+    expect(translate("终止顶点", language)).toBe(stop);
+    expect(translate("内部区域", language)).toBe(region);
+    for (const source of ["区域", "外部区域", "按草图自动填充", "单击草图区域选择，按住 Control 或 ⌘ 可多选。也可勾选同平面草图。",
+      "有 %d 个历史轮廓不在当前列表中，请核对草图或重新选择。"]) {
+      expect(translate(source, language)).not.toBe(source);
+    }
+  }
+});
+
+test("sketch support names preserve offsets and user labels", () => {
+  expect(displaySupport({ support: "前视基准面 -7.00mm" }, "en")).toBe("Front Plane -7.00mm");
+  expect(displaySupport({ support: "左视基准面" }, "en")).toBe("Left Plane");
+  expect(displaySupport({ support: "上视基准面 +12.50mm" }, "ja")).toBe("上面基準面 +12.50mm");
+  expect(displaySupport({ support: "右视基准面", supportRef: { kind: "standard" } }, "en")).toBe("Right Plane");
+  expect(displaySupport({ support: "实体平面", supportRef: { kind: "face" } }, "ja")).toBe("平面フェイス");
+  expect(displaySupport({ support: "前视基准面", supportRef: { kind: "refPlane" } }, "en")).toBe("前视基准面");
+  expect(displaySupport({ support: "实体平面 · XY", supportRef: { kind: "refFrame" } }, "ja")).toBe("实体平面 · XY");
+  expect(displaySupport({ support: "前视基准面 -7.00mm A" }, "en")).toBe("前视基准面 -7.00mm A");
 });

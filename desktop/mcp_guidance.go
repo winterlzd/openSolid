@@ -555,8 +555,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"sketches": {
 		Tool: "inspect", Kind: "sketches", Summary: "Read one sketch or look up specific geometry, points, dimensions or relations.",
 		Required: []string{"what=sketches"},
-		Optional: map[string]any{"sketchId": "defaults to active sketch with filters", "kind": "entities|segments|points|dimensions|relations", "id": "entityId ($1 or $last allowed), or constraint ID for dimensions/relations", "limit": "1..24, default 8", "start": "0-based"},
-		Notes:    "Omit filters to list sketches. Supply sketchId plus kind for a filtered list. id narrows dimensions/relations to those on this entity. Point rows give entityId, pointIndex and point for sketch move. Sketch coordinates in mm, angles in degrees unless marked Rad. Follow nextInspect to read more.",
+		Optional: map[string]any{"sketchId": "defaults to active sketch with filters", "kind": "entities|segments|points|projections|dimensions|relations", "id": "entityId ($1 or $last allowed), or constraint ID for dimensions/relations", "limit": "1..24, default 8", "start": "0-based"},
+		Notes:    "Omit filters to list sketches. Supply sketchId plus kind for a filtered list. id narrows dimensions/relations to those on this entity. Point rows give entityId, pointIndex and point for sketch move. Use projections to list only stored links. Use id for sketch rebind, vertexId for a point or startVertexId for a curve. Check supportError before using a saved link. Sketch coordinates in mm, angles in degrees unless marked Rad. Follow nextInspect to read more.",
 		Example:  `{"what":"sketches","kind":"points","id":"$1"}`,
 	},
 	"select_chain": {

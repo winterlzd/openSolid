@@ -1,5 +1,5 @@
 import { groupSketches } from "./feature_tree";
-import { displayTitle, readinessText, t } from "./i18n";
+import { displaySupport, displayTitle, readinessText, t } from "./i18n";
 import { type UnitSystem, UNIT_NAMES, UNIT_SCALE_FROM_MM, toUserUnit, fromUserUnit, unitLabel, escapeHTML, normalizeUnitSystem } from "./ui_values";
 export { type UnitSystem, UNIT_NAMES, normalizeUnitSystem, unitLabel, unitSystemToUnitTag, toUserUnit, fromUserUnit, formatUnitValue, escapeHTML } from "./ui_values";
 import { nativeCanvas, nativeDialog, nativeToolbar } from "./native_workspace";
@@ -4180,7 +4180,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     scale: "缩放",
   } as Record<string, string>)[draft.kind] ?? draft.kind);
 
-  const sketchOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.sketchId ? "selected" : ""}>${escapeHTML(s.name)}（${escapeHTML(s.support)}）</option>`).join("");
+  const sketchOptions = snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.sketchId ? "selected" : ""}>${escapeHTML(s.name)}（${escapeHTML(displaySupport(s))}）</option>`).join("");
   // port-sketch3d: Allow both 2D sketches and 3D sketches as Sweep path options
   const pathOptions = [
     ...snap.sketches.map((s) => `<option value="${s.id}" ${s.id === draft.pathSketchId ? "selected" : ""}>${escapeHTML(s.name)}</option>`),
@@ -4266,12 +4266,12 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
         const unlisted = selected.filter(id => !visible.has(id));
         const labels = rows.map(({s,c,i},index) => {
           const nested = s.contours?.some(r => r.depth > 0);
-          const name = c.depth ? "内部区域" : nested ? "外部区域" : "区域";
-          const area = (c.area * UNIT_SCALE_FROM_MM[units] ** 2).toLocaleString("zh-CN",{maximumSignificantDigits:5});
+          const name = t(c.depth ? "内部区域" : nested ? "外部区域" : "区域");
+          const area = (c.area * UNIT_SCALE_FROM_MM[units] ** 2).toLocaleString(document.documentElement.lang || "zh-CN", {maximumSignificantDigits:5});
           return `<label class="pm-check"><input type="checkbox" data-region="${index}" ${selected.includes(c.id) ? "checked" : ""}/>${escapeHTML(s.name)} · ${name} ${i+1}（${area} ${u}²）</label>`;
         }).join("");
-        const group = makeGroupBox("f-regions", `所选轮廓（${selected.length}）`,
-          `<div class="pm-note">单击草图区域选择，按住 Control 或 ⌘ 可多选。也可勾选同平面草图。</div>${labels}`);
+        const group = makeGroupBox("f-regions", t("所选轮廓（%d）").replace("%d", String(selected.length)),
+          `<div class="pm-note">${t("单击草图区域选择，按住 Control 或 ⌘ 可多选。也可勾选同平面草图。")}</div>${labels}`);
         group.querySelectorAll<HTMLInputElement>("[data-region]").forEach(el => {
           el.onchange = () => {
             const id = rows[Number(el.dataset.region)]!.c.id;
@@ -4283,7 +4283,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
         if (unlisted.length) {
           const note = document.createElement("div");
           note.className = "pm-note";
-          note.textContent = `有 ${unlisted.length} 个历史轮廓不在当前列表中，请核对草图或重新选择。`;
+          note.textContent = t("有 %d 个历史轮廓不在当前列表中，请核对草图或重新选择。").replace("%d", String(unlisted.length));
           group.appendChild(note);
         }
         if (draft.contourIds) {

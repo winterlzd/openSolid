@@ -132,10 +132,41 @@ func (s *Sketch) mappedBoundary(b *BuildResult, ref *ProjectionRef, ids []TopoID
 	return slices.Equal(mapped, ids) && boundarySignature(old) == ref.Boundary
 }
 
+// A refresh can validate many unchanged projections. Keep one scratch
+// result until a change needs to retain its pointers. Reset the entire
+// buffer before evaluating another entity in that case.
+type projectionBuffer struct {
+	ref    *ProjectionRef
+	axis   *Vec3
+	linear *projectedLine
+}
+
+type projectedLine struct {
+	entity Entity
+	pts    [2]Vec2
+}
+
+func (buf *projectionBuffer) primitive(kind EntityKind, a, b Vec2) *Entity {
+	if buf.linear == nil {
+		buf.linear = new(projectedLine)
+	}
+	p := buf.linear
+	p.pts = [2]Vec2{a, b}
+	p.entity = Entity{Kind: kind, Pts: p.pts[:]}
+	if kind == EntityPoint {
+		p.entity.Pts, p.entity.Construction = p.pts[:1:1], true
+	}
+	return &p.entity
+}
+
 // Orthographic projection of analytic lines, circles and trimmed conics.
 // A tilted circle becomes an ellipse whose major axis is the intersection
 // direction of the two planes. Never pretend a polyline is a smooth curve.
 func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
+	return new(projectionBuffer).curve(pl, eg)
+}
+
+func (buf *projectionBuffer) curve(pl Plane, eg EdgeGroup) (*Entity, error) {
 	a, b := pl.ToLocal(eg.Start), pl.ToLocal(eg.End)
 	if eg.rimEnds != nil {
 		a, b = pl.ToLocal(eg.rimEnds[0]), pl.ToLocal(eg.rimEnds[1])
@@ -144,7 +175,7 @@ func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
 		if p.Dist(q) < 1e-6 {
 			return nil, fmt.Errorf("边线 %s 的投影退化为点", eg.ID)
 		}
-		return &Entity{Kind: EntityLine, Pts: []Vec2{p, q}}, nil
+		return buf.primitive(EntityLine, p, q), nil
 	}
 	switch eg.CurveKind {
 	case "line":
@@ -210,6 +241,10 @@ func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
 }
 
 func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tessellation, build *BuildResult, names map[Vec3]TopoID) (*Entity, error) {
+	return new(projectionBuffer).project(s, old, edge, ref, t, build, names)
+}
+
+func (buf *projectionBuffer) project(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tessellation, build *BuildResult, names map[Vec3]TopoID) (*Entity, error) {
 	if ref.CurveKind != edge.CurveKind {
 		anchor := ref.StartVertexID
 		if ref.Endpoint != "" {
@@ -227,8 +262,12 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tes
 		if (ref.Endpoint != "start" && ref.Endpoint != "end") || edge.CurveKind == "circle" || edge.Start.Dist(edge.End) < 1e-6 {
 			return nil, fmt.Errorf("边线 %s 没有可转换的顶点", ref.EdgeID)
 		}
+		if buf.axis == nil {
+			buf.axis = new(Vec3)
+		}
+		*buf.axis = axis
 		if ref.EndpointAxis == nil {
-			ref.EndpointAxis = &axis
+			ref.EndpointAxis = buf.axis
 		}
 		point := edge.Start
 		if ref.VertexID != "" {
@@ -247,15 +286,15 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tes
 		if ref.VertexID != "" {
 			// The name is persistent. Endpoint and its legacy direction
 			// describe today's traversal for another pick or a rebind.
-			ref.Endpoint, ref.EndpointAxis = "start", &axis
+			ref.Endpoint, ref.EndpointAxis = "start", buf.axis
 			if point == edge.End {
 				ref.Endpoint = "end"
 			}
 		}
-		e = &Entity{Kind: EntityPoint, Pts: []Vec2{s.Plane.ToLocal(point)}, Construction: true}
+		e = buf.primitive(EntityPoint, s.Plane.ToLocal(point), Vec2{})
 	} else {
 		var err error
-		e, err = projectCurve(s.Plane, edge)
+		e, err = buf.curve(s.Plane, edge)
 		if err != nil {
 			return nil, err
 		}
@@ -301,7 +340,11 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tes
 			ref.StartVertexID = z
 		}
 	}
-	e.Projection = &ref
+	if buf.ref == nil {
+		buf.ref = new(ProjectionRef)
+	}
+	*buf.ref = ref
+	e.Projection = buf.ref
 	return e, nil
 }
 
@@ -312,12 +355,21 @@ func (s *Sketch) refreshProjections(set topologySet) error {
 }
 
 func (s *Sketch) refreshProjectionsAt(set topologySet, build *BuildResult) error {
-	var queries []edgeQuery
+	count := 0
+	for _, e := range s.Entities {
+		if e.Projection != nil {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	queries := make([]edgeQuery, 0, count)
 	var requested []TopoID
 	for _, old := range s.Entities {
 		if ref := old.Projection; ref != nil {
 			queries = append(queries, edgeQuery{ref.EdgeID, ref.Endpoint != ""})
-			if ref.FaceID != "" {
+			if ref.FaceID != "" && (len(requested) == 0 || ref.FaceID != requested[len(requested)-1]) {
 				requested = append(requested, ref.FaceID)
 			}
 		}
@@ -325,7 +377,8 @@ func (s *Sketch) refreshProjectionsAt(set topologySet, build *BuildResult) error
 	boundaries := set.boundaries(build, requested)
 	ix := set.lookup(build, queries, false)
 	var trial *Sketch
-	faces := map[TopoID]string{}
+	faces := make(map[TopoID]string, len(boundaries))
+	var buf projectionBuffer
 	for i, old := range s.Entities {
 		ref := old.Projection
 		if ref == nil {
@@ -351,7 +404,7 @@ func (s *Sketch) refreshProjectionsAt(set topologySet, build *BuildResult) error
 		if err != nil {
 			return err
 		}
-		e, err := reproject(s, old, edge, *ref, set[body], build, ix.vertices(body))
+		e, err := buf.project(s, old, edge, *ref, set[body], build, ix.vertices(body))
 		if err != nil {
 			return err
 		}
@@ -360,6 +413,7 @@ func (s *Sketch) refreshProjectionsAt(set topologySet, build *BuildResult) error
 				trial = s.Clone()
 			}
 			trial.Entities[i] = e
+			buf = projectionBuffer{} // the trial now owns this result
 		}
 	}
 	if trial != nil {
@@ -395,18 +449,11 @@ func ConvertEntities(s *Sketch, body *Mesh, edges []EdgeRef, faces []FaceRef, ne
 }
 
 func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceRef, newID func(string) string) ([]string, error) {
-	var pending []*Entity
 	type sourceKey struct {
 		id       TopoID
 		endpoint string
 	}
-	seen := map[sourceKey]bool{}
-	for _, e := range s.Entities {
-		if e.Projection != nil {
-			seen[sourceKey{e.Projection.EdgeID, e.Projection.Endpoint}] = true
-		}
-	}
-	var requested []TopoID
+	requested := make([]TopoID, 0, len(faces))
 	for _, face := range faces {
 		requested = append(requested, face.TopoID)
 	}
@@ -425,6 +472,14 @@ func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceR
 			if ref.TopoID != "" {
 				queries = append(queries, edgeQuery{ref.TopoID, ref.Endpoint != ""})
 			}
+		}
+	}
+	capacity := min(2048, max(len(queries), len(edges)))
+	pending := make([]*Entity, 0, capacity)
+	seen := make(map[sourceKey]bool, capacity)
+	for _, e := range s.Entities {
+		if e.Projection != nil {
+			seen[sourceKey{e.Projection.EdgeID, e.Projection.Endpoint}] = true
 		}
 	}
 	ix := set.lookup(nil, queries, false)
@@ -478,7 +533,8 @@ func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceR
 	if len(pending) > 2048 {
 		return nil, fmt.Errorf("一次最多转换 2048 条边线")
 	}
-	var ids []string
+	s.Entities = slices.Grow(s.Entities, len(pending))
+	ids := make([]string, 0, len(pending))
 	for _, e := range pending {
 		e.ID = newID("e")
 		s.Entities = append(s.Entities, e)

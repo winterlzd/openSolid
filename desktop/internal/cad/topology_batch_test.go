@@ -127,3 +127,64 @@ func TestBatchedFaceProjection(t *testing.T) {
 		t.Fatal("disconnected source accepted")
 	}
 }
+
+// Alternate point and line projections. Changed rows transfer their
+// buffers to the trial sketch, while unchanged rows can reuse them.
+func TestBatchedProjectionStorage(t *testing.T) {
+	source := func(shift float64) topologySet {
+		m := NewMesh()
+		for i := range 6 {
+			p := V3(5*float64(i), shift*float64(i%2), 0)
+			box := BoxMesh(p, p.Add(V3(2, 2, 2)))
+			retagMeshFeature(box, fmt.Sprintf("part%d", i), "")
+			m.Append(box)
+		}
+		return topologySet{m.BuildTessellation("body")}
+	}
+	from := source(0)
+	var refs []EdgeRef
+	for _, e := range from[0].EdgeGroups {
+		if e.CurveKind == "line" && e.Start.Z == 2 && e.End.Z == 2 && e.Start.Y == 0 && e.End.Y == 0 {
+			for _, end := range []string{"start", "", "end"} {
+				refs = append(refs, EdgeRef{TopoID: e.ID, Endpoint: end})
+			}
+		}
+	}
+	s := &Sketch{ID: "sk", Plane: PlaneXY()}
+	if ids, err := convertSelection(s, from, refs, nil, NewDocument().NewID); err != nil || len(ids) != 18 {
+		t.Fatal("fixture", len(ids), err)
+	}
+	for _, offset := range []float64{.75, 1.5, 0} {
+		to := source(offset)
+		slices.Reverse(to[0].EdgeGroups)
+		want := s.Clone()
+		// Evaluate each source independently, without sharing result storage.
+		for j, e := range want.Entities {
+			ref := e.Projection
+			edge, i, err := to.edge(ref.EdgeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want.Entities[j], err = reproject(want, e, edge, *ref, to[i], nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.refreshProjections(to); err != nil || !reflect.DeepEqual(s.Entities, want.Entities) {
+			t.Fatalf("shift %g differs from individual projections: %v", offset, err)
+		}
+		for i, e := range s.Entities {
+			for _, other := range s.Entities[:i] {
+				if e.Projection == other.Projection || &e.Pts[0] == &other.Pts[0] ||
+					e.Projection.EndpointAxis != nil && e.Projection.EndpointAxis == other.Projection.EndpointAxis {
+					t.Fatal("shared data across retained projections", e.ID, other.ID)
+				}
+			}
+		}
+	}
+	s.Entities[len(s.Entities)-1].Projection.EdgeID = "missing"
+	before := s.Clone()
+	if err := s.refreshProjections(source(.25)); err == nil || !reflect.DeepEqual(before.Entities, s.Entities) {
+		t.Fatal("partial change after a missing last edge", err)
+	}
+}

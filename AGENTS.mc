@@ -2,6 +2,12 @@
 
 更新于 2026-12-30。开发、构建、缓存和平台约定见 [AGENTS.md](AGENTS.md)。本文件区分当前能力、实际验证和剩余问题。
 
+## 2026-12-30 批量转换与旧件复测
+
+- MCP 的 `inspect what="sketches" kind="projections"` 按页只列出关联投影的来源和已保存的名称，可区分端点与曲线起点。修改后旧页会因修订号过期而拒绝读取，解除关联的图元不再返回。支撑出错时需先检查 `supportError`。
+- 转换时按批次去重顶点，刷新时仅对未采用的临时结果复用内存。混合点、线和反向端点在多次修改后逐项对照单独投影，最后一条边失效时保留整个草图。耗时和分配量见[建模性能复核](desktop/MODELING_PERFORMANCE.md)。
+- 旧版 v11 夹具的直边中点没有起点名称。重开复核中点位置、方向、隐藏状态、坐标系两轴、切除体积与重存版本。新建中点保存为 v54，重开时仍有相同的起点。轮廓编辑面板补齐英文、日文和带偏移的标准基准面标签，保留自定义参考面及坐标系名称。
+
 ## 2026-12-30 3.6.0 版本核验
 
 - 桌面端、打包配置和 MCP 版本统一为 3.6.0。[量柱样件](desktop/testdata/advanced/draft-gauges.osd)的两次终止分别绑定中性面角点与上端角点，基准点和左柱共用一个角点。另提供[斜面双孔](desktop/testdata/advanced/lens-inclined-pilots.osd)和[斜面短直槽](desktop/testdata/advanced/short-slot-inclined-draft.osd)的严格重建零件。

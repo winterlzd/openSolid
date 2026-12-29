@@ -4471,6 +4471,28 @@ func (args mcpSketchArgs) editProjection(d *cad.Document, sk *cad.Sketch, bodies
 	return "已重新关联源端点", d.RebindProjectionTo(sk, bodies, args.EntityIDs[0], pick)
 }
 
+// Keep projected points and curve origins distinct. The projections page
+// shares the saved names with full entity inspection without copying geometry.
+func describeEntitySource(e *cad.Entity) map[string]any {
+	item := map[string]any{"id": e.ID, "kind": string(e.Kind)}
+	if ref := e.Projection; ref != nil {
+		item["edgeTopoId"] = ref.EdgeID
+		if ref.Endpoint != "" {
+			item["edgeEndpoint"] = ref.Endpoint
+		}
+		if ref.VertexID != "" {
+			item["vertexId"] = ref.VertexID
+		}
+		if ref.StartVertexID != "" {
+			item["startVertexId"] = ref.StartVertexID
+		}
+		if ref.FaceID != "" {
+			item["faceTopoId"] = ref.FaceID
+		}
+	}
+	return item
+}
+
 func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.FaceRef) {
 	if id := strings.TrimSpace(args.EdgeTopoID); id != "" || args.EdgeEndpoint != "" {
 		edges = []cad.EdgeRef{{TopoID: cad.TopoID(id), Endpoint: args.EdgeEndpoint}}

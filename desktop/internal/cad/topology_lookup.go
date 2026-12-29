@@ -34,7 +34,11 @@ func (set topologySet) lookup(build *BuildResult, queries []edgeQuery, checkPair
 		return ix
 	}
 	ix.matches = make(map[TopoID]*edgeMatch, len(queries))
-	wanted := make(map[TopoID]*edgeMatch, len(queries))
+	// With no face history, source and live IDs share the same index.
+	wanted := ix.matches
+	if build != nil {
+		wanted = make(map[TopoID]*edgeMatch, len(queries))
+	}
 	storage := make([]edgeMatch, len(queries))
 	for i, q := range queries {
 		if m := ix.matches[q.id]; m != nil {
@@ -71,7 +75,7 @@ func (set topologySet) lookup(build *BuildResult, queries []edgeQuery, checkPair
 				split[f.ID] = true
 			}
 		}
-		var points []Vec3
+		var vertices vertexBatch
 		var pairs map[[2]TopoID]int
 		if checkPairs {
 			matched = matched[:0]
@@ -95,7 +99,20 @@ func (set topologySet) lookup(build *BuildResult, queries []edgeQuery, checkPair
 			// Projections use named starts even when an endpoint was not
 			// explicitly picked. Use the verified curve, not a UI hint.
 			if m.ends || hasFiniteEnds(e.CurveKind) {
-				points = append(points, e.Start, e.End)
+				if vertices.names == nil {
+					// One corner per edge in loops, up to two for isolated picks.
+					// Do not reserve the whole selection for every body.
+					hint := min(len(wanted), len(body.EdgeGroups))
+					if len(set) > 1 {
+						hint = min(hint, 32)
+					}
+					if m.ends {
+						hint *= 2
+					}
+					vertices = newVertexBatch(min(hint, 2*len(body.EdgeGroups)/3+1))
+				}
+				vertices.add(e.Start)
+				vertices.add(e.End)
 			}
 			if checkPairs {
 				matched = append(matched, m)
@@ -113,11 +130,11 @@ func (set topologySet) lookup(build *BuildResult, queries []edgeQuery, checkPair
 				m.siblings = pairs[edgePair(m.edge)] > 1
 			}
 		}
-		if len(points) > 0 {
+		if vertices.names != nil {
 			if ix.names == nil {
 				ix.names = make([]map[Vec3]TopoID, len(set))
 			}
-			ix.names[i] = body.VertexIDs(points)
+			ix.names[i] = body.nameVertices(vertices)
 		}
 	}
 	for id, m := range wanted {
@@ -188,8 +205,11 @@ func (set topologySet) boundaries(build *BuildResult, requested []TopoID) map[To
 	if len(requested) == 0 {
 		return nil
 	}
-	result := make(map[TopoID]*faceBoundary)
-	live := make(map[TopoID]*faceBoundary)
+	result := make(map[TopoID]*faceBoundary, len(requested))
+	live := result
+	if build != nil {
+		live = make(map[TopoID]*faceBoundary, len(requested))
+	}
 	for _, source := range requested {
 		if result[source] != nil {
 			continue
@@ -244,6 +264,9 @@ func (set topologySet) boundaries(build *BuildResult, requested []TopoID) map[To
 					continue
 				}
 				if m := live[id]; m != nil && m.body == i && m.err == nil {
+					if m.ids == nil {
+						m.ids = make([]TopoID, 0, 4)
+					}
 					m.ids = append(m.ids, edge.ID)
 				}
 			}

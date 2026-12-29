@@ -269,11 +269,12 @@ macOS 上可以使用以下客户端配置。Windows 改为安装目录里的 `o
 |---|---|---|
 | 从同一位置获取前后面 | `inspect` | `{"what":"pick","view":"top","probes":[[10,0],[0,0]],"layers":2}` |
 | 查询当前草图第一条线的可寻址点 | `inspect` | `{"what":"sketches","kind":"points","id":"$1"}` |
+| 查看已转换图元的来源边、端点和方向 | `inspect` | `{"what":"sketches","kind":"projections","limit":8}` |
 | 查最后一个图元的驱动和参考尺寸 | `inspect` | `{"what":"sketches","kind":"dimensions","id":"$last"}` |
 | 从第一段向两端追踪线链 | `sketch` | `{"action":"select_chain","params":{"entityId":"$1"}}` |
 
 - `pick` 默认只给最近的 `hit`。`layers` 为 2 至 8 时，`behind` 依次给出射线穿过的其他表面。总层数包含首个命中，每次探针数乘层数不得超过 32。`depth` 是点沿观察轴的有符号坐标，越大越靠近观察者。`moreHits:true` 表示仍有未列出的更深命中。装配的 `componentId` 区分同一零件的不同实例。附着前请看命中本身的 `warning` 和 `primitiveParams`。
-- `sketches` 传 `kind` 或 `id` 时默认查询正在编辑的草图。已退出编辑时传 `sketchId`。可选 `entities`、`segments`、`points`、`dimensions`、`relations`，结果在 `sketches[0]` 的同名字段。`id` 支持实际图元 ID、`$1` 或 `$last`。尺寸和关系也可按其自身 ID 查。点记录里的 `entityId`、从零开始的 `pointIndex` 与 `point` 可用于构造 `sketch` 的 `move` 试算。`nextInspect` 延续原筛选和版本。用 `inspect` 的 `{"what":"schema","kind":"sketches"}` 查看示例。
+- `sketches` 传 `kind` 或 `id` 时默认查询正在编辑的草图。已退出编辑时传 `sketchId`。可选 `entities`、`segments`、`points`、`projections`、`dimensions`、`relations`，结果在 `sketches[0]` 的同名字段。`id` 支持实际图元 ID、`$1` 或 `$last`。尺寸和关系也可按其自身 ID 查。点记录里的 `entityId`、从零开始的 `pointIndex` 与 `point` 可用于构造 `sketch` 的 `move` 试算。`nextInspect` 延续原筛选和版本。用 `inspect` 的 `{"what":"schema","kind":"sketches"}` 查看示例。
 - `select_chain` 是只读查询。`entityIds` 是有序 ID，`ends` 给出开口位置，`branches` 标明停止扩展的分支点。`closed` 为真也可能含构造线，拉伸前可执行 `check_profile`。默认每次 64 段，`params.limit` 最大 256。若有 `nextSketch`，原样交给 `sketch` 读取下一页。
 - 编辑草图时，`add_entities` 可附 `docId`、`ifRevision`、`sketchId`。同一批任一段或约束无效，整批回滚。下例可在空草图试用，第二段接上一段终点，第三段指定第一段起点。`tangentArc` 与 `normalArc` 各传一个终点，可从直线、圆弧和开放样条的端点起弧。`reverse` 选择相反起弧方向。保存为普通圆弧及其重合、相切或垂直关系。
 
@@ -1868,6 +1869,7 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 #### 草图转换引用
 
 - `sketch` 的 `convert` 操作接受 `edgeTopoId` 或 `faceTopoId`。面会转换整组边界。单独调用返回 `createdIds`。可用 `inspect {"what":"sketches"}` 查询图元来源。对已转换的点，`edgeEndpoint` 表示当前边的遍历端，能追踪时另有 `vertexId`。曲线保存起点时返回 `startVertexId`。
+- 用 `inspect` 查询 `{"what":"sketches","sketchId":"sk12","kind":"projections"}`，将 `sk12` 换为目标草图。只列出仍保存了投影引用的图元，默认每页 8 项，最多 24 项。沿用 `nextInspect` 的文档与修订号读下一页。返回的 `sketches[0].projections` 不带采样坐标。`id` 和 `kind` 指草图图元，`sourceKind` 和 `edgeTopoId` 指原边。转换顶点时查看 `edgeEndpoint` 和可用的 `vertexId`，转换曲线时查看可用的 `startVertexId`，整面转换还提供 `faceTopoId`。投影记录保留上次保存的来源，遇到 `supportError` 需先检查支撑。断开关联的图元不再列出。
 - 在编辑中的草图上用 `rebind`，传 `entityIds:[id]` 和 `edgeTopoId`。指定 `edgeEndpoint:"start"` 或 `"end"` 时，投影点跟随该端点，直线段、圆弧或椭圆弧以该端点为起点。指定曲线方向要求两个端点都有可区分的拓扑名。解除关联用 `detach` 和 `entityIds`。可带 `docId`、`ifRevision`、`sketchId` 检查当前编辑会话。
 - 相邻平面分离后，`convert` 可以关联投影两端仍能唯一确定的直边。使用 `inspect what=edges` 返回的完整 `topoId`，包括分支后缀。
 - `build_part` 可以按顺序执行 `sketch` 的 `begin`、`convert`、`check_profile`、`finish`，再执行 `feature`，其中 `sketchId:"$last"` 指向当前零件最后创建的草图。批处理失败按默认策略撤销整批。退出草图时如果重建失败，单独调用会保持编辑状态。

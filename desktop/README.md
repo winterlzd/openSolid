@@ -12,6 +12,8 @@ openSolid 是面向 macOS、Windows 和 Linux 的参数化 CAD 原型。可以�
 
 ![编辑右柱时的终止顶点与腰线参考点](../docs/images/v3.6.0-draft-gauges.png)
 
+要查转换图元的来源，在编辑草图时用 MCP 的 `inspect` 查询 `{"what":"sketches","kind":"projections"}`。可按页查看投影点绑定的顶点或投影线的起点，再用 `sketch` 的 `rebind` 重选。详见 [MCP 参考](MCP.md)。
+
 | 更多可编辑样件 | 观察位置 | OCCT 总体积 |
 | --- | --- | ---: |
 | [透镜上的两个偏心孔](testdata/advanced/lens-inclined-pilots.osd) | 两孔各自截止于底板斜面，和底板合为一个实体 | 3155.195679 mm³ |
