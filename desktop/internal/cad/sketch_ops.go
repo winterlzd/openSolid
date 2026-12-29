@@ -147,6 +147,24 @@ func BuildStraightSlot(newID func(string) string, a, b Vec2, width float64, cons
 	return ents, cons
 }
 
+// BuildLens constructs the bounded intersection of two disks. Each
+// arc runs counter-clockwise on its own support, including the major
+// arc when one disk is nearly inside the other.
+func BuildLens(newID func(string) string, a, b Vec2, ra, rb float64, construction bool) ([]*Entity, []*Constraint, error) {
+	mid, h, ok := circleCircleRoots(a, ra, b, rb)
+	if !ok || h <= exactEndpointTol || ra+rb-a.Dist(b) <= exactEndpointTol || a.Dist(b)-math.Abs(ra-rb) <= exactEndpointTol {
+		return nil, nil, fmt.Errorf("透镜轮廓需要两个有不同圆心、半径为正且有两个独立交点的圆")
+	}
+	v := b.Sub(a).Unit().Perp().Scale(h)
+	lo, hi := mid.Sub(v), mid.Add(v)
+	left := &Entity{ID: newID("e"), Kind: EntityArc, Pts: []Vec2{a, lo, hi}, Radius: ra, Construction: construction}
+	right := &Entity{ID: newID("e"), Kind: EntityArc, Pts: []Vec2{b, hi, lo}, Radius: rb, Construction: construction}
+	return []*Entity{left, right}, []*Constraint{
+		{ID: newID("k"), Kind: Coincident, A: PointRef{left.ID, 1}, B: PointRef{right.ID, 2}, Driving: true},
+		{ID: newID("k"), Kind: Coincident, A: PointRef{left.ID, 2}, B: PointRef{right.ID, 1}, Driving: true},
+	}, nil
+}
+
 // BuildCenterSlot builds a straight slot centered on mid with half-axis endpoint b.
 func BuildCenterSlot(newID func(string) string, center, end Vec2, width float64, construction bool) ([]*Entity, []*Constraint) {
 	a := center.Scale(2).Sub(end)

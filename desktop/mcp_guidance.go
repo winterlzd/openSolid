@@ -713,7 +713,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"endCondition":     "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption",
 			"reverse":          "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "thinType": "one|reverse|midplane|two. For circles one offsets outward, reverse inward. Line/arc corners use exact miters", "holes": "profile[]", "merge": "bool", "strict": "bool",
 		},
-		Notes:   "Profiles include rect, circle, polygon, slot, ellipse, polyline, spline, chain. For untapered solids also conic, parabola, partial_ellipse, centerpoint_arc_slot. Use contourPoints for intersecting straight or circular supports. A circular segment supports one continuous draft slope and parallel ends. Without picks holes must be inside the outer wire. attach auto-flips op=cut inward.",
+		Notes:   "Profiles include rect, circle, lens, polygon, slot, ellipse, polyline, spline, chain. For untapered solids also conic, parabola, partial_ellipse, centerpoint_arc_slot. Use contourPoints for intersecting straight or circular supports. A circular segment, lens or strictly convex multi-arc chain (up to 32 walls) supports one continuous draft slope, parallel ends and round bores. Without picks holes must be inside the outer wire. attach auto-flips op=cut inward.",
 		Example: `{"kind":"extrude","op":"cut","attach":"top","profile":{"kind":"slot","width":12,"length":36},"through":true}`,
 	},
 	"revolve": {
@@ -1312,6 +1312,15 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"closed": "bool"},
 		Example:  `{"kind":"spline","points":[[0,0],[15,10],[30,0],[15,-10]],"closed":true}`,
 	},
+	"lens": {
+		Tool:     "profile",
+		Kind:     "lens",
+		Summary:  "Closed intersection of two disks with two distinct crossings.",
+		Required: []string{"kind", "a", "b", "radius"},
+		Optional: map[string]any{"radius2": "radius at b, defaults to radius", "holes": "profile[]"},
+		Notes:    "a and b are [x,y] centres. Use draft with parallel ends and circular holes.",
+		Example:  `{"kind":"lens","a":[-6,0],"b":[6,0],"radius":10}`,
+	},
 	"chain": {
 		Tool:     "profile",
 		Kind:     "chain",
@@ -1354,7 +1363,7 @@ func lookupKindSchema(kind string) (mcpKindSchema, bool) {
 
 func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "torus", "prism", "tube"}
-	profs := []string{"rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
+	profs := []string{"rect", "circle", "lens", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
 	return map[string]any{
 		"usage":      "Call inspect(what=\"schema\", kind=\"<name>\") or read resource opensolid://schema/<name>.",
 		"primitives": prims,

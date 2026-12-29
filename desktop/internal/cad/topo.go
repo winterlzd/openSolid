@@ -722,6 +722,20 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 		if first.Kind == SurfaceCone || second.Kind == SurfaceCone {
 			branches = arcDraftBranches(first, second, m.Verts, chains)
 		}
+		generators := false
+		if branches == nil && (first.Kind == SurfaceCone && second.Kind == SurfaceCone ||
+			len(chains) == 2 && (first.Kind == SurfaceCylinder || second.Kind == SurfaceCylinder)) {
+			branches = profileJunctions(first, second, m.Verts, chains)
+			generators = branches != nil && (first.Kind == SurfaceCylinder || second.Kind == SurfaceCylinder)
+			// Preserve legacy generator IDs if their end faces already
+			// distinguished the two branches before signed junctions.
+			if generators {
+				a, b := chains[0].verts, chains[1].verts
+				if branchID("", a[0], a[len(a)-1]) != branchID("", b[0], b[len(b)-1]) {
+					branches = nil
+				}
+			}
+		}
 		// Opposite rims of a through cut can have identical endpoint
 		// incidence. Require all chain vertices on opposite sides of the
 		// torus equator or the untrimmed spline's directed V divider.
@@ -819,7 +833,7 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 			kind, center, norm, radius := classifyCurve(pts)
 			var rimEnds *[2]Vec3
 			exactArc := false
-			if branches != nil || first.splineWall && second.profileCap || second.splineWall && first.profileCap {
+			if branches != nil && !generators || first.splineWall && second.profileCap || second.splineWall && first.profileCap {
 				kind, center, norm, radius = "polyline", Vec3{}, Vec3{}, 0
 			} else if c, axis, r, ok := sectionRing(pts, first, second); ok {
 				kind, center, norm, radius, length = "circle", c, axis, r, 2*math.Pi*r

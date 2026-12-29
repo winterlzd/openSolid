@@ -16,7 +16,7 @@ func arcDraftSources(loop []Vec2, groups [][]int, sources []*Entity) ([]exactSeg
 	ring := make([]exactSeg, len(sources))
 	for i, e := range sources {
 		switch {
-		case e.Kind == EntityArc && arc < 0:
+		case e.Kind == EntityArc:
 			edge, err := arcEntityToExactSeg(e)
 			if err != nil {
 				return nil, 0, err
@@ -42,8 +42,8 @@ func (m *Mesh) previewArcDraft(sk *Sketch, opts ExtrudeOptions, stations []extru
 		if err != nil {
 			return true, err
 		}
-		if _, _, ok := arcDraftProfile(ring); ok {
-			return true, fmt.Errorf("单弧轮廓不能用作拔模内孔，请改用完整圆")
+		if _, _, ok := arcDraftProfile(ring); ok || multiArcDraft(ring) {
+			return true, fmt.Errorf("非相切圆弧轮廓不能用作拔模内孔，请改用完整圆")
 		}
 	}
 	groups, sources, named := spans.extrusionGroups(reg.Outer, false, true)
@@ -58,6 +58,13 @@ func (m *Mesh) previewArcDraft(sk *Sketch, opts ExtrudeOptions, stations []extru
 			}
 			if profiles, err := sk.profileRegions(); err == nil {
 				for _, profile := range profiles {
+					if multiArcDraft(profile[0]) {
+						for _, e := range profile[0] {
+							if e.sourceID == owner.ID {
+								return true, fmt.Errorf("多弧拔模无法唯一追踪全部轮廓边")
+							}
+						}
+					}
 					if arc, _, ok := arcDraftProfile(profile[0]); ok && arc.sourceID == owner.ID {
 						return true, fmt.Errorf("单弧拔模无法唯一追踪全部轮廓边，请检查共线或分裂的直边")
 					}
@@ -71,15 +78,40 @@ func (m *Mesh) previewArcDraft(sk *Sketch, opts ExtrudeOptions, stations []extru
 		return true, err
 	}
 	arc, lines, ok := arcDraftProfile(ring)
-	if !ok {
+	multi := multiArcDraft(ring)
+	if !ok && !multi {
 		return false, nil
 	}
 	named = named || sk.hasProfileEntity(EntitySpline) || len(sk.Corners) > 0
 	if opts.inclined {
-		return true, fmt.Errorf("单弧凸轮廓拔模暂不支持倾斜终止面")
+		return true, fmt.Errorf("非相切圆弧拔模暂不支持倾斜终止面")
 	}
 	if opts.EndCondition == "through" || opts.Thin {
-		return true, fmt.Errorf("单弧凸轮廓拔模需要有限深度的非薄壁轮廓")
+		return true, fmt.Errorf("非相切圆弧拔模需要有限深度的非薄壁轮廓")
+	}
+	wall := func(i int, face FaceSurface) TopoID {
+		face.ID = makeFaceID(id, fmt.Sprintf("side:%d:0:%d", ri, i))
+		if named && sources[i].ID != "" {
+			face.ID = makeFaceID(id, "side:entity:"+sources[i].ID)
+		}
+		face.FeatureID = id
+		face.profileSource = spans.wallSource(sk, reg.Outer, groups[i], false)
+		m.Faces[face.ID] = face
+		return face.ID
+	}
+	if multi {
+		d, err := newConvexDraft(ring, stations)
+		if err != nil {
+			return true, err
+		}
+		holes, err := m.arcDraftBoreWalls(sk, spans, reg.Holes, ri, id, d.slope)
+		if err != nil {
+			return true, err
+		}
+		if err = d.checkBores(holes); err != nil {
+			return true, err
+		}
+		return true, d.tessellate(m, sk.Plane, holes, wall, makeFaceID(id, "cap_bot"), makeFaceID(id, "cap_top"))
 	}
 	d, err := newArcDraft(arc, lines, stations)
 	if err != nil {
@@ -91,16 +123,6 @@ func (m *Mesh) previewArcDraft(sk *Sketch, opts ExtrudeOptions, stations []extru
 	}
 	if err = d.checkBores(stations, holes); err != nil {
 		return true, err
-	}
-	wall := func(i int, face FaceSurface) TopoID {
-		face.ID = makeFaceID(id, fmt.Sprintf("side:%d:0:%d", ri, i))
-		if named && sources[i].ID != "" {
-			face.ID = makeFaceID(id, "side:entity:"+sources[i].ID)
-		}
-		face.FeatureID = id
-		face.profileSource = spans.wallSource(sk, reg.Outer, groups[i], false)
-		m.Faces[face.ID] = face
-		return face.ID
 	}
 	flat := make([]TopoID, len(lines))
 	for i, cut := range d.cuts {

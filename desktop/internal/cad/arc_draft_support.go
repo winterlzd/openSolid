@@ -130,3 +130,69 @@ func (d arcDraft) moments(ref Vec2) (volume float64, moment Vec3) {
 	}
 	return volume, moment
 }
+
+// The two sides of a lens have the same end caps and incident faces.
+// Signed distance from the plane through the two axes distinguishes
+// them, even if OCCT flips its edge traversal or translates the reference
+// circles. A cylinder cut by a straight sketch chord has the same issue.
+// Only name a branch after checking every point on BOTH supports.
+func profileJunctions(a, b FaceSurface, verts []Vec3, chains []chainedSegs) []TopoID {
+	if len(chains) == 0 || len(chains) > 2 || a.FeatureID == "" || a.FeatureID != b.FeatureID ||
+		a.profileSource == "" || b.profileSource == "" || a.profileSource == b.profileSource || a.splineWall || b.splineWall {
+		return nil
+	}
+	if a.Planar {
+		a, b = b, a
+	}
+	axis := a.Normal.Unit()
+	if axis.Len() < .99 {
+		return nil
+	}
+	var side Vec3
+	switch {
+	case a.Kind == SurfaceCylinder && b.Planar && b.Kind == SurfacePlane:
+		if len(chains) != 2 || math.Abs(axis.Dot(b.Normal.Unit())) > 1e-8 {
+			return nil
+		}
+		side = axis.Cross(b.Normal).Unit()
+	case (a.Kind == SurfaceCylinder || a.Kind == SurfaceCone) && a.Kind == b.Kind:
+		if a.Kind == SurfaceCylinder && len(chains) != 2 || axis.Dot(b.Normal.Unit()) < 1-1e-12 ||
+			math.Abs(a.HalfAngle-b.HalfAngle) > 1e-8 {
+			return nil
+		}
+		side = axis.Cross(b.Origin.Sub(a.Origin)).Unit()
+	default:
+		return nil
+	}
+	if side.Len() < .99 {
+		return nil
+	}
+	on := func(f FaceSurface, p Vec3) bool {
+		v := p.Sub(f.Origin)
+		if f.Planar {
+			return math.Abs(v.Dot(f.Normal.Unit())) <= surfaceJoinTol
+		}
+		z := f.Normal.Unit()
+		r := f.Radius - v.Dot(z)*math.Tan(f.HalfAngle)
+		return r > surfaceJoinTol && math.Abs(v.Cross(z).Len()-r) <= max(surfaceJoinTol, r*1e-7)
+	}
+	keys := make([]TopoID, len(chains))
+	for i, ch := range chains {
+		sign := 1.
+		keys[i] = "@j+"
+		if verts[ch.verts[0]].Sub(a.Origin).Dot(side) < 0 {
+			sign = -1
+			keys[i] = "@j-"
+		}
+		for _, index := range ch.verts {
+			p := verts[index]
+			if !(sign*p.Sub(a.Origin).Dot(side) > surfaceJoinTol) || !on(a, p) || !on(b, p) {
+				return nil
+			}
+		}
+	}
+	if len(keys) == 2 && keys[0] == keys[1] {
+		return nil
+	}
+	return keys
+}

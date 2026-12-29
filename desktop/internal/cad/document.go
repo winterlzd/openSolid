@@ -11,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 53
+const DocumentVersion = 54
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -1277,7 +1277,8 @@ func (d *Document) forStorage() *Document {
 	for i, f := range d.Features {
 		// Prior readers reconstructed dependent sketches and selectors
 		// about a tessellated centre even when the scale itself was exact.
-		if f.Kind == FeatScale && i+1 < len(d.Features) || d.needsLimitVersion(f) {
+		cp.Version = max(cp.Version, d.limitVersion(f))
+		if f.Kind == FeatScale && i+1 < len(d.Features) {
 			cp.Version = max(cp.Version, 53)
 		}
 		if f.Kind.changesSheet() {

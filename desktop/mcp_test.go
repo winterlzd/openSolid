@@ -13169,3 +13169,68 @@ func TestMCPInclinedEllipse(t *testing.T) {
 		t.Fatal("wrong limit", meta)
 	}
 }
+
+func TestMCPLensDraft(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	if schema := c.mustTool("inspect", obj{"what": "schema", "kind": "lens"}); schema["kind"] != "lens" || schema["tool"] != "profile" {
+		t.Fatalf("lens not discoverable: %v", schema)
+	}
+	r := c.mustTool("build_part", exactRebuildExample(t, "lens-draft"))
+	// Integral of two circular segments at a fixed centre spacing, less
+	// the exact frustum swept by the off-centre bore.
+	const want = 497.286295524
+	v := num(r["summary"].(obj), "volume")
+	if math.Abs(v-want) > 1.5 || exchange.Available() && math.Abs(v-want) > .0005 {
+		t.Fatalf("drafted lens with bore: %g, want %g", v, want)
+	}
+	feature := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj)
+	branches := func() map[string]string {
+		ids := map[string]string{}
+		for _, raw := range c.mustTool("inspect", obj{"what": "edges", "limit": 16})["edges"].([]any) {
+			e := raw.(obj)
+			id := str(e, "topoId")
+			if _, sign, ok := strings.Cut(id, "@j"); ok {
+				if e["kind"] != "polyline" || e["problem"] != nil || len(e["supportFaces"].([]any)) != 2 {
+					t.Fatal(e)
+				}
+				ids[sign] = id
+			}
+		}
+		return ids
+	}
+	before := branches()
+	if before["+"] == "" || before["-"] == "" || num(feature, "draft") != 8 {
+		t.Fatal(before, feature)
+	}
+	c.mustTool("manage_feature", obj{"action": "update", "featureId": feature["id"], "params": obj{"depth": 6, "draft": 6, "midplane": true}})
+	if got := branches(); before["+"] != got["+"] || before["-"] != got["-"] {
+		t.Fatalf("junctions changed: %v -> %v", before, got)
+	}
+	updated := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj)
+	if updated["midplane"] != true || num(updated, "draft") != 6 {
+		t.Fatal(updated)
+	}
+	for _, profile := range []obj{
+		{"kind": "lens", "a": []int{-6, 0}, "b": []int{6, 0}, "radius": 6},
+		{"kind": "lens", "a": []int{-6, 0}, "b": []int{6, 0}, "radius": 15, "radius2": 2},
+		{"kind": "lens", "a": []int{-6, 0}, "b": []int{6, 0}, "radius": 10, "radius2": 0},
+		{"kind": "lens", "a": []int{0, 0}, "b": []int{0, 0}, "radius": 10},
+		{"kind": "lens", "a": []int{0, 0}, "b": []int{1}, "radius": 10},
+	} {
+		if _, bad, _ := c.callTool("create_feature", obj{"kind": "extrude", "profile": profile, "depth": 4, "draft": 7}); !bad {
+			t.Fatalf("accepted %v", profile)
+		}
+	}
+	if n := len(c.mustTool("inspect", obj{"what": "features"})["features"].([]any)); n != 1 {
+		t.Fatal("failed edit changed history")
+	}
+	// Distinct radii. The first arc is a major arc of the smaller disk.
+	c.mustTool("build_part", obj{"newPart": true, "requireExact": exchange.Available(), "ops": []obj{{"type": "feature", "params": obj{
+		"kind": "extrude", "draft": -10, "depth": 4, "profile": obj{"kind": "lens", "a": []int{-6, 0}, "b": []int{6, 0}, "radius": 9, "radius2": 16},
+	}}}})
+	if got := branches(); len(got) != 2 {
+		t.Fatal(got)
+	}
+}

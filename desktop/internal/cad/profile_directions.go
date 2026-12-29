@@ -71,34 +71,41 @@ func (s *Sketch) hasCurvedText() bool {
 // Guard features for which an earlier reader would reconstruct a
 // different side wall or end face. Keep ordinary draft and parallel
 // termination on the lowest compatible document version.
-func (d *Document) needsLimitVersion(f *Feature) bool {
+func (d *Document) limitVersion(f *Feature) int {
 	if f.Kind != FeatExtrude || f.Thin || f.Draft == 0 && f.Draft2 == 0 &&
 		f.EndCondition != "upToSurface" && f.EndCondition != "offsetFromSurface" {
-		return false
+		return 0
 	}
 	op, sk, err := d.solidProfileInput(f)
 	if err != nil || sk == nil || !op.needsRuledExtrusion(sk) {
-		return false
+		return 0
 	}
 	sk, err = prepareSolidProfile(&op, sk)
 	if err != nil {
-		return false
+		return 0
 	}
 	if op.Draft == 0 && op.Draft2 == 0 {
-		return sk.hasCurvedLimitProfile()
+		if sk.hasCurvedLimitProfile() {
+			return 53
+		}
+		return 0
 	}
 	regions, err := sk.profileRegions()
 	if err != nil {
-		return false
+		return 0
 	}
+	version := 0
 	for _, r := range regions {
 		if len(r) != 0 {
+			if multiArcDraft(r[0]) {
+				return 54
+			}
 			if _, _, ok := arcDraftProfile(r[0]); ok {
-				return true
+				version = 53
 			}
 		}
 	}
-	return false
+	return version
 }
 
 func (d *Document) needsProfileVersion(f *Feature) bool {

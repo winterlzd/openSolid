@@ -1554,6 +1554,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 				item["nextPlane"] = map[string]any{"face": ref.TopoID, "point": ref.Point, "normal": ref.Normal}
 			}
 		}
+		if f.Midplane {
+			item["midplane"] = true
+		}
 		if f.Draft != 0 || f.Draft2 != 0 {
 			item["draft"], item["draft2"], item["draftOutward"] = f.Draft, f.Draft2, f.DraftOutward
 		}

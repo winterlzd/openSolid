@@ -2253,6 +2253,10 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 [圆弓拔模示例](testdata/advanced/arc-draft.json)可直接作为 `build_part` 参数。半径 10 mm 的半圆截面内有一个半径 2 mm 的圆孔，拉伸 5 mm，拔模角为 8°，预期体积约 835.30741 mm³。也可对圆和割线使用 `contourPoints` 选单侧后设置 `draft`。单条圆弧可与 1 至 32 条直边围成凸轮廓，允许一个连续斜率、平行端面和完整圆孔。不要把圆弓当作内孔。
 
+[带偏心孔的透镜拔模](testdata/advanced/lens-draft.json)可直接交给 `build_part`。在 `profile` 中用 `{"kind":"lens","a":[-6,0],"b":[6,0],"radius":10}` 取两圆盘的相交部分。`a`、`b` 是两个圆心，`radius` 是第一半径，第二半径 `radius2` 默认与第一半径相同。两圆必须有两个独立的交点。示例另带半径 1.4 mm 的圆孔，拉伸 5 mm，拔模 8°，精确体积约 497.28630 mm³。
+
+可改用 `profile.kind="chain"` 或在现有草图上用 `contourPoints`，选择含至少两段凸圆弧的闭合截面。多弧拔模允许最多 32 条直边与圆弧，角点须严格凸且不相切。可带完整圆孔，端面平行，采用单一斜率。倾斜终止、薄壁、通孔式无限拔模、角点消失或孔穿出外壁会被拒绝。`inspect what="edges"` 返回的两条相对交线带有不同的 `@j+`、`@j-` 后缀，测量和曲面混接应使用完整的 `topoId` 与 `supportFaces`。用 `inspect what="features"` 可核对 `draft` 和 `midplane`。
+
 [偏心切除与缩放示例](testdata/advanced/scale-after-cut.json)先做偏心通孔，再放大两倍并在右侧壁打盲孔。`scaleFactor` 是统一比例。`scaleX`、`scaleY`、`scaleZ` 可分别设定，省略的轴沿用统一比例。请为每根轴提供有效正数。每个逻辑实体绕自己的体积质心缩放。多区域或成组阵列共用质心，阵列创建时选择 `individualBodies:true` 可让各副本独立缩放。若切除、合并等使质心需要重新积分，工作进程会测量此前的 B-Rep，成功后才会验证依赖它的特征。严格检查请使用 `requireExact:true` 和 `inspect what:"rebuild"`。若多组实体的解析支撑无法唯一配对，检查选区或调整分组。
 
 圆周阵列的 `axis` 可用 `x`、`y`、`z`、参考轴 ID、`$ra` 或 `$raN`。也可同时指定 `axisOrigin` 和非零的 `axisDir`，各含三个数，此时省略 `axis`。镜像的 `mirrorPlane` 可用基准面 ID、`$rp` 或 `$rpN`。无编号别名选最后一项，编号从 1 开始。每个特征使用执行当时的基准。以下 `build_part` 参数在 X = 20 mm 处建轴，将箱体绕轴转过 180° 生成一个独立副本。

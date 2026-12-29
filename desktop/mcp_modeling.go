@@ -117,6 +117,7 @@ type mcpProfileSpec struct {
 	A             []float64        `json:"a,omitempty"`
 	B             []float64        `json:"b,omitempty"`
 	Radius        float64          `json:"radius,omitempty"`
+	Radius2       *float64         `json:"radius2,omitempty"`
 	Diameter      float64          `json:"diameter,omitempty"`
 	Rx            float64          `json:"rx,omitempty"`
 	Ry            float64          `json:"ry,omitempty"`
@@ -1733,6 +1734,20 @@ func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, 
 	}
 
 	switch kind {
+	case "lens":
+		if !pair(p.A) || !pair(p.B) || p.Closed != nil && !*p.Closed || p.Diameter != 0 {
+			return fmt.Errorf("lens 需要两个二维圆心 a、b 和正半径 radius，第二半径可用 radius2")
+		}
+		r := p.Radius
+		if p.Radius2 != nil {
+			r = *p.Radius2
+		}
+		entities, constraints, err := cad.BuildLens(doc.NewID, parseVec2(p.A), parseVec2(p.B), p.Radius, r, false)
+		if err != nil {
+			return err
+		}
+		sk.Entities = append(sk.Entities, entities...)
+		sk.Constraints = append(sk.Constraints, constraints...)
 	case "chain":
 		if len(p.Segments) < 2 || len(p.Segments) > 2048 || (p.Closed != nil && !*p.Closed) {
 			return fmt.Errorf("chain 需要 2 到 2048 个图元组成闭合轮廓")
@@ -1963,15 +1978,15 @@ func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, 
 		})
 
 	default:
-		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|polygon|slot|ellipse|polyline|line|arc|spline|chain)", p.Kind)
+		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|lens|polygon|slot|ellipse|polyline|line|arc|spline|chain)", p.Kind)
 	}
 
-	checkLoop := (mode != sketchWires || kind == "ellipse") && len(p.Holes) > 0 || kind == "chain" || (kind == "spline" && p.Closed != nil && *p.Closed)
+	checkLoop := (mode != sketchWires || kind == "ellipse") && len(p.Holes) > 0 || kind == "chain" || kind == "lens" || (kind == "spline" && p.Closed != nil && *p.Closed)
 	// Inline holes have declared ownership. A surrounding "hole" must
 	// never silently swap places with the intended outside contour.
 	for _, h := range p.Holes {
 		switch strings.ToLower(strings.TrimSpace(h.Kind)) {
-		case "spline", "chain", "ellipse":
+		case "spline", "chain", "ellipse", "lens":
 			checkLoop = true
 		}
 	}

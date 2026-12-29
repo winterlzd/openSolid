@@ -1,0 +1,97 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+)
+
+// Integrate actual circular segments, not the inscribed display polygon.
+// Squaring the section parameter near the narrow end regularizes the
+// square roots of the moving intersections. Compare two quadrature orders
+// before accepting both the volume and the driven-pattern first moments.
+func (d convexDraft) moments(ref Vec2) (float64, Vec3, error) {
+	a, b := d.a, d.b
+	if a.offset > b.offset {
+		a, b = b, a
+	}
+	section := make([]exactSeg, len(d.edges))
+	integrate := func(nodes [][2]float64, lo, hi float64) (float64, Vec3) {
+		var vol float64
+		var sum Vec3
+		for _, pair := range nodes {
+			for _, node := range [2]float64{-pair[0], pair[0]} {
+				u := lo + (hi-lo)*(1+node)/2
+				z := a.z + (b.z-a.z)*u*u
+				area, moment := ringMomentsFrom(d.section(a.offset+(b.offset-a.offset)*u*u, section), ref)
+				weight := pair[1] * (hi - lo) * math.Abs(b.z-a.z) * u
+				vol += area * weight
+				sum = sum.Add(V3(moment.X, moment.Y, z*area).Scale(weight))
+			}
+		}
+		return vol, sum
+	}
+	var visit func(float64, float64, int) (float64, Vec3, error)
+	visit = func(lo, hi float64, depth int) (float64, Vec3, error) {
+		v, m := integrate(gauss16Positive[:], lo, hi)
+		u, n := integrate(gauss8Positive[:], lo, hi)
+		if v > 0 && isFinite(v) && isFiniteVec3(m) && math.Abs(v-u) <= 1e-11*max(v, 1) && m.Dist(n) <= 1e-11*max(m.Len(), v, 1) {
+			return v, m, nil
+		}
+		if depth >= 10 {
+			return 0, Vec3{}, fmt.Errorf("多弧拔模截面积分未收敛")
+		}
+		mid := (lo + hi) / 2
+		x, p, err := visit(lo, mid, depth+1)
+		if err != nil {
+			return 0, Vec3{}, err
+		}
+		y, q, err := visit(mid, hi, depth+1)
+		return x + y, p.Add(q), err
+	}
+	return visit(0, 1, 0)
+}
+
+func (d convexDraft) exact(pl Plane, inner [][]exactSeg, mode float64) (ExactStep, error) {
+	holes, err := exactArcDraftBores(inner)
+	if err != nil {
+		return ExactStep{}, err
+	}
+	if err = d.checkBores(holes); err != nil {
+		return ExactStep{}, err
+	}
+	volume, _, err := d.moments(d.edges[0].p0)
+	if err != nil {
+		return ExactStep{}, err
+	}
+	height := d.b.z - d.a.z
+	for _, h := range holes {
+		r0, r1 := h.radius-d.a.offset, h.radius-d.b.offset
+		volume -= math.Pi * height * (r0*r0 + r0*r1 + r1*r1) / 3
+	}
+	fraction, exponent := math.Frexp(volume)
+	if !isFinite(volume) || volume <= 1e-8 || exponent > 102 {
+		return ExactStep{}, fmt.Errorf("多弧拔模体积无效或超出精确重建范围")
+	}
+	// Bottom frame, then five local scalars per wall: point, unit direction,
+	// radius. The frustum seam is opposite the middle of the widest arc,
+	// so it never divides an authored face into two native occurrences.
+	z, x := pl.Normal(), pl.XDir
+	o := pl.Origin.Add(z.Scale(d.a.z))
+	values := []float64{ruledConvexDraft, float64(len(d.edges)), fraction, mode, float64(exponent), float64(len(holes)), height, d.slope,
+		o.X, o.Y, o.Z, z.X, z.Y, z.Z, x.X, x.Y, x.Z}
+	for i, e := range d.edges {
+		if e.kind == 0 {
+			n := profileRight(e, e.p0)
+			p := e.p0.Add(n.Scale(d.a.offset))
+			values = append(values, p.X, p.Y, n.X, n.Y, 0)
+		} else {
+			w := d.widest[i]
+			u := w.p0.Sub(e.center).Unit().Rotate(w.sweep / 2).Scale(-1)
+			values = append(values, e.center.X, e.center.Y, u.X, u.Y, e.radius+d.a.offset)
+		}
+	}
+	for _, h := range holes {
+		values = append(values, h.center.X, h.center.Y, 1, 0, h.radius-d.a.offset)
+	}
+	return ExactStep{Kind: exactRuledSolid, Values: values}, nil
+}

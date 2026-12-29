@@ -196,7 +196,9 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 		return empty, fmt.Errorf("拔模需要封闭轮廓")
 	}
 	arc, lines, segment := arcDraftProfile(rings[0])
-	segment = segment && (f.Draft != 0 || f.Draft2 != 0)
+	drafted := f.Draft != 0 || f.Draft2 != 0
+	segment = segment && drafted
+	multiArc := drafted && multiArcDraft(rings[0])
 	switch f.EndCondition {
 	case "", "blind", "midplane", "twoDir":
 	case "upToVertex", "upToSurface", "offsetFromSurface":
@@ -219,8 +221,8 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 			if n.Cross(axis).Len() < 1e-12 || n.Dot(axis) < 1e-9 {
 				return empty, err
 			}
-			if segment {
-				return empty, fmt.Errorf("单弧凸轮廓拔模暂不支持倾斜终止面")
+			if segment || multiArc {
+				return empty, fmt.Errorf("非相切圆弧拔模暂不支持倾斜终止面")
 			}
 			if f.EndCondition == "offsetFromSurface" {
 				point = point.Sub(n.Scale(f.Depth))
@@ -241,6 +243,16 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 	stations, err := opts.stations()
 	if err != nil {
 		return empty, err
+	}
+	if multiArc {
+		if f.Thin {
+			return empty, fmt.Errorf("多弧拔模需要非薄壁轮廓")
+		}
+		d, err := newConvexDraft(rings[0], stations)
+		if err != nil {
+			return empty, err
+		}
+		return d.exact(s.Plane, rings[1:], f.solidMode())
 	}
 	if segment {
 		if f.Thin {

@@ -33,32 +33,44 @@ func exactArcDraftBores(rings [][]exactSeg) ([]arcDraftBore, error) {
 	return holes, nil
 }
 
-// A hole shrinks when the outer disk grows. All clearances (including
-// those between holes and moving chord planes) are affine in height.
-// Verifying both ends proves that no trim can break into a hole.
-func checkArcDraftBores(center Vec2, radius float64, cuts []arcDraftCut, stations []extrusionStation, holes []arcDraftBore) error {
+// A bore shrinks as the outer supports move out. The smallest offset
+// is the worst case for all mutual and exterior clearances, whereas
+// the largest controls bore collapse. Check each pair only once even
+// when the profile has many arcs.
+func validateDraftBores(lo, hi float64, holes []arcDraftBore) error {
 	if len(holes) > 256 {
 		return fmt.Errorf("圆弧拔模最多支持 256 个内孔")
 	}
+	for i, h := range holes {
+		if !isFinite(h.radius) || !isFiniteVec2(h.center) || h.radius-hi <= exactGeomTol {
+			return fmt.Errorf("拔模使圆孔半径消失")
+		}
+		for _, other := range holes[:i] {
+			if h.center.Dist(other.center) <= h.radius+other.radius-2*lo+surfaceJoinTol {
+				return fmt.Errorf("拔模使圆孔重叠或相切")
+			}
+		}
+	}
+	return nil
+}
+
+func checkArcDraftBores(center Vec2, radius float64, cuts []arcDraftCut, stations []extrusionStation, holes []arcDraftBore) error {
+	lo, hi := math.Inf(1), math.Inf(-1)
 	for _, st := range stations {
-		for i, h := range holes {
-			r := h.radius - st.offset
-			v := h.center.Sub(center)
-			if !isFinite(r) || !isFiniteVec2(v) || r <= exactGeomTol {
-				return fmt.Errorf("拔模使圆孔半径消失")
-			}
-			if v.Len()+r+surfaceJoinTol >= radius+st.offset {
-				return fmt.Errorf("拔模使圆孔与外圆弧相交或相切")
-			}
-			for _, cut := range cuts {
-				if v.Dot(cut.outward)+r+surfaceJoinTol >= cut.offset+st.offset {
-					return fmt.Errorf("拔模使圆孔与直边相交或相切")
-				}
-			}
-			for _, other := range holes[:i] {
-				if h.center.Dist(other.center) <= r+other.radius-st.offset+surfaceJoinTol {
-					return fmt.Errorf("拔模使圆孔重叠或相切")
-				}
+		lo, hi = min(lo, st.offset), max(hi, st.offset)
+	}
+	if err := validateDraftBores(lo, hi, holes); err != nil {
+		return err
+	}
+	for _, h := range holes {
+		v := h.center.Sub(center)
+		r := h.radius - lo
+		if !(v.Len()+r+surfaceJoinTol < radius+lo) {
+			return fmt.Errorf("拔模使圆孔与外圆弧相交或相切")
+		}
+		for _, cut := range cuts {
+			if !(v.Dot(cut.outward)+r+surfaceJoinTol < cut.offset+lo) {
+				return fmt.Errorf("拔模使圆孔与直边相交或相切")
 			}
 		}
 	}

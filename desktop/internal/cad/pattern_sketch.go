@@ -134,6 +134,19 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 	if f.Draft != 0 || f.Draft2 != 0 {
 		polynomial := rings[:0]
 		for _, ring := range rings {
+			if multiArcDraft(ring) {
+				d, err := newConvexDraft(ring, stations)
+				if err != nil {
+					return Vec3{}, err
+				}
+				volume, moment, err := d.moments(ref)
+				if err != nil {
+					return Vec3{}, err
+				}
+				total += volume
+				sum = sum.Add(moment)
+				continue
+			}
 			arc, lines, ok := arcDraftProfile(ring)
 			if !ok {
 				polynomial = append(polynomial, ring)

@@ -70,7 +70,7 @@ export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
 }
 
 function trimSupports(id:string) {
-  const match=/^edge:([^|]+)\|([^|]+)#0(?:@[0-9a-f]{24}(?:@p[+-])?)?$/.exec(id);
+  const match=/^edge:([^|]+)\|([^|]+)#0(?:@[0-9a-f]{24}(?:@[pj][+-])?)?$/.exec(id);
   return match ? [match[1]!,match[2]!] : [];
 }
 

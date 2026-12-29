@@ -17,10 +17,12 @@ test("solid trim chains keep ordered edges and their support faces",()=>{
   expect(draft.kind).toBe("surfaceNurbs");
   expect(draft.net?.trimChains?.map(c=>c.edges.map(e=>e.faceTopoId))).toEqual([["a","b"],["d","e"]]);
   expect(()=>surfaceDraft(snap,"surface:blend",[],[edges[0]!,"edge:b|c#1"])).toThrow();
-  const branch="edge:a|b#0@0123456789abcdef01234567@p";
-  const pair=surfaceDraft(snap,"surface:blend",[],[branch+"+",branch+"-"]);
-  expect(pair.net?.trimChains?.map(c=>c.edges[0])).toEqual(["+","-"].map(sign=>({edgeTopoId:branch+sign,faceTopoId:"a"})));
-  expect(()=>surfaceDraft(snap,"surface:blend",[],[branch+"+~1",branch+"-"])).toThrow();
+  for (const suffix of ["p", "j"]) {
+    const branch="edge:a|b#0@0123456789abcdef01234567@"+suffix;
+    const pair=surfaceDraft(snap,"surface:blend",[],[branch+"+",branch+"-"]);
+    expect(pair.net?.trimChains?.map(c=>c.edges[0])).toEqual(["+","-"].map(sign=>({edgeTopoId:branch+sign,faceTopoId:"a"})));
+    expect(()=>surfaceDraft(snap,"surface:blend",[],[branch+"+~1",branch+"-"])).toThrow();
+  }
   expect(surfaceDraft(snap,"surface:blend",[],Array.from({length:160},(_,i)=>`edge:a${i}|b#0`)).net?.trimChains?.[0]?.edges.length).toBe(80);
 });
 

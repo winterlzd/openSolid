@@ -1,0 +1,225 @@
+package cad
+
+import (
+	"fmt"
+	"math"
+)
+
+// OSG1 ruledBody/15. Each outer edge supplies one half-plane or disk.
+// All supports move out by the same signed distance t = z*tan(draft).
+// Entirely tangent profiles still have straight generators and use the
+// existing ruled loft. A single non-tangent arc has its own simpler path.
+const ruledConvexDraft = 15
+const maxConvexDraftWalls = 32
+
+func multiArcDraft(ring []exactSeg) bool {
+	count, sharp := 0, false
+	for i, e := range ring {
+		if e.kind == 1 {
+			count++
+		}
+		prev := ring[(i+len(ring)-1)%len(ring)]
+		if e.kind == 1 || prev.kind == 1 {
+			sharp = sharp || profileRight(prev, e.p0).Dist(profileRight(e, e.p0)) > 1e-7
+		}
+	}
+	return count >= 2 && sharp
+}
+
+type convexDraft struct {
+	edges  []exactSeg
+	a, b   extrusionStation
+	slope  float64
+	widest []exactSeg
+}
+
+func newConvexDraft(ring []exactSeg, stations []extrusionStation) (convexDraft, error) {
+	var d convexDraft
+	if len(stations) != 2 || len(ring) < 2 || len(ring) > maxConvexDraftWalls || !multiArcDraft(ring) {
+		return d, fmt.Errorf("多弧拔模需要连续的单一斜率和不超过 %d 条外轮廓边", maxConvexDraftWalls)
+	}
+	d.edges, d.a, d.b = ring, stations[0], stations[1]
+	d.slope = (d.b.offset - d.a.offset) / (d.b.z - d.a.z)
+	if !(d.b.z-d.a.z > surfaceJoinTol) || !isFinite(d.slope) || math.Abs(d.slope) <= 1e-10 ||
+		math.Abs(d.slope) >= 1 || math.Abs(d.b.offset-d.a.offset) <= 1e-7 ||
+		math.Abs(d.a.z*d.slope-d.a.offset) > surfaceJoinTol {
+		return d, fmt.Errorf("多弧拔模的深度或角度无效")
+	}
+	for i, e := range ring {
+		prev := ring[(i+len(ring)-1)%len(ring)]
+		if !isFiniteVec2(e.p0) || !isFiniteVec2(e.p1) || e.p0.Dist(prev.p1) > surfaceJoinTol ||
+			e.p0.Dist(e.p1) <= exactEndpointTol || (e.kind != 0 && e.kind != 1) {
+			return d, fmt.Errorf("多弧拔模需要精确闭合的直线和圆弧")
+		}
+		if e.kind == 1 && (!isFiniteVec2(e.center) || !isFinite(e.radius) || !isFinite(e.sweep) ||
+			e.sweep <= 0 || e.radius+min(d.a.offset, d.b.offset) <= exactGeomTol) {
+			return d, fmt.Errorf("多弧拔模需要向外凸且半径为正的圆弧")
+		}
+	}
+	// Verify the author's actual intersection branches at neutral height,
+	// not just endpoints that happen to touch within the sketch tolerance.
+	original := d.section(0, nil)
+	for i, e := range original {
+		source := ring[i]
+		if !isFiniteVec2(e.p0) || e.p0.Dist(source.p0) > surfaceJoinTol || e.p1.Dist(source.p1) > surfaceJoinTol ||
+			e.kind == 1 && math.Abs(e.sweep-source.sweep)*e.radius > surfaceJoinTol {
+			return d, fmt.Errorf("多弧拔模需要相邻支撑在凸角的真实交点闭合")
+		}
+	}
+	lo, hi := min(d.a.offset, d.b.offset), max(d.a.offset, d.b.offset)
+	small := d.section(lo, nil)
+	d.widest = d.section(hi, nil)
+	for _, section := range [][]exactSeg{small, d.widest} {
+		if err := d.validateSection(section); err != nil {
+			return d, err
+		}
+	}
+	// On a circle, each other disk/plane excludes an angular sector
+	// around a fixed outward direction. Its width can only shrink as t
+	// increases. A farthest point inside an arc is therefore checked on
+	// the widest section. Moving endpoints require a separate bound.
+	for i, e := range d.widest {
+		if e.kind != 1 {
+			continue
+		}
+		for j, other := range ring {
+			if i == j {
+				continue
+			}
+			n := profileRight(other, other.p0)
+			if other.kind == 1 {
+				n = e.center.Sub(other.center).Unit()
+			}
+			if n.Len() < .99 || angleOnArc(n.Angle(), e.startAngle(), e.sweep, 1e-10) &&
+				draftClearance(other, e.center.Add(n.Scale(e.radius)), hi) <= surfaceJoinTol {
+				return d, fmt.Errorf("多弧拔模的圆弧被其他支撑面截断")
+			}
+		}
+	}
+	for i := range ring {
+		if !d.certifyCorner(i, lo, hi, small[i].p0, d.widest[i].p0, 0) {
+			return d, fmt.Errorf("多弧拔模使一个转角穿过其他侧壁或无法确认间隙")
+		}
+	}
+	return d, nil
+}
+
+func draftClearance(e exactSeg, p Vec2, t float64) float64 {
+	if e.kind == 1 {
+		return e.radius + t - p.Dist(e.center)
+	}
+	return t - p.Sub(e.p0).Dot(profileRight(e, e.p0))
+}
+
+// Select the intersection at which the two outward normals turn CCW.
+// Factoring both radicands avoids subtracting nearly equal squared radii.
+func draftIntersection(a, b exactSeg, t float64) Vec2 {
+	if a.kind == 1 && b.kind == 1 {
+		mid, h, ok := circleCircleRoots(a.center, a.radius+t, b.center, b.radius+t)
+		if !ok {
+			return V2(math.NaN(), math.NaN())
+		}
+		return mid.Add(b.center.Sub(a.center).Unit().Perp().Scale(h))
+	}
+	if a.kind == 0 && b.kind == 0 {
+		n, m := profileRight(a, a.p1), profileRight(b, b.p0)
+		u := m.Perp()
+		p := b.p0.Add(u.Scale(a.p1.Sub(b.p0).Dot(n) / u.Dot(n)))
+		return p.Add(n.Add(m).Scale(t / (1 + n.Dot(m))))
+	}
+	line, arc, sign := a, b, 1.
+	if a.kind == 1 {
+		line, arc, sign = b, a, -1
+	}
+	n := profileRight(line, line.p0)
+	k := line.p0.Sub(arc.center).Dot(n)
+	h := math.Sqrt((arc.radius - k) * (arc.radius + k + 2*t))
+	return arc.center.Add(n.Scale(k + t)).Add(n.Perp().Scale(sign * h))
+}
+
+func (d convexDraft) corner(i int, t float64) Vec2 {
+	return draftIntersection(d.edges[(i+len(d.edges)-1)%len(d.edges)], d.edges[i], t)
+}
+
+func (d convexDraft) section(t float64, out []exactSeg) []exactSeg {
+	if out == nil {
+		out = make([]exactSeg, len(d.edges))
+	}
+	copy(out, d.edges)
+	for i := range out {
+		prev := (i + len(out) - 1) % len(out)
+		p := d.corner(i, t)
+		out[prev].p1, out[i].p0 = p, p
+	}
+	for i := range out {
+		e := &out[i]
+		if e.kind == 1 {
+			a, b := e.p0.Sub(e.center), e.p1.Sub(e.center)
+			e.radius += t
+			e.sweep = math.Atan2(a.Cross(b), a.Dot(b))
+			if e.sweep < 0 {
+				e.sweep += 2 * math.Pi
+			}
+		}
+	}
+	return out
+}
+
+func (d convexDraft) validateSection(section []exactSeg) error {
+	turn := 0.
+	for i, e := range section {
+		prev := section[(i+len(section)-1)%len(section)]
+		a, b := profileRight(prev, e.p0), profileRight(e, e.p0)
+		if !isFiniteVec2(e.p0) || e.p0.Dist(e.p1) <= exactEndpointTol ||
+			e.kind == 0 && e.p1.Sub(e.p0).Dot(d.edges[i].p1.Sub(d.edges[i].p0)) <= 0 ||
+			!(a.Cross(b) > 1e-7) {
+			return fmt.Errorf("多弧拔模需要严格凸角，侧边不能消失、反向或相切")
+		}
+		turn += math.Atan2(a.Cross(b), a.Dot(b)) + e.sweep
+	}
+	if !isFinite(turn) || math.Abs(turn-2*math.Pi) > 1e-7 {
+		return fmt.Errorf("多弧拔模截面自交或转角不连续")
+	}
+	return nil
+}
+
+// A corner is affine plus a fixed direction times a concave square root
+// (sqrt(t+a) or sqrt((t+a)(t+b))). Its departure from the chord is at
+// most twice the midpoint departure. Distance to any other support's
+// exterior is concave along that chord. Prove clearance over the entire
+// interval, subdividing only where the bound is inconclusive.
+func (d convexDraft) certifyCorner(i int, a, b float64, pa, pb Vec2, depth int) bool {
+	mid := (a + b) / 2
+	pm := d.corner(i, mid)
+	sag := 2 * pm.Dist(pa.Add(pb).Scale(.5))
+	if !isFinite(sag) {
+		return false
+	}
+	split := false
+	for j, e := range d.edges {
+		if j == i || (j+1)%len(d.edges) == i {
+			continue
+		}
+		margin := min(draftClearance(e, pa, a), draftClearance(e, pb, b)) - surfaceJoinTol
+		if margin <= 0 {
+			return false
+		}
+		split = split || margin <= sag
+	}
+	return !split || depth < 16 && d.certifyCorner(i, a, mid, pa, pm, depth+1) && d.certifyCorner(i, mid, b, pm, pb, depth+1)
+}
+
+func (d convexDraft) checkBores(holes []arcDraftBore) error {
+	lo, hi := min(d.a.offset, d.b.offset), max(d.a.offset, d.b.offset)
+	if err := validateDraftBores(lo, hi, holes); err != nil {
+		return err
+	}
+	for _, e := range d.edges {
+		for _, h := range holes {
+			if !(draftClearance(e, h.center, lo) > h.radius-lo+surfaceJoinTol) {
+				return fmt.Errorf("多弧拔模使圆孔与外壁相交或相切")
+			}
+		}
+	}
+	return nil
+}
