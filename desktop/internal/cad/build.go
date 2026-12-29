@@ -181,10 +181,48 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 					v0, v1 = section0[li], section1[li]
 				}
 				segGroups, sources, entityNames := spans.extrusionGroups(l0, byEntity, traceArcs)
+				var tangents []tangentDraftWall
+				if segmentDraft && !opts.Thin {
+					segGroups, tangents, err = spans.tangentDraftGroups(loops[li], segGroups)
+					if err != nil {
+						return nil, err
+					}
+				}
 				for gi, segIdxs := range segGroups {
-					sideID := makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, gi))
+					source := spans.wallSource(s, loops[li], segIdxs, opts.Thin)
+					// Preserve the old :dir2 suffix at first build, but keep
+					// the source on its physical side after a reversal.
+					if len(stations) == 3 && source != "" {
+						source = splitDraftPrefix(band-1) + source
+					}
+					ordinal := gi
+					if tangents != nil {
+						ordinal = tangents[gi].ordinal
+					}
+					var sideID TopoID
+					if ordinal >= 0 {
+						sideID = makeFaceID(featureID, fmt.Sprintf("side:%d:%d:%d", ri, li, ordinal))
+					} else {
+						if source == "" {
+							return nil, fmt.Errorf("相切拔模侧壁无法唯一追踪")
+						}
+						sideID = profileSourceID(featureID, "side", source)
+					}
 					if len(stations) == 3 && (band == 1) != opts.Reverse {
 						sideID += ":dir2"
+					}
+					if tangents != nil {
+						if _, used := m.Faces[sideID]; used {
+							return nil, fmt.Errorf("相切拔模的侧壁标识重复")
+						}
+						if tangents[gi].edge.kind == 1 {
+							face, err := tangents[gi].surface(s.Plane, l0, l1, segIdxs, stations[band-1], stations[band])
+							if err != nil {
+								return nil, err
+							}
+							face.ID, face.FeatureID = sideID, featureID
+							m.Faces[sideID] = face
+						}
 					}
 					if len(sources) > 0 {
 						src := sources[gi]
@@ -203,13 +241,7 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 						m.Faces[sideID] = classifySideGroup(l0, l1, segIdxs, at, z0, z1, n, featureID, sideID)
 					}
 					face := m.Faces[sideID]
-					face.profileSource = spans.wallSource(s, loops[li], segIdxs, opts.Thin)
-					// Keep the original :dir2 ordinal on the first rebuild of
-					// old parts. Bind future edits to physical sides of the
-					// sketch, even when the primary direction is reversed.
-					if len(stations) == 3 && face.profileSource != "" {
-						face.profileSource = splitDraftPrefix(band-1) + face.profileSource
-					}
+					face.profileSource = source
 					m.Faces[sideID] = face
 					for _, i := range segIdxs {
 						j := (i + 1) % len(l0)

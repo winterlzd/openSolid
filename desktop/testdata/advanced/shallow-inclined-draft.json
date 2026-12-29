@@ -1,0 +1,32 @@
+{
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {
+      "type": "ref_geom",
+      "params": {"action": "add_plane", "kind": "normal", "origin": [0, 0, 0.45], "normal": [0, 0.1, 1]}
+    },
+    {
+      "type": "feature",
+      "params": {
+        "name": "倾斜底板",
+        "kind": "extrude",
+        "plane": "$rp",
+        "profile": {"kind": "rect", "width": 8, "height": 8},
+        "depth": 0.5
+      }
+    },
+    {
+      "type": "feature",
+      "params": {
+        "name": "浅锥台至下一斜面",
+        "kind": "extrude",
+        "plane": "front",
+        "profile": {"kind": "circle", "radius": 0.14},
+        "draft": -11.309932474020215,
+        "endCondition": "upToNext",
+        "merge": false
+      }
+    }
+  ]
+}

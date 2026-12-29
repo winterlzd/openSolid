@@ -3,6 +3,7 @@ package cad
 import (
 	"fmt"
 	"math"
+	"slices"
 )
 
 // Stations are ordered along the sketch normal. The legacy single-angle
@@ -122,4 +123,74 @@ func draftLoopsAt(loops [][]Vec2, spans spanIndex, distance float64) ([][]Vec2, 
 		}
 	}
 	return out, nil
+}
+
+// In a tangent line-arc chain a short straight may look just like one
+// more display chord. Recover the true spans on the unshifted loop. The
+// legacy ordinal still belongs to a span covering exactly its old group.
+// Never give an ordinal of a merged group to any one of its descendants.
+type tangentDraftWall struct {
+	ordinal int
+	edge    exactSeg
+}
+
+func (index spanIndex) tangentDraftGroups(loop []Vec2, legacy [][]int) ([][]int, []tangentDraftWall, error) {
+	groups, sources := index.groups(loop)
+	if len(groups) < 2 || slices.EqualFunc(legacy, groups, slices.Equal[[]int]) {
+		return legacy, nil, nil
+	}
+	ring, arc, err := arcDraftSources(loop, groups, sources)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(ring) == 0 || arc < 0 {
+		return legacy, nil, nil
+	}
+	if _, _, single := arcDraftProfile(ring); single || multiArcDraft(ring) {
+		return nil, nil, fmt.Errorf("拔模圆弧无法按相切轮廓追踪")
+	}
+	first := make(map[int]int, len(legacy))
+	for i, g := range legacy {
+		first[g[0]] = i
+	}
+	seen := map[string]bool{}
+	walls := make([]tangentDraftWall, len(groups))
+	for i, g := range groups {
+		id := sources[i].ID
+		if id == "" || seen[id] {
+			return nil, nil, fmt.Errorf("相切拔模轮廓的源图元缺失或不唯一")
+		}
+		seen[id] = true
+		old, ok := first[g[0]]
+		if !ok || !slices.Equal(legacy[old], g) {
+			old = -1
+		}
+		walls[i] = tangentDraftWall{ordinal: old, edge: ring[i]}
+	}
+	return groups, walls, nil
+}
+
+// A true tangent offset stays concentric. Validate both horizontal
+// rings before publishing a cone, including the last arc endpoint.
+func (w tangentDraftWall) surface(pl Plane, lower, upper []Vec2, group []int, a, b extrusionStation) (FaceSurface, error) {
+	arc := w.edge
+	sign := math.Copysign(1, arc.sweep)
+	r0, r1 := arc.radius+sign*a.offset, arc.radius+sign*b.offset
+	if !(r0 > surfaceJoinTol && r1 > surfaceJoinTol && b.z > a.z) {
+		return FaceSurface{}, fmt.Errorf("相切拔模的圆弧或侧壁消失")
+	}
+	for j := 0; j <= len(group); j++ {
+		i := (group[0] + j) % len(lower)
+		p, q := lower[i].Sub(arc.center), upper[i].Sub(arc.center)
+		if !(math.Abs(p.Len()-r0) <= surfaceJoinTol && math.Abs(q.Len()-r1) <= surfaceJoinTol && p.Unit().Dist(q.Unit()) <= 1e-7) {
+			return FaceSurface{}, fmt.Errorf("相切拔模的圆弧母线无法验证")
+		}
+	}
+	axis := pl.Normal()
+	face := FaceSurface{Kind: SurfaceCylinder, Normal: axis, Origin: pl.ToWorld(arc.center).Add(axis.Scale(a.z)), Radius: r0}
+	if a.offset != b.offset {
+		face.Kind = SurfaceCone
+		face.HalfAngle = math.Atan(sign * (a.offset - b.offset) / (b.z - a.z))
+	}
+	return face, nil
 }

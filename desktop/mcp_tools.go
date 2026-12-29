@@ -1527,6 +1527,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 	case cad.FeatDome:
 		item["reverse"], item["elliptical"], item["faceCount"] = f.Reverse, f.Elliptical, len(f.TargetFaces)
 	case cad.FeatExtrude, cad.FeatRib:
+		if f.Kind == cad.FeatExtrude {
+			describeStopDepth(t, f, item)
+		}
 		if f.Kind == cad.FeatExtrude && (f.Both || f.EndCondition == "twoDir") {
 			item["both"], item["depth2"] = true, round4(f.Depth2)
 		}

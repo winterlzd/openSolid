@@ -13169,6 +13169,10 @@ func TestMCPInclinedEllipse(t *testing.T) {
 	if str(meta, "targetFaceTopoId") != target || str(meta, "endCondition") != "offsetFromSurface" || math.Abs(meta["targetPlane"].(obj)["normal"].([]any)[2].(float64)+.8) > 1e-6 {
 		t.Fatal("wrong limit", meta)
 	}
+	law := meta["stopDepth"].(obj)
+	if math.Abs(num(law, "atOrigin")-17.5) > 1e-8 || math.Abs(num(law, "du")+.75) > 1e-8 || math.Abs(num(law, "dv")) > 1e-8 {
+		t.Fatal("wrong offset plane in sketch coordinates", law)
+	}
 }
 
 func TestMCPLensDraft(t *testing.T) {
@@ -13382,7 +13386,7 @@ func TestMCPLensVertexLimit(t *testing.T) {
 	check := func(id string, depth float64) {
 		t.Helper()
 		meta := features()[1].(obj)
-		if meta["endCondition"] != "upToVertex" || meta["targetVertexId"] != id || math.Abs(meta["targetPoint"].([]any)[2].(float64)-depth) > 1e-6 {
+		if meta["endCondition"] != "upToVertex" || meta["targetVertexId"] != id || math.Abs(meta["targetPoint"].([]any)[2].(float64)-depth) > 1e-6 || math.Abs(num(meta["stopDepth"].(obj), "atOrigin")-depth) > 1e-7 {
 			t.Fatal(meta)
 		}
 	}
@@ -13728,4 +13732,72 @@ func TestMCPProjectionExplicitEnds(t *testing.T) {
 	check("start")
 	c.mustTool("workspace", obj{"action": "undo"})
 	check("end")
+}
+
+// The partial disks above the first point of contact with z+a*y=c
+// contribute to both checks. Reference values come from integrating
+// r²(asin(h/r)+π/2)+h sqrt(r²-h²)+span*(h+r), h=clamp((c-z)/a,-r,r).
+func TestMCPInclinedShallowAndShortSlot(t *testing.T) {
+	type obj = map[string]any
+	for _, tc := range []struct {
+		name                 string
+		plate, tool          float64
+		sides, planes, cones int
+	}{
+		{"shallow-inclined-draft", 32, .013712659037397, 24, 2, 1},
+		{"short-slot-inclined-draft", 400, 466.310268221296, 26, 4, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSolid()
+			c := referenceClient(t, s)
+			batch := exactRebuildExample(t, tc.name)
+			out := c.mustTool("build_part", batch)
+			v := num(out["summary"].(obj), "volume")
+			// MCP rounds the sum to four decimal places. Without OCCT the
+			// circular ends are inscribed polygons. Budget the fractional
+			// disk area lost to their chords on the tool alone.
+			tol := .0001
+			if !exchange.Available() {
+				theta := 2 * math.Pi / float64(tc.sides)
+				tol = .00005 + tc.tool*(1-math.Sin(theta)/theta)
+			}
+			if math.Abs(v-tc.plate-tc.tool) > tol {
+				t.Fatalf("draft + separate stop volume %.10f, want %.10f ± %.9g", v, tc.plate+tc.tool, tol)
+			}
+			f := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[1].(obj)
+			if f["endCondition"] != "upToNext" || f["nextPlane"] == nil {
+				t.Fatal(f)
+			}
+			origin, slope := .45, -.1
+			if tc.cones == 2 {
+				origin, slope = 5, -.2
+			}
+			law := f["stopDepth"].(obj)
+			if math.Abs(num(law, "atOrigin")-origin) > 1e-8 || math.Abs(num(law, "du")) > 1e-8 || math.Abs(num(law, "dv")-slope) > 1e-8 {
+				t.Fatal(law)
+			}
+			faces := c.mustTool("inspect", obj{"what": "faces", "featureId": f["id"], "limit": 16})["faces"].([]any)
+			counts := map[string]int{}
+			seen := map[string]bool{}
+			for _, item := range faces {
+				face := item.(obj)
+				id := str(face, "topoId")
+				if id == "" || seen[id] || face["problem"] != nil {
+					t.Fatal("lost analytic wall", face)
+				}
+				seen[id] = true
+				counts[str(face, "kind")]++
+			}
+			if counts["cone"] != tc.cones || counts["plane"] != tc.planes || len(seen) != tc.planes+tc.cones {
+				t.Fatal("wrong inclinations", counts, faces)
+			}
+			if tc.cones == 1 {
+				before := s.State().Revision
+				batch["ops"].([]any)[2].(obj)["params"].(obj)["profile"].(obj)["radius"] = .08
+				if _, failed, _ := c.callTool("build_part", batch); !failed || s.State().Revision != before {
+					t.Fatal("created a cone beyond its apex")
+				}
+			}
+		})
+	}
 }

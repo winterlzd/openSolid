@@ -329,3 +329,56 @@ func TestInclinedPlanarSupportConsistency(t *testing.T) {
 		}
 	}
 }
+
+func TestExtrusionStopDepth(t *testing.T) {
+	pl := AxisAlignedPlane(V3(11, -2, 7), V3(3, 2, 4))
+	b := &BuildResult{}
+	for _, reverse := range []bool{false, true} {
+		axis := pl.Normal()
+		if reverse {
+			axis = axis.Scale(-1)
+		}
+		n := axis.Add(pl.XDir.Scale(.3)).Sub(pl.YDir.Scale(.4)).Unit()
+		q := pl.Origin.Add(axis.Scale(7))
+		ref := FaceRef{TopoID: "cap", Normal: n.Scale(-1), Point: q, SurfaceKind: SurfacePlane}
+		f := &Feature{Kind: FeatExtrude, ID: "feature", Reverse: reverse, TargetFaces: []FaceRef{ref}, Depth: 1.2}
+		b.nextLimits = map[string]*FaceRef{f.ID: &ref}
+		for _, mode := range []string{"upToSurface", "offsetFromSurface", "upToNext", "upToVertex"} {
+			f.EndCondition = mode
+			d, g, ok := b.ExtrusionStopDepth(f, pl)
+			if !ok {
+				t.Fatal(mode)
+			}
+			for _, p := range []Vec2{{}, {X: 7, Y: 4}, {X: -20, Y: 1}} {
+				depth := d + g.Dot(p)
+				hit := pl.ToWorld(p).Add(axis.Scale(depth))
+				offset := 0.
+				if mode == "offsetFromSurface" {
+					offset = f.Depth
+				}
+				if mode == "upToVertex" {
+					if math.Abs(depth-7) > 1e-10 || g != (Vec2{}) {
+						t.Fatal("vertex", depth, g)
+					}
+				} else if math.Abs(hit.Sub(q).Dot(n)+offset) > 1e-10 {
+					t.Fatal(mode, reverse, d, g, hit)
+				}
+			}
+		}
+		f.EndCondition = "upToNext"
+		b.nextLimits = nil
+		if _, _, ok := b.ExtrusionStopDepth(f, pl); ok {
+			t.Fatal("missing stop")
+		}
+		f.EndCondition = "upToSurface"
+		f.TargetFaces[0].Normal = pl.XDir
+		if _, _, ok := b.ExtrusionStopDepth(f, pl); ok {
+			t.Fatal("parallel axis")
+		}
+		f.TargetFaces[0] = ref
+		f.Suppressed = true
+		if _, _, ok := b.ExtrusionStopDepth(f, pl); ok {
+			t.Fatal("suppressed feature")
+		}
+	}
+}

@@ -138,7 +138,67 @@ func (d *Document) limitVersion(f *Feature) int {
 			}
 		}
 	}
+	if op.needsTangentDraftVersion(sk) {
+		return 54
+	}
 	return version
+}
+
+// Only inspect the old chord grouping when the active name table may
+// contain a repaired wall. A hashed name from a previous edit alone does
+// not require a newer reader when all spans are distinct again.
+func (f *Feature) needsTangentDraftVersion(s *Sketch) bool {
+	if len(f.ProfileNames) == 0 || !s.hasProfileEntity(EntityArc) {
+		return false
+	}
+	renamed := f.ReorderedProfile
+	for _, id := range f.ProfileNames {
+		if strings.HasPrefix(string(id), f.ID+":side:src:") {
+			renamed = true
+			break
+		}
+	}
+	if !renamed {
+		return false
+	}
+	opts := f.draftOptions()
+	switch {
+	case f.EndCondition == "upToNext" || f.inclinedStop(s.Plane):
+		opts.Depth = 1 // fixed trial section in earlier readers
+	case f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface" || f.EndCondition == "upToVertex":
+		depth, err := targetDepth(s, f)
+		if err != nil {
+			return false
+		}
+		opts.Depth = depth
+	}
+	stations, err := opts.stations()
+	if err != nil {
+		return false
+	}
+	regions, err := s.Region()
+	if err != nil {
+		return false
+	}
+	spans := s.cornerSpans()
+	for _, reg := range regions {
+		for _, loop := range append([][]Vec2{reg.Outer}, reg.Holes...) {
+			lower, err := draftDisplayLoop(loop, spans, stations[0].offset)
+			if err != nil {
+				continue
+			}
+			groups, walls, err := spans.tangentDraftGroups(loop, groupSmoothLoopSegments(lower))
+			if err != nil {
+				continue
+			}
+			for i, wall := range walls {
+				if wall.ordinal < 0 && f.ProfileNames[spans.wallSource(s, loop, groups[i], false)] != "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (d *Document) needsProfileVersion(f *Feature) bool {

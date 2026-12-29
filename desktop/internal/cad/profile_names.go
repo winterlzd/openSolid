@@ -50,6 +50,11 @@ func (f *Feature) validateProfileNames() error {
 	return nil
 }
 
+func profileSourceID(featureID, prefix, source string) TopoID {
+	digest := sha256.Sum256([]byte(source))
+	return makeFaceID(featureID, fmt.Sprintf("%s:src:%x", prefix, digest[:12]))
+}
+
 func (f *Feature) bindProfileNames(m *Mesh) error {
 	if m == nil || f.Kind != FeatExtrude && f.Kind != FeatRevolve {
 		return nil
@@ -84,8 +89,12 @@ func (f *Feature) bindProfileNames(m *Mesh) error {
 				if f.Kind == FeatRevolve {
 					prefix = "rev"
 				}
-				digest := sha256.Sum256([]byte(source))
-				target = makeFaceID(f.ID, fmt.Sprintf("%s:src:%x", prefix, digest[:12]))
+				target = profileSourceID(f.ID, prefix, source)
+				// A replacement for a retired secondary wall must keep the
+				// secondary suffix as well. Existing stored names are final.
+				if (strings.HasPrefix(source, draftBelow) || strings.HasPrefix(source, draftAbove)) && strings.HasSuffix(string(id), ":dir2") {
+					target += ":dir2"
+				}
 				if reserved[target] {
 					return fmt.Errorf("轮廓面 %s 标识冲突", target)
 				}

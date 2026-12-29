@@ -1603,6 +1603,11 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"kind":"extrude","op":"cut","plane":"front","offset":30,"reverse":true,"profile":{"kind":"circle","radius":3},"endCondition":"upToNext"}
 ```
 
+对到下一平面、到指定平面、面偏移或到顶点的单向拉伸，`inspect what="features"` 可返回 `stopDepth`。在草图局部坐标 `(u, v)` 处，沿实际拉伸方向的有符号距离为 `atOrigin + du × u + dv × v` mm。系数已包含反向和面偏移的影响。原点可能在轮廓外。计算拔模端点时应代入该端点在草图坐标系下的平面坐标。未能解析终止平面时没有这组系数。
+
+- [浅锥台](testdata/advanced/shallow-inclined-draft.json)把半径 0.14 mm 的圆按斜率 −0.2 拔模至 `z + 0.1y = 0.45`。终止深度为 `0.45 − 0.1v` mm。连同独立底板体积约为 32.013713 mm³。半径改为 0.08 mm 时，锥尖在截面之前，批处理拒绝该操作。
+- [短直槽](testdata/advanced/short-slot-inclined-draft.json)把宽 9.6 mm、中心距 0.4 mm 的槽拉伸至 `z + 0.2y = 5`。终止深度为 `5 − 0.2v` mm。OCCT 计算的体积与底板合计约 866.310268 mm³。关闭精确重建时，显示网格的弦线会低估圆弧所占的面积，验收实体体积请保留 `requireExact:true`。可按 `featureId` 查询 `inspect what="faces"`，核对槽体的四张平面和两张锥面。
+
 [双弯空心型材](testdata/advanced/spatial-sweep.json) 使用 `sweep`、`holes`、`pathPoints3d` 和 `bendRadius`，可改用 `sweep_cut` 切除。`pathPoints3d` 是 2–1025 个世界坐标 `[x,y,z]`，保存为三维草图，不能和其他路径参数同传。也可供 `curvePattern` 沿原折线布置实例。带弯曲半径的定截面空间扫描要求开放直线链，拐点必须有足够长度插入相切弯头。二维 `pathSketchId` 可直接使用相切圆弧、直线和整圆。带自动弯头的扫描写入 v29 零件。
 
 不设 `bendRadius` 时，开放的三维直线链还可按拐点处的截面直接过渡。下例与[折角管架](testdata/phase0/sketch3d-pipe-frame.osd)一致。相邻截面用直纹面连接，切向在折角处可以不连续。截面取进出方向的平分面，体积为 3263.106481 mm³。需要圆滑过渡时请指定弯曲半径。

@@ -2815,6 +2815,19 @@ func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage
 	return nil
 }
 
+// Keep the coefficients unrounded: a sub-millimetre taper can close
+// between the selected stop and a rounded display depth.
+func describeStopDepth(t *docTab, f *cad.Feature, item map[string]any) {
+	if f.EndCondition == "" || f.EndCondition == "blind" || t.partDoc == nil {
+		return
+	}
+	if sk := t.partDoc.Sketch(f.SketchID); sk != nil {
+		if d, g, ok := t.partBuild.ExtrusionStopDepth(f, sk.Plane); ok {
+			item["stopDepth"] = map[string]float64{"atOrigin": d, "du": g.X, "dv": g.Y}
+		}
+	}
+}
+
 func checkMCPVertexTarget(in *FeatureInput) error {
 	if len(in.TargetFaces) != 1 || len(in.TargetFaces[0].TopoID.SupportFaces()) < 3 || in.Both || in.Through || in.Midplane || in.Depth2 != 0 || in.Draft2 != 0 {
 		return fmt.Errorf("到顶点需要单向拉伸和 inspect edges 返回的一个顶点 ID（targetVertexId）")

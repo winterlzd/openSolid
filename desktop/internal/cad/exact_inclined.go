@@ -39,6 +39,48 @@ func (f *Feature) extrusionLimit(axis Vec3) (extrusionLimit, error) {
 	return extrusionLimit{point, n, speed}, nil
 }
 
+// ExtrusionStopDepth expresses the resolved stop in sketch coordinates.
+// The axial distance at (u,v) is origin + gradient.X*u + gradient.Y*v.
+// This is the stop plane, not the trajectory length of a draft generator.
+// In particular the sketch origin need not be inside the swept profile.
+func (b *BuildResult) ExtrusionStopDepth(f *Feature, pl Plane) (float64, Vec2, bool) {
+	if b == nil || b.Retained || f == nil || f.Kind != FeatExtrude || f.Suppressed || f.Error != "" ||
+		b.RolledBack[f.ID] || f.Both || f.Through || f.Midplane || f.Draft2 != 0 {
+		return 0, Vec2{}, false
+	}
+	axis := pl.Normal()
+	if f.Reverse {
+		axis = axis.Scale(-1)
+	}
+	if !(axis.Len() > .99) {
+		return 0, Vec2{}, false
+	}
+	switch f.EndCondition {
+	case "upToVertex":
+		if len(f.TargetFaces) != 1 {
+			return 0, Vec2{}, false
+		}
+		d := f.TargetFaces[0].Point.Sub(pl.Origin).Dot(axis)
+		return d, Vec2{}, isFinite(d) && d >= 1e-4
+	case "upToNext":
+		ref, ok := b.NextLimit(f.ID)
+		if !ok {
+			return 0, Vec2{}, false
+		}
+		f = &Feature{EndCondition: "upToSurface", TargetFaces: []FaceRef{ref}}
+	case "upToSurface", "offsetFromSurface":
+	default:
+		return 0, Vec2{}, false
+	}
+	stop, err := f.extrusionLimit(axis)
+	if err != nil {
+		return 0, Vec2{}, false
+	}
+	origin := stop.point.Sub(pl.Origin).Dot(stop.normal) / stop.speed
+	g := V2(-pl.XDir.Dot(stop.normal)/stop.speed, -pl.YDir.Dot(stop.normal)/stop.speed)
+	return origin, g, isFinite(origin) && isFinite(g.X) && isFinite(g.Y)
+}
+
 // Ordinary straight and circular profiles keep their existing ruled ABI.
 // An arc slot expands to ordinary circular arcs before region validation.
 func (s *Sketch) hasCurvedLimitProfile() bool {
