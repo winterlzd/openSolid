@@ -303,11 +303,16 @@ func (s *Sketch) refreshProjections(set topologySet) error {
 
 func (s *Sketch) refreshProjectionsAt(set topologySet, build *BuildResult) error {
 	var queries []edgeQuery
+	var requested []TopoID
 	for _, old := range s.Entities {
 		if ref := old.Projection; ref != nil {
-			queries = append(queries, edgeQuery{ref.EdgeID, ref.Endpoint != "" || ref.CurveKind == "arc"})
+			queries = append(queries, edgeQuery{ref.EdgeID, ref.Endpoint != ""})
+			if ref.FaceID != "" {
+				requested = append(requested, ref.FaceID)
+			}
 		}
 	}
+	boundaries := set.boundaries(build, requested)
 	ix := set.lookup(build, queries, false)
 	var trial *Sketch
 	faces := map[TopoID]string{}
@@ -318,18 +323,12 @@ func (s *Sketch) refreshProjectionsAt(set topologySet, build *BuildResult) error
 		}
 		if ref.FaceID != "" {
 			if _, ok := faces[ref.FaceID]; !ok {
-				face := ref.FaceID
-				if build != nil {
-					var err error
-					if face, err = build.liveFace(face); err != nil {
-						return err
-					}
+				boundary := boundaries[ref.FaceID]
+				if boundary.err != nil {
+					return boundary.err
 				}
-				ids, signature, err := set.boundary(face)
-				if err != nil {
-					return err
-				}
-				if signature != ref.Boundary && s.mappedBoundary(build, ref, ids) {
+				signature := boundary.signature
+				if signature != ref.Boundary && s.mappedBoundary(build, ref, boundary.ids) {
 					signature = ref.Boundary
 				}
 				faces[ref.FaceID] = signature
@@ -397,12 +396,24 @@ func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceR
 			seen[sourceKey{e.Projection.EdgeID, e.Projection.Endpoint}] = true
 		}
 	}
+	var requested []TopoID
+	for _, face := range faces {
+		requested = append(requested, face.TopoID)
+	}
+	boundaries := set.boundaries(nil, requested)
 	var queries []edgeQuery
-	if len(edges) > 2 {
-		queries = make([]edgeQuery, 0, len(edges))
+	if len(edges) > 2 || len(faces) > 0 {
+		queries = make([]edgeQuery, 0, len(edges)+4*len(boundaries))
+		for _, boundary := range boundaries {
+			if boundary.err == nil {
+				for _, id := range boundary.ids {
+					queries = append(queries, edgeQuery{id, false})
+				}
+			}
+		}
 		for _, ref := range edges {
 			if ref.TopoID != "" {
-				queries = append(queries, edgeQuery{ref.TopoID, ref.Endpoint != "" || ref.CurveKind == "arc" || ref.CurveKind == ""})
+				queries = append(queries, edgeQuery{ref.TopoID, ref.Endpoint != ""})
 			}
 		}
 	}
@@ -425,12 +436,12 @@ func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceR
 		return nil
 	}
 	for _, face := range faces {
-		ids, signature, err := set.boundary(face.TopoID)
-		if err != nil {
-			return nil, err
+		boundary := boundaries[face.TopoID]
+		if boundary.err != nil {
+			return nil, boundary.err
 		}
-		for _, id := range ids {
-			if err := add(id, face.TopoID, signature, ""); err != nil {
+		for _, id := range boundary.ids {
+			if err := add(id, face.TopoID, boundary.signature, ""); err != nil {
 				return nil, err
 			}
 		}

@@ -62,3 +62,36 @@ func BenchmarkTopologyLookup(b *testing.B) {
 		}
 	})
 }
+
+func BenchmarkProjectedFaceLoops(b *testing.B) {
+	tess := topologyFixture(512).BuildTessellation("body1")
+	var refs []FaceRef
+	for _, f := range tess.FaceGroups {
+		if f.Planar && f.Normal.Z > .99 {
+			refs = append(refs, FaceRef{TopoID: f.ID})
+		}
+	}
+	set := topologySet{tess}
+	convert := func(b *testing.B) *Sketch {
+		s := &Sketch{ID: "sk", Plane: PlaneXY()}
+		if ids, err := convertSelection(s, set, nil, refs, NewDocument().NewID); err != nil || len(ids) != 2048 {
+			b.Fatal(len(ids), err)
+		}
+		return s
+	}
+	b.Run("convert", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			convert(b)
+		}
+	})
+	b.Run("refresh", func(b *testing.B) {
+		s := convert(b)
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := s.refreshProjections(set); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}

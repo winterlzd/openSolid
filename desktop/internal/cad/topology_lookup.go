@@ -1,6 +1,9 @@
 package cad
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // A lookup belongs to one read-only feature boundary. Resolve only the
 // requested authoring IDs, then use one scan per body to prove uniqueness.
@@ -89,7 +92,9 @@ func (set topologySet) lookup(build *BuildResult, queries []edgeQuery, checkPair
 				continue
 			}
 			m.edge, m.body = e, i
-			if m.ends {
+			// Whether an arc needs an origin follows the verified curve,
+			// never a potentially stale hint on a viewport selection.
+			if m.ends || e.CurveKind == "arc" {
 				points = append(points, e.Start, e.End)
 			}
 			if checkPairs {
@@ -167,4 +172,94 @@ func vertexAt(t *Tessellation, names map[Vec3]TopoID, p Vec3) TopoID {
 		return t.VertexID(p)
 	}
 	return names[p]
+}
+
+type faceBoundary struct {
+	body      int
+	ids       []TopoID
+	signature string
+	err       error
+}
+
+// Boundaries are keyed by the original selection. Different authoring IDs
+// can name the same live face, but each check against the saved loop is
+// independent. Resolve errors in caller order, including for split parents.
+func (set topologySet) boundaries(build *BuildResult, requested []TopoID) map[TopoID]*faceBoundary {
+	if len(requested) == 0 {
+		return nil
+	}
+	result := make(map[TopoID]*faceBoundary)
+	live := make(map[TopoID]*faceBoundary)
+	for _, source := range requested {
+		if result[source] != nil {
+			continue
+		}
+		id := source
+		if build != nil {
+			var err error
+			if id, err = build.liveFace(source); err != nil {
+				result[source] = &faceBoundary{err: err}
+				continue
+			}
+		}
+		if live[id] == nil {
+			live[id] = &faceBoundary{body: -1}
+		}
+		result[source] = live[id]
+	}
+	if len(live) <= 2 {
+		for id, m := range live {
+			m.ids, m.signature, m.err = set.boundary(id)
+		}
+		return result
+	}
+	for i, body := range set {
+		if body == nil {
+			continue
+		}
+		found := false
+		for j := range body.FaceGroups {
+			f := &body.FaceGroups[j]
+			if m := live[f.ParentID]; f.ParentID != "" && m != nil && m.err == nil {
+				m.err = fmt.Errorf("面 %s 已分裂，请选择子面", f.ParentID)
+			}
+			m := live[f.ID]
+			if f.ID == "" || m == nil || m.err != nil {
+				continue
+			}
+			if m.body >= 0 || f.Disconnected {
+				m.err = fmt.Errorf("面 %s 已分裂或有多个匹配", f.ID)
+				continue
+			}
+			m.body = i
+			found = true
+		}
+		if !found {
+			continue
+		}
+		for j := range body.EdgeGroups {
+			edge := &body.EdgeGroups[j]
+			for k, id := range edge.FaceIDs {
+				if k == 1 && id == edge.FaceIDs[0] {
+					continue
+				}
+				if m := live[id]; m != nil && m.body == i && m.err == nil {
+					m.ids = append(m.ids, edge.ID)
+				}
+			}
+		}
+	}
+	for id, m := range live {
+		switch {
+		case m.err != nil:
+		case m.body < 0:
+			m.err = fmt.Errorf("找不到面 %s，请重新选择", id)
+		case len(m.ids) == 0:
+			m.err = fmt.Errorf("面 %s 没有可投影的边界", id)
+		default:
+			slices.Sort(m.ids)
+			m.signature = boundarySignature(m.ids)
+		}
+	}
+	return result
 }
