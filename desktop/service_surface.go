@@ -16,6 +16,7 @@ type SurfaceInfo struct {
 	BoundaryLoops  int                    `json:"boundaryLoops"`
 	BoundaryLength float64                `json:"boundaryLength"`
 	ApproxInput    bool                   `json:"approxInput,omitempty"`
+	PlanarArcTrim  bool                   `json:"planarArcTrim,omitempty"`
 }
 
 func surfaceIdentity(d *cad.Document, id string) (string, bool) {
@@ -38,7 +39,7 @@ func surfaceView(d *cad.Document, b *cad.BuildResult, info cad.SurfaceBody) Body
 	if view.Color == "" {
 		view.Color = "#7bb7bd"
 	}
-	view.Surface = &SurfaceInfo{InternalSeams: info.InternalSeams, PatchCount: info.PatchCount, Seams: slices.Clone(info.Seams), BoundaryLoops: info.BoundaryLoops, BoundaryLength: info.BoundaryLength, ApproxInput: info.ApproxInput}
+	view.Surface = &SurfaceInfo{InternalSeams: info.InternalSeams, PatchCount: info.PatchCount, Seams: slices.Clone(info.Seams), BoundaryLoops: info.BoundaryLoops, BoundaryLength: info.BoundaryLength, ApproxInput: info.ApproxInput, PlanarArcTrim: info.PlanarArcTrim}
 	return view
 }
 

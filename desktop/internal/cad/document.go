@@ -992,20 +992,9 @@ func (d *Document) featureMeshContext(ctx context.Context, f *Feature, res *Buil
 		}
 		return mesh, err
 	case FeatSweep:
-		var guides []*Sketch
-		var guides3D [][]Vec3 // port-sketch3d + port-part-adv: accept 2D Sketch, 3D Sketch, and 3D Curve guides
-		for _, gid := range f.GuideSketchIDs {
-			if gs := d.Sketch(gid); gs != nil {
-				guides = append(guides, gs)
-			} else if g3d := d.Sketch3D(gid); g3d != nil {
-				if pts, err := g3d.PathPolyline3D(); err == nil && len(pts) >= 2 {
-					guides3D = append(guides3D, pts)
-				}
-			} else if c := d.Curve3DByID(gid); c != nil {
-				if pts, _, err := d.ResolvePathPoints3D(c.ID); err == nil && len(pts) >= 2 {
-					guides3D = append(guides3D, pts)
-				}
-			}
+		guides, guides3D, guideErr := d.resolveFeatureGuides(f)
+		if guideErr != nil {
+			return nil, guideErr
 		}
 		swOpts := SweepOptions{
 			TwistDeg:  f.TwistDeg,
@@ -1077,20 +1066,9 @@ func (d *Document) featureMeshContext(ctx context.Context, f *Feature, res *Buil
 			return loft.cappedMesh(f.ID)
 		}
 		profs := d.loftProfiles(f)
-		var guides []*Sketch
-		var guides3D [][]Vec3 // port-sketch3d + port-part-adv: accept 2D Sketch, 3D Sketch, and 3D Curve guides
-		for _, gid := range f.GuideSketchIDs {
-			if gs := d.Sketch(gid); gs != nil {
-				guides = append(guides, gs)
-			} else if g3d := d.Sketch3D(gid); g3d != nil {
-				if pts, err := g3d.PathPolyline3D(); err == nil && len(pts) >= 2 {
-					guides3D = append(guides3D, pts)
-				}
-			} else if c := d.Curve3DByID(gid); c != nil {
-				if pts, _, err := d.ResolvePathPoints3D(c.ID); err == nil && len(pts) >= 2 {
-					guides3D = append(guides3D, pts)
-				}
-			}
+		guides, guides3D, guideErr := d.resolveFeatureGuides(f)
+		if guideErr != nil {
+			return nil, guideErr
 		}
 		return LoftSketchesEx(profs, LoftOptions{Continuity: f.LoftContinuity, Guides: guides, Guides3D: guides3D, FeatureID: f.ID})
 	case FeatMirror:
@@ -2037,4 +2015,31 @@ func (d *Document) patternPlacementsAt(f *Feature, b *BuildResult) ([]patternPla
 		}
 	}
 	return out, nil
+}
+
+// Never silently drop a failed guide and rebuild a different sweep or loft.
+func (d *Document) resolveFeatureGuides(f *Feature) ([]*Sketch, [][]Vec3, error) {
+	var guides []*Sketch
+	var spatial [][]Vec3
+	for _, id := range f.GuideSketchIDs {
+		if sk := d.Sketch(id); sk != nil {
+			guides = append(guides, sk)
+			continue
+		}
+		var pts []Vec3
+		var err error
+		if sk := d.Sketch3D(id); sk != nil {
+			pts, err = sk.PathPolyline3D()
+		} else {
+			pts, _, err = d.ResolvePathPoints3D(id)
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("引导线 %s 失效，%w", id, err)
+		}
+		if len(pts) < 2 {
+			return nil, nil, fmt.Errorf("引导线 %s 点数不足", id)
+		}
+		spatial = append(spatial, pts)
+	}
+	return guides, spatial, nil
 }

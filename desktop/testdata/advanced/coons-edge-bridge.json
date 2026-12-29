@@ -1,0 +1,22 @@
+{
+  "title":"四边曲面与样条曲面 G2 混接",
+  "newPart":true,
+  "requireExact":true,
+  "ops":[
+    {"type":"feature","kind":"surfaceBoundary","profiles":[
+      {"plane":"front","profile":{"kind":"line","a":[0,0],"b":[12,0]}},
+      {"plane":"front","profile":{"kind":"line","a":[12,0],"b":[12,8]}},
+      {"plane":"front","profile":{"kind":"line","a":[12,8],"b":[0,8]}},
+      {"plane":"front","profile":{"kind":"line","a":[0,8],"b":[0,0]}}
+    ]},
+    {"type":"feature","kind":"surfaceNurbs","net":{"degreeU":2,"degreeV":2,"points":[
+      [[22,0,2],[27,0,3],[32,0,2]],
+      [[22,4,4],[27,4,5],[32,4,4]],
+      [[22,8,2],[27,8,3],[32,8,2]]
+    ]}},
+    {"type":"feature","kind":"surfaceBlend","surfaceIds":["$op1","$op2"],"blendEnds":[
+      {"side":"u1","continuity":"G2"},{"side":"u0","continuity":"G2"}
+    ]},
+    {"type":"feature","kind":"surfaceKnit","surfaceIds":["$op1","$op3","$op2"]}
+  ]
+}

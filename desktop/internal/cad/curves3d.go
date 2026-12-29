@@ -3,6 +3,7 @@ package cad
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -98,30 +99,46 @@ func (d *Document) updateCurves3D(res *BuildResult) {
 	if res.CurveErrors == nil {
 		res.CurveErrors = map[string]string{}
 	}
+	// One lazy topology snapshot per history boundary, shared by all curves.
+	set := topologySet(res.BodyTess)
+	topology := func() topologySet {
+		if len(set) == 0 && len(res.Bodies) > 0 {
+			set = sourceTopology(res.Bodies)
+		}
+		return set
+	}
+	// Only already evaluated curves can serve as inputs at this step.
+	for _, c := range d.Curves3D {
+		if c != nil {
+			c.Points = nil
+			c.Closed = false
+		}
+	}
 	for _, c := range d.Curves3D {
 		if c == nil {
 			continue
 		}
 		c.Error = ""
-		pts, closed, err := d.evaluateCurve3D(c, res)
+		pts, closed, err := d.evaluateCurve3D(c, res, topology)
 		if err != nil {
 			c.Error = err.Error()
 			res.CurveErrors[c.ID] = c.Error
 			continue
 		}
+		delete(res.CurveErrors, c.ID)
 		c.Points = pts
 		c.Closed = closed
 	}
 }
 
-func (d *Document) evaluateCurve3D(c *Curve3D, res *BuildResult) ([]Vec3, bool, error) {
+func (d *Document) evaluateCurve3D(c *Curve3D, res *BuildResult, topology func() topologySet) ([]Vec3, bool, error) {
 	switch c.Kind {
 	case CurveHelix:
 		return d.evalHelixCurve(c)
 	case CurveProjected:
-		return d.evalProjectedCurve(c, res)
+		return d.evalProjectedCurve(c, res, topology)
 	case CurveComposite:
-		return d.evalCompositeCurve(c, res)
+		return d.evalCompositeCurve(c, res, topology)
 	default:
 		return nil, false, fmt.Errorf("未知 3D 曲线类型 %q", c.Kind)
 	}
@@ -471,7 +488,7 @@ func ProjectSketchOnFaces(s *Sketch, bodies []*Mesh, targetFaces []FaceRef) ([]V
 				continue
 			}
 			for ti, tr := range body.Tris {
-				if len(allowedFaces) > 0 && ti < len(body.FaceIDs) && !allowedFaces[body.FaceIDs[ti]] {
+				if len(allowedFaces) > 0 && (ti >= len(body.FaceIDs) || !allowedFaces[body.FaceIDs[ti]]) {
 					continue
 				}
 				v0, v1, v2 := body.Verts[tr[0]], body.Verts[tr[1]], body.Verts[tr[2]]
@@ -524,7 +541,7 @@ func rayTriangleIntersectBoth(orig, dir, v0, v1, v2 Vec3) (float64, bool) {
 	return t, true
 }
 
-func (d *Document) evalProjectedCurve(c *Curve3D, res *BuildResult) ([]Vec3, bool, error) {
+func (d *Document) evalProjectedCurve(c *Curve3D, res *BuildResult, topology func() topologySet) ([]Vec3, bool, error) {
 	mode := strings.ToLower(strings.TrimSpace(c.ProjMode))
 	if mode == "" {
 		if c.SecondSketchID != "" {
@@ -537,64 +554,63 @@ func (d *Document) evalProjectedCurve(c *Curve3D, res *BuildResult) ([]Vec3, boo
 	case "sketchonsketch", "sketch_on_sketch":
 		return ProjectSketchOnSketch(d.Sketch(c.SketchID), d.Sketch(c.SecondSketchID))
 	case "sketchonfaces", "sketch_on_faces":
-		return ProjectSketchOnFaces(d.Sketch(c.SketchID), res.Bodies, c.TargetFaces)
+		if res == nil {
+			return nil, false, fmt.Errorf("面上草图投影需要已有实体")
+		}
+		targets := slices.Clone(c.TargetFaces)
+		for i, ref := range targets {
+			if ref.TopoID == "" {
+				continue
+			}
+			id, err := res.liveFace(ref.TopoID)
+			if err != nil {
+				return nil, false, err
+			}
+			if _, _, err := topology().face(id); err != nil {
+				return nil, false, err
+			}
+			targets[i].TopoID = id
+		}
+		return ProjectSketchOnFaces(d.Sketch(c.SketchID), res.Bodies, targets)
 	default:
 		return nil, false, fmt.Errorf("未知投影曲线模式 %q", c.ProjMode)
 	}
 }
 
-func (d *Document) evalCompositeCurve(c *Curve3D, res *BuildResult) ([]Vec3, bool, error) {
+func (d *Document) evalCompositeCurve(c *Curve3D, res *BuildResult, topology func() topologySet) ([]Vec3, bool, error) {
 	var chains [][]Vec3
-	// 1. Resolve model EdgeRefs against current BodyTess (or fallback to [A, B]).
+	// Resolve all named edges at this history boundary. Only coordinate-only
+	// references may use saved endpoints; a broken pick must not become a line.
 	for _, ref := range c.EdgeRefs {
-		matched := false
-		if ref.TopoID != "" && res != nil {
-			for _, tess := range res.BodyTess {
-				if tess == nil {
-					continue
-				}
-				for _, eg := range tess.EdgeGroups {
-					if eg.ID == ref.TopoID && len(eg.Points) >= 2 {
-						chains = append(chains, append([]Vec3{}, eg.Points...))
-						matched = true
-						break
-					}
-				}
-				if matched {
-					break
-				}
+		if ref.TopoID == "" {
+			if ref.A.Dist(ref.B) <= 1e-6 {
+				return nil, false, fmt.Errorf("组合曲线的线段已退化")
 			}
-			// If tess hasn't been built yet during rebuild, inspect body structural edges.
-			if !matched {
-				for _, body := range res.Bodies {
-					if body == nil {
-						continue
-					}
-					t := body.BuildTessellation("comp")
-					for _, eg := range t.EdgeGroups {
-						if eg.ID == ref.TopoID && len(eg.Points) >= 2 {
-							chains = append(chains, append([]Vec3{}, eg.Points...))
-							matched = true
-							break
-						}
-					}
-					if matched {
-						break
-					}
-				}
-			}
-		}
-		if !matched && ref.A.Dist(ref.B) > 1e-6 {
 			chains = append(chains, []Vec3{ref.A, ref.B})
+			continue
 		}
+		if res == nil {
+			return nil, false, fmt.Errorf("组合曲线需要已有实体")
+		}
+		edge, _, err := res.resolveEdge(topology(), ref.TopoID)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(edge.Points) < 2 {
+			return nil, false, fmt.Errorf("边线 %s 缺少曲线数据", ref.TopoID)
+		}
+		chains = append(chains, slices.Clone(edge.Points))
 	}
 
 	// 2. Resolve CurveIDs (earlier 3D curves or sketches).
 	for _, cid := range c.CurveIDs {
 		if cid == "" || cid == c.ID {
-			continue
+			return nil, false, fmt.Errorf("组合曲线的来源为空或引用自身")
 		}
-		if other := d.Curve3DByID(cid); other != nil && len(other.Points) >= 2 {
+		if other := d.Curve3DByID(cid); other != nil {
+			if other.Error != "" || len(other.Points) < 2 {
+				return nil, false, fmt.Errorf("组合曲线来源 %s 失效", cid)
+			}
 			chains = append(chains, append([]Vec3{}, other.Points...))
 			continue
 		}
@@ -605,8 +621,10 @@ func (d *Document) evalCompositeCurve(c *Curve3D, res *BuildResult) ([]Vec3, boo
 					w[i] = sk.Plane.ToWorld(p)
 				}
 				chains = append(chains, w)
+				continue
 			}
 		}
+		return nil, false, fmt.Errorf("组合曲线来源 %s 丢失或无效", cid)
 	}
 
 	if len(chains) == 0 {

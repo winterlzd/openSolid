@@ -26,6 +26,7 @@ export interface AssemblyCheck {
   revision: number;
   componentCount: number;
   examined: number;
+  reusedPairs?: number;
   threshold: number;
   minDistance: number;
   nearest: ExactPair;
@@ -4199,6 +4200,7 @@ export interface SurfaceInfo {
   boundaryLoops: number;
   boundaryLength: number;
   approxInput?: boolean;
+  planarArcTrim?: boolean;
 }
 
 /** SurfaceKind describes the exact analytic geometry behind a B-Rep face. */
@@ -4211,6 +4213,7 @@ export type SurfaceKind = "plane" | "cylinder" | "cone" | "sphere" | "torus" | "
  * Omitted knots select the open uniform vector for the requested degree.
  */
 export interface SurfaceNet {
+  trimChains?: TrimChain[];
   degreeU: number;
   degreeV: number;
   knotsU?: number[];
@@ -4351,6 +4354,19 @@ export interface TravelRange {
   start: TravelEndpoint;
   end: TravelEndpoint;
   span: number;
+}
+
+export interface TrimChain {
+  edges: TrimEdge[];
+  continuity: string;
+  gain?: number;
+  flip?: boolean;
+}
+
+export interface TrimEdge {
+  edgeTopoId: TopoID;
+  faceTopoId: TopoID;
+  reverse?: boolean;
 }
 
 /** Vec2 is a point or vector in a sketch's plane, in millimetres. */

@@ -16,6 +16,9 @@ func (f *Feature) validateAdvancedSurface() error {
 		if f.SketchID != "" || f.SecondSketchID != "" || len(ids) > 0 || f.Net == nil {
 			return fmt.Errorf("NURBS 曲面只使用独立控制网")
 		}
+		if f.Net.TrimChains != nil {
+			return validateTrimChains(f.Net.TrimChains)
+		}
 		_, err := f.Net.patch()
 		return err
 	case FeatSurfaceFill:
@@ -73,12 +76,22 @@ func (f *Feature) validateAdvancedSurface() error {
 func (d *Document) advancedSurfaceMesh(f *Feature, info *SurfaceBody) (*Mesh, bool, error) {
 	switch f.Kind {
 	case FeatSurfaceNurbs:
-		p, err := f.Net.patch()
+		parts, err := f.Net.patches()
 		if err != nil {
 			return nil, false, err
 		}
-		info.PatchCount = 1
-		mesh, err := p.mesh(f.ID)
+		info.PatchCount = len(parts)
+		if f.Net.TrimChains != nil {
+			mesh, e := trimMesh(f.ID, parts, &info.MeshCheck)
+			return mesh, false, e
+		}
+		mesh, err := parts[0].mesh(f.ID)
+		if err == nil {
+			for id, sf := range mesh.Faces {
+				sf.supportNet = parts[0].supportKey()
+				mesh.Faces[id] = sf
+			}
+		}
 		return mesh, false, err
 	case FeatSurfaceBoundary:
 		if f.Network != nil {
@@ -177,6 +190,9 @@ func patchKnots(a, b surfaceSection, divisions int) ([]float64, error) {
 
 func (d *Document) coonsSides(f *Feature) ([4]surfaceSection, error) {
 	var s [4]surfaceSection
+	if len(f.ProfileSketchIDs) != 4 {
+		return s, fmt.Errorf("边界曲面需要四条边界")
+	}
 	for i, id := range f.ProfileSketchIDs {
 		sec, err := makePatchSection(d.Sketch(id), f.RationalPatch)
 		if err != nil {
@@ -206,19 +222,7 @@ func coonsPatch(f *Feature, s [4]surfaceSection) (*Mesh, error) {
 	if normal.Len() < .9 {
 		return nil, fmt.Errorf("四角退化或边界交叉")
 	}
-	// Nonplanar patches need intermediate rows even with four straight
-	// sides. Preserve simple planar straight sides without extra seams.
-	divisions := 1
-	for _, side := range s {
-		for i, t := range side.knots[:len(side.segs)] {
-			mid := (t + side.knots[i+1]) / 2
-			if math.Abs(side.point(t).Sub(a).Dot(normal)) > surfaceJoinTol ||
-				math.Abs(side.point(mid).Sub(a).Dot(normal)) > surfaceJoinTol {
-				divisions = 16
-				break
-			}
-		}
-	}
+	divisions := coonsDivisions(s, a, normal)
 	u, err := patchKnots(s[0], s[2], divisions)
 	if err != nil {
 		return nil, err
@@ -258,4 +262,19 @@ func coonsPatch(f *Feature, s [4]surfaceSection) (*Mesh, error) {
 	m.Faces = map[TopoID]FaceSurface{fid: {ID: fid, FeatureID: f.ID, Kind: SurfaceGeneral, Origin: a}}
 	m.FaceIDs = slices.Repeat([]TopoID{fid}, len(m.Tris))
 	return m, nil
+}
+
+func coonsDivisions(s [4]surfaceSection, a, normal Vec3) int {
+	// Nonplanar patches need intermediate rows even with four straight
+	// sides. Preserve simple planar straight sides without extra seams.
+	for _, side := range s {
+		for i, t := range side.knots[:len(side.segs)] {
+			mid := (t + side.knots[i+1]) / 2
+			if math.Abs(side.point(t).Sub(a).Dot(normal)) > surfaceJoinTol ||
+				math.Abs(side.point(mid).Sub(a).Dot(normal)) > surfaceJoinTol {
+				return 16
+			}
+		}
+	}
+	return 1
 }

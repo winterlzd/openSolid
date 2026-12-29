@@ -2,6 +2,7 @@
 // the analytic curves in common order, sew only the strips in this feature,
 // then trim the result without capping the cut.
 #include "operations.hpp"
+#include <istream>
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -272,6 +273,14 @@ TopoDS_Face splinePatch(const std::vector<double> &p, size_t &i, size_t end) {
     u.fill(uk,um);
     v.fill(vk,vm);
     Handle(Geom_BSplineSurface) s = new Geom_BSplineSurface(poles,weights,uk,vk,um,vm,du,dv);
+    // Only identify a duplicate homogeneous column. Never close a gap
+    // using the kernel's modelling tolerance.
+    bool closed=ku>2;
+    for(int j=1;j<=nv;++j) closed=closed && poles(1,j).IsEqual(poles(nu,j),0.) && weights(1,j)==weights(nu,j);
+    if(closed) s->SetUPeriodic();
+    bool closedV=kv>2 && !closed;
+    for(int i=1;i<=nu;++i) closedV=closedV && poles(i,1).IsEqual(poles(i,nv),0.) && weights(i,1)==weights(i,nv);
+    if(closedV) s->SetVPeriodic();
     // Check interior samples of every non-empty span independently. At
     // repeated knots the one-sided derivatives need not agree.
     for (int y=1; y<kv; ++y) {
@@ -289,17 +298,7 @@ TopoDS_Face splinePatch(const std::vector<double> &p, size_t &i, size_t end) {
     return face;
 }
 
-TopoDS_Shape splineSheet(const std::vector<double> &p, size_t end, size_t patches, size_t loops) {
-    check(patches>=1 && patches<=256 && (loops==1 || loops==2), "精确曲面片数或边界数无效");
-    SurfaceSewing sew;
-    size_t i=4;
-    double area=0;
-    for (size_t k=0; k<patches; ++k) {
-        const auto face=splinePatch(p,i,end);
-        area+=sheetArea(face);
-        sew.Add(face);
-    }
-    check(i==end, "曲面控制网参数有多余数据");
+TopoDS_Shape finishSheet(SurfaceSewing &sew, size_t patches, size_t loops, double area) {
     sew.Perform();
     const auto result=sew.SewedShape();
     checkOpen(result);
@@ -315,6 +314,20 @@ TopoDS_Shape splineSheet(const std::vector<double> &p, size_t end, size_t patche
     BRepAlgoAPI_Check selfCheck(result,Standard_False,Standard_True);
     check(!selfCheck.HasErrors() && selfCheck.IsValid(), "精确曲面自相交");
     return result;
+}
+
+TopoDS_Shape splineSheet(const std::vector<double> &p, size_t end, size_t patches, size_t loops) {
+    check(patches>=1 && patches<=4096 && (loops==1 || loops==2), "精确曲面片数或边界数无效");
+    SurfaceSewing sew;
+    size_t i=4;
+    double area=0;
+    for (size_t k=0; k<patches; ++k) {
+        const auto face=splinePatch(p,i,end);
+        area+=sheetArea(face);
+        sew.Add(face);
+    }
+    check(i==end, "曲面控制网参数有多余数据");
+    return finishSheet(sew,patches,loops,area);
 }
 
 TopoDS_Shell knit(const std::vector<double> &p, size_t end, size_t inputs, size_t boundaryLoops) {
@@ -757,6 +770,53 @@ TopoDS_Shape ruledSolid(const std::vector<double> &p) {
     check(BRepLib::OrientClosedSolid(body) && BRepCheck_Analyzer(body,Standard_True).IsValid(),
           "放样端盖或侧面产生无效实体");
     return body;
+}
+
+// OSG1 high length bit: consume one control net at a time. A batch can
+// have several components; only the final sewn topology defines its loops.
+TopoDS_Shape readSplineSheet(std::istream &in, size_t length) {
+    auto take = [&](std::vector<double> &v, size_t n) {
+        check(n<=length,"曲面数据长度不足");
+        length-=n;
+        const auto start=v.size();
+        v.resize(start+n);
+        in.read(reinterpret_cast<char *>(v.data()+start),n*sizeof(double));
+        check(in.good(),"曲面数据截断");
+        for (size_t i=start;i<v.size();++i)
+            check(std::isfinite(v[i]) && std::abs(v[i])<1e10,"曲面参数无效");
+    };
+    std::vector<double> h,p;
+    take(h,4);
+    check(h[0]==6 && h[1]>=1 && h[1]<=16384 && h[1]==std::trunc(h[1]) &&
+          (h[2]==1 || h[2]==2) && h[3]>=0 && h[3]<=64 && h[3]==std::trunc(h[3]),"分批曲面头无效");
+    const size_t patches=h[1], cuts=h[3];
+    SurfaceSewing whole;
+    double area=0;
+    for (size_t first=0;first<patches;first+=128) {
+        SurfaceSewing batch;
+        const size_t countInBatch=std::min<size_t>(128,patches-first);
+        for (size_t k=0;k<countInBatch;++k) {
+            p.clear();
+            take(p,4);
+            for (auto x:p) check(x>=1 && x<=64 && x==std::trunc(x),"分批曲面控制网尺寸无效");
+            check(p[2]*p[3]<=1024,"曲面控制点过多");
+            take(p,p[0]+p[1]+p[2]+p[3]+2+4*p[2]*p[3]);
+            size_t i=0;
+            const auto face=splinePatch(p,i,p.size());
+            area+=sheetArea(face);
+            batch.Add(face);
+        }
+        batch.Perform();
+        check(!batch.SewedShape().IsNull() && batch.NbMultipleEdges()==0 && batch.NbDegeneratedShapes()==0 &&
+              count(batch.SewedShape(),TopAbs_FACE)==countInBatch,"分批缝合产生退化或丢失曲面片");
+        whole.Add(batch.SewedShape());
+    }
+    check(length==6*cuts,"分批曲面裁剪参数长度无效");
+    auto result=finishSheet(whole,patches,h[2],area);
+    if (!cuts) return result;
+    std::vector<double> trim{0,0,0,h[3]};
+    take(trim,length);
+    return openSurface(result,trim);
 }
 
 TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &p) {

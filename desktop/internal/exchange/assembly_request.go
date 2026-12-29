@@ -157,10 +157,9 @@ func exactPlanWireSize(p *cad.ExactPlan) (int64, error) {
 		return 0, fmt.Errorf("超出精确建模容量")
 	}
 	size := int64(12) + int64(len(p.BRep))
-	remaining := 1 << 20
+	var budget cad.HistoryBudget
 	for _, s := range p.Steps {
-		remaining -= len(s.Values)
-		if remaining < 0 {
+		if !budget.Add(s) {
 			return 0, fmt.Errorf("精确特征参数过多")
 		}
 		size += 24 + int64(len(s.Values))*8

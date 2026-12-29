@@ -798,20 +798,25 @@ func writeRequest(w io.Writer, p *cad.ExactPlan) error {
 	if _, err := w.Write(p.BRep); err != nil {
 		return err
 	}
-	remaining := 1 << 20
+	var budget cad.HistoryBudget
 	for _, s := range p.Steps {
-		remaining -= len(s.Values)
-		if remaining < 0 {
+		if !budget.Add(s) {
 			return fmt.Errorf("精确特征参数过多")
 		}
 		if err := write(s.ID); err != nil {
 			return err
 		}
-		if err := write([2]uint32{uint32(s.Kind), uint32(len(s.Values))}); err != nil {
+		n := uint32(len(s.Values))
+		if s.StreamSheet() {
+			n |= 1 << 31
+		}
+		if err := write([2]uint32{uint32(s.Kind), n}); err != nil {
 			return err
 		}
-		if err := write(s.Values); err != nil {
-			return err
+		for start := 0; start < len(s.Values); start += 8192 {
+			if err := write(s.Values[start:min(start+8192, len(s.Values))]); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

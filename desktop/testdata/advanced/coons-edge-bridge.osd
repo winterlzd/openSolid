@@ -1,0 +1,449 @@
+{
+  "requireExact": true,
+  "version": 23,
+  "title": "bridge",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "草图1",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 0,
+              "y": 0
+            },
+            {
+              "x": 12,
+              "y": 0
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk4",
+      "name": "草图2",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e5",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 12,
+              "y": 0
+            },
+            {
+              "x": 12,
+              "y": 8
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk6",
+      "name": "草图3",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e7",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 12,
+              "y": 8
+            },
+            {
+              "x": 0,
+              "y": 8
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    },
+    {
+      "id": "sk8",
+      "name": "草图4",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e9",
+          "kind": "line",
+          "pts": [
+            {
+              "x": 0,
+              "y": 8
+            },
+            {
+              "x": 0,
+              "y": 0
+            }
+          ]
+        }
+      ],
+      "constraints": null,
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "rationalPatch": true,
+      "id": "f10",
+      "name": "边界曲面1",
+      "kind": "surfaceBoundary",
+      "sketchId": "sk2",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "secondSketchId": "sk4",
+      "profileSketchIds": [
+        "sk2",
+        "sk4",
+        "sk6",
+        "sk8"
+      ],
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "net": {
+        "degreeU": 2,
+        "degreeV": 2,
+        "points": [
+          [
+            [
+              22,
+              0,
+              2
+            ],
+            [
+              27,
+              0,
+              3
+            ],
+            [
+              32,
+              0,
+              2
+            ]
+          ],
+          [
+            [
+              22,
+              4,
+              4
+            ],
+            [
+              27,
+              4,
+              5
+            ],
+            [
+              32,
+              4,
+              4
+            ]
+          ],
+          [
+            [
+              22,
+              8,
+              2
+            ],
+            [
+              27,
+              8,
+              3
+            ],
+            [
+              32,
+              8,
+              2
+            ]
+          ]
+        ]
+      },
+      "id": "f11",
+      "name": "NURBS 曲面1",
+      "kind": "surfaceNurbs",
+      "sketchId": "",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "rationalPatch": true,
+      "blendEnds": [
+        {
+          "side": "u1",
+          "continuity": "G2"
+        },
+        {
+          "side": "u0",
+          "continuity": "G2"
+        }
+      ],
+      "surfaceIds": [
+        "f10",
+        "f11"
+      ],
+      "id": "f12",
+      "name": "边界混接1",
+      "kind": "surfaceBlend",
+      "sketchId": "",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "surfaceIds": [
+        "f10",
+        "f12",
+        "f11"
+      ],
+      "id": "f13",
+      "name": "缝合曲面1",
+      "kind": "surfaceKnit",
+      "sketchId": "",
+      "op": "surface",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 13,
+  "created": "2026-12-29T03:41:40.058641Z"
+}

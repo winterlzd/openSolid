@@ -892,7 +892,9 @@ func TestMCPAssemblyDrawingAndLiveGUISync(t *testing.T) {
 	comp2 := str(ins, "createdId")
 	c.mustTool("assembly", map[string]any{"action": "move", "componentId": comp2, "delta": []float64{10, 0, 0}})
 	c.mustTool("assembly", map[string]any{"action": "rotate", "componentId": comp2, "rotEulerDeg": []float64{0, 15, 0}})
-	c.mustTool("assembly", map[string]any{"action": "interference"})
+	if out := c.mustTool("assembly", map[string]any{"action": "interference"}); out["kernel"] != "mesh" {
+		t.Fatal(out)
+	}
 	asmMass := c.mustTool("assembly", map[string]any{"action": "mass"})
 	if num(asmMass, "volume") <= 0 {
 		t.Fatalf("expected positive assembly volume: %+v", asmMass)
@@ -10068,6 +10070,634 @@ func TestMCPMassMeasurementBasisAndGuards(t *testing.T) {
 	}
 }
 
+func TestMCPBrokenCompositeReference(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", objMap{"kind": "box", "width": 10, "height": 10, "depth": 10})
+	rev := s.State().Revision
+	edge := c.mustTool("inspect", objMap{"what": "edges", "limit": 1})["edges"].([]any)[0].(objMap)
+	args := objMap{"action": "add_curve", "kind": "composite", "edgeTopoId": edge["topoId"], "curveIds": []string{"missing"}}
+	if _, failed, _ := c.callTool("ref_geom", args); !failed || s.State().Revision != rev {
+		t.Fatal("incomplete composite curve committed")
+	}
+	delete(args, "curveIds")
+	c.mustTool("ref_geom", args)
+}
+
+func TestMCPBlockedTrim(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	c := referenceClient(t, newSolid())
+	path, err := filepath.Abs(filepath.Join("testdata", "advanced", "trim-260.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mustTool("workspace", objMap{"action": "open", "path": path})
+	q := c.mustTool("inspect", objMap{"what": "surfaces", "id": "bridge"})["surfaces"].([]any)[0].(objMap)
+	if num(q, "fitBlocks") != 5 || num(q, "patchCount") != 38 || num(q, "trimCorners") != 260 || q["weldedSeam"] != true {
+		t.Fatal(q)
+	}
+	if fmt.Sprint(q["trimSupportCounts"]) != "[260 260]" {
+		t.Fatal(q)
+	}
+	params := c.mustTool("manage_feature", objMap{"action": "get", "featureId": "bridge"})["params"].(objMap)
+	if num(q, "sheetBatches") != 1 || num(params, "sheetBatchSize") != 128 || num(params, "sheetPatchLimit") != 16384 || num(params, "streamParameterLimit") != 1<<24 || params["supportMatching"] != "indexedAnalytic" || fmt.Sprint(params["trimSupportCounts"]) != "[260 260]" {
+		t.Fatal(params)
+	}
+	for _, s := range q["seams"].([]any) {
+		if num(s.(objMap), "samples") != 16900 {
+			t.Fatal(s)
+		}
+	}
+	data, err := json.Marshal(q)
+	if err != nil || len(data) > 2048 {
+		t.Fatal(err, len(data))
+	}
+	t.Logf("260 edges/side, 5 blocks, 38 patches, %d bytes", len(data))
+}
+
+func TestMCPWaveTrim(t *testing.T) {
+	checkMCPWave(t, "trim-wave-edit", "[1 1]")
+}
+
+func TestMCPOffsetWaveTrim(t *testing.T) {
+	checkMCPWave(t, "trim-wave-offset-edit", "[2 2]")
+}
+
+func TestMCPVPeriodic(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	for _, tc := range []struct {
+		name, id, count string
+		area            float64
+	}{{"trim-wave-v-edit", "wave", "[2 2]", 772.96122}, {"trim-wind-edit", "spiral", "[5 5]", 5538.42373}, {"trim-fold-edit", "spiral", "[5 5]", 4371.08073}, {"trim-axial-edit", "spiral", "[5 5]", 5475.66031}, {"trim-alternating-edit", "spiral", "[4 5]", 4547.02899}} {
+		c := referenceClient(t, newSolid())
+		path, err := filepath.Abs("testdata/advanced/" + tc.name + ".osd")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.mustTool("workspace", objMap{"action": "open", "path": path})
+		q := c.mustTool("inspect", objMap{"what": "surfaces", "id": tc.id})["surfaces"].([]any)[0].(objMap)
+		p := c.mustTool("manage_feature", objMap{"action": "get", "featureId": tc.id})["params"].(objMap)
+		if fmt.Sprint(q["periodicVBranchCounts"]) != "[1 1]" || fmt.Sprint(q["periodicFragmentCounts"]) != tc.count || p["fragmentOrder"] != "unwrappedV" || p["splineSupportMatching"] != "periodicVChart" || math.Abs(num(q, "area")-tc.area) > .001 {
+			t.Fatal(q, p)
+		}
+		if tc.id == "spiral" && fmt.Sprint(q["windingBranchCounts"]) != "[1 1]" {
+			t.Fatal(q)
+		}
+		if tc.name == "trim-alternating-edit" {
+			if num(p, "nativeEdgeGapLimitMM") != 1e-6 || fmt.Sprint(q["nativeEdgeGapsMM"]) != fmt.Sprint(p["nativeEdgeGapsMM"]) {
+				t.Fatal(q, p)
+			}
+			gaps, ok := q["nativeEdgeGapsMM"].([]any)
+			if !ok || len(gaps) != 2 {
+				t.Fatal(q)
+			}
+			for _, g := range gaps {
+				if x, ok := g.(float64); !ok || !(x > 0 && x <= 1e-6) {
+					t.Fatal(g)
+				}
+			}
+			for _, v := range []objMap{q, p} {
+				if fmt.Sprint(v["phaseTurnCounts"]) != "[2 2]" || fmt.Sprint(v["axialTurnCounts"]) != "[2 0]" || v["stationOrder"] != "arcLength" || fmt.Sprint(v["supportKnotCounts"]) != "[38 34]" {
+					t.Fatal(v)
+				}
+			}
+		}
+		if tc.name == "trim-fold-edit" && (fmt.Sprint(q["phaseTurnCounts"]) != "[2 2]" || fmt.Sprint(p["phaseTurnCounts"]) != "[2 2]" || p["stationOrder"] != "transverseParameter") {
+			t.Fatal(q, p)
+		}
+		if tc.name == "trim-axial-edit" && (fmt.Sprint(q["axialTurnCounts"]) != "[2 0]" || fmt.Sprint(p["axialTurnCounts"]) != "[2 0]" || p["stationOrder"] != "arcLength" || fmt.Sprint(q["supportKnotCounts"]) != "[41 37]") {
+			t.Fatal(q, p)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := cad.UnmarshalDocument(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := d.Feature(tc.id).Net.TrimChains[0].Edges[0].EdgeTopoID
+		m := c.mustTool("inspect", objMap{"what": "measure", "requireExact": true, "refs": []objMap{{"edgeTopoId": id}}})
+		t.Log(tc.name, q["area"], q["periodicFragmentCounts"], p["fragmentOrder"], m["length"])
+		if m["basis"] != "occt" || num(m, "length") < 120 || tc.name == "trim-wind-edit" && num(m, "length") < 270 {
+			t.Fatal(m)
+		}
+	}
+}
+
+func checkMCPWave(t *testing.T, fixture, expected string) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	c := referenceClient(t, newSolid())
+	path, err := filepath.Abs("testdata/advanced/" + fixture + ".osd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mustTool("workspace", objMap{"action": "open", "path": path})
+	q := c.mustTool("inspect", objMap{"what": "surfaces", "id": "wave"})["surfaces"].([]any)[0].(objMap)
+	p := c.mustTool("manage_feature", objMap{"action": "get", "featureId": "wave"})["params"].(objMap)
+	t.Log(q["periodicBranchCounts"], q["supportKnotCounts"], q["splitSupportCounts"], q["area"], p["splineSupportMatching"])
+	t.Log(q["periodicFragmentCounts"], p["fragmentOrder"])
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := cad.UnmarshalDocument(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := d.Feature("wave").Net.TrimChains[0].Edges[0].EdgeTopoID
+	length := c.mustTool("inspect", objMap{"what": "measure", "requireExact": true, "refs": []objMap{{"edgeTopoId": id}}})
+	t.Log(length)
+	if num(length, "length") < 120 || num(length, "length") > 130 {
+		t.Fatal(length)
+	}
+	if fmt.Sprint(q["periodicFragmentCounts"]) != expected || fmt.Sprint(p["periodicFragmentCounts"]) != expected || p["fragmentOrder"] != "unwrappedU" {
+		t.Fatal(q, p)
+	}
+	if fmt.Sprint(q["supportKnotCounts"]) != "[11 11]" || fmt.Sprint(q["periodicBranchCounts"]) != "[1 1]" || fmt.Sprint(q["splitSupportCounts"]) != "[1 1]" || p["splineSupportMatching"] != "periodicUChart" || q["weldedSeam"] != true || math.Abs(num(q, "area")-772.96122) > .001 {
+		t.Fatal(q, p)
+	}
+	if expected == "[2 2]" {
+		c.mustTool("sketch", objMap{"action": "edit", "sketchId": "tool"})
+		c.mustTool("sketch", objMap{"action": "add_dimension", "dimension": objMap{"kind": "radius", "refs": []string{"bore"}, "value": 19}})
+		c.mustTool("sketch", objMap{"action": "finish"})
+		c.mustTool("workspace", objMap{"action": "undo"})
+		c.mustTool("sketch", objMap{"action": "finish"})
+		q = c.mustTool("inspect", objMap{"what": "surfaces", "id": "wave"})["surfaces"].([]any)[0].(objMap)
+		p = c.mustTool("manage_feature", objMap{"action": "get", "featureId": "wave"})["params"].(objMap)
+		t.Log("undo", q["area"], q["periodicFragmentCounts"], p["periodicFragmentCounts"])
+		if math.Abs(num(q, "area")-772.96122) > .001 || fmt.Sprint(q["periodicFragmentCounts"]) != expected || fmt.Sprint(p["periodicFragmentCounts"]) != expected {
+			t.Fatal(q, p)
+		}
+	}
+}
+
+func TestMCPMultiSpanTrim(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	c := referenceClient(t, newSolid())
+	path, err := filepath.Abs("testdata/advanced/trim-multi-weight.osd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mustTool("workspace", objMap{"action": "open", "path": path})
+	q := c.mustTool("inspect", objMap{"what": "surfaces", "id": "multi"})["surfaces"].([]any)[0].(objMap)
+	p := c.mustTool("manage_feature", objMap{"action": "get", "featureId": "multi"})["params"].(objMap)
+	t.Log(q["supportKnotCounts"], q["splitSupportCounts"], q["area"], p["splineSupportMatching"])
+	if fmt.Sprint(q["supportKnotCounts"]) != "[12 12]" || fmt.Sprint(p["supportKnotCounts"]) != "[12 12]" || fmt.Sprint(q["axialBranchCounts"]) != "[4 4]" || fmt.Sprint(q["splitSupportCounts"]) != "[4 4]" || p["splineSupportMatching"] != "multiSpanControlNet" || q["weldedSeam"] != true || math.Abs(num(q, "area")-739.035513) > .001 {
+		t.Fatal(q, p)
+	}
+}
+
+func TestMCPBarrelTrim(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	for i, name := range []string{"trim-barrel", "trim-barrel-split"} {
+		t.Run(name, func(t *testing.T) {
+			c := referenceClient(t, newSolid())
+			path, err := filepath.Abs(filepath.Join("testdata", "advanced", name+".osd"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mustTool("workspace", objMap{"action": "open", "path": path})
+			q := c.mustTool("inspect", objMap{"what": "surfaces", "id": "barrel"})["surfaces"].([]any)[0].(objMap)
+			p := c.mustTool("manage_feature", objMap{"action": "get", "featureId": "barrel"})["params"].(objMap)
+			t.Log(q["trimSupportCounts"], q["splitSupportCounts"], q["area"], q["internalSeams"])
+			if fmt.Sprint(q["trimSupportCounts"]) != "[12 13]" || fmt.Sprint(q["axialBranchCounts"]) != "[12 13]" || p["splineSupportMatching"] != "singleSpanControlNet" || q["weldedSeam"] != true || q["trimCorners"] != nil || math.Abs(num(q, "area")-[]float64{1062.77088, 1091.30071}[i]) > .001 || i == 1 && fmt.Sprint(q["splitSupportCounts"]) != "[2 0]" {
+				t.Fatal(q)
+			}
+		})
+	}
+}
+
+func TestMCPBooleanTrim(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	c := referenceClient(t, newSolid())
+	path, err := filepath.Abs(filepath.Join("testdata", "advanced", "trim-boolean.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mustTool("workspace", objMap{"action": "open", "path": path})
+	q := c.mustTool("inspect", objMap{"what": "surfaces", "id": "bool"})["surfaces"].([]any)[0].(objMap)
+	p := c.mustTool("manage_feature", objMap{"action": "get", "featureId": "bool"})["params"].(objMap)
+	if fmt.Sprint(q["axialBranchCounts"]) != "[8 9]" || fmt.Sprint(p["axialBranchCounts"]) != "[8 9]" || num(p, "maxRefinements") != 8 || num(q, "trimCorners") != 16 || q["weldedSeam"] != true || math.Abs(num(q, "area")-1431.6291) > .001 {
+		t.Fatal(q, p)
+	}
+}
+
+func TestMCPSpatialUnequalTrim(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	for _, name := range []string{"trim-space", "trim-space-rational"} {
+		t.Run(name, func(t *testing.T) {
+			c := referenceClient(t, newSolid())
+			path, err := filepath.Abs(filepath.Join("testdata", "advanced", name+".osd"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mustTool("workspace", objMap{"action": "open", "path": path})
+			q := c.mustTool("inspect", objMap{"what": "surfaces", "id": "space"})["surfaces"].([]any)[0].(objMap)
+			params := c.mustTool("manage_feature", objMap{"action": "get", "featureId": "space"})["params"].(objMap)
+			if q["speedRemapped"] != (name == "trim-space-rational") || q["weldedSeam"] != true || num(q, "fitBlocks") != 3 || fmt.Sprint(q["trimSupportCounts"]) != "[61 67]" || params["internalCurvatureCheck"] != "secondFormSpectralRadius" || q["internalCurvatureCheck"] != params["internalCurvatureCheck"] {
+				t.Fatal(q)
+			}
+			seams := q["internalSeams"].(objMap)
+			if num(seams, "samples") < 127*33 || num(seams, "maxCurvatureJump") > 1e-6 {
+				t.Fatal(seams)
+			}
+		})
+	}
+}
+
+func TestMCPDoubleCurvedTrim(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	c := referenceClient(t, newSolid())
+	path, err := filepath.Abs(filepath.Join("testdata", "advanced", "trim-double.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := cad.UnmarshalDocument(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mustTool("workspace", objMap{"action": "open", "path": path})
+	params := c.mustTool("manage_feature", objMap{"action": "get", "featureId": "smooth"})["params"].(objMap)
+	if params["supportCurvatureCheck"] != "secondFormSpectralRadius" {
+		t.Fatal(params)
+	}
+	for trial, want := range []float64{1471.62686, 1474.21718, 1471.62686} {
+		if trial == 1 {
+			chains := doc.Feature("smooth").Net.TrimChains
+			for i := range chains {
+				chains[i].Gain = 1.05
+			}
+			c.mustTool("manage_feature", objMap{"action": "update", "featureId": "smooth", "requireExact": true, "params": objMap{"net": objMap{"trimChains": chains}}})
+		} else if trial == 2 {
+			c.mustTool("workspace", objMap{"action": "undo"})
+		}
+		q := c.mustTool("inspect", objMap{"what": "surfaces", "id": "smooth"})["surfaces"].([]any)[0].(objMap)
+		if q["supportCurvatureCheck"] != params["supportCurvatureCheck"] || q["weldedSeam"] != true || num(q, "fitBlocks") != 2 || num(q, "trimCorners") != 0 || math.Abs(num(q, "area")-want) > 1e-3 || num(q["internalSeams"].(objMap), "samples") < 63*33 {
+			t.Fatal(q)
+		}
+		for _, s := range q["seams"].([]any) {
+			if num(s.(objMap), "maxCurvatureJump") > 1e-6 {
+				t.Fatal(s)
+			}
+		}
+	}
+}
+
+func TestMCPTrimSpatialSamples(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	for _, name := range []string{"trim-open270", "trim-spatial", "trim-periodic"} {
+		t.Run(name, func(t *testing.T) {
+			svc := newSolid()
+			c := referenceClient(t, svc)
+			path, err := filepath.Abs(filepath.Join("testdata", "advanced", name+".osd"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mustTool("workspace", objMap{"action": "open", "path": path})
+			c.mustTool("workspace", objMap{"action": "force_rebuild"})
+			id := "spatial"
+			if name == "trim-periodic" {
+				id = "periodic"
+			}
+			q := c.mustTool("inspect", objMap{"what": "surfaces", "id": id})["surfaces"].([]any)[0].(objMap)
+			if id == "periodic" && (q["meshCheck"] != "periodicChartsBVH" || num(q, "boundaryLoops") != 2 || num(q, "trimCorners") != 4 || num(q, "patchCount") != 2) {
+				t.Fatal(q)
+			}
+			if name == "trim-open270" && q["meshCheck"] != "localChartsBVH" || name == "trim-spatial" && (num(q, "trimCorners") != 2 || num(q, "patchCount") != 2) {
+				t.Fatal(q)
+			}
+			params := c.mustTool("manage_feature", objMap{"action": "get", "featureId": id})["params"].(objMap)
+			if num(params, "initialSpansPerBlock") != cad.TrimBlockSpans || num(q, "fitBlocks") != 1 || params["curvatureBasis"] != "secondFundamentalForm" || params["closure"] != "auto" || q["weldedSeam"] != (id == "periodic") {
+				t.Fatal(params)
+			}
+			t.Log(q["meshCheck"], q["seams"])
+			if id == "periodic" {
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				doc, err := cad.UnmarshalDocument(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				chains := doc.Feature(id).Net.TrimChains
+				// A half-turn on just one side folds the strip. Reject it
+				// without replacing the previous valid surface.
+				edges := chains[1].Edges
+				chains[1].Edges = append(edges[2:4:4], edges[:2]...)
+				rev := svc.State().Revision
+				_, bad, msg := c.callTool("manage_feature", objMap{"action": "update", "featureId": id, "params": objMap{"net": objMap{"trimChains": chains}}, "requireExact": true})
+				if !bad || !strings.Contains(msg, "折回") || svc.State().Revision != rev {
+					t.Fatal(bad, msg)
+				}
+				after := c.mustTool("inspect", objMap{"what": "surfaces", "id": id})["surfaces"].([]any)[0].(objMap)
+				if after["area"] != q["area"] || after["weldedSeam"] != true {
+					t.Fatal(after)
+				}
+			}
+		})
+	}
+}
+
+func TestMCPTrimCornerChains(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	s := newSolid()
+	c := referenceClient(t, s)
+	for i := range 2 {
+		c.mustTool("create_primitive", objMap{"kind": "box", "plane": "front", "offset": 20 * i, "width": 10, "height": 10, "depth": 10, "merge": false, "requireExact": true})
+	}
+	chains := make([]cad.TrimChain, 2)
+	for i := range chains {
+		chains[i] = cad.TrimChain{Continuity: "G2", Edges: make([]cad.TrimEdge, 2)}
+	}
+	for _, raw := range c.mustTool("inspect", objMap{"what": "edges", "limit": 50})["edges"].([]any) {
+		e := raw.(objMap)
+		i := int(num(e, "bodyIndex"))
+		a, b := e["start"].([]any), e["end"].([]any)
+		if a[2] != float64(10+i*10) || b[2] != a[2] {
+			continue
+		}
+		slot := 0
+		if a[0] == 5.0 && b[0] == 5.0 {
+			slot = 1
+		} else if a[1] != -5.0 || b[1] != -5.0 {
+			continue
+		}
+		faces := e["supportFaces"].([]any)
+		fid := faces[0].(string)
+		if strings.Contains(fid, "cap") {
+			fid = faces[1].(string)
+		}
+		chains[i].Edges[slot] = cad.TrimEdge{EdgeTopoID: cad.TopoID(str(e, "topoId")), FaceTopoID: cad.TopoID(fid)}
+	}
+	args := objMap{"kind": "surfaceNurbs", "requireExact": true, "params": objMap{"net": objMap{"trimChains": chains}}}
+	id := c.mustTool("create_feature", args)["createdId"]
+	r := c.mustTool("inspect", objMap{"what": "surfaces", "id": id})
+	t.Log(r)
+	if math.Abs(num(r, "area")-200) > 1e-5 || num(r["surfaces"].([]any)[0].(objMap), "trimCorners") != 1 {
+		t.Fatal(r)
+	}
+	bindings := c.mustTool("inspect", objMap{"what": "references", "kind": "repair", "id": id})["bindings"].([]any)
+	if len(bindings) != 8 {
+		t.Fatal(bindings)
+	}
+	owner := strings.Split(string(chains[0].Edges[0].FaceTopoID), ":")[0]
+	c.mustTool("manage_feature", objMap{"action": "update", "featureId": owner, "params": objMap{"depth": 8}})
+	r = c.mustTool("inspect", objMap{"what": "surfaces", "id": id})
+	if math.Abs(num(r, "area")-240) > 1e-5 {
+		t.Fatal(r)
+	}
+	c.mustTool("workspace", objMap{"action": "undo"})
+	rev := s.State().Revision
+	chains[0].Edges[0].FaceTopoID = chains[1].Edges[0].FaceTopoID
+	if _, failed, _ := c.callTool("create_feature", args); !failed || s.State().Revision != rev {
+		t.Fatal("invalid support committed")
+	}
+}
+
+func TestMCPTrimFilletCurvature(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	s := newSolid()
+	c := referenceClient(t, s)
+	box := objMap{"kind": "box", "plane": "front", "depth": 10, "width": 10, "height": 10, "requireExact": true}
+	c.mustTool("create_primitive", box)
+	vertical := func(y float64) objMap {
+		for _, raw := range c.mustTool("inspect", objMap{"what": "edges", "limit": 60})["edges"].([]any) {
+			e := raw.(objMap)
+			a, b := e["start"].([]any), e["end"].([]any)
+			if a[0] == 5.0 && a[1] == y && b[0] == 5.0 && b[1] == y {
+				return e
+			}
+		}
+		t.Fatal("missing generator", y)
+		return nil
+	}
+	c.mustTool("create_feature", objMap{"kind": "fillet", "edgeTopoIds": []any{vertical(5)["topoId"]}, "radius": 2, "requireExact": true})
+	box["center"], box["merge"] = []int{0, -14}, false
+	c.mustTool("create_primitive", box)
+	chains := make([]cad.TrimChain, 2)
+	for i, e := range []objMap{vertical(3), vertical(-9)} {
+		for _, id := range e["supportFaces"].([]any) {
+			if strings.HasSuffix(id.(string), []string{"fillet:arc", "side:0:0:1"}[i]) {
+				chains[i] = cad.TrimChain{Gain: .3, Continuity: "G2", Edges: []cad.TrimEdge{{EdgeTopoID: cad.TopoID(str(e, "topoId")), FaceTopoID: cad.TopoID(id.(string))}}}
+			}
+		}
+	}
+	for _, level := range []string{"G1", "G2"} {
+		chains[0].Continuity = level
+		op := objMap{"type": "feature", "kind": "surfaceNurbs", "net": objMap{"trimChains": chains}}
+		trial := c.mustTool("build_part", objMap{"ops": []objMap{op}, "dryRun": true, "requireExact": true, "inspect": objMap{"what": "surfaces", "id": "$op1"}})
+		seam := trial["inspection"].(objMap)["surfaces"].([]any)[0].(objMap)["seams"].([]any)[0].(objMap)
+		want := .5
+		if level == "G2" {
+			want = 0
+		}
+		if math.Abs(num(seam, "maxCurvatureJump")-want) > 1e-8 {
+			t.Fatal(level, seam)
+		}
+		t.Log(level, seam)
+	}
+	c.mustTool("create_feature", objMap{"kind": "fillet", "edgeTopoIds": []any{vertical(-9)["topoId"]}, "radius": 3, "requireExact": true})
+	e := vertical(-12)
+	for _, raw := range e["supportFaces"].([]any) {
+		if strings.HasSuffix(raw.(string), "fillet:arc") {
+			chains[1].Edges[0] = cad.TrimEdge{EdgeTopoID: cad.TopoID(str(e, "topoId")), FaceTopoID: cad.TopoID(raw.(string))}
+		}
+	}
+	if !strings.HasSuffix(string(chains[1].Edges[0].FaceTopoID), "fillet:arc") {
+		t.Fatal(e)
+	}
+	id := c.mustTool("create_feature", objMap{"kind": "surfaceNurbs", "params": objMap{"net": objMap{"trimChains": chains}}, "requireExact": true})["createdId"]
+	c.mustTool("workspace", objMap{"action": "force_rebuild"})
+	q := c.mustTool("inspect", objMap{"what": "surfaces", "id": id})["surfaces"].([]any)[0].(objMap)
+	for _, s := range q["seams"].([]any) {
+		if num(s.(objMap), "maxCurvatureJump") > 1e-6 {
+			t.Fatal(q)
+		}
+	}
+	out := c.mustTool("export", objMap{"format": "step-exact", "path": filepath.Join(t.TempDir(), "fillet-bridge.step")})["exact"].(objMap)
+	read := out["readback"].(objMap)
+	if num(read, "surfaceFaces") != 1 || math.Abs(num(read, "surfaceArea")-num(out["model"].(objMap), "surfaceArea")) > 1e-6 {
+		t.Fatal(out)
+	}
+	t.Log("R2 to R3", q["seams"], read["surfaceArea"])
+}
+
+func TestMCPTrimRecipe(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	s := newSolid()
+	c := referenceClient(t, s)
+	data, err := os.ReadFile("testdata/advanced/trim-rings.json")
+	var recipe objMap
+	if err != nil || json.Unmarshal(data, &recipe) != nil {
+		t.Fatal(err)
+	}
+	recipe["dryRun"] = true
+	recipe["inspect"] = objMap{"what": "surfaces", "id": "$op3"}
+	trial := c.mustTool("build_part", recipe)
+	if len(s.State().Features) != 0 || math.Abs(num(trial["inspection"].(objMap), "area")-348.0347) > .001 {
+		t.Fatal(trial)
+	}
+}
+
+func TestMCPTrimRings(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	s := newSolid()
+	c := referenceClient(t, s)
+	for i := range 2 {
+		c.mustTool("create_primitive", objMap{"kind": "cylinder", "plane": "front", "offset": 20 * i, "radius": 5 + i, "depth": 10, "merge": false, "requireExact": true})
+	}
+	chains := make([]cad.TrimChain, 2)
+	for _, raw := range c.mustTool("inspect", objMap{"what": "edges", "limit": 50})["edges"].([]any) {
+		e := raw.(objMap)
+		i := int(num(e, "bodyIndex"))
+		if e["kind"] != "circle" || e["center"].([]any)[2] != float64(10+i*10) {
+			continue
+		}
+		t.Log(e)
+		faces := e["supportFaces"].([]any)
+		fid := faces[0].(string)
+		if strings.Contains(fid, "cap") {
+			fid = faces[1].(string)
+		}
+		chains[i] = cad.TrimChain{Continuity: "G2", Edges: []cad.TrimEdge{{EdgeTopoID: cad.TopoID(str(e, "topoId")), FaceTopoID: cad.TopoID(fid)}}}
+	}
+	args := objMap{"kind": "surfaceNurbs", "requireExact": true, "params": objMap{"net": objMap{"trimChains": chains}}}
+	id := c.mustTool("create_feature", args)["createdId"]
+	r := c.mustTool("inspect", objMap{"what": "surfaces", "id": id})
+	t.Log(r)
+	internal := r["surfaces"].([]any)[0].(objMap)["internalSeams"].(objMap)
+	if num(internal, "samples") < 33 || num(internal, "maxNormalAngleDeg") > 1e-4 || num(internal, "maxCurvatureJump") > 1e-6 {
+		t.Fatal(internal)
+	}
+	out := c.mustTool("export", objMap{"format": "step-exact", "path": filepath.Join(t.TempDir(), "rings.step")})
+	exact := out["exact"].(objMap)
+	for _, key := range []string{"model", "readback"} {
+		m := exact[key].(objMap)
+		if num(m, "solids") != 2 || num(m, "surfaceFaces") != 1 || math.Abs(num(m, "surfaceArea")-348.034747) > 1e-5 {
+			t.Fatal(m)
+		}
+	}
+	for _, seam := range r["surfaces"].([]any)[0].(objMap)["seams"].([]any) {
+		q := seam.(objMap)
+		if num(q, "samples") < 65 || num(q, "maxGap") > 1e-6 || num(q, "maxNormalAngleDeg") > 1e-4 || num(q, "maxCurvatureJump") > 1e-6 {
+			t.Fatal(q)
+		}
+	}
+}
+
+func TestMCPTrimBridge(t *testing.T) {
+	if !exchange.Available() {
+		t.Skip("OCCT")
+	}
+	s := newSolid()
+	c := referenceClient(t, s)
+	for i := range 2 {
+		c.mustTool("create_primitive", objMap{"kind": "box", "plane": "front", "center": []float64{float64(i * 20), 0}, "width": 10, "height": 10, "depth": 10 + i*2, "merge": false, "requireExact": true})
+	}
+	chains := make([]cad.TrimChain, 2)
+	for _, raw := range c.mustTool("inspect", objMap{"what": "edges", "limit": 50})["edges"].([]any) {
+		e := raw.(objMap)
+		a, b := e["start"].([]any), e["end"].([]any)
+		i := int(num(e, "bodyIndex"))
+		if a[0] != float64(5+i*10) || b[0] != a[0] || a[2] != float64(10+i*2) || b[2] != a[2] {
+			continue
+		}
+		t.Log(e)
+		faces := e["supportFaces"].([]any)
+		fid := faces[0].(string)
+		if strings.Contains(fid, "side") {
+			fid = faces[1].(string)
+		}
+		chains[i] = cad.TrimChain{Continuity: "G2", Edges: []cad.TrimEdge{{EdgeTopoID: cad.TopoID(str(e, "topoId")), FaceTopoID: cad.TopoID(fid), Reverse: i == 1}}}
+	}
+	args := objMap{"kind": "surfaceNurbs", "requireExact": true, "params": objMap{"net": objMap{"trimChains": chains}}}
+	id := c.mustTool("create_feature", args)["createdId"]
+	c.mustTool("workspace", objMap{"action": "force_rebuild"})
+	r := c.mustTool("inspect", objMap{"what": "surfaces", "id": id})
+	t.Log(r)
+	seams := r["surfaces"].([]any)[0].(objMap)["seams"].([]any)
+	if len(seams) != 2 {
+		t.Fatal(r)
+	}
+	c.mustTool("export", objMap{"format": "step-exact", "path": filepath.Join(t.TempDir(), "trim.step")})
+}
+
+func TestMCPCoonsBridge(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	data, err := os.ReadFile("testdata/advanced/coons-edge-bridge.json")
+	var recipe obj
+	if err != nil || json.Unmarshal(data, &recipe) != nil {
+		t.Fatal(err)
+	}
+	recipe["requireExact"] = exchange.Available()
+	recipe["dryRun"] = true
+	recipe["inspect"] = obj{"what": "surfaces", "id": "$op1"}
+	trial := c.mustTool("build_part", recipe)
+	if len(trial["inspection"].(obj)["surfaces"].([]any)[0].(obj)["blendSides"].([]any)) != 4 || len(s.State().Features) != 0 {
+		t.Fatal(trial)
+	}
+	delete(recipe, "dryRun")
+	delete(recipe, "inspect")
+	ids := c.mustTool("build_part", recipe)["createdIds"].([]any)
+	result := c.mustTool("inspect", obj{"what": "surfaces", "id": ids[2]})
+	seams := result["surfaces"].([]any)[0].(obj)["seams"].([]any)
+	if len(seams) != 2 {
+		t.Fatal(result)
+	}
+	for _, val := range seams {
+		q := val.(obj)
+		if num(q, "samples") < 2 || num(q, "maxGap") > 1e-9 || num(q, "maxNormalAngleDeg") > 1e-7 || num(q, "maxCurvatureJump") > 1e-8 {
+			t.Fatal(q)
+		}
+	}
+	t.Logf("OCCT=%v seams=%v", exchange.Available(), seams)
+	if exchange.Available() {
+		out := c.mustTool("export", obj{"format": "step-exact", "path": filepath.Join(t.TempDir(), "bridge.step")})
+		exact := out["exact"].(obj)
+		for _, key := range []string{"model", "readback"} {
+			m := exact[key].(obj)
+			if num(m, "shells") != 1 || num(m, "surfaceFaces") != 3 || math.Abs(num(m, "area")-264.44387404) > 1e-5 {
+				t.Fatal(key, m)
+			}
+		}
+		t.Logf("STEP readback: %v", exact)
+	}
+}
+
 func TestMCPSurfaceBridgeBatchAndSeamDiagnostics(t *testing.T) {
 	type obj = map[string]any
 	s := newSolid()
@@ -12398,6 +13028,40 @@ func TestMCPArcDraft(t *testing.T) {
 	in, err := s.GetFeature(str(feature, "id"))
 	if err != nil || len(in.ContourIDs) != 1 || math.Abs(num(feature, "draft")-angle) > .0001 {
 		t.Fatal("lost cell or draft", feature, err)
+	}
+	if !exchange.Available() {
+		return
+	}
+	var chains []cad.TrimChain
+	for _, raw := range c.mustTool("inspect", obj{"what": "edges", "limit": 20})["edges"].([]any) {
+		e := raw.(obj)
+		edge := str(e, "topoId")
+		if !strings.Contains(edge, "@p") {
+			continue
+		}
+		a, b := e["start"].([]any), e["end"].([]any)
+		face := e["supportFaces"].([]any)[0].(string)
+		chains = append(chains, cad.TrimChain{Continuity: "G0", Edges: []cad.TrimEdge{{EdgeTopoID: cad.TopoID(edge), FaceTopoID: cad.TopoID(face), Reverse: a[2].(float64) > b[2].(float64)}}})
+	}
+	if len(chains) != 2 {
+		t.Fatal(chains)
+	}
+	bridge := c.mustTool("create_feature", obj{"kind": "surfaceNurbs", "requireExact": true, "params": obj{"net": obj{"trimChains": chains}}})["createdId"]
+	get := c.mustTool("manage_feature", obj{"action": "get", "featureId": bridge})
+	if get["nextInspect"].(obj)["params"] != nil || get["params"].(obj)["trimContinuity"].([]any)[0] != "G0" {
+		t.Fatal(get)
+	}
+	for _, depth := range []int{5, 7} {
+		if depth == 7 {
+			c.mustTool("manage_feature", obj{"action": "update", "featureId": feature["id"], "params": obj{"depth": depth}})
+		}
+		c.mustTool("workspace", obj{"action": "force_rebuild"})
+		q := c.mustTool("inspect", obj{"what": "surfaces", "id": bridge})
+		out := c.mustTool("export", obj{"format": "step-exact", "path": filepath.Join(t.TempDir(), "branch.step")})["exact"].(obj)["readback"].(obj)
+		if num(out, "surfaceFaces") != 1 || math.Abs(num(out, "surfaceArea")-num(q, "area")) > 1e-4 {
+			t.Fatal(out, q)
+		}
+		t.Logf("branch bridge depth %d, STEP area %.8f", depth, num(out, "surfaceArea"))
 	}
 }
 

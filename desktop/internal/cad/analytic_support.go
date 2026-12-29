@@ -93,6 +93,7 @@ func (t *Tessellation) applyFaceAreas(values map[TopoID]float64) {
 // both directions. Repeated supports (e.g. several coplanar counterbore
 // floors) can still be named via previously proven neighbouring faces.
 func nativeFaceNames(groups []FaceGroup, source *Mesh, old *Tessellation, native *Mesh, repair bool) map[TopoID]TopoID {
+	nets := map[string][]TopoID{}
 	known := make([]FaceSurface, 0, len(groups))
 	for _, g := range groups {
 		sf, ok := source.Faces[g.ID]
@@ -102,30 +103,40 @@ func nativeFaceNames(groups []FaceGroup, source *Mesh, old *Tessellation, native
 		if g.Planar {
 			sf.Origin, sf.Normal = g.Origin, g.Normal
 		}
+		if sf.Kind == SurfaceGeneral && sf.supportNet != "" {
+			nets[sf.supportNet] = append(nets[sf.supportNet], sf.ID)
+		}
 		if code, _ := sf.analyticSupport(); code != 0 {
 			known = append(known, sf)
 		}
 	}
-	matches := map[TopoID][]TopoID{}
+	idx := indexSupports(known)
+	byID := make(map[TopoID]FaceSurface, len(known))
+	for _, s := range known {
+		byID[s.ID] = s
+	}
+	matches := map[TopoID]TopoID{}
 	count := map[TopoID]int{}
-	total := 0
 	for id, sf := range native.Faces {
-		for _, k := range known {
-			if !sameSupport(k, sf) {
-				continue
-			}
-			total++
-			if total > 65536 {
-				return nil
-			}
-			matches[id] = append(matches[id], k.ID)
-			count[k.ID]++
+		if ids := nets[sf.supportNet]; len(ids) == 1 {
+			matches[id] = ids[0]
+			count[ids[0]]++
+			continue
 		}
+		idx.matches(sf, func(i int) {
+			k := known[i].ID
+			if _, ok := matches[id]; ok {
+				matches[id] = ""
+			} else {
+				matches[id] = k
+			}
+			count[k]++
+		})
 	}
 	names, reverse := map[TopoID]TopoID{}, map[TopoID]TopoID{}
-	for id, list := range matches {
-		if len(list) == 1 && count[list[0]] == 1 {
-			names[id], reverse[list[0]] = list[0], id
+	for id, k := range matches {
+		if k != "" && count[k] == 1 {
+			names[id], reverse[k] = k, id
 		}
 	}
 	if repair || len(names) == 0 || len(names) == len(native.Faces) || len(groups) != len(native.Faces) {
@@ -138,13 +149,25 @@ func nativeFaceNames(groups []FaceGroup, source *Mesh, old *Tessellation, native
 	for pass := 0; pass < 8; pass++ {
 		unique := map[TopoID]TopoID{}
 		uses := map[TopoID]int{}
-		for id, list := range matches {
+		for id := range matches {
 			if names[id] != "" {
 				continue
 			}
 			var found TopoID
 			n := 0
-			for _, candidate := range list {
+			// A valid candidate must touch every proven neighbour. Start
+			// with the smallest such group instead of storing all pairs of
+			// coincident supports.
+			var list faceSet
+			for adj := range actual[id] {
+				if k := names[adj]; k != "" && (list == nil || len(logical[k]) < len(list)) {
+					list = logical[k]
+				}
+			}
+			for candidate := range list {
+				if !sameSupport(byID[candidate], native.Faces[id]) {
+					continue
+				}
 				if reverse[candidate] != "" || len(actual[id]) != len(logical[candidate]) {
 					continue
 				}
@@ -252,22 +275,28 @@ func matchPairedPatches(groups []FaceGroup, source *Mesh, old *Tessellation, nat
 		return nil
 	}
 	pairs := map[TopoID][]TopoID{}
+	known := make([]FaceSurface, len(groups))
+	for i, g := range groups {
+		known[i] = source.Faces[g.ID]
+	}
+	idx := indexSupports(known)
 	for id, n := range native.Faces {
 		if n.Kind == SurfacePlane || n.Kind == SurfaceGeneral || singles[id] != "" {
 			continue
 		}
 		var found TopoID
-		for _, g := range groups {
-			if g.SurfaceKind != n.Kind || !sameSupport(source.Faces[g.ID], n) {
-				continue
+		ambiguous := false
+		idx.matches(n, func(i int) {
+			g := groups[i]
+			if g.SurfaceKind != n.Kind {
+				return
 			}
 			if g.Disconnected || found != "" {
-				found = ""
-				break
+				ambiguous = true
 			}
 			found = g.ID
-		}
-		if found != "" {
+		})
+		if found != "" && !ambiguous {
 			pairs[found] = append(pairs[found], id)
 		}
 	}

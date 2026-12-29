@@ -64,12 +64,17 @@ export function surfaceUnavailable(snap: Snapshot, cmd: string): string {
   if (cmd === "surface:knit") return (snap.surfaces?.length ?? 0) >= 2 ? "" : "缝合需要至少两个有公共边的曲面";
   if (cmd === "surface:fill" && !snap.sketches.length) return "填充需要一个闭合的平面草图";
   if (cmd === "surface:boundary" && snap.sketches.length < 4) return "边界曲面需要四个首尾相接的开放草图";
-  if (cmd === "surface:blend") return snap.sketches.length >= 2 || blendSources(snap).size >= 2 ? "" : "混接需要两个平行草图，或两张未剪裁的 NURBS、曲线网、拉伸或放样曲面";
+  if (cmd === "surface:blend") return snap.bodies?.length || snap.sketches.length >= 2 || blendSources(snap).size >= 2 ? "" : "混接需要两组实体边、两个平行草图或两张可用曲面";
   if (cmd === "surface:loft" && snap.sketches.length < 2) return "放样需要至少两个不同平面上的截面草图";
   return snap.sketches.length ? "" : "请先绘制一个开放或闭合的截面";
 }
 
-export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): Partial<FeatureDraft> {
+function trimSupports(id:string) {
+  const match=/^edge:([^|]+)\|([^|]+)#0(?:@[0-9a-f]{24}(?:@p[+-])?)?$/.exec(id);
+  return match ? [match[1]!,match[2]!] : [];
+}
+
+export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[], edges:string[]=[]): Partial<FeatureDraft> {
   const err = surfaceUnavailable(snap,cmd);
   if (err) throw new Error(err);
   const kind = tools[cmd]!;
@@ -79,6 +84,18 @@ export function surfaceDraft(snap: Snapshot, cmd: string, selected: string[]): P
   const sheet = snap.surfaces?.find(s => selected.includes("surface:" + s.featureId) || selected.includes("feature:" + s.featureId));
   const plane = selected.find(k => k.startsWith("plane:") || k.startsWith("refPlane:"))?.split(":")[1];
   const base = {kind, merge:false, activeSlot:"", depth:0, endCondition:undefined};
+  if (kind === "surfaceBlend" && edges.length) {
+    if(edges.length<2) throw Error("请按顺序预选两组实体边，每组至少 1 条");
+    const refs=edges.map(edgeTopoId=>{
+      const faceTopoId=trimSupports(edgeTopoId)[0];
+      if(!faceTopoId) throw Error("所选边无法唯一定位两个相邻面");
+      return {edgeTopoId,faceTopoId};
+    });
+    const cut=Math.floor(refs.length/2);
+    const trimChains=[refs.slice(0,cut),refs.slice(cut)].map(edges=>({edges,continuity:"G2"}));
+    return {...base,kind:"surfaceNurbs",net:{degreeU:0,degreeV:0,points:[],trimChains}};
+  }
+  if(kind==="surfaceBlend" && ids.length<2 && blendSources(snap).size<2) throw Error("请先依次多选两组实体边，再启动混接曲面");
   if (kind === "surfaceNurbs") return {...base,net:starterNet(),poleU:1,poleV:1};
   if (kind === "surfaceKnit") {
     const available = (snap.surfaces ?? []).flatMap(s => s.featureId ? [s.featureId] : []);
@@ -194,7 +211,27 @@ export function renderSurfaceFields(root: HTMLElement, snap: Snapshot, d: Featur
   const area = document.createElement("div");
   area.className = "surface-fields";
   let readGrid: (() => number[][][]) | undefined;
-  if (d.kind === "surfaceNurbs" || d.network?.points) {
+  if(d.kind==="surfaceNurbs" && d.net?.trimChains?.length===2){
+    const net=structuredClone(d.net), chains=net.trimChains!;
+    const refs=chains.flatMap(c=>c.edges);
+    const update=()=>h.update({net});
+    area.innerHTML=group("实体边链混接",`<div class="pm-row"><label>第一组边数</label><input id="chain-count" type="number" min="1" max="${refs.length-1}" value="${chains[0]!.edges.length}"/></div><p class="pm-note">按预选顺序连接。逐边选择剪裁支撑面和参数方向，确保两组同向。需要 OCCT。</p>`)+chains.map((c,i)=>group(`边链 ${i+1}`,`<div class="pm-row"><select id="chain-mode-${i}">${["G0","G1","G2"].map(k=>option(k,k,c.continuity)).join("")}</select></div>
+      <label class="pm-check"><input type="checkbox" id="chain-flip-${i}" ${c.flip?"checked":""}/>翻转横向切线</label>`+c.edges.map((e,j)=>`<div class="pm-row"><label>边 ${j+1}</label><select data-support="${i}-${j}">${trimSupports(e.edgeTopoId).map(f=>option(f,f,e.faceTopoId)).join("")}</select></div><label class="pm-check"><input type="checkbox" data-back="${i}-${j}" ${e.reverse?"checked":""}/>反向遍历</label>`).join(""))).join("");
+    const count=area.querySelector<HTMLInputElement>("#chain-count")!;
+    count.onchange=()=>{if(count.value && count.checkValidity()){chains[0]!.edges=refs.slice(0,count.valueAsNumber);chains[1]!.edges=refs.slice(count.valueAsNumber);update()}};
+    chains.forEach((c,i)=>{
+      const mode=area.querySelector<HTMLSelectElement>(`#chain-mode-${i}`)!;
+      mode.onchange=()=>{c.continuity=mode.value;update()};
+      const flip=area.querySelector<HTMLInputElement>(`#chain-flip-${i}`)!;
+      flip.onchange=()=>{c.flip=flip.checked;update()};
+      c.edges.forEach((e,j)=>{
+        const face=area.querySelector<HTMLSelectElement>(`[data-support="${i}-${j}"]`)!;
+        face.onchange=()=>{e.faceTopoId=face.value;update()};
+        const back=area.querySelector<HTMLInputElement>(`[data-back="${i}-${j}"]`)!;
+        back.onchange=()=>{e.reverse=back.checked;update()};
+      });
+    });
+  } else if (d.kind === "surfaceNurbs" || d.network?.points) {
     readGrid = renderNetEditor(area,d,units,h);
   } else if (d.kind === "surfaceExtrude") {
     const mode = d.both ? "both" : d.midplane ? "midplane" : "blind";

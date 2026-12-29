@@ -42,7 +42,7 @@ func newMCPServer(svc *Solid) *mcp.Server {
 			"Top box width=u height=v depth=normal; cylinder/cones depth. " +
 			"Start with inspect what=summary. On home use workspace new/open first. Then inspect what=schema kind=index or an action. Use params for extra fields. " +
 			"build_part ops primitive|feature|sketch|configure|design_intent|ref_geom|pmi|manage_feature ($op1,$last). Try dryRun with inspect.what=validate_part and requireExact:true. Commit only after ok using commitGuard. " +
-			"Check views, pick, section_view, snapshot, holes, exact, manufacturability. Compare with inspect compare params.undoSteps. Preview repair_references before committing. " +
+			"Check views, pick, section_view, snapshot, holes, exact, manufacturability. Inspect surfaces seams/internalSeams/fitBlocks/sheetBatches/trimSupportCounts/axialBranchCounts/periodicBranchCounts/periodicVBranchCounts/windingBranchCounts/phaseTurnCounts/axialTurnCounts/stationOrder/nativeEdgeGapsMM/periodicFragmentCounts/splitSupportCounts/supportKnotCounts/speedRemapped. Solid edges: surfaceNurbs net.trimChains, keep branch IDs. Closed pairs: check periodicChartsBVH and two boundaryLoops. Use inspect compare params.undoSteps. Preview repair_references. " +
 			"docId/ifRevision guard the active tab. Switch first. Save increments revision, reuse its response. Assembly/drawing edits use docId and revision. " +
 			"For fits use inspect measure with two cylindrical face refs and requireExact:true. Ray is approximate. Use requireExact:true for interference, mass, generate_bom and auto_balloon. " +
 			"Drawing inspect viewId returns circlePicks/rimPicks in paper mm. Use modelDiameter in model mm. Run validate_drawing before PDF. Export step-exact then verify readback.",

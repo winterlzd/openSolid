@@ -3237,6 +3237,9 @@ func (s *Solid) GetFeature(id string) (FeatureInput, error) {
 		return FeatureInput{}, fmt.Errorf("特征不存在")
 	}
 	in := featureToInput(f)
+	if in.Net != nil && t.partBuild != nil {
+		in.Net.RestoreTrimCounts(t.partBuild.Surface(id))
+	}
 	in.InputBodyCount = t.partBuild.InputBodyCount(id)
 	return in, nil
 }

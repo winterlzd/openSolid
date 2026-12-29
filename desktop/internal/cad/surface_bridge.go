@@ -33,7 +33,7 @@ func (d *Document) sheetSide(id string, end SurfaceBlendEnd, probe bool) (bridge
 	side.fixedU, side.high = end.Side[0] == 'u', end.Side[1] == '1'
 	var err error
 	switch {
-	case f.Kind == FeatSurfaceNurbs || f.Kind == FeatSurfaceBoundary && f.Network != nil:
+	case f.Kind == FeatSurfaceNurbs || f.Kind == FeatSurfaceBoundary:
 		err = side.gridBoundary(d, f)
 	case f.Kind.changesSheet():
 		def, e := d.changedSheet(f.ID)
@@ -53,7 +53,7 @@ func (d *Document) sheetSide(id string, end SurfaceBlendEnd, probe bool) (bridge
 	case sectionSource(f):
 		err = side.loftBoundary(d, f)
 	default:
-		err = fmt.Errorf("请选择 NURBS、曲线网外边界或拉伸、放样曲面的端部")
+		err = fmt.Errorf("请选择 NURBS、四边曲面或曲线网外边界或拉伸、放样曲面的端部")
 	}
 	if err != nil {
 		return side, err
@@ -65,11 +65,59 @@ func (d *Document) sheetSide(id string, end SurfaceBlendEnd, probe bool) (bridge
 }
 
 func (side *bridgeSide) gridBoundary(d *Document, f *Feature) error {
-	all, err := d.surfacePatches(f)
-	if err != nil {
-		return err
-	}
+	var all []splinePatch
+	var err error
 	nu, nv := 1, 1
+	if f.Kind == FeatSurfaceBoundary && f.Network == nil {
+		sides, e := d.coonsSides(f)
+		if e != nil {
+			return e
+		}
+		if !f.RationalPatch && planarArcBoundary(sides) {
+			return fmt.Errorf("旧版圆弧剪裁边界请先重建为有理四边曲面")
+		}
+		all, err = coonsPatches(sides, f.RationalPatch)
+		if err != nil {
+			return err
+		}
+		u, v := patchBreaks(sides[0], sides[2]), patchBreaks(sides[3], sides[1])
+		nu, nv = len(u)-1, len(v)-1
+		a, b, c, d := sides[0].point(0), sides[0].point(1), sides[2].point(1), sides[2].point(0)
+		divisions := coonsDivisions(sides, a, c.Sub(a).Cross(d.Sub(b)).Unit())
+		ts := u
+		if side.fixedU {
+			ts = v
+			side.samples, err = patchKnots(sides[3], sides[1], divisions)
+		} else {
+			side.samples, err = patchKnots(sides[0], sides[2], divisions)
+		}
+		if err != nil {
+			return err
+		}
+		// The preview samples use global Coons coordinates. Each exact
+		// Bezier span occupies one equal interval in the bridge parameter.
+		for k, x := range side.samples {
+			j := min(len(ts)-2, max(0, sort.SearchFloat64s(ts, x)-1))
+			local := max(0., min(1., (x-ts[j])/(ts[j+1]-ts[j])))
+			side.samples[k] = (float64(j) + local) / float64(len(ts)-1)
+		}
+	} else {
+		all, err = d.surfacePatches(f)
+		if err != nil {
+			return err
+		}
+	}
+	if f.Net != nil && len(all) > 1 {
+		nu = len(all)
+		if !side.fixedU {
+			side.samples = []float64{0}
+			for i, p := range all {
+				for _, x := range p.u.samples()[1:] {
+					side.samples = append(side.samples, (float64(i)+x)/float64(nu))
+				}
+			}
+		}
+	}
 	if f.Network != nil {
 		nu, nv, err = f.Network.Size(len(f.ProfileSketchIDs))
 		if err != nil {
@@ -93,7 +141,7 @@ func (side *bridgeSide) gridBoundary(d *Document, f *Feature) error {
 	}
 	if f.Network != nil {
 		side.samples = networkSamples(along)
-	} else {
+	} else if side.samples == nil {
 		side.samples = side.axis(side.parts[0]).samples()
 	}
 	return nil
@@ -124,7 +172,9 @@ func (s bridgeSide) breaks() []float64 {
 
 func (s bridgeSide) position(u float64) (int, float64) {
 	n := len(s.parts)
-	x := s.patchParameter(u, false) * float64(n)
+	// Round before subtracting the integer span. A fused multiply-subtract
+	// can otherwise yield a negative local coordinate at (1/3)*3 - 1.
+	x := float64(s.patchParameter(u, false) * float64(n))
 	// At a corner choose the outgoing tangent, except at the final
 	// parameter where the incoming tangent belongs to the last span.
 	if s.closed && math.Abs(x-math.Round(x)) < 1e-13 {

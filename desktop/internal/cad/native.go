@@ -332,6 +332,10 @@ func (b *BuildResult) SolidCheck() CheckGeometryResult {
 // Keep the export mesh even if the surface/edge bijection fails. Display
 // it only if all analytical supports are unambiguous.
 func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
+	return b.bindNativeDisplay(cp, nil)
+}
+
+func (b *BuildResult) bindNativeDisplay(cp *nativeCheckpoint, occurrenceAreas *map[TopoID]float64) bool {
 	// The aggregate sheet area is safe for one active open body only.
 	active := -1
 	if cp.metrics.SurfaceFaces > 0 {
@@ -393,6 +397,9 @@ func (b *BuildResult) applyNativeDisplay(cp *nativeCheckpoint) bool {
 		return false
 	}
 	b.nativeBodies, b.nativeMetrics = bodies, metrics
+	if occurrenceAreas != nil {
+		*occurrenceAreas = areas
+	}
 	if len(b.BodyTess) != len(bodies) {
 		return false
 	}
@@ -456,7 +463,7 @@ func logicalSupports(bodies []*Mesh) [][]FaceSurface {
 		if body == nil {
 			return nil
 		}
-		faces, err := bodySupports(body)
+		faces, err := collectBodySupports(body)
 		if err != nil {
 			return nil
 		}
@@ -477,7 +484,7 @@ func matchSupportOrder(want [][]FaceSurface, parts []displayPart) []int {
 		if part.mesh == nil {
 			return nil
 		}
-		faces, err := bodySupports(part.mesh)
+		faces, err := collectBodySupports(part.mesh)
 		if err != nil {
 			return nil
 		}
@@ -487,8 +494,22 @@ func matchSupportOrder(want [][]FaceSurface, parts []displayPart) []int {
 	used := make([]bool, len(parts))
 	for i, wanted := range want {
 		found := -1
+		idx := indexSupports(wanted)
 		for j, have := range supports {
-			if !containsSupports(wanted, have) {
+			seen := make([]bool, len(wanted))
+			remaining := len(wanted)
+			for _, sf := range have {
+				idx.matches(sf, func(k int) {
+					if !seen[k] {
+						seen[k] = true
+						remaining--
+					}
+				})
+				if remaining == 0 {
+					break
+				}
+			}
+			if remaining != 0 {
 				continue
 			}
 			if found >= 0 {
@@ -517,11 +538,11 @@ func containsSupports(want, have []FaceSurface) bool {
 }
 
 func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas map[TopoID]float64) bool {
-	if len(b.BodyTess) != 1 || metrics.Faces > 2048 {
+	if len(b.BodyTess) != 1 {
 		return false
 	}
 	old := b.BodyTess[0]
-	if old == nil || len(old.FaceGroups) > 2048 {
+	if old == nil {
 		return false
 	}
 	repair := old.EdgeHealth.OpenEdges > 0
@@ -546,9 +567,6 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 			cutter, ok := effect.Faces[id]
 			if !ok || cutter.Kind != SurfaceCylinder || cutter.ID != id || cutter.FeatureID != sf.FeatureID {
 				continue
-			}
-			if len(supports) >= 4096 {
-				return false
 			}
 			supports = append(supports, FaceGroup{ID: id, FeatureID: sf.FeatureID, SurfaceKind: SurfaceCylinder, Origin: cutter.Origin, Normal: cutter.Normal, Radius: cutter.Radius})
 		}

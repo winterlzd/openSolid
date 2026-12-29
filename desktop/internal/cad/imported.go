@@ -238,6 +238,70 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 	if colored {
 		extra += 4 + int(m.Faces)*4
 	}
+	netOffset := header + 4 + extra
+	nets := map[int]string{}
+	multi := measured && netOffset+8 <= len(data) && string(data[netOffset:netOffset+4]) == "ONS2"
+	if multi || measured && netOffset+8 <= len(data) && string(data[netOffset:netOffset+4]) == "ONS1" {
+		size := int(le.Uint32(data[netOffset+4:]))
+		extra += 8 + size
+		stop := netOffset + 8 + size
+		if stop > len(data) || size == 0 || size > 16<<20 {
+			return invalid()
+		}
+		for at := netOffset + 8; at < stop; {
+			if at+12 > stop {
+				return invalid()
+			}
+			id, u, v := int(le.Uint32(data[at:])), int(le.Uint32(data[at+4:])), int(le.Uint32(data[at+8:]))
+			extended := multi && u >= 1<<31
+			if extended {
+				u -= 1 << 31
+			}
+			if id >= int(m.Faces) || u < 2 || u > 16 || v < 2 || v > 16 || nets[id] != "" || at+12+32*u*v > stop {
+				return invalid()
+			}
+			next := at + 12 + 32*u*v
+			for pos := at + 12; pos < next; pos += 8 {
+				x := math.Float64frombits(le.Uint64(data[pos:]))
+				if !isFinite(x) || (pos-at-12)%32 == 24 && x <= 0 {
+					return invalid()
+				}
+			}
+			if extended {
+				if next+8 > stop {
+					return invalid()
+				}
+				du, dv := int(le.Uint32(data[next:])), int(le.Uint32(data[next+4:]))
+				next += 8
+				for axis, n := range []int{u, v} {
+					degree := []int{du, dv}[axis]
+					if degree < 1 || degree >= n || next+8*(n+degree+1) > stop {
+						return invalid()
+					}
+					var first, last float64
+					repeat := 0
+					for j := range n + degree + 1 {
+						k := math.Float64frombits(le.Uint64(data[next:]))
+						next += 8
+						if j == 0 {
+							first = k
+						}
+						if j == 0 || k != last {
+							repeat = 0
+						}
+						repeat++
+						badEnd := j <= degree && k != first || j > n && k != last || j == n && k == last
+						if !isFinite(k) || j > 0 && k < last || badEnd || j > degree && j < n && repeat > degree {
+							return invalid()
+						}
+						last = k
+					}
+				}
+			}
+			nets[id] = string(data[at+4 : next])
+			at = next
+		}
+	}
 	end := header + 4 + extra + int(m.Faces)*stride + n*76
 	if end+4 > len(data) {
 		return invalid()
@@ -294,9 +358,7 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 		}
 		parts = []displayPart{{mesh: &Mesh{Faces: map[TopoID]FaceSurface{}}, metrics: solid}}
 	}
-	if colored {
-		cursor += 4 + int(m.Faces)*4
-	}
+	cursor = header + 4 + extra
 	sheet := &Mesh{Faces: map[TopoID]FaceSurface{}}
 	ids := make([]TopoID, m.Faces)
 	owners := make([]*Mesh, m.Faces)
@@ -340,6 +402,9 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 			return invalid()
 		}
 		sf := FaceSurface{ID: id, FeatureID: "import", Origin: p, Kind: SurfaceGeneral}
+		if k == 0 {
+			sf.supportNet = nets[i]
+		}
 		if colored {
 			rgb := le.Uint32(data[colorOffset+4+i*4:])
 			if rgb <= 0xffffff {

@@ -14,6 +14,9 @@ const (
 
 	osBaseParamCount    = 33
 	exactMaxProfileSegs = 2048
+	// The composite line/arc wire has its own encoding. The spline
+	// worker continues to enforce its separate 2048-segment budget.
+	exactMaxCompositeSegs = 4096
 
 	exactEndpointTol = 1e-4
 	exactGeomTol     = 1e-5
@@ -93,6 +96,13 @@ func collectExactRegions(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 	var openSegs []exactSeg
 	totalSegs := 0
 	hasCubic := false
+	limit := exactMaxCompositeSegs
+	for _, e := range sk.Entities {
+		if e != nil && !e.Construction && (e.Kind == EntitySpline || e.Kind == EntityEllipse || e.Kind == EntityPartialEllipse) {
+			limit = exactMaxProfileSegs
+			break
+		}
+	}
 
 	for _, e := range sk.Entities {
 		if e == nil || e.Construction || e.Kind == EntityCenterline || e.Kind == EntityPoint {
@@ -141,8 +151,8 @@ func collectExactRegions(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 			if len(e.Pts) < 1 || !isFiniteVec2(e.Pts[0]) || !isFinite(e.Radius) || e.Radius <= 1e-8 {
 				return nil, fmt.Errorf("圆形轮廓参数无效")
 			}
-			if totalSegs+2 > exactMaxProfileSegs {
-				return nil, fmt.Errorf("精确轮廓最多支持 %d 段", exactMaxProfileSegs)
+			if totalSegs+2 > limit {
+				return nil, fmt.Errorf("精确轮廓最多支持 %d 段", limit)
 			}
 			totalSegs += 2
 			circles = append(circles, e)
@@ -168,8 +178,8 @@ func collectExactRegions(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 			if e.Pts[0].Dist(e.Pts[1]) <= 1e-8 {
 				return nil, fmt.Errorf("草图包含零长度退化直线")
 			}
-			if totalSegs+1 > exactMaxProfileSegs {
-				return nil, fmt.Errorf("精确轮廓最多支持 %d 段", exactMaxProfileSegs)
+			if totalSegs+1 > limit {
+				return nil, fmt.Errorf("精确轮廓最多支持 %d 段", limit)
 			}
 			totalSegs++
 			openSegs = append(openSegs, exactSeg{
@@ -182,8 +192,8 @@ func collectExactRegions(sk *Sketch, info *ExactProfileInfo, rings *[][]exactSeg
 			if err != nil {
 				return nil, err
 			}
-			if totalSegs+1 > exactMaxProfileSegs {
-				return nil, fmt.Errorf("精确轮廓最多支持 %d 段", exactMaxProfileSegs)
+			if totalSegs+1 > limit {
+				return nil, fmt.Errorf("精确轮廓最多支持 %d 段", limit)
 			}
 			totalSegs++
 			seg.sourceID = e.ID

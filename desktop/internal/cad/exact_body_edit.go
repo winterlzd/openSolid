@@ -55,6 +55,16 @@ func (b *BuildResult) rememberEdit(id string, e *bodyEdit) {
 // The mesh identifies which named support surfaces survived a boolean,
 // but no sampled point, triangle or renderer index defines exchange geometry.
 func bodySupports(m *Mesh) ([]FaceSurface, error) {
+	// The scoped body-edit wire format allows 256 supports. Native face
+	// correspondence does not serialize this table.
+	p, err := collectBodySupports(m)
+	if len(p) > 256 {
+		return nil, fmt.Errorf("单个实体的解析支撑超过 256 个")
+	}
+	return p, err
+}
+
+func collectBodySupports(m *Mesh) ([]FaceSurface, error) {
 	live := map[TopoID]bool{}
 	for _, id := range m.FaceIDs {
 		if id != "" {
@@ -72,9 +82,6 @@ func bodySupports(m *Mesh) ([]FaceSurface, error) {
 			sf.Radius = 0
 		}
 		p = append(p, sf)
-		if len(p) > 256 {
-			return nil, fmt.Errorf("单个实体的解析支撑超过 256 个")
-		}
 	}
 	if len(p) == 0 {
 		return nil, fmt.Errorf("缺少可识别的解析支撑面")

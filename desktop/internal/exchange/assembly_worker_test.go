@@ -2,6 +2,7 @@ package exchange
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -233,6 +234,231 @@ func TestAssemblyInstanceMetrics(t *testing.T) {
 	}
 	assertRelNear(t, "translated.Volume", moved.Model.Volume, base.Model.Volume, 1e-9)
 	assertRelNear(t, "translated.Area", moved.Model.Area, base.Model.Area, 1e-9)
+}
+
+func TestDenseThousandOccurrences(t *testing.T) {
+	requireOCCT(t)
+	_, plan, _ := buildRotatedStatesCase(t)
+	plan.Instances = nil
+	// 64 interleaved layers of 16 coincident occurrences each. All pairs overlap.
+	for i := range 1024 {
+		id := fmt.Sprintf("c%d", i)
+		pose := cad.IdentityPose()
+		pose.Pos = cad.V3(0, 0, float64(i/16)/4)
+		plan.Instances = append(plan.Instances, cad.ExactInstance{ID: id, Name: id, Pose: pose})
+	}
+	r, err := CheckAssembly(plan, 0, false, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 0.
+	for i := range 1024 {
+		for j := 0; j < i; j++ {
+			want += (20 - float64(i/16-j/16)/4) * (300 - 9*math.Pi)
+		}
+	}
+	if r.InterferenceCount != 523776 || r.ReusedPairs != 523712 || len(r.Pairs) != 8 || !r.Truncated || math.Abs(r.TotalVolume-want) > 1e-8*want {
+		t.Fatal(r, want)
+	}
+	t.Logf("1024 components, %d intersections, %d reused, %.6f mm³", r.InterferenceCount, r.ReusedPairs, r.TotalVolume)
+}
+
+func TestDenseDistinctIntersections(t *testing.T) {
+	requireOCCT(t)
+	var plan cad.ExactAssemblyPlan
+	for i := range 10 {
+		d := cad.NewDocument()
+		x := float64(i)
+		sk := addRectSketch(d, "profile", planeZ(0), -9-x/2, -7, 18+x, 14+x/3)
+		if i%3 == 1 {
+			sk.Entities = nil
+		}
+		if i%3 != 0 {
+			r := 1 + x/10
+			if i%3 == 1 {
+				r = 8 + x/3
+			}
+			sk.Entities = append(sk.Entities, &cad.Entity{ID: d.NewID("e"), Kind: cad.EntityCircle, Pts: []cad.Vec2{cad.V2(1, -1)}, Radius: r})
+		}
+		d.Features = []*cad.Feature{{ID: d.NewID("f"), Kind: cad.FeatExtrude, Op: "boss", SketchID: sk.ID, Depth: 10 + x}}
+		part, err := d.ExactHistory(d.Rebuild())
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.Parts = append(plan.Parts, part)
+		id := fmt.Sprintf("unique%d", i)
+		pose := cad.Pose{Pos: cad.V3(math.Sin(x), math.Cos(x), x*.35), Rot: cad.QuatFromAxisAngle(cad.V3(0, 0, 1), x*.19)}
+		plan.Instances = append(plan.Instances, cad.ExactInstance{ID: id, Name: id, Part: i, Pose: pose})
+	}
+	all, err := CheckAssembly(&plan, 0, false, 64)
+	if err != nil || all.Examined != 45 || all.InterferenceCount != 45 || all.ReusedPairs != 0 || len(all.Pairs) != 45 {
+		t.Fatal(err, all.Examined, all.InterferenceCount, all.ReusedPairs)
+	}
+	pairs := map[[2]string]ExactPair{}
+	for _, p := range all.Pairs {
+		pairs[[2]string{p.CompA, p.CompB}] = p
+	}
+	total := 0.
+	for j, b := range plan.Instances {
+		for i, a := range plan.Instances[:j] {
+			pair := pairs[[2]string{a.ID, b.ID}]
+			a.Part, b.Part = 0, 1
+			one, err := CheckAssembly(&cad.ExactAssemblyPlan{Parts: []*cad.ExactPlan{plan.Parts[i], plan.Parts[j]}, Instances: []cad.ExactInstance{a, b}}, 0, false, 1)
+			if err != nil || len(one.Pairs) != 1 || one.InterferenceCount != 1 || math.Abs(one.TotalVolume-pair.Volume) > 1e-6 {
+				t.Fatal(i, j, err, one, pair)
+			}
+			for k := range 3 {
+				if math.Abs(one.Pairs[0].PointA[k]-pair.PointA[k]) > 1e-6 {
+					t.Fatal(i, j, one.Pairs[0], pair)
+				}
+			}
+			total += one.TotalVolume
+		}
+	}
+	if math.Abs(total-all.TotalVolume) > 1e-6 {
+		t.Fatal(total, all.TotalVolume)
+	}
+	t.Logf("10 unique definitions, 45 independent OCCT comparisons, reused %d, total %.8f mm³", all.ReusedPairs, total)
+}
+
+func TestDenseRotatedIntersections(t *testing.T) {
+	requireOCCT(t)
+	_, plan, _ := buildRotatedStatesCase(t)
+	plan.Instances = nil
+	// Rotate around the bore. Each layer contains both orientations, so
+	// equal Z offsets can have either a square or rectangular overlap.
+	for i := range 12 {
+		id := fmt.Sprintf("c%d", i)
+		pose := cad.IdentityPose()
+		pose.Pos = cad.V3(-15, -5, float64(i/2))
+		if i%2 == 1 {
+			pose.Rot = cad.QuatFromAxisAngle(cad.V3(0, 0, 1), math.Pi/2)
+			pose.Pos.X = 5
+			pose.Pos.Y = -15
+		}
+		plan.Instances = append(plan.Instances, cad.ExactInstance{ID: id, Name: id, Pose: pose})
+	}
+	r, err := CheckAssembly(plan, 0, false, 128)
+	if err != nil || r.InterferenceCount != 66 || len(r.Pairs) != 66 || r.ReusedPairs != 45 {
+		t.Fatal(err, r.InterferenceCount, len(r.Pairs), r.ReusedPairs)
+	}
+	for _, p := range r.Pairs {
+		var i, j int
+		fmt.Sscanf(p.CompA, "c%d", &i)
+		fmt.Sscanf(p.CompB, "c%d", &j)
+		area := 300.0
+		if i%2 != j%2 {
+			area = 100
+		}
+		want := (area - 9*math.Pi) * float64(20-j/2+i/2)
+		if math.Abs(p.Volume-want) > 1e-5 || math.Hypot(p.PointA[0], p.PointA[1]) > 1e-6 || math.Abs(p.PointA[2]-float64(20+i/2+j/2)/2) > 1e-6 {
+			t.Fatal(p, want)
+		}
+	}
+	t.Logf("mixed orientations: %d intersections, %d reused, %.8f mm³", r.InterferenceCount, r.ReusedPairs, r.TotalVolume)
+}
+
+func TestDenseMicronContacts(t *testing.T) {
+	requireOCCT(t)
+	_, plan, _ := buildRotatedStatesCase(t)
+	plan.Instances = nil
+	// Exactly representable steps keep the relative translations identical
+	// at different heights. The three cases straddle the end face by ~1 µm.
+	const step = 1. / 1024
+	var z []float64
+	for i := range 5 {
+		base := float64(4 * i)
+		z = append(z, base, base+20-step, base+20, base+20+step)
+	}
+	for i, h := range z {
+		pose := cad.IdentityPose()
+		pose.Pos.Z = h
+		id := fmt.Sprintf("c%d", i)
+		plan.Instances = append(plan.Instances, cad.ExactInstance{ID: id, Name: id, Pose: pose})
+	}
+	r, err := CheckAssembly(plan, 2*step, false, 256)
+	if err != nil || r.ReusedPairs == 0 || r.ContactCount != 5 || len(r.Pairs) != r.ViolationCount {
+		t.Fatal(err, r.Summary, r.ReusedPairs)
+	}
+	seen := map[[2]int]bool{}
+	for _, p := range r.Pairs {
+		var i, j int
+		fmt.Sscanf(p.CompA, "c%d", &i)
+		fmt.Sscanf(p.CompB, "c%d", &j)
+		seen[[2]int{min(i, j), max(i, j)}] = true
+		lo, hi := min(z[i], z[j]), max(z[i], z[j])
+		gap := hi - lo - 20
+		if gap < 0 {
+			if p.Status != "interference" || math.Abs(p.Volume+gap*(300-9*math.Pi)) > 1e-6 || p.Centroid == nil || math.Abs(p.Centroid[2]-(hi+lo+20)/2) > 1e-6 {
+				t.Fatal(p, gap)
+			}
+		} else {
+			if (gap == 0 && p.Status != "contact") || (gap > 0 && p.Status != "clearance_violation") || math.Abs(p.Distance-gap) > 1e-7 || math.Abs(min(p.PointA[2], p.PointB[2])-lo-20) > 1e-7 || math.Abs(max(p.PointA[2], p.PointB[2])-hi) > 1e-7 {
+				t.Fatal(p, gap)
+			}
+		}
+	}
+	for i, h := range z {
+		for j := i + 1; j < len(z); j++ {
+			if seen[[2]int{i, j}] != (math.Abs(h-z[j]) <= 20+2*step) {
+				t.Fatal(i, j)
+			}
+		}
+	}
+	t.Log(r.Summary, r.ReusedPairs)
+}
+
+func TestDenseTranslatedIntersections(t *testing.T) {
+	requireOCCT(t)
+	_, plan, _ := buildRotatedStatesCase(t)
+	plan.Instances = nil
+	for i := range 20 {
+		id := fmt.Sprintf("c%d", i)
+		pose := cad.IdentityPose()
+		pose.Pos = cad.V3(0, 0, float64(i))
+		plan.Instances = append(plan.Instances, cad.ExactInstance{ID: id, Name: id, Pose: pose})
+	}
+	r, err := CheckAssembly(plan, 0, false, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.InterferenceCount != 190 || r.ReusedPairs != 171 || len(r.Pairs) != 190 {
+		t.Fatal(r.InterferenceCount, r.ReusedPairs, len(r.Pairs))
+	}
+	for _, p := range r.Pairs {
+		var i, j int
+		fmt.Sscanf(p.CompA, "c%d", &i)
+		fmt.Sscanf(p.CompB, "c%d", &j)
+		if math.Abs(p.Volume-(300-9*math.Pi)*float64(20-j+i)) > 1e-5 || math.Abs(p.PointA[2]-float64(20+i+j)/2) > 1e-6 {
+			t.Fatal(p)
+		}
+	}
+	t.Logf("pairs=%d reused=%d total=%.8f", r.Examined, r.ReusedPairs, r.TotalVolume)
+	// Distinct B-Rep definitions disable all reuse and force 190 Booleans.
+	for i := 1; i < len(plan.Instances); i++ {
+		plan.Parts = append(plan.Parts, plan.Parts[0])
+		plan.Instances[i].Part = i
+	}
+	ref, err := CheckAssembly(plan, 0, false, 256)
+	if err != nil || ref.ReusedPairs != 0 || len(ref.Pairs) != len(r.Pairs) || math.Abs(ref.TotalVolume-r.TotalVolume) > 1e-5 {
+		t.Fatal(err, ref.ReusedPairs, ref.TotalVolume)
+	}
+	byID := map[[2]string]ExactPair{}
+	for _, p := range ref.Pairs {
+		byID[[2]string{p.CompA, p.CompB}] = p
+	}
+	for _, p := range r.Pairs {
+		q := byID[[2]string{p.CompA, p.CompB}]
+		if math.Abs(p.Volume-q.Volume) > 1e-6 {
+			t.Fatal(p, q)
+		}
+		for k := range 3 {
+			if math.Abs(p.PointA[k]-q.PointA[k]) > 1e-6 {
+				t.Fatal(p, q)
+			}
+		}
+	}
+	t.Logf("uncached pairs=%d total=%.8f", ref.Examined, ref.TotalVolume)
 }
 
 func TestSTEPAssemblyLongLabelsAndCoincidentParts(t *testing.T) {

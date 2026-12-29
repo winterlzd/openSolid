@@ -167,6 +167,38 @@ Windows 优先使用 WebView2 的硬件渲染。三维视口创建失败时会�
 
 ## OCCT 精确建模与重建（main）
 
+- [多曲面斜切闭环](testdata/advanced/trim-barrel.osd)的两侧分别由 12 和 13 张双曲率样条面组成，斜孔产生 50 条非等参数交线。修改斜孔半径后，[横槽](testdata/advanced/trim-barrel-split.osd)将其中两张面各分成两片。混接按完整控制网、交线分支和 OCCT 几何见证定位仍含目标边的子面，不替其他整面引用推断归属。
+- [四分支多跨样件](testdata/advanced/trim-multi.osd)由 16 张可编辑曲面缝合成实体。倾斜圆柱将四张双三次有理外壁各分成两片，每面四条交线。两侧闭环分别跨过 12 个内部节点。修改[内部控制点和权重](testdata/advanced/trim-multi-weight.osd)时保留原边链。`TestMultiSpanTrimSTEP` 从 STEP 控制点、权重和节点独立复算 G1、G2，检查跨面、跨节点及闭合接缝。
+- `ONS1` 保存单跨控制网，`ONS2` 为多跨记录增加次数与展开节点向量。每面最多 16×16 个控制点，表总预算 16 MiB。当前源网必须与对应 OCCT 支撑网一致。非周期多分支引用要求四角位置、样条基、端点邻接与分支数稳定，沿 V 端重心方向的离散投影范围可分。`OMT4` 以 256 个区间搜索横穿节点的参数并二分定位，每条未拼接边最多分 64 段。极近的重复穿越可能漏检。
+- [原生周期波形双环](testdata/advanced/trim-wave.osd)的外壁是一张 U 周期有理 B 样条面。多跨网逐行首尾坐标及权重完全相同时，OCCT 用 `SetUPeriodic` 建面。支撑缓存将 U 缝重数等于次数的周期面展开为包含重复列的夹紧网。斜孔将外壁分成两张子面，四条交线的相邻 Z 范围重叠。匹配沿 U 单调绕行一周的闭环，以 V 参数带次序和分支总数命名，核对唯一子面、接缝及内部见证点。固定 U 求圆柱交点并检查与三维边的偏差。已验证[改孔径与权重](testdata/advanced/trim-wave-edit.osd)和[插入节点](testdata/advanced/trim-wave-knot.osd)。
+- [错缝样件](testdata/advanced/trim-wave-offset.osd)将刀具参数缝旋转 0.713 弧度。OCCT 从支撑缝见证顶点沿共享边追踪闭环，要求各顶点恰有两条关联半边。按展开的 U 参数排序、校验两端位置与切向，在原支撑节点处分段拟合。`TestOffsetWaveTrimSTEP` 从 STEP 两类面的边界取交集，确认四个闭环各含两条碎边，并在实际刀具缝顶点检查两侧混接。已验证[改参](testdata/advanced/trim-wave-offset-edit.osd)、[插入节点](testdata/advanced/trim-wave-offset-knot.osd)、重新对齐及反向错缝后复用原引用。
+- [V 周期双环](testdata/advanced/trim-wave-v.osd)用 `SetVPeriodic` 建面。闭环沿周期轴单调绕行一周，要求同一对子面。按缝处的横向参数排序，再在两条参数折线的全部对应节点处检查相对次序。`TestPeriodicBranchLift` 验证全局参数范围交叠但局部次序稳定的情形，拒绝交叉。`TestVWaveTrimSTEP` 覆盖刀具缝 −1.174、0、0.39 弧度以及[改参](testdata/advanced/trim-wave-v-edit.osd)和[插入 V 节点](testdata/advanced/trim-wave-v-knot.osd)。
+- [螺旋壁斜切](testdata/advanced/trim-wind.osd)用轴向五次、周向三次有理面构造两条跨端盖交线，各绕行约 2.337 圈。分裂子面须共享同一定位几何，按端盖起点、分支数和带符号的跨缝次数追踪。`TestWindingTrim` 从 STEP 的四张支撑子面恢复两条开放路径和十条碎边，检查 G1、G2、[改径与改权重](testdata/advanced/trim-wind-edit.osd)及八个实际拼接顶点。`TestUWindingReferences` 覆盖 U 周期正反方向的选边与采样。
+- [回折螺旋](testdata/advanced/trim-fold.osd)的两条交线各有两个周向驻点。轴向参数单调时，按圆柱方程隐式导数的符号变化定位驻点，沿轴向次序拼接。`TestFoldTrim` 检查保存重开及[改参](testdata/advanced/trim-fold-edit.osd)后的引用和 G2，`TestCubicTrim`、`TestSmallTrim` 分别覆盖[双三次](testdata/advanced/trim-cubic.osd)和[半径 18 mm](testdata/advanced/trim-small.osd)的螺旋。`TestDenseFoldPoses` 检查 64 件两种姿态下的交叠体积。
+- [轴向回折螺旋](testdata/advanced/trim-axial.osd)在中段加入局部二次谐波。第一条交线轴向反向两次，另一条轴向单调。沿共享顶点定向拼接，周向单调时以展开相位反求支撑，按轴向驻点和节点拆分。两侧各一条螺旋时，按切向修正的弦长累计估计弧长，分段重采样。`TestAxialTrim`、`TestAxialG1` 检查[改参](testdata/advanced/trim-axial-edit.osd)和独立 STEP 导数，`TestDenseAxialPoses` 检查 64 个实例的倾斜、平移和求交复用。
+- [交替回折件](testdata/advanced/trim-alternating.osd)第一条交线的两个参数均会反向。按三维累计弦长定位原生碎边，以切向法平面和圆柱方程联合校正局部参数，在两类驻点及节点处分段。`TestAlternatingTrim`、`TestAlternatingG1` 和 `TestSavedAlternatingSTEP` 覆盖[改参](testdata/advanced/trim-alternating-edit.osd)及独立 STEP 回读。`TestAlternatingReverseSelection` 反选两条边，`TestDenseAlternatingPoses` 覆盖 64 件两种姿态。每条路径上限 64 条碎边、64 个采样区间。每条碎边 256 段方向检查及全路径 512 段驻点扫描可能漏掉极短回折。双周期曲面及一般分叉尚未覆盖。
+- `TestMainCharts` 以同一控制网转置或倒序，覆盖 U、V 周期正反绕行。重建缝合实体时，若单周期 B 样条壁面与圆柱的原生交线出现偏差，内核尝试同步重拟合空间曲线和两条参数曲线。沿边检查保持 1 nm 上限，分段弧长直接用于插值。`TestDenseMainCharts` 逐个方向检查两种姿态的 64 件装配。原生修正针对有同步参数曲线的非缝边，无法稳定求解时保留原边，混接仍会拒绝超差数据。
+- 主样件的 [U 正向](testdata/advanced/trim-alternating-u.osd)、[U 反向](testdata/advanced/trim-alternating-u-reverse.osd)和 [V 反向](testdata/advanced/trim-alternating-reverse.osd)均沿用同一孔轴和控制点。设置 `OPEN_SOLID_OCCT_WORKER` 后，用 `WAVE_OUTPUT="$PWD/build/charts" go test -count=1 -run '^TestMainCharts(G1)?$' ./internal/exchange` 导出，再用 `CHART_STEP_DIR="$PWD/build/charts" go test -count=1 -v -run '^TestSavedMainCharts$' ./internal/exchange` 核对 16 份文件。OSD 用来检查控制点、引用和预期跨数，STEP 独立计算三维边偏差、两类驻点顺序、支撑接缝和内缝连续性。
+- 浅角相交时，三维交线的偏移可能大于它到两张支撑面各自的法向距离。重建时在交线法平面上联合估计偏移。`TestVWaveShallowSection` 覆盖刀具周期缝转过 0.713 弧度的 V 周期双环，检查孔径和权重修改、节点插入、重新对齐周期缝及分支丢失。该用例仍执行 1 nm 检查。
+- [圆弧斜切样件](testdata/advanced/trim-boolean.osd)用两把斜向拉伸刀具切除圆环，形成 8 段和 9 段非等参数空间边链。圆环面与平面或圆柱面生成两条分居赤道两侧的交线时，按轴向区分分支并用 OCCT 核对几何见证。可识别由成对支撑面接缝拆开的两段相切边。改变前序半径、在远离边链处钻孔后原引用可继续使用。切断选中边导致匹配不唯一时重建报错。样件每侧只有一个逻辑圆环支撑，16 个真实折角只保证位置连续。
+- `TestDenseBooleanRings` 用 128 个斜切圆环验证 8,128 对实体求交，按四种相对位移分别做双件 OCCT 求交，按实际对数加权核对总体积。
+- `TestDenseSplitBarrels` 将 32 个开槽前的样条实体零件与 32 个开槽后的零件重合放置，按母件包含开槽件的关系验证全部 2,016 对干涉及其累计体积。
+- `TestDenseMultiSpan` 使用修改权重后的多跨样件，移除混接片体，分别用 19 和 19.12 mm 的斜孔形成两组各 32 个双实体实例。扩大孔径后上下两部分均被原件包含，按包含关系核对 2,016 对干涉的总体积。
+- `TestDenseWave` 在原生周期有理外壁上用同样的两种孔径和包含关系核对 2,016 对干涉，验证重合周期缝及双实体的体积累计。
+- `TestDenseOffsetWave` 将 32 个错缝样件与 32 个对齐样件重合放置。大孔样件的交线碎边数量加倍，按包含关系核对 2,016 对求交体积。
+- `TestDenseWinding` 对半径 19 和 19.02 mm 的螺旋斜切实体各放置 32 个重合实例，按包含关系核对 2,016 对求交体积。
+- [空间异分段样件](testdata/advanced/trim-space.osd)以 61 和 67 张双曲率支撑面形成两个非共面闭环。126 个单侧内部节点、两个块间连接和周期接缝参与完整第二基本形式的采样校验。[有理参数样件](testdata/advanced/trim-space-rational.osd)改变一侧两片的参数速度。原拟合失败时，程序尝试单调五次重参数化，保持节点和遍历方向，重新计算角点约束。检查仍采用原有间隙、法向与曲率容差。
+- [双曲率闭环](testdata/advanced/trim-double.osd)与[鞍形面闭环](testdata/advanced/trim-saddle.osd)各含两个实体，每侧 63 张剪裁面。实体边链 G2 验收覆盖沿边、横向及混合曲率。短边端点用支撑面的第二基本形式约束纵向二阶导数和混合导数的法向分量。回归覆盖正高斯曲率面之间、正负高斯曲率面之间的 G1/G2 混接、跨块和周期接缝、重开、修改增益和 STEP 回读。接缝误差在导出前采样，STEP 回读核对实体数、混接面数和面积。
+- 原生面映射按解析类型和几何参数索引候选，保留双向唯一性与相邻面校验。`TestIndexedTrimChainSTEP` 覆盖每侧 2,050 个圆柱支撑面、每个实体含端盖共 2,052 面的闭环。打包版已验证重开、改深度、撤销和精确 STEP 回读。实体间有重复支撑或面分裂时仍需唯一对应。局部实体编辑协议与样条轮廓的容量限制独立保留。
+- [扭转闭环](testdata/advanced/trim-periodic.osd)的两组非共面闭链各经过 4 个圆柱支撑面。实体边链闭合时，预览共享首尾顶点，检查周期接缝两侧的局部投影及全局网格自交。已验证更改支撑半径后的 G2 支撑约束和 STEP 回读。4 个设计折角单独统计。
+- [空间圆柱边链](testdata/advanced/trim-spatial.osd)的两组边各跨两个圆柱支撑面，并沿圆弧接入母线。G2 转角按两个支撑面的第二基本形式求公共横向加速度。[270° 开放圆弧](testdata/advanced/trim-open270.osd)展示回卷片体。无法用单一投影验收的开放 NURBS 预览会检查局部投影和非相邻三角形自交。两例均已验证保存重开、修改深度、撤销和精确 STEP 回读。请使用随包的新版 OCCT 工作进程。
+- [倾斜圆柱双片混接](testdata/advanced/trim-tilted.osd)展示非平行截面间的 G2 混接。曲线按接缝误差局部细分，光滑连接处约束纵向一阶、二阶导数。原有尖角单独计数。可在 MCP `inspect surfaces` 指定特征 ID 查看 `internalSeams`。不同曲率圆角支撑、倾斜圆柱均有 STEP 回读回归。
+- [圆柱混接](testdata/advanced/trim-rings.osd)和 [72 段双边链混接](testdata/advanced/trim-72.osd)均可编辑。按顺序预选两组实体边，启动「混接曲面」，逐段选择剪裁支撑面和方向。长链分批采样、分块拟合，参见 [260 段圆弧闭环](testdata/advanced/trim-260.osd)。多条公共边需要稳定分支标识和唯一的几何匹配。G0/G1/G2 接缝用 OCCT 参数曲线和支撑面导数拟合，按采样误差验收。生成独立 NURBS 片体，保留两组拓扑引用。见[操作说明](GUIDE.md)和 [MCP 批处理样例](testdata/advanced/trim-rings.json)。
+- [密集装配精确求交](ASSEMBLY_PERFORMANCE.md#密集装配精确求交)可复用同向重复件的相同相对位移。1,024 件全相交测试覆盖 523,776 对，执行 64 次 OCCT 求交。重复程度和相对位移决定收益。
+- 打开[四边曲面混接样件](testdata/advanced/coons-edge-bridge.osd)，双击「边界混接1」调整两端的 G0/G1/G2 连续性或反向遍历。也可以用 MCP `build_part` [重新创建](testdata/advanced/coons-edge-bridge.json)。支持四边 Coons 曲面的完整 U 或 V 边界。旧版圆弧剪裁平面、近似曲面和局部边链不适用。
+- 三维投影曲线和组合曲线沿可唯一追踪的面替换历史更新。目标面分裂、命名边失效或组合来源缺失时显示错误，源引用恢复后重新计算。扫描和普通放样会报告失效的三维引导线。仅有坐标的旧式线段仍按端点构建。
+- 网格干涉检查对至少 64 个有效组件建立单轴区间索引，跳过不相邻的组件。提高幅度取决于空间分布，密集重叠时仍可能逐对检查。精确干涉检查继续使用 OCCT。见[基准数据](ASSEMBLY_PERFORMANCE.md#稀疏装配网格干涉检查)。
+
 - 非薄壁拉伸和旋转可选取由直线、圆弧、圆相交形成的封闭区域。点选由内核按真实曲线和包含关系判断。按点选取后立即确认时，软件会等待最后一次拾取结束。按住 Ctrl 或 ⌘ 多选，或在「所选轮廓」中勾选同平面草图里的独立区域。相邻选区会消去公共边，剩余边保留原来的直线与圆弧。点击「按草图自动填充」可恢复按嵌套层级填充，保留内孔与孔中的岛。
 - 例如用一条过圆心的直线把圆分成两半，选择半圆，以原直线为轴旋转 360° 即可建球。椭圆也可用一条割线分成两区。割线与长轴重合时，选一侧绕它旋转可生成椭球，选两侧则合并为完整椭圆截面。旋转轴使用主草图上的完整有向直线。
 - 选区依靠源图元、相交分支与边界区间定位。改半径、延长割线、反转端点或重排图元后，能唯一追踪的区间会保留标识。打开旧文档时会按原有端点与交点分支迁移选区，并保留关联侧面的公开标识。分区消失或匹配有歧义时请恢复原图元或重新选区。MCP 可用 [`contourPoints` 或 `contourIds`](MCP.md#拉伸和旋转选区)。
@@ -181,7 +213,8 @@ Windows 优先使用 WebView2 的硬件渲染。三维视口创建失败时会�
 - 重建会沿面替换历史追踪下游面、边及可唯一确定的平面交点。分割或合并出现多个候选时需修复引用。选区记录闭环的源图元，改尺寸、改变顺序或移除其他闭环时不会按列表序号改选。旧序号选区在打开文件时按保存的草图迁移。跨修订的合并修复候选只在连续增量重建期间保留。
 - 带分区方向、旋转选区、二次曲线或圆弧槽旋转、曲线文字或阵列点位表的文档至少需要格式版本 52。带下游特征的缩放、圆弓拔模、曲线倾斜终止和需要保留方向的基准使用版本 53。请使用同次构建的 OCCT 组件。普通零件仍按所需的最低版本保存。单段二次曲线绕闭合弦旋转时沿母线精确等分，整圈旋转还会分割闭合接缝。草图中仍保留原曲线和选区。
 - OCCT 的 B-Rep 用于精确测量和精确导出，视口渲染和实体拾取仍需要离散几何。自动模式下若精确重建失败，状态栏标为网格预览。严格 B-Rep 模式拒绝此次更改。可核对失败特征并恢复参数，只有历史摘要一致的检查点可复用。命令行 `step` 和 `stp` 在 OCCT 可用时返回精确建模错误，不会用三角面覆盖输出。没有工作进程时，普通模式仍允许网格 STEP。需要强制精确交换请用 `step-exact`。
-- 精确路径仍有限制。完整闭合椭圆和样条可作为独立环或孔。椭圆支持多条完整割线分区，暂不支持按交点截取样条。相切或重合产生的歧义选区、多个非相切圆弧混合拔模、椭圆或样条偏移、无法验证的引导或接缝以及只有三角网格的导入件仍有限制。一次工作进程请求最多包含 2048 步、1048576 个数值参数。
+- 精确路径仍有限制。完整闭合椭圆和样条可作为独立环或孔。椭圆支持多条完整割线分区，暂不支持按交点截取样条。相切或重合产生的歧义选区、多个非相切圆弧混合拔模、椭圆或样条偏移、无法验证的引导或接缝以及只有三角网格的导入件仍有限制。每份零件历史最多 2,048 步，普通参数总限额为 1,048,576。
+- 独立张量积样条片体超过 128 片或 65,536 个参数时，OSG1 长度字段最高位置位。配套 OCCT 工作进程逐片读取，每 128 片缝合一次，整体验证连通性、面积、自由边界和自交，再执行有序剪裁。每片体最多 16,384 片，分批数据每份历史合计最多 16,777,216 个参数。Go 端仍保存完整参数，嵌套工具与实体沿用普通限额。已回读 4,097 片、1,196,328 参数的 STEP，另以每侧 903 张变曲率支撑面的实体闭环验证跨批缝合。
 
 ### 验证精确重建
 

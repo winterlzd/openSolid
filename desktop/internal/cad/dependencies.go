@@ -253,6 +253,14 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		for _, source := range f.SurfaceIDs {
 			link(f.ID, source)
 		}
+		if f.Net != nil {
+			for _, chain := range f.Net.TrimChains {
+				for _, edge := range chain.Edges {
+					topo(f.ID, edge.EdgeTopoID)
+					topo(f.ID, edge.FaceTopoID)
+				}
+			}
+		}
 		link(f.ID, f.TrimPlane)
 		if f.Kind == FeatCircular {
 			link(f.ID, f.Axis)

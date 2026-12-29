@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { blendSources, blendDraft } from "../src/ui_blend";
 import type { FeatureInput, Snapshot } from "../src/mygo";
 import { defaultDraft, type FeatureDraft } from "../src/ui";
 import { applyPartAdvDraftToInput, editFeatureDatums, resizeRadiusStations, scaleMode } from "../src/ui_part_adv";
@@ -9,6 +10,34 @@ const snap = {
   bodies:[], features:[{id:"x"},{id:"y"},{id:"z"}],
   surfaces:[{featureId:"x"},{featureId:"y"},{featureId:"z"}],
 } as Snapshot;
+
+test("solid trim chains keep ordered edges and their support faces",()=>{
+  const edges=["edge:a|b#0","edge:b|c#0","edge:d|e#0","edge:e|f#0"];
+  const draft=surfaceDraft(snap,"surface:blend",[],edges);
+  expect(draft.kind).toBe("surfaceNurbs");
+  expect(draft.net?.trimChains?.map(c=>c.edges.map(e=>e.faceTopoId))).toEqual([["a","b"],["d","e"]]);
+  expect(()=>surfaceDraft(snap,"surface:blend",[],[edges[0]!,"edge:b|c#1"])).toThrow();
+  const branch="edge:a|b#0@0123456789abcdef01234567@p";
+  const pair=surfaceDraft(snap,"surface:blend",[],[branch+"+",branch+"-"]);
+  expect(pair.net?.trimChains?.map(c=>c.edges[0])).toEqual(["+","-"].map(sign=>({edgeTopoId:branch+sign,faceTopoId:"a"})));
+  expect(()=>surfaceDraft(snap,"surface:blend",[],[branch+"+~1",branch+"-"])).toThrow();
+  expect(surfaceDraft(snap,"surface:blend",[],Array.from({length:160},(_,i)=>`edge:a${i}|b#0`)).net?.trimChains?.[0]?.edges.length).toBe(80);
+});
+
+test("Coons boundary blend excludes trimmed legacy sheets and respects consumption order", () => {
+  const model = {...snap, featureDetails:[
+    {id:"x",params:{kind:"surfaceBoundary",profileSketchIds:["a","b","c","d"]}},
+    {id:"y",params:{kind:"surfaceNurbs"}},
+    {id:"z",params:{kind:"surfaceBoundary"}},
+  ],surfaces:[{featureId:"x"},{featureId:"y"},{featureId:"z",surface:{planarArcTrim:true}}]} as Snapshot;
+  expect([...blendSources(model).keys()]).toEqual(["x","y"]);
+  const draft = blendDraft(model,["surface:x","surface:y"],[]);
+  expect(draft.surfaceIds).toEqual(["x","y"]);
+  expect(draft.blendEnds?.map(e=>e.side)).toEqual(["u1","u0"]);
+  model.featureDetails!.push({id:"sew",params:{kind:"surfaceKnit",surfaceIds:["x","y"]}} as NonNullable<Snapshot["featureDetails"]>[number]);
+  expect(blendSources(model).size).toBe(0);
+  expect(blendSources(model,"sew").size).toBe(2);
+});
 
 function sheet(command: string, selected: string[] = []) {
   const patch = surfaceDraft(snap,command,selected);

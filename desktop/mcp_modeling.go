@@ -2564,6 +2564,9 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		}
 		cur.Network = nil
 	}
+	if cur.Net != nil && cur.Net.TrimChains != nil && (fields["insertKnot"] != nil || fields["pole"] != nil) {
+		return fmt.Errorf("边链混接控制网由支撑面驱动，请修改 net.trimChains")
+	}
 	if data, present := fields["insertKnot"]; present {
 		var q struct {
 			Axis string  `json:"axis"`
@@ -5384,6 +5387,30 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		}
 		if len(s.Seams) > 0 && (id != "" || trial) {
 			item["seams"] = s.Seams
+			if s.MeshCheck != "" {
+				item["fitBlocks"] = s.TrimBlocks
+				if s.TrimKnots != [2]int{} {
+					item["supportKnotCounts"] = s.TrimKnots
+				}
+				if s.TrimFragments != [2]int{} {
+					item["periodicFragmentCounts"] = s.TrimFragments
+				}
+				if s.TrimTurns != [2]int{} {
+					item["phaseTurnCounts"] = s.TrimTurns
+				}
+				if s.TrimAxialTurns != [2]int{} {
+					item["axialTurnCounts"] = s.TrimAxialTurns
+				}
+				item["supportCurvatureCheck"] = "secondFormSpectralRadius"
+				item["internalCurvatureCheck"] = "secondFormSpectralRadius"
+				item["speedRemapped"] = s.TrimRemapped
+				item["sheetBatches"] = (s.PatchCount + cad.SheetBatchSize - 1) / cad.SheetBatchSize
+				item["meshCheck"] = s.MeshCheck
+				item["weldedSeam"] = s.MeshCheck == "periodicChartsBVH"
+			}
+			if s.TrimCorners > 0 {
+				item["trimCorners"] = s.TrimCorners
+			}
 			if s.InternalSeams != nil {
 				item["internalSeams"] = s.InternalSeams
 			}
@@ -5409,11 +5436,36 @@ func surfaceReport(t *docTab, id string, limit int, trial bool) map[string]any {
 		}
 		if f := t.partDoc.Feature(s.ID); f != nil {
 			item["kind"] = f.Kind
+			if f.Net != nil && len(f.Net.TrimChains) == 2 && (id != "" || trial) {
+				split := map[cad.TopoID]bool{}
+				for _, body := range b.BodyTess {
+					if body != nil {
+						for _, face := range body.FaceGroups {
+							if face.Disconnected {
+								split[face.ID] = true
+							}
+						}
+					}
+				}
+				var counts [2]int
+				for i, c := range f.Net.TrimChains {
+					seen := map[cad.TopoID]bool{}
+					for _, e := range c.Edges {
+						if split[e.FaceTopoID] {
+							seen[e.FaceTopoID] = true
+						}
+					}
+					counts[i] = len(seen)
+				}
+				if counts != [2]int{} {
+					item["splitSupportCounts"] = counts
+				}
+			}
 			if !s.ApproxInput && (id != "" || s.ConsumedBy == "") {
 				switch {
 				case f.Kind == cad.FeatSurfaceExtrude || f.Kind == cad.FeatSurfaceLoft:
 					item["blendSides"] = []string{"v0", "v1"}
-				case f.Kind == cad.FeatSurfaceNurbs || f.Kind == cad.FeatSurfaceBoundary && f.Network != nil:
+				case f.Kind == cad.FeatSurfaceNurbs || f.Kind == cad.FeatSurfaceBoundary && !s.PlanarArcTrim:
 					item["blendSides"] = []string{"u0", "u1", "v0", "v1"}
 				}
 			}
@@ -5449,6 +5501,72 @@ func describeNet(item map[string]any, n *cad.SurfaceNet) {
 		return
 	}
 	item["degreeU"], item["degreeV"] = n.DegreeU, n.DegreeV
+	if len(n.TrimChains) == 2 {
+		item["trimChainLengths"] = []int{len(n.TrimChains[0].Edges), len(n.TrimChains[1].Edges)}
+		var counts [2]int
+		var axial [2]int
+		var loops [2]int
+		var vLoops [2]int
+		var spirals [2]int
+		for i, chain := range n.TrimChains {
+			ids := make(map[cad.TopoID]struct{})
+			for _, e := range chain.Edges {
+				ids[e.FaceTopoID] = struct{}{}
+				if strings.Contains(string(e.EdgeTopoID), ".axial") {
+					axial[i]++
+				}
+				if strings.Contains(string(e.EdgeTopoID), ".uLoop") {
+					loops[i]++
+				}
+				id := string(e.EdgeTopoID)
+				if strings.Contains(id, ".vLoop") {
+					loops[i]++
+					vLoops[i]++
+				}
+				if strings.Contains(id, ".vWind") || strings.Contains(id, ".uWind") {
+					loops[i]++
+					spirals[i]++
+					if strings.Contains(id, ".vWind") {
+						vLoops[i]++
+					}
+				}
+			}
+			counts[i] = len(ids)
+		}
+		item["trimSupportCounts"] = counts
+		if loops != [2]int{} {
+			item["periodicBranchCounts"] = loops
+			if vLoops != [2]int{} {
+				item["periodicVBranchCounts"] = vLoops
+			}
+			if spirals != [2]int{} {
+				item["windingBranchCounts"] = spirals
+				if gaps := n.NativeEdgeGaps(); gaps != [2]float64{} {
+					item["nativeEdgeGapsMM"] = gaps
+				}
+				if turns := n.AxialTurnCounts(); turns != [2]int{} {
+					item["axialTurnCounts"] = turns
+				}
+				if turns := n.PhaseTurnCounts(); turns != [2]int{} {
+					item["phaseTurnCounts"] = turns
+				}
+				if spirals == [2]int{1, 1} && len(n.TrimChains[0].Edges) == 1 && len(n.TrimChains[1].Edges) == 1 {
+					if n.AxialTurnCounts() != [2]int{} {
+						item["stationOrder"] = "arcLength"
+					} else if n.PhaseTurnCounts() != [2]int{} {
+						item["stationOrder"] = "transverseParameter"
+					}
+				}
+			}
+			if pieces := n.PeriodicFragmentCounts(); pieces != [2]int{} {
+				item["periodicFragmentCounts"] = pieces
+			}
+		}
+		if axial != [2]int{} {
+			item["axialBranchCounts"] = axial
+		}
+		item["trimContinuity"] = []string{n.TrimChains[0].Continuity, n.TrimChains[1].Continuity}
+	}
 	item["countU"], item["countV"] = len(n.Points[0]), len(n.Points)
 }
 

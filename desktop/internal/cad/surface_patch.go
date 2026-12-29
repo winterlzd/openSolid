@@ -364,11 +364,7 @@ func (d *Document) surfacePatches(f *Feature) ([]splinePatch, error) {
 		}
 		return loft.queryPatches()
 	case FeatSurfaceNurbs:
-		patch, err := f.Net.patch()
-		if err != nil {
-			return nil, err
-		}
-		return []splinePatch{patch}, nil
+		return f.Net.patches()
 	case FeatSurfaceBoundary:
 		if f.Network != nil {
 			return d.networkPatches(f)
@@ -401,6 +397,21 @@ func (d *Document) EvaluateSurface(id string, index int, u, v float64) (SurfaceE
 	f := d.Feature(id)
 	if f == nil || f.Suppressed || f.Error != "" {
 		return SurfaceEvaluation{}, 0, fmt.Errorf("曲面不存在或未成功重建")
+	}
+	if n := f.Net; f.Kind == FeatSurfaceNurbs && n != nil && n.TrimChains != nil && len(n.Points) > 0 && len(n.Points[0]) > 64 {
+		count, err := n.trimPatchCount()
+		if err != nil {
+			return SurfaceEvaluation{}, 0, err
+		}
+		if index < 0 || index >= count {
+			return SurfaceEvaluation{}, count, fmt.Errorf("曲面片编号须为 0 到 %d", count-1)
+		}
+		p, err := n.trimPatch(index)
+		if err != nil {
+			return SurfaceEvaluation{}, count, err
+		}
+		q, err := p.at(u, v)
+		return q, count, err
 	}
 	if f.Kind.changesSheet() {
 		def, err := d.changedSheet(f.ID)

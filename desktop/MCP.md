@@ -480,9 +480,68 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - `inspect {"what":"surfaces","id":"f1","params":{"pole":[1,0]}}` 仅返回一个控制点及摘要。`manage_feature {"action":"update","featureId":"f1","params":{"pole":{"u":1,"v":0,"point":[8,8,1]}}}` 省略权重会保留原值。整网替换用 `params.net`，保持形状的细分用 `params.insertKnot={"axis":"U","knot":0.5}`。单点或细分各自单独提交，可用 `build_part` 组合操作、试算并检查 `commitGuard`。错误或过期修订不能覆盖已有文档。
 - 新版边界与混接将直线、圆弧、圆及受支持的三次样条段构造成最多 256 片 B 样条。需要匹配任意实体邻面、周期面或非平行草图截面时请先拆分或另建控制网。精确导出仍须通过 OCCT 拓扑校验。
 
+#### 实体边链与剪裁面
+
+`inspect {"what":"surfaces","id":"bridge"}` 和 `manage_feature {"action":"get","featureId":"bridge"}` 的 `trimSupportCounts` 按两侧分别统计不同的 `faceTopoId`，同一面上的多条边只计一次。后者的 `params.supportMatching` 为 `indexedAnalytic`。原生解析面索引按类型和几何参数筛选，再校验支撑几何及双向唯一性。面分裂、重复的边标识或缺少分支见证仍可导致失败。`TestIndexedTrimChainSTEP` 的两侧各有 2,050 个支撑面，`fitBlocks` 为 37，`patchCount` 为 293。
+
+打开 [260 段圆弧闭环](testdata/advanced/trim-260.osd)，执行 `inspect {"what":"surfaces","id":"bridge"}` 可复核 `fitBlocks:5`、`patchCount:38` 和 `trimCorners:260`。`manage_feature get` 返回 `initialSpansPerBlock:56`。拟合块数与最终 NURBS 片数分别统计。控制网和支撑采样仍随链长增长。
+
+打开 [变曲率光滑闭环](testdata/advanced/trim-smooth.osd)，执行 `inspect {"what":"surfaces","id":"smooth"}` 可检查 63 对支撑面、2 个拟合块、9 片及 `internalSeams` 的 2,079 个采样点。`sheetBatches` 按当前片数估算独立片体的交换批数。`manage_feature get` 返回 `sheetBatchSize`（128）、`sheetPatchLimit`（16,384）和 `streamParameterLimit`（每份零件历史合计 16,777,216 个数值）。这三个字段描述编码容量，最终结果以精确重建和 STEP 回读为准。
+
+打开[空间圆柱边链](testdata/advanced/trim-spatial.osd)或 [270° 开放圆弧](testdata/advanced/trim-open270.osd)，用 `inspect {"what":"surfaces","id":"spatial"}` 查看 `meshCheck`。`simpleProjection` 表示单次投影和边界校验通过，`localChartsBVH` 表示局部投影通过且包围盒树筛选的非相邻网格三角形未检测到接触或穿透。
+
+打开[扭转闭环](testdata/advanced/trim-periodic.osd)，用 `inspect {"what":"surfaces","id":"periodic"}` 查看 `meshCheck:"periodicChartsBVH"`、`weldedSeam:true`、`boundaryLoops:2`。`manage_feature get` 返回的 `closure:"auto"` 表示根据两侧边链自动识别闭合。网格共享首尾顶点，局部投影同时检查接缝两侧法向。折角仍计入 `trimCorners`，网格闭合不保证接缝光滑。需要精确结果时使用 `requireExact:true` 并检查 `step-exact` 回读。
+
+`manage_feature {"action":"get","featureId":"spatial"}` 的 `params.curvatureBasis` 为 `secondFundamentalForm`。G2 斜向混接使用沿边、横向和混合曲率项，转角处同时满足相邻支撑面的法向加速度约束。无公共横向或曲率冲突时请检查选择及方向。新客户端要求支持 OMT3 的 OCCT 工作进程，随包版本同时可读旧 OMT1 和 OMT2 请求。
+
+可直接用 `build_part` 运行[完整圆柱样例](testdata/advanced/trim-rings.json)，或打开[已保存零件](testdata/advanced/trim-rings.osd)。该配方依赖新建空白零件时的拓扑 ID。
+
+调用 `inspect {"what":"edges"}`，用 `topoId` 和 `supportFaces` 中的一个面指定每段。以下为 `create_feature` 参数，ID 需换成当前零件的查询值。也可在 `build_part` 的 `feature` 步骤中使用。
+
+```json
+{"kind":"surfaceNurbs","requireExact":true,"params":{"net":{"trimChains":[
+  {"continuity":"G2","edges":[{"edgeTopoId":"edge:f4:cap_top|f4:side:0:0:0#0","faceTopoId":"f4:side:0:0:0"}]},
+  {"continuity":"G2","edges":[{"edgeTopoId":"edge:f7:cap_bot|f7:side:0:0:0#0","faceTopoId":"f7:side:0:0:0"}]}
+]}}}
+```
+
+两组各至少一段，每段可用 `reverse` 反转遍历方向。同一对面有多个公共边时，请原样传入 `inspect edges` 返回的完整 `topoId`，包括 `#0@…` 和可能的 `@p+` 或 `@p-` 后缀。分支方向从当前拓扑的起点开始。OCCT 核对两端点及最多三个内点，容差 10⁻⁶ mm，要求唯一匹配。单独的片体自由边不适用。
+
+每组独立指定 `continuity`、`gain`（默认 1，最大 4）和 `flip`。每条边占相同参数长度，两侧分段点取并集。先尝试线性拟合，曲线采用八次纵向多项式，仅对超差区间二分，各块最多 8 轮（`manage_feature get` 返回 `maxRefinements`）。OCCT 每次采样 2–512 条引用，每块最多 56 个初始区间。分块使用全链参数和相邻区间的单侧导数，跨块及闭环接缝沿用光滑内缝校验，折角单独统计。按完整区间拆成每片最多 64 列的 NURBS。`inspect surfaces` 指定 ID 后返回 `fitBlocks`（拟合块数）、`patchCount`（输出片数）、`trimContinuity`，每片用独立的归一化 UV。修改时整体替换 `params.net.trimChains`，不支持直接修改派生控制点。见 [72 段双边链样件](testdata/advanced/trim-72.osd)。
+
+打开[圆弧斜切样件](testdata/advanced/trim-boolean.osd)，用 `inspect {"what":"surfaces","id":"bool"}` 查看 `axialBranchCounts`。两组分别选用 8 和 9 条带 `.axial+` 或 `.axial-` 后缀的边，后缀按圆环面有向轴区分两侧。完整保留后缀，`reverse` 仅改变遍历方向。两条边链各自位于一个逻辑圆环面上。`trimCorners` 的 16 个折角只验位置，光滑内缝另验法向和曲率。
+
+打开 [V 周期双环](testdata/advanced/trim-wave-v.osd)或[螺旋壁](testdata/advanced/trim-wind.osd)，分别以 `wave` 或 `spiral` 为 `id` 查询 `inspect surfaces`。`periodicBranchCounts` 统计两侧的周期分支，`periodicVBranchCounts` 仅统计 V 周期分支，`windingBranchCounts` 仅统计开放多圈交线。螺旋壁的三个计数均为 `[1,1]`，`periodicFragmentCounts` 为 `[5,5]`，`supportKnotCounts` 为 `[37,37]`。`manage_feature get` 对 V 周期返回 `periodicVChart`、`unwrappedV`。保持 `.vWind1of2.+2` 等标识完整，最后一个数字表示有向跨缝次数。使用 `requireExact=true` 测量可得到整条路径长度。
+
+打开[错缝样件](testdata/advanced/trim-wave-offset.osd)，运行 `inspect {"what":"surfaces","id":"wave"}`。`periodicBranchCounts` 为 `[1,1]`，`periodicFragmentCounts` 为 `[2,2]`，分别统计每侧的逻辑闭环数与原生边数。`manage_feature get` 还返回 `fragmentOrder="unwrappedU"`。`OMT5` 从当前 B-Rep 读取碎边数，重建时重新计算。编辑时保持原 `.uLoop` 引用，无需拆成两次选边。用 `inspect` 的 `what="measure"`、`requireExact=true` 和 `refs` 中的 `edgeTopoId` 可测量完整闭环长度。原始 `.uLoop2of4` 约为 124.910383 mm。
+
+打开[原生周期波形双环](testdata/advanced/trim-wave.osd)，用 `inspect {"what":"surfaces","id":"wave"}` 检查 `periodicBranchCounts` 与 `splitSupportCounts` 均为 `[1,1]`。两条边分别落在同一周期外壁的两张子面上。`supportKnotCounts` 为 `[11,11]`，插入 U 节点后为 `[12,12]`。`manage_feature {"action":"get","featureId":"wave"}` 返回 `splineSupportMatching` 为 `periodicUChart`。保留完整 `.uLoop` 分支标识。分支次序按 V 参数带计算，与世界坐标高度无关。当前要求每条边沿 U 单调绕行一周，端点位于周期缝，且刀具为圆柱。
+
+打开[四分支多跨样件](testdata/advanced/trim-multi.osd)，用 `inspect {"what":"surfaces","id":"multi"}` 检查 `trimSupportCounts`、`splitSupportCounts`、`axialBranchCounts` 均为 `[4,4]`。`supportKnotCounts` 为 `[12,12]`，只统计本次拟合在原边内部检测到的节点穿越，两侧均为零时省略。`manage_feature {"action":"get","featureId":"multi"}` 返回 `multiSpanControlNet` 及穿越计数。可用 `inspect {"what":"surfaces","id":"wall0_0","params":{"pole":[3,2]}}` 查看源控制点。修改内部坐标或权重后重新检查接缝，分支数变化时重新选边。旧版 worker 不支持 `OMT4`。
+
+打开[多曲面斜切闭环](testdata/advanced/trim-barrel.osd)或[横槽分裂样件](testdata/advanced/trim-barrel-split.osd)，运行 `inspect {"what":"surfaces","id":"barrel"}`。两组 `trimSupportCounts` 和 `axialBranchCounts` 均为 `[12,13]`。横槽样件的 `splitSupportCounts` 为 `[2,0]`，统计当前实体显示拓扑中已断开的不同支撑面，零时省略。整面匹配仍有歧义时，混接可按原交线的支撑、端点邻面和分支核对唯一子面。切断目标边后需重新选边。`manage_feature get` 的 `splineSupportMatching` 为 `singleSpanControlNet`。分支正负取决于未剪裁控制网两条 V 端边的控制点重心方向。不要自行拼接或删减分支后缀。
+
+打开[倾斜圆柱样件](testdata/advanced/trim-tilted.osd)后用 `inspect {"what":"surfaces","id":"tilted"}`。`internalSeams` 汇总每个光滑区间交界的 33 个采样点，含闭合处和片内节点。间隙上限 10⁻⁷ mm，法向夹角上限 10⁻⁴°，法曲率差上限 10⁻⁶/mm。`trimCorners` 统计单独保留的源折角，零时省略。没有光滑交界时省略 `internalSeams`。八次拟合按区间宽度缩放一阶、二阶导数，两端参数速度同比改变时按速度比及其平方换算。直接对比各片的局部 UV 导数前需先统一参数尺度。`manage_feature get` 对边链混接返回 `fit=adaptive`。
+
+打开[回折螺旋](testdata/advanced/trim-fold.osd)，用 `inspect {"what":"surfaces","id":"spiral"}` 查看 `phaseTurnCounts`。`[2,2]` 表示两侧各有两个周向反向驻点，`supportKnotCounts` 返回的 `[33,33]` 包含这些分段点。`manage_feature get` 的 `stationOrder` 为 `transverseParameter`，表示按非周期参数前进。跨驻点时保持边链方向。
+
+打开[轴向回折件](testdata/advanced/trim-axial.osd)查询同一特征。`axialTurnCounts` 为 `[2,0]`，`periodicFragmentCounts` 为 `[5,5]`，`supportKnotCounts` 为 `[41,37]`。两侧各一条螺旋且有轴向反向时，`inspect surfaces` 和 `manage_feature get` 的 `stationOrder` 为 `arcLength`，以分段数值弧长配对。`fragmentOrder` 仍描述周期图表方向。
+
+[交替回折件](testdata/advanced/trim-alternating.osd)及[改参件](testdata/advanced/trim-alternating-edit.osd)的 `axialTurnCounts` 为 `[2,0]`，`phaseTurnCounts` 为 `[2,2]`，第一侧在同一条逻辑边上有四处反向。`periodicFragmentCounts` 为 `[4,5]`，`supportKnotCounts` 为 `[38,34]`。保持原 `edgeTopoId`，驻点由内核拆分。反转整对选边时同步切换两侧 `reverse`。
+
+对螺旋混接调用 `inspect {"what":"surfaces","id":"spiral"}` 或 `manage_feature {"action":"get","featureId":"spiral"}`，`nativeEdgeGapsMM` 按链顺序返回支撑交线采样点到对应原生三维碎边的最大局部投影距离，单位为 mm。`manage_feature get` 另给出 `nativeEdgeGapLimitMM`，值为 `0.000001`。该项用于检查原生布尔交线，混接曲面自身的误差见 `seams`。值随重建重新计算。读取旧文档或旧快照时，字段缺失表示没有采样结果。
+
+用 `inspect {"what":"surfaces","id":"混接特征ID"}` 检查 `trimChainLengths` 和 `seams`。每个拟合区间每侧通常取 65 点，G0 间隙上限 10⁻⁶ mm，G1 另限法向夹角 10⁻⁴°，G2 再限支撑面曲率差 10⁻⁶/mm。含多圈螺旋交线的混接每侧取 129 点，G2 拟合按 9.5×10⁻⁷/mm 细分，给采样点之间的误差留余量。精确重建验证生成的 NURBS 片体，这些采样值不提供全域误差证明。`inspect` 的 `references` / `repair` 可列出边和面引用。
+
+实体边链的 `inspect surfaces` 和 `manage_feature get` 返回 `supportCurvatureCheck` 和 `internalCurvatureCheck`，均为 `secondFormSpectralRadius`。`maxCurvatureJump` 在每个采样点统一法向与切向基，计算两个第二基本形式之差的特征值绝对值最大值，再取全部采样点的最大值。它覆盖沿边、横向和混合项。`seams` 仅在支撑要求为 G2 时用该值判定合格。`internalSeams` 对每条光滑内缝取 33 点，含跨块与周期接缝，曲率差上限 10⁻⁶/mm。打开[双曲率闭环](testdata/advanced/trim-double.osd)或[含鞍形面的闭环](testdata/advanced/trim-saddle.osd)，用 `inspect {"what":"surfaces","id":"smooth"}` 检查两组 `seams`、`internalSeams` 和 `weldedSeam`。
+
+打开[异分段空间闭环](testdata/advanced/trim-space.osd)或[有理参数空间闭环](testdata/advanced/trim-space-rational.osd)，运行 `inspect {"what":"surfaces","id":"space"}`。两侧 `trimSupportCounts` 为 `[61,67]`，`fitBlocks` 为 3。`speedRemapped:true` 表示原拟合未通过，在光滑连接处调整了边内参数速度后通过。所有源节点的参数位置保持不变。参数映射无法确认单调或重试仍超差时，重建失败。
+
 #### 两侧曲面边界混接
 
-使用 `surfaceBlend` 的 `surfaceIds` 指定两张未剪裁、未消耗的 NURBS、曲线网、拉伸或放样曲面。下例可作为 `build_part` 的参数直接试算。最后一步已经缝合，仍可用操作号检查第三步的混接。
+[四边曲面与样条曲面 G2 混接](testdata/advanced/coons-edge-bridge.json)从四条轮廓生成四边曲面，取 `u1` 连接 NURBS 的 `u0`。试算时添加 `dryRun:true` 和 `inspect:{"what":"surfaces","id":"$op3"}`，核对两端 `seams`。多段边界的 `t` 为各分片均分区间的参数。旧版平面圆弧剪裁和近似输入不提供混接边界。
+
+使用 `surfaceBlend` 的 `surfaceIds` 指定两张未剪裁、未消耗的 NURBS、四边 Coons、曲线网、拉伸或放样曲面。下例可作为 `build_part` 的参数直接试算。最后一步已经缝合，仍可用操作号检查第三步的混接。
 
 ```json
 {
@@ -508,7 +567,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 截面边界与闭合混接
 
-先用 `inspect` 的 `what:"surfaces"` 读取每张曲面的 `blendSides`。控制网或曲线网提供四个参数边界，拉伸与放样的 `v0` 和 `v1` 分别为首截面与末截面。反向拉伸时按实际截面顺序选择。已被缝合的源面仍可以按 ID 检查，但不能再次用作新特征的输入。
+先用 `inspect` 的 `what:"surfaces"` 读取每张曲面的 `blendSides`。控制网、四边曲面或曲线网提供四个参数边界，拉伸与放样的 `v0` 和 `v1` 分别为首截面与末截面。反向拉伸时按实际截面顺序选择。已被缝合的源面仍可以按 ID 检查，但不能再次用作新特征的输入。
 
 以下查询首张源曲面末截面的一个点。实际调用请换成该文档的特征 ID。批处理试算可将 `id` 换为 `$op1`。
 
@@ -2274,3 +2333,9 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 - `inspect` 的 `what="profile"` 返回 `exact.regions`、`exact.loops`、`exact.area`。示例分别为 3、4、88π mm²。截面有效性只说明能编码该截面。
 - `inspect` 的 `what="rebuild"` 用 `brepVerified` 表示当前已提交重建是否持有经 OCCT 验证的 B-Rep。检查 `kernel.source`、`kernel.metrics.solids`、`kernel.reusedSteps`，失败时读取 `kernel.featureId` 和 `kernel.reason`。自动模式可能保留预览。使用 `requireExact:true` 可在整批操作失败时回滚。
 - 选择已有轮廓时使用 `inspect` 的 `what="sketches"` 返回的区域 ID。完整闭环跟随组成它的源图元。闭环破损、引用分叉或合并后不能唯一定位时应检查并重新选择。不要根据显示顺序构造 ID。对编辑过的实体做草图阵列，可显式传入 `patternOrigin:{"x":3,"y":-5,"z":7}`，坐标单位为 mm。
+
+### 曲线引用和装配干涉的检查
+
+`assembly {"action":"interference","requireExact":true}` 使用 OCCT。`examined` 统计进入精确检查的实例对，`reusedPairs` 统计其中复用的结果，零时省略。`totalVolume` 为所有干涉对体积之和，多重重叠区域会多次计入。`limit` 只限制明细数量。相同规则也适用于精确间隙检查。
+
+`ref_geom` 创建的组合曲线若提供边标识，重建时必须唯一解析。失效的边不会退回保存端点。投影曲线逐一核对目标面，任一失效都会报告错误。`assembly` 的 `action:"interference"` 在网格检查中返回 `kernel:"mesh"`，沿用 `includeCoincidence` 和原有组件顺序。交付前使用 `requireExact:true` 另做精确检查。

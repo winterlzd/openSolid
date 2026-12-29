@@ -12,11 +12,41 @@ import (
 // User coordinates are Euclidean, never pre-multiplied by the weight.
 // Omitted knots select the open uniform vector for the requested degree.
 type SurfaceNet struct {
-	DegreeU int           `json:"degreeU"`
-	DegreeV int           `json:"degreeV"`
-	KnotsU  []float64     `json:"knotsU,omitempty"`
-	KnotsV  []float64     `json:"knotsV,omitempty"`
-	Points  [][][]float64 `json:"points"`
+	phaseTurns [2]int
+	axialTurns [2]int
+	nativeGaps [2]float64
+	// Derived on rebuild. Never trust seam diagnostics from a saved file.
+	trimChecks        *SurfaceSeamCheck
+	trimCorners       int
+	trimBlocks        int
+	trimKnots         [2]int
+	periodicFragments [2]int
+	trimRemapped      bool
+	TrimChains        []TrimChain   `json:"trimChains,omitempty"`
+	DegreeU           int           `json:"degreeU"`
+	DegreeV           int           `json:"degreeV"`
+	KnotsU            []float64     `json:"knotsU,omitempty"`
+	KnotsV            []float64     `json:"knotsV,omitempty"`
+	Points            [][][]float64 `json:"points"`
+}
+
+// SupportKnotCounts reports the crossings found during the last fit.
+func (n *SurfaceNet) SupportKnotCounts() [2]int { return n.trimKnots }
+
+func (n *SurfaceNet) PeriodicFragmentCounts() [2]int { return n.periodicFragments }
+func (n *SurfaceNet) PhaseTurnCounts() [2]int        { return n.phaseTurns }
+func (n *SurfaceNet) AxialTurnCounts() [2]int        { return n.axialTurns }
+func (n *SurfaceNet) NativeEdgeGaps() [2]float64     { return n.nativeGaps }
+
+// Undo can restore a serialized feature alongside a reused build. The
+// active build owns diagnostics, which never come from document JSON.
+func (n *SurfaceNet) RestoreTrimCounts(s *SurfaceBody) {
+	if n != nil && len(n.TrimChains) == 2 && s != nil {
+		n.trimKnots, n.periodicFragments = s.TrimKnots, s.TrimFragments
+		n.phaseTurns = s.TrimTurns
+		n.axialTurns = s.TrimAxialTurns
+		n.nativeGaps = s.TrimNativeGaps
+	}
 }
 
 func (n *SurfaceNet) Clone() *SurfaceNet {
@@ -24,6 +54,10 @@ func (n *SurfaceNet) Clone() *SurfaceNet {
 		return nil
 	}
 	cp := *n
+	cp.TrimChains = slices.Clone(n.TrimChains)
+	for i := range cp.TrimChains {
+		cp.TrimChains[i].Edges = slices.Clone(n.TrimChains[i].Edges)
+	}
 	cp.KnotsU, cp.KnotsV = slices.Clone(n.KnotsU), slices.Clone(n.KnotsV)
 	cp.Points = make([][][]float64, len(n.Points))
 	for y, row := range n.Points {
@@ -191,6 +225,26 @@ func (p splinePatch) differential(u, v float64, second *[3]Vec3) (SurfaceEvaluat
 		}
 	}
 	inv := 1 / w[0]
+	// At a Bezier end take second differences within each row before
+	// blending across the strip. Large transverse offsets otherwise
+	// contaminate the curvature of very short longitudinal intervals.
+	if second != nil && (u == 0 || u == 1) && p.u.count == p.u.degree+1 && p.u.degree >= 2 {
+		var uu Vec3
+		unit := true
+		for j := 0; j <= p.v.degree; j++ {
+			i := (y0 + j) * p.u.count
+			if u == 1 {
+				i += p.u.degree - 2
+			}
+			l, m, r := p.poles[i], p.poles[i+1], p.poles[i+2]
+			unit = unit && l.w == 1 && m.w == 1 && r.w == 1
+			uu = uu.Add(l.p.Sub(m.p).Add(r.p.Sub(m.p)).Scale(b[j].value))
+		}
+		if unit {
+			h[3] = uu.Scale(float64(p.u.degree * (p.u.degree - 1)))
+			w[3] = 0
+		}
+	}
 	x := h[0].Scale(inv)
 	du := h[1].Sub(x.Scale(w[1])).Scale(inv)
 	dv := h[2].Sub(x.Scale(w[2])).Scale(inv)
@@ -219,8 +273,8 @@ func (p splinePatch) differential(u, v float64, second *[3]Vec3) (SurfaceEvaluat
 // clamped span. The worker rechecks knot multiplicities, bounds, topology
 // and sewing, and builds the B-Rep before applying ordered trims.
 func encodeSplineSheet(patches []splinePatch, loops, cuts int) ([]float64, error) {
-	if len(patches) < 1 || len(patches) > 256 || loops < 1 || loops > 2 {
-		return nil, fmt.Errorf("精确曲面需要 1–256 个曲面片和 1–2 个边界环")
+	if len(patches) < 1 || len(patches) > SheetPatchLimit || loops < 1 || loops > 2 {
+		return nil, fmt.Errorf("精确曲面需要 1–16384 个曲面片和 1–2 个边界环")
 	}
 	v := []float64{6, float64(len(patches)), float64(loops), float64(cuts)}
 	for _, p := range patches {
@@ -230,7 +284,7 @@ func encodeSplineSheet(patches []splinePatch, loops, cuts int) ([]float64, error
 		for _, q := range p.poles {
 			v = append(v, q.p.X, q.p.Y, q.p.Z, q.w)
 		}
-		if len(v) > 1<<18 {
+		if len(v) > SheetParameterLimit {
 			return nil, fmt.Errorf("精确曲面控制网超出容量")
 		}
 	}
@@ -288,11 +342,43 @@ func projectionDirection(start Vec3, normals []Vec3) (Vec3, bool) {
 	return Vec3{}, false
 }
 
-// Standalone control nets describe regular, open sheets with a simple
-// projection. Reject reversals in the projected Jacobian and intersections
-// of the projected perimeter. OCCT independently checks the sewn B-Rep.
+// A simple global projection is a fast sufficient test. Wrapped sheets
+// instead need overlapping local charts and a global intersection test.
 func (p splinePatch) mesh(id string) (*Mesh, error) {
+	if p.closedV() && !p.closedU() {
+		return p.transposed().mesh(id)
+	}
+	if p.closedU() {
+		u := p.u.samples()
+		return checkedSheetMesh(id, "nurbs", u, p.v.samples(), u, u, p.at, true, nil)
+	}
 	return regularSheetMesh(id, "nurbs", p.u.samples(), p.v.samples(), p.at)
+}
+
+func (p splinePatch) closedV() bool {
+	return p.v.count > p.v.degree+1 && slices.Equal(p.poles[:p.u.count], p.poles[len(p.poles)-p.u.count:])
+}
+
+func (p splinePatch) transposed() splinePatch {
+	q := splinePatch{p.v, p.u, make([]surfacePole, len(p.poles))}
+	for j := range p.v.count {
+		for i := range p.u.count {
+			q.poles[i*p.v.count+j] = p.poles[j*p.u.count+i]
+		}
+	}
+	return q
+}
+
+func (p splinePatch) closedU() bool {
+	if p.u.count <= p.u.degree+1 {
+		return false
+	}
+	for j := range p.v.count {
+		if p.poles[j*p.u.count] != p.poles[(j+1)*p.u.count-1] {
+			return false
+		}
+	}
+	return true
 }
 
 func regularSheetMesh(id, kind string, u, v []float64, at func(float64, float64) (SurfaceEvaluation, error)) (*Mesh, error) {
@@ -304,6 +390,10 @@ func regularSheetMesh(id, kind string, u, v []float64, at func(float64, float64)
 // network cells. This only affects preview. The exchange worker always
 // receives the rational patches, never sampled boundary points.
 func variableSheetMesh(id, kind string, u, v, first, last []float64, at func(float64, float64) (SurfaceEvaluation, error)) (*Mesh, error) {
+	return checkedSheetMesh(id, kind, u, v, first, last, at, false, nil)
+}
+
+func checkedSheetMesh(id, kind string, u, v, first, last []float64, at func(float64, float64) (SurfaceEvaluation, error), periodic bool, check *string) (*Mesh, error) {
 	center, err := at(.5, .5)
 	if err != nil {
 		return nil, err
@@ -312,6 +402,7 @@ func variableSheetMesh(id, kind string, u, v, first, last []float64, at func(flo
 	normals := make([]Vec3, 0, 3*len(u)*len(v))
 	start := make([]int, len(v)+1)
 	var prev []float64
+	var seamNormals []Vec3
 	for j, t := range v {
 		row := u
 		if j == 0 {
@@ -320,16 +411,25 @@ func variableSheetMesh(id, kind string, u, v, first, last []float64, at func(flo
 			row = last
 		}
 		start[j] = len(m.Verts)
-		for _, s := range row {
+		for k, s := range row {
 			q, err := at(s, t)
 			if err != nil {
 				return nil, err
+			}
+			// Keep the terminal parameter for stitching, but alias its vertex
+			// to the start. Both one-sided normals constrain this vertex star.
+			if periodic && k == len(row)-1 {
+				if k < 3 || q.Point.Dist(m.Verts[start[j]]) > 1e-7 {
+					return nil, fmt.Errorf("周期混接接缝未闭合")
+				}
+				seamNormals = append(seamNormals, q.Normal)
+				continue
 			}
 			normals = append(normals, q.Normal)
 			m.Verts = append(m.Verts, q.Point)
 		}
 		if j > 0 {
-			stitchSheetRows(m, start[j-1], start[j], prev, row, false)
+			stitchSheetRows(m, start[j-1], start[j], prev, row, periodic)
 		}
 		prev = row
 	}
@@ -343,9 +443,35 @@ func variableSheetMesh(id, kind string, u, v, first, last []float64, at func(flo
 		}
 		normals = append(normals, area.Scale(1/length))
 	}
+	if periodic || !simpleSheetProjection(m, center, normals, start, first, v) {
+		// Interpolation grids require a single-valued projected chart.
+		// Offset validation also relies on that stronger invariant. A locally
+		// embedded surface alone does not establish either condition.
+		if kind != "nurbs" && kind != "bridge" {
+			return nil, fmt.Errorf("曲面网格折回或投影边界交叉")
+		}
+		if err := validateSheetCharts(m, normals, start, seamNormals); err != nil {
+			return nil, err
+		}
+		if check != nil {
+			*check = "localChartsBVH"
+			if periodic {
+				*check = "periodicChartsBVH"
+			}
+		}
+	} else if check != nil {
+		*check = "simpleProjection"
+	}
+	fid := makeFaceID(id, kind)
+	m.Faces = map[TopoID]FaceSurface{fid: {ID: fid, FeatureID: id, Kind: SurfaceGeneral, Origin: m.Verts[0]}}
+	m.FaceIDs = slices.Repeat([]TopoID{fid}, len(m.Tris))
+	return m, nil
+}
+
+func simpleSheetProjection(m *Mesh, center SurfaceEvaluation, normals []Vec3, start []int, first, v []float64) bool {
 	dir, ok := projectionDirection(center.Normal, normals)
 	if !ok {
-		return nil, fmt.Errorf("控制网折回或缺少统一投影方向，请拆成多片曲面")
+		return false
 	}
 	frame := PlaneFromNormal(center.Point, dir)
 	var rim []Vec2
@@ -364,13 +490,7 @@ func variableSheetMesh(id, kind string, u, v, first, last []float64, at func(flo
 	for j := len(v) - 1; j > 0; j-- {
 		add(start[j])
 	}
-	if err := validateRuledStrip(rim, rim, true); err != nil {
-		return nil, fmt.Errorf("NURBS 曲面投影边界无效，%w", err)
-	}
-	fid := makeFaceID(id, kind)
-	m.Faces = map[TopoID]FaceSurface{fid: {ID: fid, FeatureID: id, Kind: SurfaceGeneral, Origin: m.Verts[0]}}
-	m.FaceIDs = slices.Repeat([]TopoID{fid}, len(m.Tris))
-	return m, nil
+	return validateRuledStrip(rim, rim, true) == nil
 }
 
 // For a closed strip the last parameter aliases the first vertex.

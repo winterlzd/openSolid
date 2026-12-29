@@ -200,6 +200,84 @@ func TestCurves3DHelixProjectedCompositeAndSweep(t *testing.T) {
 	}
 }
 
+func TestCurveSourceHistoryAndRecovery(t *testing.T) {
+	d := NewDocument()
+	sk := makeAdvRectSketch(d, "base", PlaneXY(), -10, -10, 10, 10)
+	f := &Feature{ID: "base", Kind: FeatExtrude, Op: "boss", Depth: 5, SketchID: sk.ID}
+	d.Features = []*Feature{f}
+	r := d.RebuildFrom(nil)
+	var top TopoID
+	for _, face := range r.BodyTess[0].FaceGroups {
+		if face.Normal.Z > .99 {
+			top = face.ID
+		}
+	}
+	var edge TopoID
+	for _, e := range r.BodyTess[0].EdgeGroups {
+		if e.Start.Z == 5 && e.End.Z == 5 {
+			edge = e.ID
+			break
+		}
+	}
+	if top == "" || edge == "" {
+		t.Fatal(top, edge)
+	}
+	path := surfaceWire("path", 0, false, V2(-2, 0), V2(2, 0))
+	d.Sketches = append(d.Sketches, path)
+	a := &Curve3D{ID: "edgeCurve", Kind: CurveComposite, EdgeRefs: []EdgeRef{{TopoID: edge, A: V3(0, 0, 100), B: V3(1, 0, 100)}}}
+	b := &Curve3D{ID: "projection", Kind: CurveProjected, SketchID: path.ID, TargetFaces: []FaceRef{{TopoID: top}}}
+	c := &Curve3D{ID: "chained", Kind: CurveComposite, CurveIDs: []string{a.ID}}
+	d.Curves3D = []*Curve3D{a, b, c}
+	check := func(z float64) {
+		t.Helper()
+		for _, curve := range d.Curves3D {
+			if curve.Error != "" || r.CurveErrors[curve.ID] != "" || len(curve.Points) < 2 || math.Abs(curve.Points[0].Z-z) > 1e-8 {
+				t.Fatalf("%s at z=%g: %+v %v", curve.ID, z, curve, r.CurveErrors)
+			}
+		}
+	}
+	r = d.RebuildFrom(r)
+	check(5)
+	f.Depth = 12
+	r = d.RebuildFrom(r)
+	check(12)
+	f.Suppressed = true
+	r = d.RebuildFrom(r)
+	if _, _, err := d.resolveFeatureGuides(&Feature{GuideSketchIDs: []string{c.ID}}); err == nil {
+		t.Fatal("lost guide silently removed")
+	}
+	for _, curve := range d.Curves3D {
+		if curve.Error == "" || len(curve.Points) != 0 {
+			t.Fatal("stale geometry", curve)
+		}
+	}
+	f.Suppressed = false
+	r = d.RebuildFrom(r)
+	check(12)
+	x, y, ok := edgeSupports(edge)
+	if !ok {
+		t.Fatal(edge)
+	}
+	if x == top {
+		x = y
+	}
+	a.EdgeRefs[0].TopoID = makeEdgeID("original", x, 0)
+	b.TargetFaces[0].TopoID = "original"
+	r.FaceHistory = []FaceStep{{TopoHistoryDelta: TopoHistoryDelta{Modified: []TopoModifiedEntry{{OldTopoID: "original", NewTopoIDs: []TopoID{top}}}}}}
+	d.updateCurves3D(r)
+	check(12)
+	if b.TargetFaces[0].TopoID != "original" {
+		t.Fatal("lost authoring reference")
+	}
+	r.FaceHistory[0].Modified[0].NewTopoIDs = append(r.FaceHistory[0].Modified[0].NewTopoIDs, "other")
+	d.updateCurves3D(r)
+	for _, curve := range d.Curves3D {
+		if curve.Error == "" || len(curve.Points) != 0 {
+			t.Fatal("split accepted", curve)
+		}
+	}
+}
+
 func TestSplitLineOnFace(t *testing.T) {
 	doc := NewDocument()
 	base := makeAdvRectSketch(doc, "Base", PlaneXZ(), -20, -20, 20, 20)

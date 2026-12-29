@@ -1982,6 +1982,9 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 				"length":    round4(eg.Length),
 				"convex":    eg.Convex,
 			}
+			if eg.FaceIDs[0] != "" && eg.FaceIDs[1] != "" && eg.FaceIDs[0] != eg.FaceIDs[1] {
+				item["supportFaces"] = eg.FaceIDs
+			}
 			if reason := problems[eg.ID]; reason != "" {
 				item["problem"] = reason
 			} else if eg.CylinderRoot {
@@ -2111,6 +2114,41 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		if in.Net != nil {
 			summary := map[string]any{"kind": in.Kind, "op": in.Op}
 			describeNet(summary, in.Net)
+			if len(in.Net.TrimChains) == 2 {
+				summary["fit"] = "adaptive"
+				summary["initialSpansPerBlock"] = cad.TrimBlockSpans
+				summary["maxRefinements"] = cad.TrimMaxRefinements
+				summary["sheetBatchSize"] = cad.SheetBatchSize
+				summary["sheetPatchLimit"] = cad.SheetPatchLimit
+				summary["streamParameterLimit"] = cad.SheetParameterLimit
+				summary["supportMatching"] = "indexedAnalytic"
+				summary["splineSupportMatching"] = "singleSpanControlNet"
+				if knots := in.Net.SupportKnotCounts(); knots != [2]int{} {
+					summary["splineSupportMatching"] = "multiSpanControlNet"
+					summary["supportKnotCounts"] = knots
+				}
+				if summary["periodicBranchCounts"] != nil {
+					if summary["nativeEdgeGapsMM"] != nil {
+						summary["nativeEdgeGapLimitMM"] = 1e-6
+					}
+					summary["splineSupportMatching"] = "periodicUChart"
+					summary["fragmentOrder"] = "unwrappedU"
+					if v := summary["periodicVBranchCounts"]; v != nil {
+						if v == summary["periodicBranchCounts"] {
+							summary["splineSupportMatching"] = "periodicVChart"
+							summary["fragmentOrder"] = "unwrappedV"
+						} else {
+							summary["splineSupportMatching"] = "periodicUVCharts"
+							summary["fragmentOrder"] = "perSupport"
+						}
+					}
+				}
+				summary["curvatureBasis"] = "secondFundamentalForm"
+				summary["supportCurvatureCheck"] = "secondFormSpectralRadius"
+				summary["internalCurvatureCheck"] = "secondFormSpectralRadius"
+				summary["closure"] = "auto"
+				return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": summary, "nextInspect": map[string]any{"what": "surfaces", "id": args.FeatureID}}), nil
+			}
 			return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": summary, "nextInspect": map[string]any{"what": "surfaces", "id": args.FeatureID, "params": map[string]any{"pole": []int{0, 0}}}}), nil
 		}
 		return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": in}), nil
@@ -4037,6 +4075,7 @@ func (a *mcpAdapter) handleAssembly(ctx context.Context, raw json.RawMessage) (*
 		}
 		return mcp.JSONResult(map[string]any{
 			"hasInterference": iv.HasInterference,
+			"kernel":          "mesh",
 			"totalVolume":     round4(iv.TotalVolume),
 			"pairs":           pairs,
 			"summary":         iv.Summary,

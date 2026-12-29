@@ -73,7 +73,7 @@ func TestNaturalNetworkInterpolation(t *testing.T) {
 }
 
 func TestNetworkGridValidation(t *testing.T) {
-	for _, mutate := range []func(*Feature){
+	for i, mutate := range []func(*Feature){
 		func(f *Feature) { f.Network.Points[0] = f.Network.Points[0][:1] },
 		func(f *Feature) { f.Network.UCount = 3 },
 		func(f *Feature) { f.Network.Points[1][1] = []float64{0, 1} },
@@ -90,7 +90,7 @@ func TestNetworkGridValidation(t *testing.T) {
 		mutate(f)
 		d.Features = []*Feature{f}
 		if b := d.Rebuild(); f.Error == "" && b.Error == "" {
-			t.Fatal("invalid network accepted", f)
+			t.Fatalf("invalid network mutation %d accepted", i)
 		}
 	}
 }

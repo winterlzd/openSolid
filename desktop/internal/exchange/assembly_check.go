@@ -32,6 +32,7 @@ type AssemblyCheck struct {
 	Revision          int         `json:"revision"`
 	ComponentCount    int         `json:"componentCount"`
 	Examined          int         `json:"examined"`
+	ReusedPairs       int         `json:"reusedPairs,omitempty"`
 	Threshold         float64     `json:"threshold"`
 	MinDistance       float64     `json:"minDistance"`
 	Nearest           ExactPair   `json:"nearest"`
@@ -103,6 +104,14 @@ func readCheck(data []byte, plan *cad.ExactAssemblyPlan, threshold float64, igno
 		return out, bad
 	}
 	n, examined, overlaps, touch, violations, size := int(counts[0]), int(counts[1]), int(counts[2]), int(counts[3]), int(counts[4]), int(counts[5])
+	var reused int
+	if r.Len() == (size+1)*72+4 {
+		reused = int(binary.LittleEndian.Uint32(data[len(data)-4:]))
+		if reused <= 0 || reused >= examined {
+			return out, bad
+		}
+		r = bytes.NewReader(data[48 : len(data)-4])
+	}
 	required := overlaps
 	if ignore == 0 {
 		required += touch
@@ -114,7 +123,7 @@ func readCheck(data []byte, plan *cad.ExactAssemblyPlan, threshold float64, igno
 		(totals[1] > 0) != (overlaps > 0) || (totals[0] == 0) != (overlaps+touch > 0) {
 		return out, bad
 	}
-	out = AssemblyCheck{Kernel: "OCCT 7.9.3", ComponentCount: n, Examined: examined, Threshold: threshold, MinDistance: totals[0],
+	out = AssemblyCheck{Kernel: "OCCT 7.9.3", ComponentCount: n, Examined: examined, ReusedPairs: reused, Threshold: threshold, MinDistance: totals[0],
 		HasInterference: overlaps > 0, InterferenceCount: overlaps, ContactCount: touch,
 		ViolationCount: violations, TotalVolume: totals[1], Truncated: size < violations, Pairs: make([]ExactPair, 0, size)}
 	seen := map[[2]uint32]bool{}

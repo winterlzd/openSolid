@@ -2,8 +2,59 @@ package cad
 
 import (
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"testing"
 )
+
+func TestInterferenceCandidateOrder(t *testing.T) {
+	rng := rand.New(rand.NewPCG(7, 23))
+	for _, n := range []int{5, 63, 64, 512} {
+		active := make([]*ResolvedComponent, n)
+		for i := range active {
+			p := V3(float64(rng.IntN(19)), float64(rng.IntN(22)), float64(rng.IntN(12)))
+			active[i] = &ResolvedComponent{BoundsMin: p, BoundsMax: p.Add(V3(2, 3, 1))}
+		}
+		active[0].BoundsMin = Vec3{}
+		active[0].BoundsMax = V3(30, 30, 30)
+		active[1].BoundsMin = V3(30.01, 30, 30)
+		active[1].BoundsMax = V3(31, 31, 31)
+		for _, pad := range []float64{1e-4, 1e-2} {
+			var got, want [][2]int
+			for i, j := range interferenceCandidates(active, pad) {
+				got = append(got, [2]int{i, j})
+			}
+			for i, a := range active {
+				for j := i + 1; j < n; j++ {
+					b := active[j]
+					if boundsOverlapPad(a.BoundsMin, a.BoundsMax, b.BoundsMin, b.BoundsMax, pad) {
+						want = append(want, [2]int{i, j})
+					}
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("n=%d pad=%g got %d want %d", n, pad, len(got), len(want))
+			}
+		}
+	}
+}
+
+func BenchmarkSparseInterference(b *testing.B) {
+	for _, n := range []int{32, 63} {
+		b.Run(fmt.Sprint(n*n), func(b *testing.B) {
+			doc := benchAssembly(b, n, n, 4)
+			res := doc.Rebuild(nil)
+			if len(res.Components) != n*n || len(res.Components[0].WorldMeshes) == 0 {
+				b.Fatal("missing geometry")
+			}
+			for b.Loop() {
+				if r := DetectInterference(doc, res, InterferenceOptions{}); len(r.Pairs) != 0 {
+					b.Fatal(r.Summary)
+				}
+			}
+		})
+	}
+}
 
 // Arrange separately placed parts under different rigid parents, not a
 // procedural pattern. The B-Rep payload is inert and never sent to OCCT.

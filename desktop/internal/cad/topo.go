@@ -2,6 +2,7 @@ package cad
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"slices"
@@ -32,6 +33,8 @@ type FaceSurface struct {
 	// Source markers on the generated mesh, retained through face splits.
 	// A sampled spline is never proven circular by a chord fit alone.
 	profileSource string
+	supportNet    string // immutable ONS1/ONS2 world-space spline data, independent of trims
+	nativeChart   bool   // require a full parameter lift on the OCCT tessellation
 	replaces      TopoID
 	// Only for a generated boss meeting its own support. The individual
 	// walls keep their exact IDs for picks, mates, and later machining.
@@ -719,12 +722,77 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, tris []Tri, faceIDs []TopoI
 		if first.Kind == SurfaceCone || second.Kind == SurfaceCone {
 			branches = arcDraftBranches(first, second, m.Verts, chains)
 		}
+		// Opposite rims of a through cut can have identical endpoint
+		// incidence. Require all chain vertices on opposite sides of the
+		// torus equator or the untrimmed spline's directed V divider.
+		if len(chains) == 2 && (first.Kind == SurfaceTorus || second.Kind == SurfaceTorus || first.supportNet != "" || second.supportNet != "") {
+			wall, tool := first, second
+			if wall.Kind != SurfaceTorus && wall.supportNet == "" {
+				wall, tool = tool, wall
+			}
+			if tool.Planar || tool.Kind == SurfaceCylinder {
+				origin, axis := wall.Origin, wall.Normal
+				if wall.supportNet != "" {
+					origin, axis = netDivider(wall.supportNet)
+				}
+				var signs [2]int
+				for ci, ch := range chains {
+					lo, hi := math.Inf(1), math.Inf(-1)
+					for _, vi := range ch.verts {
+						h := m.Verts[vi].Sub(origin).Dot(axis)
+						lo = min(lo, h)
+						hi = max(hi, h)
+					}
+					if lo > 1e-6 {
+						signs[ci] = 1
+					} else if hi < -1e-6 {
+						signs[ci] = -1
+					}
+				}
+				if signs[0]*signs[1] == -1 {
+					branches = []TopoID{".axial+", ".axial-"}
+					if signs[0] < 0 {
+						branches[0], branches[1] = branches[1], branches[0]
+					}
+				}
+			}
+		}
+		if len(chains) >= 2 {
+			wall, tool := first, second
+			if wall.supportNet == "" {
+				wall, tool = tool, wall
+			}
+			if wall.supportNet != "" && tool.Kind == SurfaceCylinder {
+				if chart, ok := closedChart(wall.supportNet); ok {
+					// Tessellation chords can turn sharply near a stationary
+					// phase. Only accept the unsplit candidate after chart lift.
+					paths := chainByIncidence(m.Verts, psegs, true)
+					if len(paths) >= 2 {
+						branches = chart.periodicBranches(m.Verts, paths, wall.nativeChart)
+						if branches != nil {
+							chains = paths
+						}
+					}
+				} else if len(chains) > 2 {
+					branches = orderedNetBranches(wall.supportNet, m.Verts, chains)
+				}
+			}
+		}
 		var counts map[TopoID]int
 		if len(chains) > 1 {
 			counts = map[TopoID]int{}
 			for ci, ch := range chains {
 				key := branchID(makeEdgeID(pk.f1, pk.f2, 0), ch.verts[0], ch.verts[len(ch.verts)-1])
 				if branches != nil {
+					// Spiral endpoints lie on the two transverse chart limits.
+					// Caps can split into differently named native occurrences.
+					if windingID(branches[ci]) {
+						net := first.supportNet
+						if net == "" {
+							net = second.supportNet
+						}
+						key = makeEdgeID(pk.f1, pk.f2, 0) + "@" + TopoID(netFrame(net))
+					}
 					key += branches[ci]
 				}
 				counts[key]++
@@ -849,7 +917,28 @@ type chainedSegs struct {
 	convex bool
 }
 
+// Use the directed V boundary pole centroids of the untrimmed support.
+// A collapsed divider cannot certify distinct branches.
+func netDivider(net string) (Vec3, Vec3) {
+	b := []byte(net)
+	le := binary.LittleEndian
+	u, v := int(le.Uint32(b)&0x7fffffff), int(le.Uint32(b[4:]))
+	var ends [2]Vec3
+	for j := range ends {
+		for i := range u {
+			p := b[8+32*(j*(v-1)*u+i):]
+			value := func(k int) float64 { return math.Float64frombits(le.Uint64(p[k:])) }
+			ends[j] = ends[j].Add(V3(value(0), value(8), value(16)).Scale(1 / float64(u)))
+		}
+	}
+	return ends[0].Add(ends[1]).Scale(.5), ends[1].Sub(ends[0]).Unit()
+}
+
 func chainSegments(verts []Vec3, segs []rawSeg) []chainedSegs {
+	return chainByIncidence(verts, segs, false)
+}
+
+func chainByIncidence(verts []Vec3, segs []rawSeg, periodic bool) []chainedSegs {
 	if len(segs) == 0 {
 		return nil
 	}
@@ -860,12 +949,19 @@ func chainSegments(verts []Vec3, segs []rawSeg) []chainedSegs {
 		adj[s.b] = append(adj[s.b], i)
 	}
 	used := make([]bool, len(segs))
+	if periodic {
+		for _, incident := range adj {
+			if len(incident) > 2 {
+				return nil
+			}
+		}
+	}
 	var out []chainedSegs
 
 	// Helper to check whether extending across shared vertex keeps collinear/smooth tangent
 	// (we break at sharp >35 deg corners unless it's a smooth circle/arc!).
 	canContinue := func(prevDir, nextDir Vec3) bool {
-		return prevDir.Dot(nextDir) > 0.78 // ~38 deg threshold merges circles (<=15 deg/step) and breaks 90 deg box corners!
+		return periodic || prevDir.Dot(nextDir) > 0.78
 	}
 
 	// Start from degree-1 endpoints first, then closed loops.

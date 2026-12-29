@@ -1,0 +1,13 @@
+{
+  "newPart": true,
+  "title": "圆柱剪裁边 G2 混接",
+  "requireExact": true,
+  "ops": [
+    {"type":"primitive","kind":"cylinder","plane":"front","radius":5,"depth":10,"merge":false},
+    {"type":"primitive","kind":"cylinder","plane":"front","offset":20,"radius":6,"depth":10,"merge":false},
+    {"type":"feature","kind":"surfaceNurbs","net":{"trimChains":[
+      {"continuity":"G2","edges":[{"edgeTopoId":"edge:f4:cap_top|f4:side:0:0:0#0","faceTopoId":"f4:side:0:0:0"}]},
+      {"continuity":"G2","edges":[{"edgeTopoId":"edge:f7:cap_bot|f7:side:0:0:0#0","faceTopoId":"f7:side:0:0:0"}]}
+    ]}}
+  ]
+}

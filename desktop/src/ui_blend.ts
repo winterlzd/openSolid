@@ -8,13 +8,13 @@ import type { FeatureDraft, FeaturePanelHandlers } from "./ui";
 // knits may have consumed both original sheets by the end of the history.
 export function blendSources(snap: Snapshot, editing?: string): Map<string, string> {
   const options = new Map<string, string>();
-  const approximate = new Set(snap.surfaces?.filter(s=>s.surface?.approxInput).map(s=>s.featureId));
+  const unavailable = new Set(snap.surfaces?.filter(s=>s.surface?.approxInput || s.surface?.planarArcTrim).map(s=>s.featureId));
   const labels = new Map(snap.features.map(f => [f.id, f]));
   for (const {id, params} of snap.featureDetails ?? []) {
     if (id === editing) break;
     const label = labels.get(id);
-    if (label?.suppressed || label?.rolledBack || label?.error || approximate.has(id)) continue;
-    if (isSection(params) || params.kind === "surfaceNurbs" || (params.kind === "surfaceBoundary" && params.network)) {
+    if (label?.suppressed || label?.rolledBack || label?.error || unavailable.has(id)) continue;
+    if (isSection(params) || params.kind === "surfaceNurbs" || params.kind === "surfaceBoundary") {
       options.set(id, label?.name || id);
     }
     if (["surfaceTrim","surfaceUntrim","surfaceExtend","surfaceOffset","thicken"].includes(params.kind) && params.sourceFeature) options.delete(params.sourceFeature);
@@ -124,7 +124,7 @@ export function renderBlendFields(area: HTMLElement, snap: Snapshot, d: FeatureD
       <option value="profiles" ${bridge?"":"selected"} ${snap.sketches.length<2?"disabled":""}>平行草图截面</option>
       <option value="sheets" ${bridge?"selected":""} ${options.size<2?"disabled":""}>曲面边界</option>
     </select></div>
-    ${bridge ? '<p class="pm-note">方点标出遍历起点。两端需同时开放或同时闭合。可反向调整对应方向。</p>' : options.size<2 ? '<p class="pm-note">支持未剪裁的 NURBS、曲线网、拉伸和放样曲面。</p>' : ""}`);
+    ${bridge ? '<p class="pm-note">方点标出遍历起点。两端需同时开放或同时闭合。可反向调整对应方向。</p>' : options.size<2 ? '<p class="pm-note">支持未剪裁的 NURBS、四边曲面、曲线网、拉伸和放样曲面。</p>' : ""}`);
   const uniform = bridge ? "" : group("端部连续性", `
     <div class="pm-row"><select id="sf-continuity" aria-label="端部连续性">
       ${choices(ends?"":d.continuity || "G2")}

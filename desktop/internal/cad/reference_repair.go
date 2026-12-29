@@ -76,6 +76,20 @@ func (d *Document) repairSlots(owner string, b *BuildResult) []repairSlot {
 		}
 	}
 	for _, f := range d.Features {
+		if f.Net != nil {
+			for i, chain := range f.Net.TrimChains {
+				for j := range chain.Edges {
+					ref := &chain.Edges[j]
+					role := fmt.Sprintf("混接边链 %d 第 %d 段", i+1, j+1)
+					if slot := add(f.ID, role, "edge", ref.EdgeTopoID, ""); slot != nil {
+						slot.datum = &ref.EdgeTopoID
+					}
+					if slot := add(f.ID, role+"支撑面", "face", ref.FaceTopoID, ""); slot != nil {
+						slot.datum = &ref.FaceTopoID
+					}
+				}
+			}
+		}
 		for i := range f.Edges {
 			edge(f.ID, "选定边", &f.Edges[i])
 		}
@@ -256,6 +270,10 @@ func (s repairSlot) resolve(ix repairIndex, id TopoID, apply bool) (ReferenceTar
 		}
 		choice = ReferenceTarget{ID: id, Geometry: string(f.SurfaceKind), Point: f.Origin, Direction: f.Normal, ParentID: f.ParentID, SplitBy: f.SplitBy}
 		if apply {
+			if s.datum != nil {
+				*s.datum = id
+				return choice, nil
+			}
 			s.face.TopoID = id
 			refreshFaceRef(s.face, f)
 			if s.sketch != nil {

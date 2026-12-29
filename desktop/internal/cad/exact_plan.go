@@ -68,13 +68,12 @@ func (d *Document) ExactHistory(build *BuildResult) (*ExactPlan, error) {
 	plan := &ExactPlan{}
 	// Apply the worker request limits to the *expanded* history, including
 	// region tools, mirror frame changes and nested pattern copies.
-	remaining := 1 << 20
+	var budget HistoryBudget
 	emit := func(steps ...ExactStep) error {
 		for _, step := range steps {
-			if len(plan.Steps) >= 2048 || len(step.Values) > remaining {
-				return &KernelError{FeatureID: step.Owner, Reason: "展开后的精确历史超过 2048 步或 1048576 个参数"}
+			if len(plan.Steps) >= 2048 || !budget.Add(step) {
+				return &KernelError{FeatureID: step.Owner, Reason: "展开后的精确历史超过 2048 步、普通参数或分批曲面容量"}
 			}
-			remaining -= len(step.Values)
 			plan.Steps = append(plan.Steps, step)
 		}
 		return nil

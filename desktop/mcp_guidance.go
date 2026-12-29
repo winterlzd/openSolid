@@ -762,8 +762,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	},
 	"surfaceNurbs": {
 		Tool: "create_feature", Kind: "surfaceNurbs", Summary: "Create an open NURBS sheet from a world-space control net with no sketch.",
-		Required: []string{"kind", "params.net:{degreeU,degreeV,points}"},
-		Optional: map[string]any{"net.knotsU,net.knotsV": "expanded clamped [0..1], length count+degree+1 per axis, default open uniform", "requireExact": "verify with OCCT before commit"},
+		Required: []string{"kind", "params.net:{degreeU,degreeV,points} or {trimChains:[A,B]}"},
+		Optional: map[string]any{"net.trimChains": "Two ordered {edges:[{edgeTopoId,faceTopoId,reverse?}],continuity:G0|G1|G2,gain?,flip?}. Nonempty chains, batched sampling and adaptive block fitting. Keep branch suffixes and choose supportFaces from inspect edges. OCCT required. Inspect patchCount, seams, internalSeams (smooth joins), trimCorners (excluded creases), meshCheck (preview validation).", "net.knotsU,net.knotsV": "expanded clamped [0..1], length count+degree+1 per axis, default open uniform", "requireExact": "verify with OCCT before commit"},
 		Notes:    "V rows of U columns, points [x,y,z] in mm with optional fourth weight 1e-6..1e6. Degrees 1..8, 2..64 poles per axis, at most 1024. Regular open patches only. Probe with inspect what=surfaces params.uv or params.pole. Edit via manage_feature update params.pole={u:1,v:0,point:[8,8,1]} (omitted weight retained) or params.net. Refine without changing the shape using params.insertKnot={axis:U,knot:0.5}.",
 		Example:  `{"kind":"surfaceNurbs","params":{"net":{"degreeU":2,"degreeV":1,"points":[[[8,0,0],[8,8,0,0.7071067811865476],[0,8,0]],[[8,0,12],[8,8,12,0.7071067811865476],[0,8,12]]]}}}`,
 	},
@@ -834,7 +834,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Example:  `{"kind":"surfaceFill","plane":"front","profile":{"kind":"circle","radius":20,"holes":[{"kind":"circle","radius":10}]}}`,
 	},
 	"surfaceBlend": {
-		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Two parallel profiles, or natural edges of NURBS/network sheets or open/closed end sections of extruded/lofted sheets.",
+		Tool: "create_feature", Kind: "surfaceBlend", Summary: "Two parallel profiles, or natural edges of NURBS/network/four-sided Coons sheets or open/closed end sections of extruded/lofted sheets.",
 		Required: []string{"kind", "two profiles or profileSketchIds, OR surfaceIds plus params.blendEnds"},
 		Optional: map[string]any{"continuity": "G0, G1 or G2 (default) on both parallel profiles instead of blendEnds", "params.blendEnds": "two {continuity:G0|G1|G2, gain?:0.1..4, side?:u0|u1|v0|v1, reverse?:bool, seam?:[0,1)}. No gain for G0."},
 		Notes:    "Use side and optional reverse only with surfaceIds. u0 traverses V. Loft or extrude accepts v0 (first) or v1 (last). Pair two closed ends or two open edges. seam sets the start on a closed section before reversal (equal span widths). Complete circles use matched angular increments. Check inspect surfaces params.boundary first. G1 matches the tangent plane, G2 also matches curvature. Profiles use straight normal extensions. Sources remain active until sewn. inspect what=surfaces id=bridgeId reports sampled seam errors.",

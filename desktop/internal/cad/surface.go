@@ -46,6 +46,15 @@ type SurfaceBody struct {
 	PatchCount           int
 	Seams                []SurfaceSeamCheck
 	InternalSeams        *SurfaceSeamCheck
+	TrimCorners          int
+	TrimBlocks           int
+	TrimKnots            [2]int
+	TrimFragments        [2]int
+	TrimTurns            [2]int
+	TrimAxialTurns       [2]int
+	TrimNativeGaps       [2]float64
+	TrimRemapped         bool
+	MeshCheck            string
 	NormalWall           *NormalWallReport
 	ID                   string
 	ConsumedBy           string
@@ -256,6 +265,41 @@ func (d *Document) evaluateSurface(f *Feature, res *BuildResult) (*Mesh, Surface
 	}
 	var mesh *Mesh
 	var err error
+	if f.Kind == FeatSurfaceNurbs && f.Net.TrimChains != nil {
+		prefix := *d
+		for i, feature := range d.Features {
+			if feature == f {
+				prefix.Features = d.Features[:i]
+				break
+			}
+		}
+		plan, e := prefix.ExactHistory(res)
+		if e != nil {
+			return nil, info, e
+		}
+		view := *res
+		if len(view.BodyTess) == 0 {
+			view.BodyTess = sourceTopology(view.Bodies)
+			if view.pristineImport() != nil {
+				for _, t := range view.BodyTess {
+					t.applyFaceAreas(view.importedAreas)
+				}
+			}
+		}
+		net, seams, e := buildTrimBridge(view.MeasurementModel(plan), f.Net.TrimChains)
+		if e != nil {
+			return nil, info, e
+		}
+		f.Net, info.Seams = net, seams
+		info.InternalSeams, info.TrimCorners = net.trimChecks, net.trimCorners
+		info.TrimBlocks = net.trimBlocks
+		info.TrimKnots = net.trimKnots
+		info.TrimFragments = net.periodicFragments
+		info.TrimTurns = net.phaseTurns
+		info.TrimAxialTurns = net.axialTurns
+		info.TrimNativeGaps = net.nativeGaps
+		info.TrimRemapped = net.trimRemapped
+	}
 	if f.Kind == FeatSurfaceFill {
 		fill, e := makePlanarFill(d.Sketch(f.SketchID))
 		if e != nil {

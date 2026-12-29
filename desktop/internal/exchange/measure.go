@@ -17,6 +17,18 @@ type TrimmedMeasurement struct {
 	A, B               cad.Vec3
 }
 
+func writeWitness(w io.Writer, r cad.TrimmedReference) error {
+	if err := binary.Write(w, binary.LittleEndian, uint32(len(r.Witness))); err != nil {
+		return err
+	}
+	for _, p := range r.Witness {
+		if err := binary.Write(w, binary.LittleEndian, [3]float64{p.X, p.Y, p.Z}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func MeasureTrimmed(refs []cad.TrimmedReference) (TrimmedMeasurement, error) {
 	var result TrimmedMeasurement
 	if len(refs) < 1 || len(refs) > 2 {
@@ -43,7 +55,13 @@ func MeasureTrimmed(refs []cad.TrimmedReference) (TrimmedMeasurement, error) {
 	}
 	err := run("measure", prepareHistory(func(w io.Writer) error {
 		write := func(v any) error { return binary.Write(w, binary.LittleEndian, v) }
-		if err := write([3]uint32{0x31534d4f, uint32(len(models)), uint32(len(refs))}); err != nil {
+		magic := uint32(0x31534d4f)
+		for _, r := range refs {
+			if len(r.Witness) > 0 {
+				magic = 0x32534d4f
+			}
+		}
+		if err := write([3]uint32{magic, uint32(len(models)), uint32(len(refs))}); err != nil {
 			return err
 		}
 		for _, m := range models {
@@ -65,6 +83,11 @@ func MeasureTrimmed(refs []cad.TrimmedReference) (TrimmedMeasurement, error) {
 				return err
 			}
 			m := r.Frame.M
+			if magic == 0x32534d4f {
+				if err := writeWitness(w, r); err != nil {
+					return err
+				}
+			}
 			if err := write([12]float64{m[0], m[4], m[8], m[12], m[1], m[5], m[9], m[13], m[2], m[6], m[10], m[14]}); err != nil {
 				return err
 			}

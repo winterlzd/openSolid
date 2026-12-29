@@ -1038,7 +1038,7 @@ const vp = new Viewport(canvas, overlay, {
     if (draft.network?.points?.[v]?.[u]) {
       const network = setPoleValue({points:draft.network.points},u,v,axis,value);
       draft = {...draft,network,poleU:u,poleV:v};
-    } else if (draft.kind==="surfaceNurbs" && draft.net?.points[v]?.[u]) {
+    } else if (draft.kind==="surfaceNurbs" && !draft.net?.trimChains && draft.net?.points[v]?.[u]) {
       const net = setPoleValue(draft.net,u,v,axis,value);
       draft = {...draft,net,poleU:u,poleV:v};
     } else return;
@@ -5120,7 +5120,7 @@ async function runLivePreview() {
     const showRules = () => showPlasticReport(ruleSummary(prev.plasticRules,currentUnits()),!!prev.plasticRules?.hints?.length);
     if (current.kind === "hole") refreshHolePreview(prev.hole, currentUnits());
     const grid = current.kind==="surfaceNurbs" ? current.net?.points : current.network?.points;
-    const controls = grid && !current.hideNet ?
+    const controls = grid?.length && !current.net?.trimChains && !current.hideNet ?
       {points:grid,u:current.poleU??1,v:current.poleV??1,axis:current.poleAxis??2} : undefined;
     if (prev.bodies.length === 0 && prev.error && !controls && !prev.blendBoundaries?.length) {
       vp.clearGhostPreview();
@@ -6313,7 +6313,7 @@ async function runCommand(id: string) {
       case "surface:untrim":
       case "surface:trim": {
         if (!snap) break;
-        const params = surfaceDraft(snap,id,selectedTreeKeys);
+        const params = surfaceDraft(snap,id,selectedTreeKeys,selectedEdges.map(e=>e.topoId ?? ""));
         editFeatureId = "";
         evalPanel = null;
         draft = {...defaultDraft(params.kind!,null,snap),...params};

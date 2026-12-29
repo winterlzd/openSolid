@@ -11,6 +11,7 @@
 #include <BRepTools.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <math_Function.hxx>
@@ -81,6 +82,7 @@ void require(bool condition, const char *message) {
 struct History {
     std::vector<OSHistoryStep> steps;
     std::vector<std::vector<double>> values;
+    std::vector<TopoDS_Shape> sheets;
     std::vector<uint8_t> brep;
     const uint8_t *base = nullptr;
     size_t size = 0;
@@ -98,12 +100,22 @@ struct History {
         }
         steps.resize(count);
         values.resize(count);
+        sheets.resize(count);
+        uint32_t sheetBudget = 1u << 24;
         uint32_t remaining = maxParameters;
         for (uint32_t i = 0; i < count; ++i) {
             auto &s = steps[i];
             in.read(reinterpret_cast<char *>(s.feature_uuid), 16);
             s.kind = read<int32_t>(in);
-            const auto n = read<uint32_t>(in);
+            const auto word = read<uint32_t>(in);
+            const auto n = word & 0x7fffffffu;
+            if (word != n) {
+                require(s.kind == opensolid_desktop::surfaceBody && n <= sheetBudget,
+                        "Invalid streamed sheet or sheet budget exceeded");
+                sheetBudget -= n;
+                sheets[i] = opensolid_desktop::readSplineSheet(in,n);
+                continue;
+            }
             require(n <= remaining && n > 0, "History payload exceeds limit");
             remaining -= n;
             auto &v = values[i];
@@ -181,8 +193,11 @@ struct History {
                 const auto body=shared(&one,1,nullptr,0,i);
                 solid=solid.IsNull() ? body : opensolid_desktop::group({solid,body});
             } else if (kind==opensolid_desktop::surfaceBody) {
-                surfaces.push_back(opensolid_desktop::openSurface(importedSheets,values[i]));
-                if (values[i].front()==0) importedSheets.Nullify();
+                if (!sheets[i].IsNull()) surfaces.push_back(sheets[i]);
+                else {
+                    surfaces.push_back(opensolid_desktop::openSurface(importedSheets,values[i]));
+                    if (values[i].front()==0) importedSheets.Nullify();
+                }
             } else {
                 require(kind!=opensolid_desktop::outputFrame, "Output frame must be the last step");
                 solid=opensolid_desktop::apply(solid,kind,values[i]);
@@ -191,7 +206,14 @@ struct History {
             ++i;
         }
         std::vector<TopoDS_Shape> shapes;
-        if (!solid.IsNull()) shapes.push_back(solid);
+        if (!solid.IsNull()) {
+            // Only a rebuilt knit solid owns the new section geometry.
+            // Never rewrite an imported checkpoint on a read or sheet edit.
+            if (std::any_of(steps.begin(),steps.end(),[](const OSHistoryStep &step){
+                    return step.kind==opensolid_desktop::knitSolidBody;
+                })) opensolid_desktop::refinePeriodicCuts(solid);
+            shapes.push_back(solid);
+        }
         if (!importedSheets.IsNull()) shapes.push_back(importedSheets);
         shapes.insert(shapes.end(),surfaces.begin(),surfaces.end());
         const auto shape=opensolid_desktop::group(shapes);
@@ -520,6 +542,49 @@ void display(const OSImportedBRepResult &data, const TopoDS_Shape &shape, std::o
     if (data.face_rgb) {
         out.write("OSC1", 4);
         for (size_t i = 0; i < data.face_descriptor_count; ++i) write(out, data.face_rgb[i]);
+    }
+    // ONS2 adds both expanded knot vectors to multi-span support records.
+    // Single-span records stay byte-compatible with ONS1.
+    std::ostringstream nets(std::ios::binary);
+    bool multi=false;
+    uint32_t ordinal=0;
+    for (TopExp_Explorer it(shape,TopAbs_FACE);it.More();it.Next(),++ordinal) {
+        if (sheets.Contains(it.Current())) continue;
+        BRepAdaptor_Surface s(TopoDS::Face(it.Current()),false);
+        if (s.GetType()!=GeomAbs_BSplineSurface ||
+            (s.IsVPeriodic() && s.IsUPeriodic()) || s.NbUPoles()+int(s.IsUPeriodic())>16 || s.NbVPoles()+int(s.IsVPeriodic())>16) continue;
+        const auto b=s.BSpline();
+        // Canonical cut at the native seam. Degree-fold seam knots need
+        // only the repeated first column to recover the clamped chart.
+        const int wrap=b->IsUPeriodic()?1:0,nu=b->NbUPoles()+wrap;
+        const int wrapV=b->IsVPeriodic()?1:0,nv=b->NbVPoles()+wrapV;
+        // Unclamped splines have no canonical corner frame in this format.
+        if (b->UMultiplicity(1)!=b->UDegree()+1-wrap || b->UMultiplicity(b->NbUKnots())!=b->UDegree()+1-wrap ||
+            b->VMultiplicity(1)!=b->VDegree()+1-wrapV || b->VMultiplicity(b->NbVKnots())!=b->VDegree()+1-wrapV) continue;
+        const bool extended=b->NbUKnots()>2 || b->NbVKnots()>2;
+        const int extra=extended ? 8+8*(nu+nv+b->UDegree()+b->VDegree()+2) : 0;
+        if (nets.tellp()>16*1024*1024-12-32*nu*nv-extra) {nets.str("");break;}
+        write(nets,ordinal);
+        write(nets,uint32_t(nu)|(extended?0x80000000u:0u));write(nets,uint32_t(nv));
+        for(int row=1;row<=nv;++row) for(int col=1;col<=nu;++col) {
+            const int j=row>b->NbVPoles()?1:row;
+            const int i=col>b->NbUPoles()?1:col;
+            const auto p=b->Pole(i,j);
+            for(double x:{p.X(),p.Y(),p.Z(),b->Weight(i,j)}) write(nets,x);
+        }
+        if(extended) {
+            multi=true;
+            write(nets,uint32_t(b->UDegree()));write(nets,uint32_t(b->VDegree()));
+            if(wrap) write(nets,b->UKnot(1));
+            for(int i=1;i<=b->NbUKnots();++i) for(int j=0;j<b->UMultiplicity(i);++j) write(nets,b->UKnot(i));
+            if(wrap) write(nets,b->UKnot(b->NbUKnots()));
+            if(wrapV) write(nets,b->VKnot(1));
+            for(int i=1;i<=b->NbVKnots();++i) for(int j=0;j<b->VMultiplicity(i);++j) write(nets,b->VKnot(i));
+            if(wrapV) write(nets,b->VKnot(b->NbVKnots()));
+        }
+    }
+    if(nets.tellp()>0) {
+        out.write(multi?"ONS2":"ONS1",4);write(out,uint32_t(nets.tellp()));out<<nets.str();
     }
     uint32_t id = 0;
     for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next(), ++id) {

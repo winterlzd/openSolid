@@ -3,9 +3,11 @@ package cad
 import (
 	"archive/zip"
 	"bufio"
+	"cmp"
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -65,67 +67,62 @@ func DetectInterference(asm *AssemblyDoc, res *AssemblyBuildResult, opts Interfe
 		pad = 1e-2
 	}
 
-	for i := 0; i < len(active); i++ {
-		for j := i + 1; j < len(active); j++ {
-			a, b := active[i], active[j]
-			if !boundsOverlapPad(a.BoundsMin, a.BoundsMax, b.BoundsMin, b.BoundsMax, pad) {
+	for i, j := range interferenceCandidates(active, pad) {
+		a, b := active[i], active[j]
+
+		overlapMesh := NewMesh()
+		var overlapVol float64
+		for _, mA := range a.WorldMeshes {
+			if mA == nil || len(mA.Tris) == 0 {
 				continue
 			}
-
-			overlapMesh := NewMesh()
-			var overlapVol float64
-			for _, mA := range a.WorldMeshes {
-				if mA == nil || len(mA.Tris) == 0 {
+			minA, maxA := mA.Bounds()
+			for _, mB := range b.WorldMeshes {
+				if mB == nil || len(mB.Tris) == 0 {
 					continue
 				}
-				minA, maxA := mA.Bounds()
-				for _, mB := range b.WorldMeshes {
-					if mB == nil || len(mB.Tris) == 0 {
-						continue
-					}
-					minB, maxB := mB.Bounds()
-					if !boundsOverlapPad(minA, maxA, minB, maxB, pad) {
-						continue
-					}
-					inter := Intersect(mA, mB)
-					if inter != nil && len(inter.Tris) > 0 {
-						v := inter.Volume()
-						if v > 0 {
-							if isSpuriousCylinderChordOverlap(mA, mB, inter) {
-								continue
-							}
-							overlapVol += v
-							overlapMesh.Append(inter)
+				minB, maxB := mB.Bounds()
+				if !boundsOverlapPad(minA, maxA, minB, maxB, pad) {
+					continue
+				}
+				inter := Intersect(mA, mB)
+				if inter != nil && len(inter.Tris) > 0 {
+					v := inter.Volume()
+					if v > 0 {
+						if isSpuriousCylinderChordOverlap(mA, mB, inter) {
+							continue
 						}
+						overlapVol += v
+						overlapMesh.Append(inter)
 					}
 				}
 			}
+		}
 
-			if overlapVol > volTol {
-				item := InterferenceItem{
+		if overlapVol > volTol {
+			item := InterferenceItem{
+				CompA:    a.Comp.ID,
+				CompB:    b.Comp.ID,
+				NameA:    a.Comp.Name,
+				NameB:    b.Comp.Name,
+				Severity: "interference",
+				Volume:   overlapVol,
+				Centroid: overlapMesh.CenterOfMass(),
+				Mesh:     overlapMesh.BuildTessellation(fmt.Sprintf("inter_%s_%s", a.Comp.ID, b.Comp.ID)),
+			}
+			out.Pairs = append(out.Pairs, item)
+			out.TotalVolume += overlapVol
+		} else if opts.IncludeCoincidence {
+			if touchPt, touching := checkMeshesTouching(a.WorldMeshes, b.WorldMeshes, 1e-2); touching {
+				out.Pairs = append(out.Pairs, InterferenceItem{
 					CompA:    a.Comp.ID,
 					CompB:    b.Comp.ID,
 					NameA:    a.Comp.Name,
 					NameB:    b.Comp.Name,
-					Severity: "interference",
-					Volume:   overlapVol,
-					Centroid: overlapMesh.CenterOfMass(),
-					Mesh:     overlapMesh.BuildTessellation(fmt.Sprintf("inter_%s_%s", a.Comp.ID, b.Comp.ID)),
-				}
-				out.Pairs = append(out.Pairs, item)
-				out.TotalVolume += overlapVol
-			} else if opts.IncludeCoincidence {
-				if touchPt, touching := checkMeshesTouching(a.WorldMeshes, b.WorldMeshes, 1e-2); touching {
-					out.Pairs = append(out.Pairs, InterferenceItem{
-						CompA:    a.Comp.ID,
-						CompB:    b.Comp.ID,
-						NameA:    a.Comp.Name,
-						NameB:    b.Comp.Name,
-						Severity: "coincident",
-						Volume:   0,
-						Centroid: touchPt,
-					})
-				}
+					Severity: "coincident",
+					Volume:   0,
+					Centroid: touchPt,
+				})
 			}
 		}
 	}
@@ -159,6 +156,77 @@ func DetectInterference(asm *AssemblyDoc, res *AssemblyBuildResult, opts Interfe
 		}
 	}
 	return out
+}
+
+// Index the axis with the largest extent relative to the average part.
+// Prefix maxima keep long parts visible even when many shorter ones end
+// before the query. Yield in document order to preserve pair and sum order.
+func interferenceCandidates(active []*ResolvedComponent, pad float64) func(func(int, int) bool) {
+	return func(yield func(int, int) bool) {
+		type interval struct {
+			lo, hi float64
+			index  int
+		}
+		var spans []interval
+		coord := func(v Vec3, k int) float64 { return [3]float64{v.X, v.Y, v.Z}[k] }
+		axis := 0
+		if len(active) >= 64 {
+			best := 0.0
+			for k := range 3 {
+				lo, hi, total := math.Inf(1), math.Inf(-1), 0.0
+				for _, rc := range active {
+					x, y := coord(rc.BoundsMin, k), coord(rc.BoundsMax, k)
+					lo, hi, total = min(lo, x), max(hi, y), total+y-x+pad
+				}
+				if score := (hi - lo) / total; score > best {
+					best, axis = score, k
+				}
+			}
+			spans = make([]interval, len(active))
+			for i, rc := range active {
+				spans[i] = interval{coord(rc.BoundsMin, axis), coord(rc.BoundsMax, axis) + pad, i}
+			}
+			slices.SortFunc(spans, func(a, b interval) int { return cmp.Compare(a.lo, b.lo) })
+			for i := 1; i < len(spans); i++ {
+				spans[i].hi = max(spans[i].hi, spans[i-1].hi)
+			}
+		}
+		var hits []int
+		for i, a := range active {
+			lo, hi := coord(a.BoundsMin, axis), coord(a.BoundsMax, axis)+pad
+			start, end := 0, len(spans)
+			if spans != nil {
+				start = sort.Search(len(spans), func(k int) bool { return spans[k].hi >= lo })
+				end = sort.Search(len(spans), func(k int) bool { return spans[k].lo > hi })
+			}
+			if spans == nil || end-start >= len(active)-i-1 {
+				for j := i + 1; j < len(active); j++ {
+					b := active[j]
+					if boundsOverlapPad(a.BoundsMin, a.BoundsMax, b.BoundsMin, b.BoundsMax, pad) && !yield(i, j) {
+						return
+					}
+				}
+				continue
+			}
+			hits = hits[:0]
+			for _, span := range spans[start:end] {
+				j := span.index
+				if j <= i {
+					continue
+				}
+				b := active[j]
+				if boundsOverlapPad(a.BoundsMin, a.BoundsMax, b.BoundsMin, b.BoundsMax, pad) {
+					hits = append(hits, j)
+				}
+			}
+			slices.Sort(hits)
+			for _, j := range hits {
+				if !yield(i, j) {
+					return
+				}
+			}
+		}
+	}
 }
 
 func boundsOverlapPad(minA, maxA, minB, maxB Vec3, pad float64) bool {

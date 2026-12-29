@@ -161,6 +161,30 @@ func TestSurfaceCoonsArcSplineMixedPatches(t *testing.T) {
 			}
 		}
 	}
+	for i, name := range []string{"v0", "u1", "v1", "u0"} {
+		for _, rev := range []bool{false, true} {
+			side, err := d.bridgeSide(f.ID, SurfaceBlendEnd{Side: name, Reverse: rev, Continuity: "G2"})
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			for _, u := range side.samples {
+				q, err := side.at(u, nil)
+				if err != nil {
+					t.Fatalf("side %s reverse=%v t=%g parts=%d: %v", name, rev, u, len(side.parts), err)
+				}
+				onMesh := false
+				for _, vertex := range b.Effects[f.ID].Verts {
+					if vertex.Dist(q.Point) < 1e-8 {
+						onMesh = true
+						break
+					}
+				}
+				if !onMesh {
+					t.Fatalf("side %d reverse=%v at %g missed preview: %v", i, rev, u, q.Point)
+				}
+			}
+		}
+	}
 	f.RationalPatch = false
 	requireMeshSurfaceOnly(t, d, d.Rebuild())
 }

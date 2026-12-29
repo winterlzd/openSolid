@@ -21,7 +21,7 @@ func partitionNativeParts(bodies []*Mesh, parts []displayPart) []displayPart {
 		if part.mesh == nil || part.metrics.Solids != 1 || part.metrics.SurfaceFaces != 0 {
 			return nil
 		}
-		actual, err := bodySupports(part.mesh)
+		actual, err := collectBodySupports(part.mesh)
 		if err != nil {
 			return nil
 		}

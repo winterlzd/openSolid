@@ -2,6 +2,7 @@
 
 #include <TopoDS_Shape.hxx>
 #include <array>
+#include <iosfwd>
 #include <vector>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Edge.hxx>
@@ -85,6 +86,7 @@ bool addPatchMoments(const TopoDS_Face &face, const gp_Pnt &pivot, GProp_GProps 
 bool offsetWallMoments(const TopoDS_Shape &local, std::array<double,10> &out);
 double sheetArea(const TopoDS_Shape &shape);
 TopoDS_Shape openSurface(const TopoDS_Shape &imported, const std::vector<double> &parameters);
+TopoDS_Shape readSplineSheet(std::istream &in, size_t length);
 TopoDS_Shape knitSolid(const std::vector<double> &parameters);
 TopoDS_Shape group(const std::vector<TopoDS_Shape> &shapes);
 TopoDS_Shape splitFreeSheets(TopoDS_Shape &base);
