@@ -161,6 +161,32 @@ func newInclinedDraft(pl Plane, ring []exactSeg, opts ExtrudeOptions, stop extru
 	return d, nil
 }
 
+// The directed depth on a pilot generator is (a-r*t)/(1-k*t),
+// where t is the radial projection on g. With positive final radius
+// it is greatest at t=-|g|. Keep a disposable cap beyond that point,
+// without extending short bores to the far side of the whole part.
+func (d *inclinedDraft) limitBoreOffsets(holes []arcDraftBore, stock float64) error {
+	g, axial := d.g.Len(), d.stop.speed
+	for i, hole := range holes {
+		a := d.h - d.g.Dot(hole.center.Sub(d.ref))
+		reach := (a + g*hole.radius) / (1 + d.k*g)
+		if !((a-g*hole.radius)*axial > surfaceJoinTol && reach+1e-7 < stock) {
+			return fmt.Errorf("倾斜终止未覆盖完整圆孔或圆孔超出拔模范围")
+		}
+		span := min(stock, reach+max(1e-4/axial, reach*1e-6))
+		holes[i].lo, holes[i].hi = min(0, d.k*span), max(0, d.k*span)
+	}
+	return nil
+}
+
+func (d *inclinedDraft) boundBores(holes []arcDraftBore) error {
+	stock := d.stock.stations[1].z - d.stock.stations[0].z
+	if err := d.limitBoreOffsets(holes, stock); err != nil {
+		return err
+	}
+	return d.stock.validateBores(holes)
+}
+
 func (f *Feature) inclinedStop(pl Plane) bool {
 	return (f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface") && len(f.TargetFaces) == 1 && f.TargetFaces[0].Normal.Unit().Cross(pl.Normal()).Len() >= 1e-12
 }

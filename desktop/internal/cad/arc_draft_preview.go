@@ -103,7 +103,7 @@ func (m *Mesh) previewArcDraft(sk *Sketch, opts ExtrudeOptions, stations []extru
 		if err != nil {
 			return true, err
 		}
-		if err := d.stock.checkBores(holes); err != nil {
+		if err := d.boundBores(holes); err != nil {
 			return true, err
 		}
 		return true, d.tessellate(m, sk.Plane, holes, wall, makeFaceID(id, "cap_bot"), makeFaceID(id, "cap_top"))

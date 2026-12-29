@@ -37,7 +37,7 @@ func (s draftSlice) transferMoments(m regionMoments) (float64, Vec3, error) {
 }
 
 func (d *inclinedDraft) moments(holes []arcDraftBore) (float64, Vec3, error) {
-	if err := d.stock.checkBores(holes); err != nil {
+	if err := d.boundBores(holes); err != nil {
 		return 0, Vec3{}, err
 	}
 	return integrateInclined(func(u float64) (float64, Vec3, error) {
@@ -91,15 +91,7 @@ func inclinedGeneratorMoments(pl Plane, r profileRegion, opts ExtrudeOptions, li
 	if err != nil {
 		return 0, Vec3{}, err
 	}
-	opts.Depth, err = toPlaneDepth(pl, r, opts.Reverse, d.sign*d.k, limit.point, limit.normal)
-	if err != nil {
-		return 0, Vec3{}, err
-	}
-	stations, err := opts.stations()
-	if err != nil {
-		return 0, Vec3{}, err
-	}
-	if _, err := sectionRows(pl, r, stations); err != nil {
+	if _, _, err := inclinedGeneratorRows(pl, r, opts, limit); err != nil {
 		return 0, Vec3{}, err
 	}
 	velocity := make([][]Vec2, len(r))

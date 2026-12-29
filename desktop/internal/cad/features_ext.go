@@ -303,6 +303,22 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 func extrudeToInclinedPlane(s *Sketch, opts ExtrudeOptions, id string, sn, tn, target Vec3) (*Mesh, error) {
 	opts.Depth = 1
 	opts.inclined = &extrusionLimit{point: target, normal: tn, speed: sn.Dot(tn)}
+	if opts.Draft != 0 && !opts.Thin && s.hasProfileEntity(EntityCircle) {
+		if regions, err := s.profileRegions(); err == nil {
+			for _, r := range regions {
+				if !ordinaryPilotRegion(r) {
+					continue
+				}
+				rows, _, err := inclinedGeneratorRows(s.Plane, r, opts, *opts.inclined)
+				if err != nil {
+					return nil, err
+				}
+				for _, row := range rows {
+					opts.Depth = min(opts.Depth, row[1].plane.Origin.Dist(row[0].plane.Origin))
+				}
+			}
+		}
+	}
 	return ExtrudeSketchTagged(s, opts, id)
 }
 
@@ -325,10 +341,10 @@ func (m *Mesh) projectInclinedGenerators(s *Sketch, opts ExtrudeOptions, id stri
 				continue
 			}
 			a, b, c := tr[0], tr[1], tr[2]
-			if math.Abs(m.Verts[a].Sub(m.Verts[c]).Dot(sn)) < 0.5 {
+			if math.Abs(m.Verts[a].Sub(m.Verts[c]).Dot(sn)) < opts.Depth/2 {
 				continue
 			}
-			if math.Abs(m.Verts[a].Sub(m.Verts[b]).Dot(sn)) < 0.5 {
+			if math.Abs(m.Verts[a].Sub(m.Verts[b]).Dot(sn)) < opts.Depth/2 {
 				a = b
 			}
 			if opts.Reverse {
@@ -338,10 +354,10 @@ func (m *Mesh) projectInclinedGenerators(s *Sketch, opts ExtrudeOptions, id stri
 		}
 	}
 	for i, p := range m.Verts {
-		if p.Sub(s.Plane.Origin).Dot(sn) < 0.5 {
+		if p.Sub(s.Plane.Origin).Dot(sn) < opts.Depth/2 {
 			continue
 		}
-		base, v := p.Sub(sn), sn
+		base, v := p.Sub(sn.Scale(opts.Depth)), sn
 		if generators != nil {
 			var ok bool
 			base, ok = generators[i]

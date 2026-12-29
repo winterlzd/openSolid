@@ -16,6 +16,7 @@ type arcDraftBore struct {
 	center Vec2
 	radius float64
 	side   [2]TopoID // preview walls in increasing sketch Z
+	lo, hi float64   // signed outer offsets over this cutter's axial span
 }
 
 // Require the two half arcs of a single clockwise circle. In particular,
@@ -33,19 +34,29 @@ func exactArcDraftBores(rings [][]exactSeg) ([]arcDraftBore, error) {
 	return holes, nil
 }
 
+func setBoreOffsets(holes []arcDraftBore, lo, hi float64) {
+	for i := range holes {
+		holes[i].lo, holes[i].hi = lo, hi
+	}
+}
+
 // A bore shrinks as the outer supports move out. The smallest offset
 // is the worst case for all mutual and exterior clearances, whereas
 // the largest controls bore collapse. Check each pair only once even
 // when the profile has many arcs.
-func validateDraftBores(lo, hi float64, holes []arcDraftBore) error {
+func validateDraftBores(holes []arcDraftBore) error {
 	if len(holes) > 256 {
 		return fmt.Errorf("圆弧拔模最多支持 256 个内孔")
 	}
 	for i, h := range holes {
-		if !isFinite(h.radius) || !isFiniteVec2(h.center) || h.radius-hi <= exactGeomTol {
+		if !isFinite(h.radius) || !isFiniteVec2(h.center) || !isFinite(h.lo) || !isFinite(h.hi) ||
+			h.lo > h.hi || h.radius-h.hi <= exactGeomTol {
 			return fmt.Errorf("拔模使圆孔半径消失")
 		}
 		for _, other := range holes[:i] {
+			// With a sloping cap, both cutters coexist only over the
+			// shorter span. Their common minimum offset bounds both radii.
+			lo := max(h.lo, other.lo)
 			if h.center.Dist(other.center) <= h.radius+other.radius-2*lo+surfaceJoinTol {
 				return fmt.Errorf("拔模使圆孔重叠或相切")
 			}
@@ -59,7 +70,8 @@ func checkArcDraftBores(center Vec2, radius float64, cuts []arcDraftCut, station
 	for _, st := range stations {
 		lo, hi = min(lo, st.offset), max(hi, st.offset)
 	}
-	if err := validateDraftBores(lo, hi, holes); err != nil {
+	setBoreOffsets(holes, lo, hi)
+	if err := validateDraftBores(holes); err != nil {
 		return err
 	}
 	for _, h := range holes {

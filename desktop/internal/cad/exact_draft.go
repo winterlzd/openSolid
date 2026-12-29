@@ -196,7 +196,6 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 		return empty, fmt.Errorf("拔模精确重建需要有限深度拉伸")
 	}
 	opts := f.draftOptions()
-	var clip []float64
 	if len(rings) == 0 {
 		return empty, fmt.Errorf("拔模需要封闭轮廓")
 	}
@@ -212,43 +211,26 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 			if f.EndCondition == "upToVertex" || f.Both || f.Midplane || len(f.TargetFaces) != 1 {
 				return empty, err
 			}
-			face := f.TargetFaces[0]
-			if face.SurfaceKind != "" && face.SurfaceKind != SurfacePlane || !isFiniteVec3(face.Normal) || !isFiniteVec3(face.Point) || face.Normal.Len() < 1e-9 {
-				return empty, err
-			}
-			axis, n, point := s.Plane.Normal(), face.Normal.Unit(), face.Point
+			axis := s.Plane.Normal()
 			if f.Reverse {
 				axis = axis.Scale(-1)
 			}
-			if axis.Dot(n) < 0 {
-				n = n.Scale(-1)
-			}
-			if n.Cross(axis).Len() < 1e-12 || n.Dot(axis) < 1e-9 {
+			limit, limitErr := f.extrusionLimit(axis)
+			if limitErr != nil || limit.normal.Cross(axis).Len() < 1e-12 || limit.speed < 1e-9 {
 				return empty, err
 			}
 			if segment || multiArc {
-				limit, err := f.extrusionLimit(axis)
-				if err != nil {
-					return empty, err
-				}
 				d, err := newInclinedDraft(s.Plane, rings[0], opts, limit)
 				if err != nil {
 					return empty, err
 				}
 				return d.exact(s.Plane, rings[1:], f.solidMode())
 			}
-			if f.EndCondition == "offsetFromSurface" {
-				point = point.Sub(n.Scale(f.Depth))
-			}
-			slope := math.Tan(f.Draft * math.Pi / 180)
-			if f.DraftOutward {
-				slope = math.Abs(slope)
-			}
-			opts.Depth, err = toPlaneDepth(s.Plane, rings, f.Reverse, slope, point, n)
+			rows, _, err := inclinedGeneratorRows(s.Plane, rings, opts, limit)
 			if err != nil {
 				return empty, err
 			}
-			clip = []float64{ruledToPlane, 0, 0, f.solidMode(), point.X, point.Y, point.Z, n.X, n.Y, n.Z}
+			return draftRowStep(rows, f.solidMode(), &limit)
 		}
 	default:
 		return empty, fmt.Errorf("拔模暂不支持终止条件 %q", f.EndCondition)
@@ -281,12 +263,17 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 	if err != nil {
 		return empty, err
 	}
-	values, err := encodeRuledContours(rows, f.solidMode())
+	return draftRowStep(rows, f.solidMode(), nil)
+}
+
+func draftRowStep(rows [][]surfaceSection, mode float64, stop *extrusionLimit) (ExactStep, error) {
+	values, err := encodeRuledContours(rows, mode)
 	if err != nil {
-		return empty, err
+		return ExactStep{}, err
 	}
-	if clip != nil {
-		values = append(clip, values...)
+	if stop != nil {
+		p, n := stop.point, stop.normal
+		values = append([]float64{ruledToPlane, 0, 0, mode, p.X, p.Y, p.Z, n.X, n.Y, n.Z}, values...)
 	}
 	return ExactStep{Kind: exactRuledSolid, Values: values}, nil
 }

@@ -22,7 +22,7 @@ func (d *inclinedDraft) samples(end draftSlice, holes []arcDraftBore) ([]int, fl
 		n := max(8, int(math.Ceil(80*sweep/math.Pi)))
 		r := max(e.radius, end.edges[i].radius)
 		for _, h := range holes {
-			gap := (e.radius - h.radius - e.center.Dist(h.center) + 2*d.stock.lo) / stretch
+			gap := (e.radius - h.radius - e.center.Dist(h.center) + 2*h.lo) / stretch
 			for r*(1-math.Cos(sweep/(2*float64(n)))) >= gap/2 {
 				if n >= 1024 {
 					return nil, 0, fmt.Errorf("倾斜终止圆孔与外壁间隙过小，无法可靠显示")

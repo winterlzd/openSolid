@@ -235,13 +235,17 @@ func (d convexDraft) certifyCorner(i int, a, b float64, pa, pb Vec2, depth int) 
 }
 
 func (d convexDraft) checkBores(holes []arcDraftBore) error {
-	lo, hi := d.lo, d.hi
-	if err := validateDraftBores(lo, hi, holes); err != nil {
+	setBoreOffsets(holes, d.lo, d.hi)
+	return d.validateBores(holes)
+}
+
+func (d convexDraft) validateBores(holes []arcDraftBore) error {
+	if err := validateDraftBores(holes); err != nil {
 		return err
 	}
 	for _, e := range d.edges {
 		for _, h := range holes {
-			if !(draftClearance(e, h.center, lo) > h.radius-lo+surfaceJoinTol) {
+			if !(draftClearance(e, h.center, h.lo) > h.radius-h.lo+surfaceJoinTol) {
 				return fmt.Errorf("圆弧拔模使圆孔与外壁相交或相切")
 			}
 		}
