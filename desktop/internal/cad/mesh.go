@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"encoding/binary"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"math"
+	"math/bits"
 	"slices"
 	"sort"
 )
@@ -240,27 +242,48 @@ type edgeIncidence struct {
 }
 
 func triangleEdges(tris []Tri) []edgeIncidence {
+	return indexTriangleEdges(len(tris), func(i int) Tri { return tris[i] })
+}
+
+// The index stores only one-based offsets into the output. At most three
+// new edges per triangle leave at least a quarter of the slots empty, even
+// for triangle soup. Linear probing always verifies both vertex indices.
+func indexTriangleEdges(count int, triangle func(int) Tri) []edgeIncidence {
 	// Preserve first-seen orientation and the first two adjacent triangles
 	// (also for non-manifold input), without allocating a slice per edge.
-	edgeMap := make(map[edgeKey]int, len(tris)*2)
-	incidences := make([]edgeIncidence, 0, len(tris)*3/2)
-
-	for ti, t := range tris {
-		for k := 0; k < 3; k++ {
-			a, b := t[k], t[(k+1)%3]
-			key := makeEdgeKey(a, b)
-			if idx, ok := edgeMap[key]; !ok {
-				edgeMap[key] = len(incidences)
-				incidences = append(incidences, edgeIncidence{a, b, ti, -1, false})
-			} else if incidences[idx].second < 0 {
-				incidences[idx].second = ti
-			} else {
-				incidences[idx].multiple = true
+	seed := maphash.MakeSeed()
+	slots := make([]int, 4*count)
+	edges := make([]edgeIncidence, 0, count*3/2)
+	for ti := range count {
+		t := triangle(ti)
+		for k, a := range t {
+			b := t[(k+1)%3]
+			hash := maphash.Comparable(seed, makeEdgeKey(a, b))
+			slot, _ := bits.Mul64(hash, uint64(len(slots))) // scale to [0, len(slots))
+			for {
+				idx := slots[slot]
+				if idx == 0 {
+					edges = append(edges, edgeIncidence{a, b, ti, -1, false})
+					slots[slot] = len(edges)
+					break
+				}
+				e := &edges[idx-1]
+				if e.a == a && e.b == b || e.a == b && e.b == a {
+					if e.second < 0 {
+						e.second = ti
+					} else {
+						e.multiple = true
+					}
+					break
+				}
+				slot++
+				if slot == uint64(len(slots)) {
+					slot = 0
+				}
 			}
 		}
 	}
-
-	return incidences
+	return edges
 }
 
 // EdgeHealth distinguishes an open boundary from zero-thickness contact.

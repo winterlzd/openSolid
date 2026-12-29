@@ -15,6 +15,16 @@ func canPatternExactly(k FeatureKind) bool {
 	}
 }
 
+// The service and older files can pair "both" with Both=true. Accept
+// this spelling exactly where the preview already builds both sides.
+// A stray alias without its flag still fails the end-condition check.
+func (f *Feature) exactExtrusionEnd() string {
+	if f.EndCondition == "both" && f.Both {
+		return "twoDir"
+	}
+	return f.EndCondition
+}
+
 // targetDepth consumes the same resolved target as the preview. A ray cast
 // into the preview mesh must never be used as an exact termination plane.
 func targetDepth(sk *Sketch, f *Feature) (float64, error) {

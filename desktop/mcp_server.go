@@ -180,7 +180,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "First save needs path.",
+		Description: "Files. First save needs path.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -279,20 +279,20 @@ func (a *mcpAdapter) registerTools() {
 				"offset":           numT,
 				// Draft, secondary dimensions and profile kinds are documented
 				// by inspect schema so the default handshake stays compact.
-				"profile":      objT,
-				"draft":        numT,
-				"depth":        numT,
-				"radius":       numT,
-				"distance":     numT,
-				"thickness":    numT,
-				"edgeTopoIds":  strArr,
-				"edgeFilter":   strT,
-				"faceTopoIds":  strArr,
-				"merge":        boolT,
-				"strict":       boolT,
-				"requireExact": boolT,
-				"name":         strT,
-				"params":       objT,
+				"profile":        objT,
+				"targetVertexId": strT,
+				"depth":          numT,
+				"radius":         numT,
+				"distance":       numT,
+				"thickness":      numT,
+				"edgeTopoIds":    strArr,
+				"edgeFilter":     strT,
+				"faceTopoIds":    strArr,
+				"merge":          boolT,
+				"strict":         boolT,
+				"requireExact":   boolT,
+				"name":           strT,
+				"params":         objT,
 			},
 		},
 	}, a.handleCreateFeature)

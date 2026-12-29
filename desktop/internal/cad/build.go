@@ -163,6 +163,12 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 					}
 					face := m.Faces[sideID]
 					face.profileSource = spans.wallSource(s, loops[li], segIdxs, opts.Thin)
+					// Keep the original :dir2 ordinal on the first rebuild of
+					// old parts. Bind future edits to physical sides of the
+					// sketch, even when the primary direction is reversed.
+					if len(stations) == 3 && face.profileSource != "" {
+						face.profileSource = splitDraftPrefix(band-1) + face.profileSource
+					}
 					m.Faces[sideID] = face
 					for _, i := range segIdxs {
 						j := (i + 1) % len(l0)

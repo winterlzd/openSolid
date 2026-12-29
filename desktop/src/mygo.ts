@@ -2184,6 +2184,7 @@ export interface FeatureInput {
   thickness: number;
   faces: FaceRef[];
   targetFaces?: FaceRef[];
+  targetVertex?: EdgeRef;
   bendRadius?: number;
   pathSketchId: string;
   secondSketchId: string;
@@ -3207,6 +3208,7 @@ export interface ProjectedViewResult {
  * than silently reusing the old, now incomplete set of projected edges.
  */
 export interface ProjectionRef {
+  startVertexId?: TopoID;
   vertexId?: TopoID;
   endpoint?: string;
   endpointAxis?: Vec3;
@@ -3371,6 +3373,8 @@ export interface RefPlaneView {
 
 /** RefPoint is a reference point in 3D model space. */
 export interface RefPoint {
+  /** StartVertexID fixes the sense of an interior arc-length fraction. */
+  startVertexId?: TopoID;
   vertexId?: TopoID;
   /** xyz, edge, center, planes, axisPlane, axes */
   kind?: string;

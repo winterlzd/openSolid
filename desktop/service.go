@@ -156,6 +156,7 @@ type FeatureInput struct {
 	Thickness        float64               `json:"thickness"`
 	Faces            []cad.FaceRef         `json:"faces"`
 	TargetFaces      []cad.FaceRef         `json:"targetFaces,omitempty"`
+	TargetVertex     *cad.EdgeRef          `json:"targetVertex,omitempty"`
 	BendRadius       float64               `json:"bendRadius,omitempty"`
 	PathSketchID     string                `json:"pathSketchId"`
 	SecondSketchID   string                `json:"secondSketchId"`
@@ -3512,6 +3513,18 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		ref := *in.MirrorPlaneFace
 		f.MirrorPlaneFace = &ref
 	}
+	// Only the pick crosses the viewport boundary. Persist the verified
+	// vertex name so edits rebuild against the feature's actual inputs.
+	if in.TargetVertex != nil {
+		if f.Kind != cad.FeatExtrude || in.EndCondition != "upToVertex" || len(in.TargetFaces) > 0 {
+			return nil, fmt.Errorf("请选择一个拉伸终止顶点")
+		}
+		ref, err := t.partBuild.VertexReference(*in.TargetVertex)
+		if err != nil {
+			return nil, err
+		}
+		f.TargetFaces = []cad.FaceRef{ref}
+	}
 	switch in.EndCondition {
 	case "through":
 		f.Through = true
@@ -3583,6 +3596,20 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	case cad.FeatExtrude:
 		if in.SketchID == "" {
 			return nil, fmt.Errorf("请选择草图")
+		}
+		if f.EndCondition == "upToVertex" {
+			if f.Both || f.Through || f.Midplane || f.Draft2 != 0 || len(f.TargetFaces) != 1 {
+				return nil, fmt.Errorf("到顶点需要单向拉伸和一个终止顶点")
+			}
+			// Retain legacy coordinate limits on edits of the same feature.
+			// A new selection always needs a verifiable authoring name.
+			ref := f.TargetFaces[0]
+			if ref.TopoID == "" {
+				old := t.partDoc.Feature(existingID)
+				if old == nil || old.EndCondition != "upToVertex" || len(old.TargetFaces) != 1 || old.TargetFaces[0] != ref {
+					return nil, fmt.Errorf("请在模型上选择带拓扑标识的终止顶点")
+				}
+			}
 		}
 		needsBlindDepth := f.EndCondition == "" || f.EndCondition == "blind" || f.EndCondition == "midplane" || f.EndCondition == "both" || f.EndCondition == "twoDir"
 		if needsBlindDepth && in.Depth <= 0 {

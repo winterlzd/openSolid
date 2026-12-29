@@ -1120,7 +1120,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 参考点与装夹坐标系
 
-`ref_geom` 的 `action=point` 可用 `kind=xyz` 与 `origin:[x,y,z]`，或 `kind=edge` 与直边 `edgeTopoId` 及 `datum:{fraction:0.5}`（0 到 1），或 `kind=center` 与圆／圆弧 `edgeTopoId`。交点使用 `datum.refs` 传引用 ID。按三平面、两轴、轴与平面的顺序，分别为 `planes`、`axes`、`axisPlane`。有歧义或不相交时返回错误。
+`ref_geom` 的 `action=point` 可用 `kind=xyz` 与 `origin:[x,y,z]`，或 `kind=edge` 与直边或可追踪圆弧的 `edgeTopoId` 及 `datum:{fraction:0.5}`（0 到 1，圆弧按弧长计），或 `kind=center` 与圆／圆弧 `edgeTopoId`。交点使用 `datum.refs` 传引用 ID。按三平面、两轴、轴与平面的顺序，分别为 `planes`、`axes`、`axisPlane`。有歧义或不相交时返回错误。
 
 `action=frame` 的 `datum` 包含 `originId`（默认全局原点）、`xRef`、`yRef`（X/Y/Z、参考轴 ID 或参考点 ID）和可选 `flipX`、`flipY`。优先保留 X 方向。对点或坐标系传 `id` 和完整定义可保留 ID 更新，删除用 `action=delete_datum`。使用坐标系 ID 作为 `plane` 即可在其 XY 面建模，不叠加偏移。
 
@@ -1144,7 +1144,17 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 {"what":"references","kind":"history","id":"f4:cap_top"}
 ```
 
-`events` 按特征顺序给出 `generated`、`split`、`replaced`、`deleted`，最后追加相邻两次重建中核实的 `merged` 事件。`featureId` 限定产生变化的特征，`start/limit` 按事件分页，每页最多 64 条。用 `inspect` 的 `{"what":"edges","limit":8}` 取得边的 `topoId`，可核对的直线端点另有 `startVertexId`、`endVertexId`。将其中一个值作为 `history` 查询的 `id`，即可查看对应的支撑面事件和该边或顶点的 `resolution`。顶点须有三个独立平面与实际相接的边。保存含持久顶点的参考点或投影时，零件格式升级到 v46。
+`events` 按特征顺序给出 `generated`、`split`、`replaced`、`deleted`，最后追加相邻两次重建中核实的 `merged` 事件。`featureId` 限定产生变化的特征，`start/limit` 按事件分页，每页最多 64 条。用 `inspect` 的 `{"what":"edges","limit":8}` 取得边的 `topoId`，可核对的直边、圆弧和轮廓交线端点另有 `startVertexId`、`endVertexId`。将其中一个值作为 `history` 查询的 `id`，即可查看对应的支撑面事件和该边或顶点的 `resolution`。三平面顶点仍使用 v46 命名。拉伸轮廓的端面和两张解析侧壁可共同定位圆弧端点。三个支撑相同时，`|rim+`、`|rim-` 按截面方向区分两个交点。相切、分裂、重复或四面相交时不自动给出顶点名称。带这种顶点或弧长起点的文件需要 v54。
+
+在 `create_feature` 或 `build_part` 的 `feature` 操作中传 `targetVertexId`，即可按该顶点在拉伸轴上的投影确定终止位置。例如在[透镜样例](testdata/advanced/lens-draft.json)之后，从上端面圆弧取实际的 `startVertexId` 填入下例。新矩形的面积是 6 mm²，深度随透镜变化。此处使用 Front 草图平面。
+
+```json
+{"kind":"extrude","plane":"front","profile":{"kind":"rect","center":[24,3],"width":3,"height":2},"merge":false,"targetVertexId":"<startVertexId>"}
+```
+
+`targetVertexId` 隐含 `endCondition:"upToVertex"`，不能同时指定终止面、贯穿、中面或方向 2。`inspect what="features"` 返回原始 ID 和当前 `targetPoint`。`manage_feature action="update"` 可以在 `params` 中改选顶点，或用 `{"endCondition":"blind","depth":3}` 改回固定深度。保存的特征只依赖顶点名称和历史，不依赖视口边线编号。
+
+查看 `inspect what="schema" kind="edge_point"` 获取参考点参数。比例 0、1 对应端点，其他比例从持久起点沿弧长计算。轮廓侧壁的非圆弧分支交线只接受端点。用 `inspect what="references"` 核对 `vertexId` 或 `startVertexId`。丢失起点时可从原边的两个端点中重选，用 `manage_feature action="repair"` 单独修复，比例不变。
 
 `resolution.status` 可为 `unchanged`、`remapped`、`support_split`、`merged` 或 `support_missing`。一对一替换时可读 `newTopoId`。分裂后仅剩一个子项，或在连续两次重建中确认分裂子面合回原平面时，都需要人工核对 `candidates`，候选过多时另给 `candidateCount`。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。
 
@@ -2251,11 +2261,13 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 `extrude` 可用 `targetFaceTopoId` 和 `endCondition:"upToSurface"` 指定倾斜终止平面。使用 `"offsetFromSurface"` 时，`depth` 是沿终止平面法向留出的距离。椭圆、闭合样条、二次曲线加弦和圆弧槽支持单向、无拔模、非薄壁拉伸。只有整个轮廓位于终止面起始侧时才能完成。可用 `inspect what:"features"` 核对 `targetFaceTopoId` 与原始目标面的 `targetPlane.point`、`targetPlane.normal`。
 
-[圆弓拔模示例](testdata/advanced/arc-draft.json)可直接作为 `build_part` 参数。半径 10 mm 的半圆截面内有一个半径 2 mm 的圆孔，拉伸 5 mm，拔模角为 8°，预期体积约 835.30741 mm³。也可对圆和割线使用 `contourPoints` 选单侧后设置 `draft`。单条圆弧可与 1 至 32 条直边围成凸轮廓，允许一个连续斜率、平行端面和完整圆孔。不要把圆弓当作内孔。
+[圆弓拔模示例](testdata/advanced/arc-draft.json)可直接作为 `build_part` 参数。半径 10 mm 的半圆截面内有一个半径 2 mm 的圆孔，拉伸 5 mm，拔模角为 8°，预期体积约 835.30741 mm³。也可对圆和割线使用 `contourPoints` 选单侧后设置 `draft`。单条圆弧可与 1 至 32 条直边围成凸轮廓，允许平行端面和完整圆孔。不要把圆弓当作内孔。
 
 [带偏心孔的透镜拔模](testdata/advanced/lens-draft.json)可直接交给 `build_part`。在 `profile` 中用 `{"kind":"lens","a":[-6,0],"b":[6,0],"radius":10}` 取两圆盘的相交部分。`a`、`b` 是两个圆心，`radius` 是第一半径，第二半径 `radius2` 默认与第一半径相同。两圆必须有两个独立的交点。示例另带半径 1.4 mm 的圆孔，拉伸 5 mm，拔模 8°，精确体积约 497.28630 mm³。
 
-可改用 `profile.kind="chain"` 或在现有草图上用 `contourPoints`，选择含至少两段凸圆弧的闭合截面。多弧拔模允许最多 32 条直边与圆弧，角点须严格凸且不相切。可带完整圆孔，端面平行，采用单一斜率。倾斜终止、薄壁、通孔式无限拔模、角点消失或孔穿出外壁会被拒绝。`inspect what="edges"` 返回的两条相对交线带有不同的 `@j+`、`@j-` 后缀，测量和曲面混接应使用完整的 `topoId` 与 `supportFaces`。用 `inspect what="features"` 可核对 `draft` 和 `midplane`。
+可改用 `profile.kind="chain"` 或在现有草图上用 `contourPoints`，选择含至少两段凸圆弧的闭合截面。多弧拔模允许最多 32 条直边与圆弧，角点须严格凸且不相切。可带完整圆孔，端面平行。倾斜终止、薄壁、通孔式无限拔模、角点消失或孔穿出外壁会被拒绝。`inspect what="edges"` 返回的两条相对交线带有不同的 `@j+`、`@j-` 后缀，测量和曲面混接应使用完整的 `topoId` 与 `supportFaces`。用 `inspect what="features"` 可核对 `draft` 和 `midplane`。
+
+[双向透镜拔模](testdata/advanced/lens-split-draft.json)在同一草图两侧设置 `both:true`、`depth:5`、`depth2:3`、`draft:8`、`draft2:12`。也可用 `endCondition:"twoDir"` 启用方向 2。`depth2` 省略时沿用主深度。第一角以草图正法向为基准，`reverse:true` 会反转主方向。`draft2` 非零时以第二侧向外的距离为基准，正值使外壁扩张、孔收缩。零值延续第一侧斜率。斜率不同才在中性面形成腰线。示例体积约 791.16471 mm³，有两个端面和六个锥面。用 `manage_feature action="update"` 修改第二角度，或传 `params:{"both":false}` 退出双向模式。
 
 [偏心切除与缩放示例](testdata/advanced/scale-after-cut.json)先做偏心通孔，再放大两倍并在右侧壁打盲孔。`scaleFactor` 是统一比例。`scaleX`、`scaleY`、`scaleZ` 可分别设定，省略的轴沿用统一比例。请为每根轴提供有效正数。每个逻辑实体绕自己的体积质心缩放。多区域或成组阵列共用质心，阵列创建时选择 `individualBodies:true` 可让各副本独立缩放。若切除、合并等使质心需要重新积分，工作进程会测量此前的 B-Rep，成功后才会验证依赖它的特征。严格检查请使用 `requireExact:true` 和 `inspect what:"rebuild"`。若多组实体的解析支撑无法唯一配对，检查选区或调整分组。
 

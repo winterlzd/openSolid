@@ -10,6 +10,7 @@ import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model
 import "./macos.css";
 import { filterKeys, filterLabels, renderFilterBar } from "./selection_filters";
 import { defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
+import { extrusionInput, extrusionTarget, missingLimit, pickingLimit } from "./extrusion_limits";
 import "./windows.css";
 import "./cad-popups.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
@@ -835,7 +836,34 @@ const vp = new Viewport(canvas, overlay, {
       return;
     }
 
-    if ((draft?.kind === "extrude" || draft?.kind === "revolve") && !draft.thin && ev.button === 0 && draft.endCondition !== "upToSurface") {
+    if (evalPanel === "datum" && datumEditor?.pickingEdgePoint && ev.button === 0) {
+      handlePartViewportPick(vp.pickProjectionSource(ev.x, ev.y), ev);
+      return;
+    }
+    const limit = draft && pickingLimit(draft);
+    if (draft && limit && ev.button === 0) {
+      const hit = limit === "vertex" ? vp.pickProjectionSource(ev.x, ev.y) : vp.pickAt(ev.x, ev.y, "face");
+      const item = hit && pickToSelectionItem(hit);
+      if (limit === "vertex") {
+        if (item?.kind !== "vertex" || !item.edgeRef?.endpoint || !item.edgeRef.topoId) {
+          showToast(t("在视口单击实体边线的端点"), true);
+          return;
+        }
+        draft = { ...draft, targetVertex: item.edgeRef, targetFaces: undefined };
+      } else {
+        const face = snap.bodies.find(b => b.id === item?.bodyId)?.faceGroups?.find(f => f.topoId === item?.topoId);
+        if (item?.kind !== "face" || !item.faceRef || !item.topoId || !face?.planar) {
+          showToast(t("在视口单击实体上的平面"), true);
+          return;
+        }
+        draft = { ...draft, targetFaces: [{ ...item.faceRef, topoId: item.topoId }], targetVertex: undefined };
+      }
+      applyViewportSelection([item], true);
+      schedulePreview();
+      renderProps();
+      return;
+    }
+    if ((draft?.kind === "extrude" || draft?.kind === "revolve") && !draft.thin && ev.button === 0) {
       const profiles = pickableProfiles(snap.sketches, draft.sketchId, draft.profileSketchIds);
       const primary = profiles[0];
       const hit = primary && vp.rayOnWorldPlane(ev.x, ev.y, sketchPlane(primary));
@@ -4217,13 +4245,19 @@ function renderProps() {
           selectedFace = null;
           vp.setSelection([]);
         }
+        if (draft?.kind === "extrude" && ("endCondition" in patch || "targetFaces" in patch || "targetVertex" in patch)) {
+          vpSelection = [];
+          selectedFace = null;
+          selectedEdges = [];
+          vp.setSelection([]);
+        }
         const previous = draft;
         draft = { ...draft!, ...patch };
         // Keep queued picks across an independent parameter edit. A new
         // sketch, selection or tool takes precedence over a pending click.
         if (pendingProfilePick && pendingProfilePick.target === previous && !resetRegions &&
           !("contourIds" in patch || "profileSketchIds" in patch || "thin" in patch ||
-            "kind" in patch || "activeSlot" in patch)) {
+            "kind" in patch || "activeSlot" in patch || "endCondition" in patch)) {
           pendingProfilePick.target = draft;
         }
         if ((draft.plastic||draft.wall) && patch.faces) showSupportSelection(patch.faces);
@@ -4862,7 +4896,8 @@ function syncSelectionFilterToDraft(d: FeatureDraft | null) {
   if (wmDraft && (wmDraft.kind === "gusset" || wmDraft.kind === "weldBead" || wmDraft.kind === "endCap"
     || (wmDraft.kind === "weldmentTrim" && wmDraft.toolKind === "face"))) filter = "face";
   if (d) {
-    if (d.plastic || d.wall) filter = "face";
+    if (d.kind === "extrude") filter = pickingLimit(d) ?? "all";
+    else if (d.plastic || d.wall) filter = "face";
     else if (d.kind === "fillet" && d.filletType === "full_round") filter = "face"; // port-part-adv
     else if (d.kind === "fillet" || d.kind === "chamfer") filter = "edge";
     else if (d.kind === "shell" || d.kind === "draft" || d.kind === "replaceFace" || d.kind === "moveFace" || d.kind === "deleteFace" || d.kind === "dome" || d.kind === "wrap" || d.kind === "splitLine" || d.kind === "thread") filter = "face"; // port-part-adv
@@ -4938,6 +4973,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
     refPlaneId: d.refPlaneId,
     refAxisId: d.refAxisId,
   }); // port-part-adv
+  if (d.kind === "extrude") return { ...input, ...extrusionInput(d) };
   if (d.kind === "pipe") return pipeInput(d,input);
   if (d.kind === "loft") {
     const ids = d.profileSketchIds?.length ? d.profileSketchIds : [d.sketchId,d.secondSketchId];
@@ -4949,6 +4985,7 @@ function draftToFeatureInput(d: FeatureDraft): FeatureInput {
 }
 
 function buildHandleForDraft(d: FeatureDraft) {
+  if (extrusionTarget(d) || d.endCondition === "upToNext") return null;
   if (!snap || (d.kind !== "extrude" && (d.kind !== "surfaceExtrude" || d.midplane)) || d.through) return null;
   const sk = snap.sketches.find((s) => s.id === d.sketchId);
   if (!sk) return null;
@@ -5047,6 +5084,7 @@ function showPlasticReport(message:string,warn=false) {
 }
 
 function parameterPreviewReady(d:FeatureDraft) {
+  if (missingLimit(d)) return false;
   if (d.plastic || d.wall) {
     if (!validMechanicalFields()) return false;
     if (d.wall) return !!d.wall.faceTopoId || !!d.wall.wholeBody;
@@ -5325,6 +5363,10 @@ async function commitFeature() {
   if (pendingProfilePick?.target === draft) {pendingProfilePick.accept = true;return}
   if (draft.plastic && !validMechanicalFields(true)) return;
   if (missingRegion(draft)) { showToast("请至少选择一个封闭区域", true); return; }
+  if (missingLimit(draft)) {
+    showToast(t(extrusionTarget(draft) === "vertex" ? "在视口单击实体边线的端点" : "在视口单击实体上的平面"), true);
+    return;
+  }
   const current = draft;
   const task = { docId: snap.docId, revision: snap.revision };
   rebuilding = task;

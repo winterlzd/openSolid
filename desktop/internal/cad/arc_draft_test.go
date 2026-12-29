@@ -96,7 +96,7 @@ func TestArcDraftPreviewAndPlane(t *testing.T) {
 }
 
 func TestArcDraftRefusesUnsupported(t *testing.T) {
-	for _, kind := range []string{"tangent", "disjoint", "dual", "inclined", "hole", "chordHole", "gap", "through"} {
+	for _, kind := range []string{"tangent", "disjoint", "dualCollapse", "inclined", "hole", "chordHole", "gap", "through"} {
 		t.Run(kind, func(t *testing.T) {
 			s := arcDraftSketch(-4)
 			f := &Feature{ID: "ex", Kind: FeatExtrude, SketchID: s.ID, Depth: 6, Draft: 12}
@@ -105,8 +105,8 @@ func TestArcDraftRefusesUnsupported(t *testing.T) {
 				f.Draft = -math.Atan(.5) * 180 / math.Pi
 			case "disjoint":
 				f.Draft = -35
-			case "dual":
-				f.Both, f.Draft2 = true, 10
+			case "dualCollapse":
+				f.Both, f.Depth2, f.Draft2 = true, 8, -35
 			case "inclined":
 				f.EndCondition = "upToSurface"
 				f.TargetFaces = []FaceRef{{Normal: V3(.1, 0, 1), Point: V3(0, 0, 10)}}

@@ -1548,6 +1548,13 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 			item["targetFaceTopoId"], item["endCondition"] = f.TargetFaces[0].TopoID, f.EndCondition
 			item["targetPlane"] = map[string]any{"point": measurementXYZ(f.TargetFaces[0].Point), "normal": measurementXYZ(f.TargetFaces[0].Normal)}
 		}
+		if len(f.TargetFaces) == 1 && f.EndCondition == "upToVertex" {
+			item["endCondition"] = f.EndCondition
+			if id := f.TargetFaces[0].TopoID; id != "" {
+				item["targetVertexId"] = id
+			}
+			item["targetPoint"] = measurementXYZ(f.TargetFaces[0].Point)
+		}
 		if f.EndCondition == "upToNext" {
 			item["endCondition"] = f.EndCondition
 			if ref, ok := t.partBuild.NextLimit(f.ID); ok {
@@ -1965,7 +1972,7 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 		}
 		first := len(out)
 		var points []cad.Vec3
-		var lines []int
+		var endpoints []int
 		for ei, eg := range ts.EdgeGroups {
 			if featureID != "" && eg.FeatureID != featureID && !strings.Contains(string(eg.ID), featureID+":") {
 				continue
@@ -1992,8 +1999,8 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 				item["problem"] = reason
 			} else if eg.CylinderRoot {
 				item["cylinderRoot"] = true
-			} else if eg.CurveKind == "line" {
-				lines = append(lines, len(out)-first)
+			} else if eg.CurveKind == "line" || eg.CurveKind == "arc" || eg.CurveKind == "polyline" {
+				endpoints = append(endpoints, len(out)-first)
 				points = append(points, eg.Start, eg.End)
 			}
 			if eg.Radius > 0 {
@@ -2006,7 +2013,7 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 			}
 		}
 		vertices := ts.VertexIDs(points)
-		for i, offset := range lines {
+		for i, offset := range endpoints {
 			item := out[first+offset]
 			if id := vertices[points[i*2]]; id != "" {
 				item["startVertexId"] = id

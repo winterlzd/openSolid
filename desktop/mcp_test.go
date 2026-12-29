@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -13232,5 +13233,136 @@ func TestMCPLensDraft(t *testing.T) {
 	}}}})
 	if got := branches(); len(got) != 2 {
 		t.Fatal(got)
+	}
+}
+
+func TestMCPLensSplitDraft(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	r := c.mustTool("build_part", exactRebuildExample(t, "lens-split-draft"))
+	const want = 791.1647052796352
+	got := num(r["summary"].(obj), "volume")
+	if math.Abs(got-want) > 2.5 || exchange.Available() && math.Abs(got-want) > .001 {
+		t.Fatalf("double draft volume %g", got)
+	}
+	read := func() obj { return c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj) }
+	first := read()
+	if first["both"] != true || num(first, "depth2") != 3 || num(first, "draft2") != 12 || num(first, "draft") != 8 {
+		t.Fatal(first)
+	}
+	waist := func() []string {
+		var keys []string
+		for _, raw := range c.mustTool("inspect", obj{"what": "edges", "limit": 24})["edges"].([]any) {
+			e := raw.(obj)
+			if e["kind"] != "arc" && e["kind"] != "circle" || math.Abs(e["center"].([]any)[2].(float64)) > 1e-6 {
+				continue
+			}
+			if e["startVertexId"] != nil || e["endVertexId"] != nil {
+				t.Fatal("unnamed four-wall junction", e)
+			}
+			keys = append(keys, str(e, "topoId"))
+		}
+		slices.Sort(keys)
+		return keys
+	}
+	keys := waist()
+	if len(keys) != 3 {
+		t.Fatal("missing neutral edges", keys)
+	}
+	update := func(p obj) obj { return obj{"action": "update", "featureId": first["id"], "params": p} }
+	c.mustTool("manage_feature", update(obj{"draft2": 9, "depth2": 4}))
+	if other := waist(); !slices.Equal(keys, other) || num(read(), "draft2") != 9 {
+		t.Fatal(keys, other, read())
+	}
+	before := s.State()
+	if _, bad, _ := c.callTool("manage_feature", update(obj{"draft2": 45})); !bad || s.State().Revision != before.Revision {
+		t.Fatal("invalid draft changed part")
+	}
+	s.Undo()
+	if num(read(), "draft2") != 12 || !slices.Equal(keys, waist()) {
+		t.Fatal("undo lost double draft", read())
+	}
+	s.Redo()
+	if num(read(), "draft2") != 9 {
+		t.Fatal("redo", read())
+	}
+	c.mustTool("manage_feature", update(obj{"both": false}))
+	if plain := read(); plain["both"] == true || num(plain, "draft2") != 0 {
+		t.Fatal(plain)
+	}
+	c.mustTool("manage_feature", update(obj{"endCondition": "twoDir", "depth2": 3, "draft2": 12}))
+	if other := waist(); !slices.Equal(keys, other) {
+		t.Fatalf("lost original waist after re-enabling: %v -> %v", keys, other)
+	}
+}
+
+func TestMCPLensVertexLimit(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	built := c.mustTool("build_part", exactRebuildExample(t, "lens-draft"))
+	baseVolume := num(built["summary"].(obj), "volume")
+	features := func() []any { return c.mustTool("inspect", obj{"what": "features"})["features"].([]any) }
+	first := features()[0].(obj)
+	var arc obj
+	for _, raw := range c.mustTool("inspect", obj{"what": "edges", "limit": 24})["edges"].([]any) {
+		e := raw.(obj)
+		if e["kind"] == "arc" && e["center"].([]any)[2].(float64) > 1 {
+			arc = e
+			break
+		}
+	}
+	start, end := str(arc, "startVertexId"), str(arc, "endVertexId")
+	if start == "" || end == "" || start == end {
+		t.Fatal(arc)
+	}
+	history := c.mustTool("inspect", obj{"what": "references", "kind": "history", "id": start})
+	if len(history["events"].([]any)) != 3 || history["resolution"].(obj)["newTopoId"] != start {
+		t.Fatal(history)
+	}
+	for _, r := range []float64{0, .25} {
+		c.mustTool("ref_geom", obj{"action": "point", "kind": "edge", "edgeTopoId": arc["topoId"], "datum": obj{"fraction": r}})
+	}
+	rows := c.mustTool("inspect", obj{"what": "references"})["references"].([]any)
+	if len(rows) != 2 || rows[0].(obj)["vertexId"] != start || rows[1].(obj)["startVertexId"] != start {
+		t.Fatal(rows)
+	}
+	p := obj{"kind": "extrude", "plane": "front", "profile": obj{"kind": "rect", "center": []int{24, 3}, "width": 3, "height": 2}, "merge": false, "targetVertexId": start}
+	before := s.State()
+	for _, bad := range []obj{{"endCondition": "through"}, {"both": true}, {"faceFilter": "top"}, {"targetVertexId": "vertex:lost|x|y|rim+"}, {"targetVertexId": arc["topoId"]}, {"targetVertexId": "", "endCondition": "upToVertex"}} {
+		in := maps.Clone(p)
+		maps.Copy(in, bad)
+		if _, failed, _ := c.callTool("create_feature", in); !failed || s.State().Revision != before.Revision {
+			t.Fatal("accepted conflicting target", in)
+		}
+	}
+	got := c.mustTool("build_part", obj{"requireExact": exchange.Available(), "ops": []obj{{"type": "feature", "params": p}}})
+	if v := num(got["summary"].(obj), "volume"); math.Abs(v-baseVolume-30) > .001 {
+		t.Fatal("endpoint volume", v, baseVolume)
+	}
+	second := features()[1].(obj)
+	check := func(id string, depth float64) {
+		t.Helper()
+		meta := features()[1].(obj)
+		if meta["endCondition"] != "upToVertex" || meta["targetVertexId"] != id || math.Abs(meta["targetPoint"].([]any)[2].(float64)-depth) > 1e-6 {
+			t.Fatal(meta)
+		}
+	}
+	check(start, 5)
+	patch := func(f obj, params obj) {
+		c.mustTool("manage_feature", obj{"action": "update", "featureId": f["id"], "params": params})
+	}
+	patch(first, obj{"depth": 7, "draft": 4})
+	check(start, 7)
+	patch(second, obj{"targetVertexId": end})
+	check(end, 7)
+	s.Undo()
+	check(start, 7)
+	s.Redo()
+	check(end, 7)
+	patch(second, obj{"endCondition": "blind", "depth": 3})
+	if meta := features()[1].(obj); meta["targetVertexId"] != nil || num(meta, "depth") != 3 {
+		t.Fatal(meta)
 	}
 }

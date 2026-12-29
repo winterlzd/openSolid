@@ -95,18 +95,20 @@ type RefAxis struct {
 
 // RefPoint is a reference point in 3D model space.
 type RefPoint struct {
-	VertexID TopoID   `json:"vertexId,omitempty"`
-	Kind     string   `json:"kind,omitempty"` // xyz, edge, center, planes, axisPlane, axes
-	Refs     []string `json:"refs,omitempty"`
-	AfterID  string   `json:"afterId,omitempty"`
-	EdgeID   TopoID   `json:"edgeId,omitempty"`
-	EdgeKind string   `json:"edgeKind,omitempty"`
-	Forward  *Vec3    `json:"forward,omitempty"`
-	Fraction float64  `json:"fraction,omitempty"`
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Pos      Vec3     `json:"pos"`
-	Hidden   bool     `json:"hidden,omitempty"`
+	// StartVertexID fixes the sense of an interior arc-length fraction.
+	StartVertexID TopoID   `json:"startVertexId,omitempty"`
+	VertexID      TopoID   `json:"vertexId,omitempty"`
+	Kind          string   `json:"kind,omitempty"` // xyz, edge, center, planes, axisPlane, axes
+	Refs          []string `json:"refs,omitempty"`
+	AfterID       string   `json:"afterId,omitempty"`
+	EdgeID        TopoID   `json:"edgeId,omitempty"`
+	EdgeKind      string   `json:"edgeKind,omitempty"`
+	Forward       *Vec3    `json:"forward,omitempty"`
+	Fraction      float64  `json:"fraction,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Pos           Vec3     `json:"pos"`
+	Hidden        bool     `json:"hidden,omitempty"`
 }
 
 // Feature is one entry of the part's ordered history.
@@ -1278,6 +1280,9 @@ func (d *Document) forStorage() *Document {
 		// Prior readers reconstructed dependent sketches and selectors
 		// about a tessellated centre even when the scale itself was exact.
 		cp.Version = max(cp.Version, d.limitVersion(f))
+		if f.EndCondition == "upToVertex" && len(f.TargetFaces) == 1 {
+			cp.Version = max(cp.Version, f.TargetFaces[0].TopoID.vertexVersion())
+		}
 		if f.Kind == FeatScale && i+1 < len(d.Features) {
 			cp.Version = max(cp.Version, 53)
 		}
@@ -1409,8 +1414,9 @@ func (d *Document) forStorage() *Document {
 		cp.Version = max(cp.Version, 47)
 	}
 	for _, p := range d.RefPoints {
-		if p.VertexID != "" {
-			cp.Version = max(cp.Version, 46)
+		cp.Version = max(cp.Version, p.VertexID.vertexVersion())
+		if p.StartVertexID != "" {
+			cp.Version = max(cp.Version, 54)
 		}
 	}
 	copiedSketches := false
@@ -1434,8 +1440,11 @@ func (d *Document) forStorage() *Document {
 			cp.Version = max(cp.Version, 52)
 		}
 		for _, e := range s.Entities {
-			if e != nil && e.Projection != nil && e.Projection.VertexID != "" {
-				cp.Version = max(cp.Version, 46)
+			if e != nil && e.Projection != nil {
+				cp.Version = max(cp.Version, e.Projection.VertexID.vertexVersion())
+				if e.Projection.StartVertexID != "" {
+					cp.Version = max(cp.Version, 54)
+				}
 			}
 		}
 	}
@@ -1500,13 +1509,16 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 			return nil
 		}
 		name, err := (*BuildResult)(nil).liveVertex(id)
-		if err != nil || name != id || !endpoint || d.Version < 46 {
-			return fmt.Errorf("持久顶点引用无效或文档版本低于 46")
+		if err != nil || name != id || !endpoint || d.Version < id.vertexVersion() {
+			return fmt.Errorf("持久顶点引用无效或文档版本低于 %d", id.vertexVersion())
 		}
 		return nil
 	}
 	for _, p := range d.RefPoints {
 		if p != nil {
+			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.Kind == "edge" && p.EdgeID != "" && p.VertexID == "" && p.EdgeKind == "arc" && p.Fraction > 0 && p.Fraction < 1); err != nil {
+				return err
+			}
 			if err := validateVertex(p.VertexID, p.Kind == "edge" && p.EdgeID != "" && (p.Fraction == 0 || p.Fraction == 1)); err != nil {
 				return err
 			}
@@ -1521,6 +1533,9 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 				continue
 			}
 			p := e.Projection
+			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.EdgeID != "" && p.VertexID == "" && p.Endpoint == "" && p.CurveKind == "arc" && (e.Kind == EntityArc || e.Kind == EntityEllipse)); err != nil {
+				return err
+			}
 			if err := validateVertex(p.VertexID, p.EdgeID != "" && e.Kind == EntityPoint && (p.Endpoint == "start" || p.Endpoint == "end")); err != nil {
 				return err
 			}
@@ -1617,6 +1632,16 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		}
 		if d.Version < 40 && (f.Kind.changesSheet() || f.ExtendSide != "") {
 			return fmt.Errorf("等距、延伸与解除剪裁需要版本 40 或更高的文档")
+		}
+		if f.EndCondition == "upToVertex" && len(f.TargetFaces) == 1 {
+			id := f.TargetFaces[0].TopoID
+			// Older versions wrote planar limit names without raising
+			// the file version. Require 54 for the new rim syntax only.
+			if id != "" && (id.vertexVersion() >= 54 || d.Version >= 54) {
+				if err := validateVertex(id, true); err != nil {
+					return err
+				}
+			}
 		}
 		if d.Version < 39 && (f.Kind == FeatMoveFace || f.Kind == FeatDeleteFace) {
 			return fmt.Errorf("移动面与删除补面需要版本 39 或更高的文档")

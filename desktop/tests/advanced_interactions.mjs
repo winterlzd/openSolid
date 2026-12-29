@@ -65,7 +65,95 @@ const line = async (plane,a,b) => {
   await rpc("FinishSketch");
 };
 
+async function extrusionLimits() {
+  // Exercise the same split lens and off-centre hole as the strict MCP
+  // fixture, created here from two ordinary sketch arcs in the editor.
+  await reset();
+  await rpc("BeginSketch","Front");
+  const a = {x:0,y:-8}, b = {x:0,y:8};
+  await rpc("AddEntity",{kind:"arc",pts:[{x:-6,y:0},a,b],radius:10});
+  await rpc("AddEntity",{kind:"arc",pts:[{x:6,y:0},b,a],radius:10});
+  await rpc("AddEntity",{kind:"circle",pts:[{x:0,y:2}],radius:1.4});
+  await rpc("FinishSketch");
+  await open();
+  await command("feature:extrude");
+  const number = async (id,n) => {
+    await page.fill(id, String(n));
+    await page.locator(id).blur();
+  };
+  await number("#f-depth",5);
+  await number("#f-draft",8);
+  await page.check("#f-both");
+  await number("#f-depth2",3);
+  await number("#f-draft2",12);
+  const lens = await commit("extrude");
+  assert.equal(lens.params.both,true);
+  assert.equal(lens.params.draft2,12);
+  const lensState = await rpc("State");
+  assert.equal(lensState.kernel?.source,"occt",lensState.kernel?.reason);
+  assert.ok(Math.abs(lensState.kernel.metrics.volume - 791.16470528) < 1e-5);
+  const arc = lensState.bodies[0].edgeGroups.find(e=>e.curveKind==="arc" && e.a.z>1);
+  assert.ok(arc?.topoId);
+  await command("ref:point");
+  await page.selectOption("#datum-kind","edge");
+  await page.selectOption("#datum-edgeId",arc.topoId);
+  await page.fill("#datum-fraction","25");
+  await page.click("#pm-ok");
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+  const point = (await rpc("State")).datums[0];
+  assert.equal(point.input.edgeId,arc.topoId);
+  assert.equal(point.input.fraction,.25);
+  assert.ok(Math.abs(point.pos.z-5)<1e-6);
+
+  // An L has an unambiguous concave corner at the centre of its fitted
+  // front view. Both the planar target and the vertex must be mouse picks.
+  await reset();
+  const {sketchId} = await rpc("BeginSketch","Front");
+  const loop = [[-10,-10],[10,-10],[10,0],[0,0],[0,10],[-10,10]].map(([x,y])=>({x,y}));
+  for (const [i,p] of loop.entries()) await rpc("AddEntity",{kind:"line",pts:[p,loop[(i+1)%loop.length]]});
+  await rpc("FinishSketch");
+  await rpc("AddFeature",{kind:"extrude",op:"boss",sketchId,depth:10});
+  await rpc("BeginSketch","Front");
+  await rpc("AddRectangle",{x:2,y:2},{x:5,y:5});
+  await rpc("FinishSketch");
+  await open();
+  await command("feature:extrude");
+  await page.uncheck("#f-merge");
+  for (const id of ["view:front","view:fit"]) {
+    await page.evaluate(id=>window.trigger(id),id);
+    await page.waitForSelector("#canvas:not([data-camera-transition])");
+  }
+  const bounds = await page.locator("#canvas").boundingBox();
+  const x=bounds.x+bounds.width/2, y=bounds.y+bounds.height/2;
+  await page.selectOption("#f-endcond","upToSurface");
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  assert.equal(await page.isDisabled("#f-both"),true);
+  await page.mouse.click(x-42,y+24);
+  await page.locator("#f-limit.populated").waitFor();
+  await page.selectOption("#f-endcond","offsetFromSurface");
+  assert.equal(await page.inputValue("#f-depth"),"0");
+  await number("#f-depth",2);
+  assert.equal(await page.isDisabled("#pm-ok"),false);
+  await page.selectOption("#f-endcond","upToVertex");
+  assert.equal(await page.isDisabled("#f-depth"),true);
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  await page.mouse.click(x,y);
+  await page.locator("#f-limit.populated").waitFor();
+  await page.click("#f-clear-limit");
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  await page.mouse.click(x,y);
+  await page.locator("#f-limit.populated").waitFor();
+  const target = (await commit("extrude")).params;
+  assert.equal(target.endCondition,"upToVertex");
+  assert.match(target.targetFaces[0].topoId,/^vertex:/);
+  assert.equal(target.targetFaces[0].point.z,10);
+  assert.ok(!target.targetVertex);
+  assert.equal(Math.round((await rpc("State")).volume),3090);
+  console.log("split draft, rim point, planar and vertex limits");
+}
+
 try {
+  await extrusionLimits();
   // The same non-construction line can split a disk and define the
   // revolution axis. Commit must keep the original axis and the picked half.
   {

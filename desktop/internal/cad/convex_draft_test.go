@@ -188,7 +188,7 @@ func TestConvexDraftTrimmedSelection(t *testing.T) {
 }
 
 func TestConvexDraftRejectsUnsafe(t *testing.T) {
-	for _, test := range []string{"vanish", "gap", "bore", "dual", "thin", "inclined", "concave"} {
+	for _, test := range []string{"vanish", "gap", "bore", "dualCollapse", "thin", "inclined", "concave"} {
 		t.Run(test, func(t *testing.T) {
 			s := lensSketch(10, 10, false)
 			f := &Feature{ID: "lens", Kind: FeatExtrude, SketchID: s.ID, Depth: 6, Draft: -12}
@@ -199,8 +199,8 @@ func TestConvexDraftRejectsUnsafe(t *testing.T) {
 				s.Entities[0].Pts[1].Y += .00002
 			case "bore":
 				s.Entities = append(s.Entities, &Entity{ID: "hole", Kind: EntityCircle, Radius: 1.5, Pts: []Vec2{{X: .5}}})
-			case "dual":
-				f.Both, f.Draft2 = true, 15
+			case "dualCollapse":
+				f.Both, f.Depth2, f.Draft2 = true, 8, -35
 			case "thin":
 				f.Thin = true
 			case "inclined":

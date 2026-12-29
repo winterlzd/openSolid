@@ -151,7 +151,11 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 				name = name[:pos]
 			}
 		}
-		for _, face := range strings.Split(name, "|") {
+		sources := strings.Split(name, "|")
+		if v, ok := parseVertexName(id); ok {
+			sources = []string{string(v.faces[0]), string(v.faces[1]), string(v.faces[2])}
+		}
+		for _, face := range sources {
 			last := -1
 			for next, ok := changes[TopoID(face)]; ok; next, ok = changes[next.target] {
 				i, known := order[next.feature]
@@ -193,6 +197,7 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 	for _, p := range d.RefPoints {
 		link(p.ID, p.AfterID)
 		topo(p.ID, p.EdgeID)
+		topo(p.ID, p.StartVertexID)
 		topo(p.ID, p.VertexID)
 		for _, id := range p.Refs {
 			link(p.ID, id)
@@ -224,6 +229,7 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 		for _, e := range s.Entities {
 			if ref := e.Projection; ref != nil {
 				topo(s.ID, ref.EdgeID)
+				topo(s.ID, ref.StartVertexID)
 				topo(s.ID, ref.VertexID)
 				topo(s.ID, ref.FaceID)
 			}

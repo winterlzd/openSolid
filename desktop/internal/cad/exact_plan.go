@@ -482,7 +482,7 @@ func encodeSolidSweep(f *Feature, s *Sketch, p []float64) (ExactStep, error) {
 	}
 	if f.Kind == FeatExtrude {
 		p[8] = f.Depth
-		switch f.EndCondition {
+		switch f.exactExtrusionEnd() {
 		case "", "blind", "twoDir", "midplane", "through":
 		case "upToSurface", "offsetFromSurface", "upToVertex":
 			p[8], err = targetDepth(s, f)

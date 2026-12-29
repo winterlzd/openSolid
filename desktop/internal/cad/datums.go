@@ -92,15 +92,21 @@ func (d *Document) sampleEdgePoints(res *BuildResult, after string) {
 			}
 		}
 	}
-	var set topologySet
+	var queries []edgeQuery
+	for _, p := range d.RefPoints {
+		if (p.Kind == "edge" || p.Kind == "center") && p.AfterID == after {
+			queries = append(queries, edgeQuery{p.EdgeID, p.Kind == "edge"})
+		}
+	}
+	if len(queries) == 0 {
+		return
+	}
+	ix := sourceTopology(res.Bodies).lookup(res, queries, true)
 	for _, p := range d.RefPoints {
 		if (p.Kind != "edge" && p.Kind != "center") || p.AfterID != after {
 			continue
 		}
-		if set == nil {
-			set = sourceTopology(res.Bodies)
-		}
-		if err := p.sampleAt(set, res); err != nil {
+		if err := p.sampleUsing(ix); err != nil {
 			res.PointErrors[p.ID] = err.Error()
 		} else {
 			delete(res.PointErrors, p.ID)
@@ -113,59 +119,122 @@ func (p *RefPoint) sample(set topologySet) error {
 }
 
 func (p *RefPoint) sampleAt(set topologySet, res *BuildResult) error {
-	edge, body, err := res.resolveEdge(set, p.EdgeID)
+	return p.sampleUsing(set.lookup(res, nil, true))
+}
+
+func (p *RefPoint) sampleUsing(ix topologyLookup) error {
+	edge, body, err := ix.edge(p.EdgeID)
 	if err != nil {
 		return err
 	}
-	if p.EdgeKind != "" && p.EdgeKind != edge.CurveKind {
+	endpoint := p.Kind == "edge" && (p.Fraction == 0 || p.Fraction == 1)
+	if p.EdgeKind != "" && p.EdgeKind != edge.CurveKind && !(endpoint && edge.profileBranch && p.VertexID != "") {
 		return fmt.Errorf("边线 %s 的几何类型已改变", p.EdgeID)
 	}
-	for _, e := range set[body].EdgeGroups {
-		if e.ID != edge.ID && (e.FaceIDs == edge.FaceIDs || e.FaceIDs == [2]TopoID{edge.FaceIDs[1], edge.FaceIDs[0]}) {
-			return fmt.Errorf("两相邻面间有多条边线，无法唯一定位 %s", edge.ID)
-		}
+	if ix.hasSibling(p.EdgeID, body, edge) && !(edge.profileBranch && endpoint) {
+		return fmt.Errorf("两相邻面间有多条边线，无法唯一定位 %s", edge.ID)
 	}
 	if p.Kind == "center" {
 		if edge.CurveKind != "circle" && edge.CurveKind != "arc" || edge.Radius <= 0 {
 			return fmt.Errorf("请选择圆或圆弧边线")
 		}
-		p.Pos = edge.Center
-	} else {
-		if edge.CurveKind != "line" {
-			return fmt.Errorf("等分参考点需要直线边")
+		p.Pos, p.EdgeKind = edge.Center, edge.CurveKind
+		return nil
+	}
+	if edge.CurveKind != "line" && edge.CurveKind != "arc" && !(endpoint && edge.profileBranch) {
+		return fmt.Errorf("参考点需要直边、可验证的圆弧或轮廓交线端点")
+	}
+	if !isFinite(p.Fraction) || p.Fraction < 0 || p.Fraction > 1 {
+		return fmt.Errorf("边线比例应在 0 到 1 之间")
+	}
+	tess, names := ix.set[body], ix.vertices(body)
+	if p.VertexID != "" {
+		if !endpoint {
+			return fmt.Errorf("顶点参考需要边线端点")
 		}
-		if !isFinite(p.Fraction) || p.Fraction < 0 || p.Fraction > 1 {
-			return fmt.Errorf("边线比例应在 0 到 1 之间")
+		point, err := ix.build.vertexFrom(tess, edge, p.VertexID, names)
+		if err != nil {
+			return err
 		}
-		dir := edge.End.Sub(edge.Start).Unit()
-		if dir.Len() < 0.5 {
-			return fmt.Errorf("参考边线长度为零")
-		}
-		if p.VertexID != "" {
-			point, err := res.vertexOn(set[body], edge, p.VertexID)
-			if err != nil {
-				return err
+		// If the next edit changes an endpoint into a fraction, the
+		// direction must be that of the current edge, even after a turn
+		// greater than 90 degrees since the point was created.
+		if edge.CurveKind == "arc" {
+			dir := edge.End.Sub(edge.Start).Unit()
+			if (point == edge.End) != (p.Fraction == 1) {
+				dir = dir.Scale(-1)
 			}
-			p.Pos, p.EdgeKind = point, edge.CurveKind
-			return nil
-		}
-		if p.Forward == nil {
 			p.Forward = &dir
 		}
-		t := p.Fraction
-		dot := dir.Dot(*p.Forward)
+		p.Pos, p.EdgeKind = point, edge.CurveKind
+		return nil
+	}
+	dir := edge.End.Sub(edge.Start).Unit()
+	if !(dir.Len() > .5) {
+		return fmt.Errorf("参考边线长度为零")
+	}
+	forward := p.Forward
+	if forward == nil {
+		forward = &dir
+	}
+	t := p.Fraction
+	if p.StartVertexID != "" {
+		origin, err := ix.build.vertexFrom(tess, edge, p.StartVertexID, names)
+		if err != nil {
+			return err
+		}
+		sense := dir
+		if origin == edge.End {
+			t = 1 - t
+			sense = dir.Scale(-1)
+		}
+		forward = &sense
+	} else {
+		dot := dir.Dot(*forward)
 		if !isFinite(dot) || math.Abs(dot) < datumAngleSinMin {
 			return fmt.Errorf("边线方向无法匹配，请重新选择")
 		}
 		if dot < 0 {
 			t = 1 - t
 		}
-		p.Pos = edge.Start.Add(edge.End.Sub(edge.Start).Scale(t))
-		if (t == 0 || t == 1) && edge.ID == p.EdgeID {
-			p.VertexID = set[body].VertexID(p.Pos)
-		}
 	}
-	p.EdgeKind = edge.CurveKind
+	var pos Vec3
+	vertex, start := TopoID(""), p.StartVertexID
+	switch {
+	case endpoint:
+		pos = edge.Start
+		if t == 1 {
+			pos = edge.End
+		}
+		if edge.ID == p.EdgeID {
+			vertex = vertexAt(tess, names, pos)
+		}
+		if vertex == "" && (edge.CurveKind != "line" || edge.profileBranch) {
+			return fmt.Errorf("轮廓边 %s 的端点无法唯一确认", edge.ID)
+		}
+		start = ""
+	case edge.CurveKind == "arc":
+		if names == nil {
+			names = tess.VertexIDs([]Vec3{edge.Start, edge.End})
+		}
+		a, z := names[edge.Start], names[edge.End]
+		if a == "" || z == "" || a == z {
+			return fmt.Errorf("圆弧 %s 缺少可追踪的两端", edge.ID)
+		}
+		if start == "" {
+			start = a
+			if dir.Dot(*forward) < 0 {
+				start = z
+			}
+		}
+		pos, err = pointOnRim(edge, t)
+		if err != nil {
+			return err
+		}
+	default:
+		pos = edge.Start.Add(edge.End.Sub(edge.Start).Scale(t))
+	}
+	p.Pos, p.VertexID, p.StartVertexID, p.Forward, p.EdgeKind = pos, vertex, start, forward, edge.CurveKind
 	return nil
 }
 
@@ -326,6 +395,7 @@ func (d *Document) stagePoint(in DatumInput, previous *BuildResult) (string, err
 		// Preserve the historical cut and its orientation when only the offset changes.
 		if old != nil && old.EdgeID == p.EdgeID && old.Kind == p.Kind && previous.PointErrors[old.ID] == "" {
 			p.AfterID, p.EdgeKind, p.Forward = old.AfterID, old.EdgeKind, old.Forward
+			p.StartVertexID = old.StartVertexID
 			if p.Fraction == old.Fraction {
 				p.VertexID = old.VertexID
 			}

@@ -2,7 +2,6 @@ package cad
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 )
@@ -25,11 +24,8 @@ func (id TopoID) SupportFaces() []TopoID {
 	if a, b, ok := edgeSupports(id); ok {
 		return []TopoID{a, b}
 	}
-	if strings.HasPrefix(string(id), "vertex:") {
-		if _, err := (*BuildResult)(nil).liveVertex(id); err == nil {
-			faces := strings.Split(strings.TrimPrefix(string(id), "vertex:"), "|")
-			return []TopoID{TopoID(faces[0]), TopoID(faces[1]), TopoID(faces[2])}
-		}
+	if vertex, ok := parseVertexName(id); ok {
+		return vertex.faces[:]
 	}
 	return nil
 }
@@ -67,163 +63,44 @@ func (b *BuildResult) resolveEdge(set topologySet, id TopoID) (EdgeGroup, int, e
 	return set.edge(name)
 }
 
-// A corner is named by three independent incident planes, not by a floating
-// point coordinate, an edge's traversal direction or a tessellation index.
-// The endpoint must be present on all three trimmed intersections.
-func (t *Tessellation) VertexID(p Vec3) TopoID {
-	return t.VertexIDs([]Vec3{p})[p]
+// VertexReference turns a viewport pick on the current, visible boundary
+// into an authoring name. Both endpoints must match the same oriented
+// edge. Never use a world-space point to choose the nearest replacement.
+func (b *BuildResult) VertexReference(pick EdgeRef) (FaceRef, error) {
+	if b == nil || b.Retained || b.HistoryLimited {
+		return FaceRef{}, fmt.Errorf("无法确认当前顶点，请先重建模型")
+	}
+	if pick.Endpoint != "start" && pick.Endpoint != "end" {
+		return FaceRef{}, fmt.Errorf("请选择一条实体边的端点")
+	}
+	set := topologySet(b.BodyTess)
+	e, i, err := set.edge(pick.TopoID)
+	if err != nil {
+		return FaceRef{}, err
+	}
+	if !vertexNear(pick.A, e.Start) || !vertexNear(pick.B, e.End) || vertexNear(e.Start, e.End) {
+		return FaceRef{}, fmt.Errorf("模型边线已改变，请重新选择顶点")
+	}
+	point := e.Start
+	if pick.Endpoint == "end" {
+		point = e.End
+	}
+	id := set[i].VertexID(point)
+	if id == "" {
+		return FaceRef{}, fmt.Errorf("该顶点没有唯一的拓扑标识，请选择其他顶点")
+	}
+	// Confirm that replay can also find this corner without the picked
+	// edge, which may itself be one of two non-linear wall junctions.
+	live, _, err := (*BuildResult)(nil).resolveVertex(set, id)
+	if err != nil || !vertexNear(live, point) {
+		return FaceRef{}, fmt.Errorf("无法验证该顶点的相邻面，请重新选择")
+	}
+	return FaceRef{TopoID: id, Point: live}, nil
 }
 
-// Inspect only the requested endpoints. A page of edges scans the source
-// twice (edges, then faces), and leaves no index on the shared tessellation.
-func (t *Tessellation) VertexIDs(points []Vec3) map[Vec3]TopoID {
-	if t == nil || len(points) == 0 {
-		return nil
-	}
-	const tol = 1e-7
-	type cell [3]int64
-	key := func(p Vec3) cell {
-		return cell{int64(math.Floor(p.X / tol)), int64(math.Floor(p.Y / tol)), int64(math.Floor(p.Z / tol))}
-	}
-	type corner struct {
-		p     Vec3
-		edges [3]*EdgeGroup
-		n     int
-	}
-	wanted := make(map[Vec3]*corner, len(points))
-	grid := map[cell][]*corner{}
-	for _, p := range points {
-		if wanted[p] != nil || !isFinite(p.X) || !isFinite(p.Y) || !isFinite(p.Z) {
-			continue
-		}
-		v := &corner{p: p}
-		wanted[p] = v
-		if len(points) <= 2 {
-			continue
-		}
-		// Index neighbouring cells as well, then verify the actual distance.
-		k := key(p)
-		for dx := int64(-1); dx <= 1; dx++ {
-			for dy := int64(-1); dy <= 1; dy++ {
-				for dz := int64(-1); dz <= 1; dz++ {
-					c := cell{k[0] + dx, k[1] + dy, k[2] + dz}
-					grid[c] = append(grid[c], v)
-				}
-			}
-		}
-	}
-	faces := map[TopoID]*FaceGroup{}
-	add := func(v *corner, e *EdgeGroup) {
-		if v.n < 3 {
-			v.edges[v.n] = e
-			faces[e.FaceIDs[0]], faces[e.FaceIDs[1]] = nil, nil
-		}
-		v.n++
-	}
-	for i := range t.EdgeGroups {
-		e := &t.EdgeGroups[i]
-		if e.CurveKind == "circle" {
-			continue
-		}
-		if len(points) <= 2 {
-			for p, v := range wanted {
-				if e.Start.Dist(p) <= tol || e.End.Dist(p) <= tol {
-					add(v, e)
-				}
-			}
-			continue
-		}
-		for _, p := range [2]Vec3{e.Start, e.End} {
-			for _, v := range grid[key(p)] {
-				if p.Dist(v.p) <= tol && (v.n == 0 || v.n <= 3 && v.edges[v.n-1] != e) {
-					add(v, e)
-				}
-			}
-		}
-	}
-	for i := range t.FaceGroups {
-		f := &t.FaceGroups[i]
-		if prior, ok := faces[f.ID]; ok {
-			if prior != nil {
-				delete(faces, f.ID)
-			} else {
-				faces[f.ID] = f
-			}
-		}
-	}
-	out := make(map[Vec3]TopoID, len(wanted))
-	for p, v := range wanted {
-		if v.n == 3 {
-			out[p] = cornerName(p, v.edges, faces)
-		}
-	}
-	return out
-}
-
-func cornerName(p Vec3, edges [3]*EdgeGroup, faces map[TopoID]*FaceGroup) TopoID {
-	var names []string
-	incidence := map[TopoID]int{}
-	for _, e := range edges {
-		a, b, ok := edgeSupports(e.ID)
-		if !ok || e.Ambiguous || e.CurveKind != "line" || e.Start.Dist(e.End) <= 1e-7 ||
-			(e.FaceIDs != [2]TopoID{a, b} && e.FaceIDs != [2]TopoID{b, a}) {
-			return ""
-		}
-		for _, id := range e.FaceIDs {
-			if id == "" || strings.Contains(string(id), "|") {
-				return ""
-			}
-			if incidence[id] == 0 {
-				names = append(names, string(id))
-			}
-			incidence[id]++
-		}
-	}
-	if len(names) != 3 {
-		return ""
-	}
-	var n []Vec3
-	for id, count := range incidence {
-		f := faces[id]
-		if count != 2 || f == nil || !f.Planar || f.Disconnected || !(math.Abs(f.Normal.Dot(p.Sub(f.Origin))) <= 1e-5) {
-			return ""
-		}
-		n = append(n, f.Normal.Unit())
-	}
-	if len(n) != 3 || !(math.Abs(n[0].Cross(n[1]).Dot(n[2])) >= 1e-7) {
-		return ""
-	}
-	slices.Sort(names)
-	return TopoID("vertex:" + strings.Join(names, "|"))
-}
-
-func (b *BuildResult) liveVertex(id TopoID) (TopoID, error) {
-	key, ok := strings.CutPrefix(string(id), "vertex:")
-	faces := strings.SplitN(key, "|", 4)
-	if !ok || len(faces) != 3 || faces[0] >= faces[1] || faces[1] >= faces[2] {
-		return "", fmt.Errorf("顶点标识 %s 无效", id)
-	}
-	for i, face := range faces {
-		if face == "" {
-			return "", fmt.Errorf("顶点缺少来源面")
-		}
-		if b != nil {
-			name, err := b.liveFace(TopoID(face))
-			if err != nil {
-				return "", fmt.Errorf("顶点 %s 的相邻%w", id, err)
-			}
-			faces[i] = string(name)
-		}
-	}
-	slices.Sort(faces)
-	if faces[0] == faces[1] || faces[1] == faces[2] {
-		return "", fmt.Errorf("顶点 %s 的来源面重复或已合并", id)
-	}
-	return TopoID("vertex:" + strings.Join(faces, "|")), nil
-}
-
-// A named extrusion limit has no owner edge. Two sorted incident planes
-// supply a canonical edge, then the third plane must identify one endpoint.
+// An extrusion limit does not own an edge. Use the first two names as
+// a unique trimmed edge, then verify all three supports at its endpoints.
+// For a curved rim the cap is always first, avoiding the branched joint.
 func (b *BuildResult) resolveVertex(set topologySet, id TopoID) (Vec3, TopoID, error) {
 	live, err := b.liveVertex(id)
 	if err != nil {
@@ -242,11 +119,17 @@ func (b *BuildResult) resolveVertex(set topologySet, id TopoID) (Vec3, TopoID, e
 }
 
 func (b *BuildResult) vertexOn(t *Tessellation, e EdgeGroup, id TopoID) (Vec3, error) {
+	return b.vertexFrom(t, e, id, nil)
+}
+
+func (b *BuildResult) vertexFrom(t *Tessellation, e EdgeGroup, id TopoID, names map[Vec3]TopoID) (Vec3, error) {
 	want, err := b.liveVertex(id)
 	if err != nil {
 		return Vec3{}, err
 	}
-	names := t.VertexIDs([]Vec3{e.Start, e.End})
+	if names == nil {
+		names = t.VertexIDs([]Vec3{e.Start, e.End})
+	}
 	a, z := names[e.Start] == want, names[e.End] == want
 	if a == z {
 		return Vec3{}, fmt.Errorf("顶点 %s 在源边上已消失或不唯一，请重新选择", id)

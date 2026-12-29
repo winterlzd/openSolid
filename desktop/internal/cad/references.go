@@ -5,6 +5,41 @@ import (
 	"math"
 )
 
+// Face connectivity is geometric. Unwelded copies of the same edge must
+// agree with the fast indexed check used when building a tessellation.
+type facePointKey struct{ x, y, z int64 }
+
+func facePoint(v Vec3) facePointKey {
+	return facePointKey{int64(math.Round(v.X * 1e6)), int64(math.Round(v.Y * 1e6)), int64(math.Round(v.Z * 1e6))}
+}
+
+type triangleSets []int
+
+func newTriangleSets(n int) triangleSets {
+	sets := make(triangleSets, n)
+	for i := range sets {
+		sets[i] = i
+	}
+	return sets
+}
+
+func (s triangleSets) root(i int) int {
+	for s[i] != i {
+		s[i] = s[s[i]]
+		i = s[i]
+	}
+	return i
+}
+
+func (s triangleSets) join(a, b int) bool {
+	x, y := s.root(a), s.root(b)
+	if x == y {
+		return false
+	}
+	s[x] = y
+	return true
+}
+
 // A boolean can leave an obsolete analytic descriptor in Mesh.Faces, or
 // separate one original face into islands that still share its provenance.
 // A persistent selection must resolve to exactly one live, connected region.
@@ -12,37 +47,23 @@ func connectedFace(m *Mesh, tris []int) bool {
 	if len(tris) < 2 {
 		return len(tris) == 1
 	}
-	parent := make([]int, len(tris))
-	root := func(i int) int {
-		for i != parent[i] {
-			parent[i] = parent[parent[i]]
-			i = parent[i]
-		}
-		return i
-	}
-	type key struct{ x, y, z int64 }
-	point := func(i int) key {
-		v := m.Verts[i]
-		return key{int64(math.Round(v.X * 1e6)), int64(math.Round(v.Y * 1e6)), int64(math.Round(v.Z * 1e6))}
-	}
-	edges := make(map[[2]key]int, len(tris)*2)
+	parts := newTriangleSets(len(tris))
+	edges := make(map[[2]facePointKey]int, len(tris)*2)
 	groups := len(tris)
 	for i, ti := range tris {
-		parent[i] = i
 		t := m.Tris[ti]
+		points := [3]facePointKey{facePoint(m.Verts[t[0]]), facePoint(m.Verts[t[1]]), facePoint(m.Verts[t[2]])}
 		for j := 0; j < 3; j++ {
-			a, b := point(t[j]), point(t[(j+1)%3])
+			a, b := points[j], points[(j+1)%3]
 			if a == b {
 				continue
 			}
 			if a.x > b.x || a.x == b.x && (a.y > b.y || a.y == b.y && a.z > b.z) {
 				a, b = b, a
 			}
-			k := [2]key{a, b}
+			k := [2]facePointKey{a, b}
 			if prev, ok := edges[k]; ok {
-				x, y := root(i), root(prev)
-				if x != y {
-					parent[x] = y
+				if parts.join(i, prev) {
 					groups--
 				}
 			} else {

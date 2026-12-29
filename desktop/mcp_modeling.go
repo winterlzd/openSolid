@@ -195,6 +195,7 @@ type mcpPrimitiveArgs struct {
 }
 
 type mcpFeatureArgs struct {
+	TargetVertexID    string `json:"targetVertexId,omitempty"`
 	NeutralFaceTopoID string `json:"neutralFaceTopoId,omitempty"`
 
 	Network      *cad.SurfaceNetwork `json:"network,omitempty"`
@@ -2710,7 +2711,99 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 			cur.AxisEntityID = ""
 		}
 	}
+	if cur.Kind == string(cad.FeatExtrude) {
+		return patchExtrusionParams(raw, fields, cur)
+	}
+	if fields["targetVertexId"] != nil {
+		return fmt.Errorf("targetVertexId 仅适用于拉伸")
+	}
 	return json.Unmarshal(raw, cur)
+}
+
+// The property editor persists both an end condition and its flags. A
+// sparse MCP edit must not leave a previous mode active behind the new one.
+func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage, cur *FeatureInput) error {
+	mode := fields["endCondition"] != nil
+	vertex := fields["targetVertexId"] != nil
+	face := fields["targetFaceTopoId"] != nil
+	if vertex && face || (vertex || face) && fields["targetFaces"] != nil {
+		return fmt.Errorf("请只指定一个拉伸终止目标")
+	}
+	if mode || vertex || face || fields["both"] != nil || fields["through"] != nil || fields["midplane"] != nil {
+		previous := cur.EndCondition
+		cur.Both, cur.Midplane, cur.Through = false, false, false
+		cur.EndCondition = ""
+		if vertex {
+			cur.EndCondition = "upToVertex"
+		}
+		if face {
+			cur.EndCondition = "upToSurface"
+			if previous == "offsetFromSurface" {
+				cur.EndCondition = previous
+			}
+		}
+		if err := json.Unmarshal(raw, cur); err != nil {
+			return err
+		}
+		switch cur.EndCondition {
+		case "midplane":
+			cur.Midplane = true
+		case "through":
+			cur.Through = true
+		case "both", "twoDir":
+			cur.Both = true
+		}
+		if cur.EndCondition == "" {
+			switch {
+			case cur.Both:
+				cur.EndCondition = "twoDir"
+			case cur.Through:
+				cur.EndCondition = "through"
+			case cur.Midplane:
+				cur.EndCondition = "midplane"
+			}
+		}
+		if cur.Both && cur.EndCondition != "both" && cur.EndCondition != "twoDir" ||
+			cur.Midplane && cur.EndCondition != "midplane" || cur.Through && cur.EndCondition != "through" {
+			return fmt.Errorf("请只指定一种拉伸终止条件")
+		}
+		if !cur.Both {
+			if fields["draft2"] != nil && cur.Draft2 != 0 || fields["depth2"] != nil && cur.Depth2 != 0 {
+				return fmt.Errorf("第二方向参数需要双向拉伸")
+			}
+			cur.Draft2, cur.Depth2 = 0, 0
+		}
+		if cur.EndCondition != "upToVertex" && cur.EndCondition != "upToSurface" && cur.EndCondition != "offsetFromSurface" {
+			cur.TargetFaces = nil
+		}
+	} else if err := json.Unmarshal(raw, cur); err != nil {
+		return err
+	}
+	if face {
+		var id string
+		if json.Unmarshal(fields["targetFaceTopoId"], &id) != nil || id == "" || cur.EndCondition != "upToSurface" && cur.EndCondition != "offsetFromSurface" {
+			return fmt.Errorf("请指定有效的终止面和终止方式")
+		}
+		cur.TargetFaces = []cad.FaceRef{{TopoID: cad.TopoID(id), SurfaceKind: cad.SurfacePlane}}
+	}
+	if vertex {
+		var id string
+		if json.Unmarshal(fields["targetVertexId"], &id) != nil || id == "" || cur.EndCondition != "upToVertex" {
+			return fmt.Errorf("请指定有效的终止顶点和终止方式")
+		}
+		cur.TargetFaces = []cad.FaceRef{{TopoID: cad.TopoID(id)}}
+	}
+	if cur.EndCondition == "upToVertex" && (mode || vertex || fields["targetFaces"] != nil) {
+		return checkMCPVertexTarget(cur)
+	}
+	return nil
+}
+
+func checkMCPVertexTarget(in *FeatureInput) error {
+	if len(in.TargetFaces) != 1 || len(in.TargetFaces[0].TopoID.SupportFaces()) != 3 || in.Both || in.Through || in.Midplane || in.Depth2 != 0 || in.Draft2 != 0 {
+		return fmt.Errorf("到顶点需要单向拉伸和 inspect edges 返回的一个顶点 ID（targetVertexId）")
+	}
+	return nil
 }
 
 // Keep null coordinates distinct from zero. Resolve picks only at creation,
@@ -3054,6 +3147,16 @@ func (a *mcpAdapter) execFeatureLocked(ctx context.Context, t *docTab, args mcpF
 	}
 	if args.RibMode != "" && kind != cad.FeatRib {
 		return "", fmt.Errorf("ribMode 仅适用于筋特征")
+	}
+	if args.TargetVertexID != "" || in.EndCondition == "upToVertex" {
+		if kind != cad.FeatExtrude || in.EndCondition != "" && in.EndCondition != "upToVertex" {
+			return "", fmt.Errorf("targetVertexId 只适用于到顶点拉伸")
+		}
+		in.EndCondition = "upToVertex"
+		in.TargetFaces = []cad.FaceRef{{TopoID: cad.TopoID(args.TargetVertexID)}}
+		if err := checkMCPVertexTarget(&in); err != nil {
+			return "", err
+		}
 	}
 	if kind == cad.FeatRib || kind == cad.FeatExtrude {
 		ids := slices.Clone(args.FaceTopoIDs)
@@ -5217,6 +5320,12 @@ func compactDatums(t *docTab, id, frameID string, limit int) (map[string]any, er
 		}
 		if p.Kind == "edge" {
 			row["fraction"] = p.Fraction
+			if p.VertexID != "" {
+				row["vertexId"] = p.VertexID
+			}
+			if p.StartVertexID != "" {
+				row["startVertexId"] = p.StartVertexID
+			}
 		}
 	}
 	for _, f := range t.partDoc.RefFrames {

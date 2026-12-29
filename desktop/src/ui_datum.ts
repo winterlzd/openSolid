@@ -6,7 +6,7 @@ import { escapeHTML as esc, fromUserUnit, icon, toUserUnit, unitLabel, type Unit
 
 type Option = [string,string];
 const baseAxes: Option[] = [["X","全局 X"],["Y","全局 Y"],["Z","全局 Z"]];
-const methods: Option[] = [["xyz","指定坐标"],["edge","沿直边"],["center","圆或圆弧中心"],["axisPlane","轴与平面交点"],["axes","两轴交点"],["planes","三平面交点"]];
+const methods: Option[] = [["xyz","指定坐标"],["edge","沿直边或圆弧"],["center","圆或圆弧中心"],["axisPlane","轴与平面交点"],["axes","两轴交点"],["planes","三平面交点"]];
 function options(list: Option[], current: string) {
   const values = list.map(([id,name]) => `<option value="${esc(id)}" ${id === current ? "selected" : ""}>${esc(name)}</option>`);
   if (!list.some(([id]) => id === current)) values.unshift(`<option selected value="${esc(current)}">${current ? "原引用 · " + esc(current) : "请选择…"}</option>`);
@@ -58,6 +58,9 @@ export class DatumEditor {
     this.version++;
     this.preview(null);
   }
+  get pickingEdgePoint() {
+    return !this.frame && this.input.kind === "edge";
+  }
   private readPick(it: SelectionItem) {
     const d = this.input;
     if (this.frame) {
@@ -65,11 +68,17 @@ export class DatumEditor {
       d[this.nextPoint] = it.id;
       this.nextPoint = this.nextPoint === "originId" ? "xRef" : "yRef";
     } else if (it.kind === "edge" && it.topoId) {
-      const edge = this.snap.bodies.flatMap(b => b.edgeGroups ?? []).find(e => e.topoId === it.topoId);
-      d.kind = ["circle","arc"].includes(edge?.curveKind ?? "") ? "center" : "edge";
+      const kind = it.edgeRef?.curveKind ?? this.snap.bodies
+        .find(b => b.edgeGroups?.some(e => e.topoId === it.topoId))
+        ?.edgeGroups?.find(e => e.topoId === it.topoId)?.curveKind;
+      d.kind = kind === "circle" || kind === "arc" && d.kind !== "edge" ? "center" : "edge";
       d.edgeId = it.topoId;
       d.refs = undefined;
-      d.fraction = d.kind === "edge" ? 0.5 : undefined;
+      d.fraction = d.kind === "edge" ? d.fraction ?? 0.5 : undefined;
+    } else if (it.kind === "vertex" && this.pickingEdgePoint) {
+      if (!it.edgeRef?.topoId || !it.edgeRef.endpoint) return false;
+      d.edgeId = it.edgeRef.topoId;
+      d.fraction = it.edgeRef.endpoint === "end" ? 1 : 0;
     } else if (it.kind === "vertex" && it.point) {
       d.kind = "xyz";
       d.pos = {...it.point};
@@ -85,7 +94,8 @@ export class DatumEditor {
     const d = this.input;
     d.kind = kind;
     d.fraction = kind === "edge" ? 0.5 : undefined;
-    d.edgeId = undefined;
+    if (kind !== "edge" && kind !== "center" || !this.snap.bodies.some(b =>
+      b.edgeGroups?.some(e => e.topoId === d.edgeId && e.curveKind === "arc"))) d.edgeId = undefined;
     d.refs = kind === "axes" ? ["X","Y"] : kind === "planes" ? standardPlanes() : kind === "axisPlane" ? ["Z","Front"] : undefined;
     this.draw();
   }
@@ -108,8 +118,9 @@ export class DatumEditor {
         if (b.hidden) continue;
         for (const e of b.edgeGroups ?? []) {
           const line = e.curveKind === "line";
-          if (!e.topoId || !(d.kind === "edge" ? line : e.curveKind === "circle" || e.curveKind === "arc")) continue;
-          const label = (line ? "直边 " : "圆边 ") + (entries.length+1) + " · " + (line ? "L " : "R ") +
+          const arc = e.curveKind === "arc";
+          if (!e.topoId || !(arc || (d.kind === "edge" ? line : e.curveKind === "circle"))) continue;
+          const label = (line ? "直边 " : arc ? "圆弧 " : "圆边 ") + (entries.length+1) + " · " + (line ? "L " : "R ") +
             toUserUnit((line ? e.length : e.radius) ?? 0,units) + " " + unitLabel(units);
           entries.push([e.topoId,label]);
         }
@@ -117,7 +128,8 @@ export class DatumEditor {
       return title + field("edgeId","参考边",entries,d.edgeId ?? "") + (d.kind !== "edge" ? "" :
         `<div class="pm-row"><label for="datum-fraction">位置</label><input required id="datum-fraction" type="number" min="0" max="100" step="any" value="${Number(((d.fraction ?? 0.5)*100).toPrecision(12))}"><span class="unit">%</span></div>
          <div class="datum-quick">${["起点","中点","终点"].map((n,i) => `<button class="relbtn" data-percent="${i*50}">${n}</button>`).join("")}</div>`) +
-         '<p class="pm-note">在视口点选直边、圆边或圆弧，参考点将跟随源特征更新。</p>';
+         (d.kind === "edge" ? '<p class="pm-note">单击直边、圆弧或端点。圆弧按弧长等分，需要能唯一追踪的两端。</p>' :
+          '<p class="pm-note">在视口点选圆边或圆弧，圆心将跟随源特征更新。</p>');
     }
     if (d.kind === "xyz") return title + (["x","y","z"] as const).map(k =>
       `<div class="pm-row"><label for="datum-${k}">${k.toUpperCase()}</label><input required data-coordinate="${k}" id="datum-${k}" type="number" step="any" value="${Number((d.pos[k]/fromUserUnit(1,units)).toPrecision(12))}"><span class="unit">${unitLabel(units)}</span></div>`).join("") +

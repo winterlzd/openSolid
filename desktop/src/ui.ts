@@ -11,6 +11,7 @@ import { planeName, sideLabel, sidePlane, sideView, standardPlanes, type Standar
 import { orientationCube, orientationFaceIcon } from "./view_orientation";
 import type { Quaternion, Vector3 } from "three";
 import { coplanar, regionPatch, selectedCells } from "./extrude_regions";
+import { changeExtrusionEnd, changeSecondDirection, extrusionMode, extrusionTarget, missingLimit, pickingLimit, twoDirections } from "./extrusion_limits";
 import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
@@ -3971,6 +3972,8 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   count2?: number;
   spacing2?: { x: number; y: number; z: number };
   targetFaces?: FaceRef[];
+  targetVertex?: EdgeRef;
+  blindDepth?: number;
   profileSketchIds?: string[];
   bendRadius?: number;
   ruled?: boolean;
@@ -4300,8 +4303,19 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   if (renderedAdv) {
     // Wire selbox focus switching below
   } else if (draft.kind === "extrude") {
-    const endCond = draft.endCondition === "twoDir" ? "blind" : draft.endCondition ?? (draft.midplane ? "midplane" : draft.through ? "through" : "blind");
+    const endCond = extrusionMode(draft);
+    const both = twoDirections(draft);
+    const limit = extrusionTarget(draft);
+    const picked = draft.targetVertex;
+    const point = picked ? (picked.endpoint === "end" ? picked.b : picked.a) : draft.targetFaces?.[0]?.point;
+    const label = limit === "vertex" ? t("终止顶点") : t("终止平面");
+    const prompt = limit === "vertex" ? t("在视口单击实体边线的端点") : t("在视口单击实体上的平面");
+    const hint = point ? [point.x, point.y, point.z].map(v => toUserUnit(v, units)).join(", ") + " " + u : prompt;
+    const pickActive = !!pickingLimit(draft);
+    const offset = endCond === "offsetFromSurface";
+    const depthDisabled = !offset && endCond !== "blind" && endCond !== "midplane";
     const dVal = toUserUnit(draft.depth, units);
+    if (missingLimit(draft)) wrap.querySelector<HTMLButtonElement>("#pm-ok")!.disabled = true;
     body.appendChild(makeGroupBox("f-dir1", "方向 1", `
       <div class="pm-row"><label>${t("草图轮廓")}</label><select id="f-sketch">${sketchOptions || `<option value="">${t("（无草图）")}</option>`}</select></div>
       <div class="pm-row"><label>${t("终止条件")}</label>
@@ -4311,11 +4325,21 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
           <option value="midplane" ${endCond === "midplane" ? "selected" : ""}>${t("两侧对称")}</option>
           <option value="upToNext" ${endCond === "upToNext" ? "selected" : ""}>${t("成形到下一面")}</option>
           <option value="upToSurface" ${endCond === "upToSurface" ? "selected" : ""}>${t("成形到一面")}</option>
+          <option value="offsetFromSurface" ${offset ? "selected" : ""}>${t("距指定面指定的距离")}</option>
+          <option value="upToVertex" ${limit === "vertex" ? "selected" : ""}>${t("成形到顶点")}</option>
         </select>
       </div>
+      ${limit ? `<div id="f-limit" class="pm-selbox ${pickActive ? "active" : ""} ${point ? "populated" : ""}">
+        <div class="pm-selbox-hd"><span>${label}</span>
+          ${point ? `<button type="button" class="pm-selbox-clear" id="f-clear-limit">${t("清除")}</button>` : ""}
+        </div>
+        <div class="pm-chips" aria-live="polite"><span class="${point ? "pm-chip" : "pm-note"}">${escapeHTML(hint)}</span></div>
+        ${!draft.thin ? `<button type="button" class="pm-selbox-clear" id="f-toggle-limit">${pickActive ? t("改选轮廓") : t("选择终止目标")}</button>` : ""}
+      </div>` : ""}
+      ${offset ? `<div class="pm-note">${t("正值在目标面前停止，负值越过目标面。")}</div>` : ""}
       <div class="pm-row">
-        <label>${t("深度")}</label>
-        <div class="pm-spin"><input type="number" id="f-depth" value="${dVal}" step="1" min="0.01" ${endCond === "through" ? "disabled" : ""}/><div class="pm-spin-btns"><button type="button" data-step="f-depth:1">▲</button><button type="button" data-step="f-depth:-1">▼</button></div></div>
+        <label for="f-depth">${offset ? t("偏移距离") : t("深度")}</label>
+        <div class="pm-spin"><input type="number" id="f-depth" value="${depthDisabled ? "" : dVal}" step="1" ${offset ? "" : 'min="0.01"'} ${depthDisabled ? "disabled" : ""}/><div class="pm-spin-btns"><button type="button" data-step="f-depth:1" ${depthDisabled ? "disabled" : ""}>▲</button><button type="button" data-step="f-depth:-1" ${depthDisabled ? "disabled" : ""}>▼</button></div></div>
         <span class="unit">${u}</span>
         <button type="button" class="pm-flip ${draft.reverse ? "on" : ""}" id="f-reverse-btn" title="${t("反向")}">⇄</button>
       </div>
@@ -4330,10 +4354,16 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
 
     const primary = renderRegions();
 
-    const d2Val = toUserUnit(draft.depth2 ?? 10, units);
+    body.querySelector("#f-clear-limit")?.addEventListener("click", () =>
+      handlers.update({ activeSlot: "limit", targetVertex: undefined, targetFaces: undefined }));
+    body.querySelector("#f-toggle-limit")?.addEventListener("click", () =>
+      handlers.update({ activeSlot: pickActive ? "profiles" : "limit" }));
+    const d2Val = toUserUnit(draft.depth2 || draft.depth || 10, units);
     body.appendChild(makeGroupBox("f-dir2", "方向 2", `
-      <label class="pm-check"><input type="checkbox" id="f-both" ${draft.both ? "checked" : ""}/>${t("启用方向 2")}</label>
-      <div class="pm-row"><label>${t("方向 2 深度")}</label><input type="number" id="f-depth2" value="${d2Val}" step="1" min="0.01" ${!draft.both ? "disabled" : ""}/><span class="unit">${u}</span></div>
+      <label class="pm-check"><input type="checkbox" id="f-both" ${both ? "checked" : ""} ${endCond !== "blind" ? "disabled" : ""}/>${t("启用方向 2")}</label>
+      <div class="pm-row"><label for="f-depth2">${t("方向 2 深度")}</label><input type="number" id="f-depth2" value="${d2Val}" step="1" min="0.01" ${both ? "" : "disabled"}/><span class="unit">${u}</span></div>
+      ${both ? `<div class="pm-row"><label for="f-draft2">${t("方向 2 拔模角")}</label><input type="number" id="f-draft2" value="${draft.draft2 ?? 0}" step="any" min="-44.999" max="44.999"/><span class="unit">°</span></div>
+        <div class="pm-note">${t("方向 2 拔模角为 0 时，延续方向 1 的斜率。")}</div>` : ""}
     `));
 
     const thinVal = toUserUnit(draft.thinThickness ?? 2, units);
@@ -4634,6 +4664,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   bindRaw("f-cang", "chamferAngle");
   bindRaw("f-count", "count");
   bindRaw("f-draft", "draft");
+  bindRaw("f-draft2", "draft2");
   bindRaw("f-scale", "scaleFactor");
 
   body.querySelectorAll<HTMLButtonElement>("[data-step]").forEach((btn) => {
@@ -4667,7 +4698,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   checkbox("f-reverse", "reverse");
   body.querySelector<HTMLInputElement>("#f-both")?.addEventListener("change", e => {
     const both = (e.target as HTMLInputElement).checked;
-    handlers.update({ both, ...(!both && draft.endCondition === "twoDir" ? { endCondition: "blind" } : {}) });
+    handlers.update(changeSecondDirection(draft, both));
   });
   body.querySelector<HTMLInputElement>("#f-through")?.addEventListener("change", e => {
     const through = (e.target as HTMLInputElement).checked;
@@ -4688,12 +4719,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
 
   body.querySelector("#f-reverse-btn")?.addEventListener("click", () => handlers.update({ reverse: !draft.reverse }));
   body.querySelector<HTMLSelectElement>("#f-endcond")?.addEventListener("change", (e) => {
-    const val = (e.target as HTMLSelectElement).value as FeatureDraft["endCondition"];
-    handlers.update({
-      endCondition: val,
-      midplane: val === "midplane",
-      through: val === "through",
-    });
+    handlers.update(changeExtrusionEnd(draft, (e.target as HTMLSelectElement).value));
   });
 
   body.querySelector<HTMLSelectElement>("#f-sketch")?.addEventListener("change", (e) => handlers.update({ sketchId: (e.target as HTMLSelectElement).value, axisEntityId: "" }));

@@ -102,7 +102,7 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 		}
 		rings = append(rings, region...)
 	}
-	opts := ExtrudeOptions{Depth: f.Depth, Depth2: f.Depth2, Midplane: f.Midplane, Both: f.Both, Reverse: f.Reverse, EndCondition: f.EndCondition, Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward}
+	opts := f.draftOptions()
 	if f.Through || f.EndCondition == "through" {
 		if plane.Normal().Cross(s.Plane.Normal()).Len() > 1e-9 || f.Draft != 0 || f.Draft2 != 0 {
 			return Vec3{}, fmt.Errorf("贯穿切除的阵列定位面需要与源草图平行")
@@ -134,7 +134,8 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 	if f.Draft != 0 || f.Draft2 != 0 {
 		polynomial := rings[:0]
 		for _, ring := range rings {
-			if multiArcDraft(ring) {
+			arc, lines, ok := arcDraftProfile(ring)
+			if multiArcDraft(ring) || ok && len(stations) == 3 {
 				d, err := newConvexDraft(ring, stations)
 				if err != nil {
 					return Vec3{}, err
@@ -147,7 +148,6 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 				sum = sum.Add(moment)
 				continue
 			}
-			arc, lines, ok := arcDraftProfile(ring)
 			if !ok {
 				polynomial = append(polynomial, ring)
 				continue

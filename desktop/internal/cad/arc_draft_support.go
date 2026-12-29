@@ -176,13 +176,19 @@ func profileJunctions(a, b FaceSurface, verts []Vec3, chains []chainedSegs) []To
 		r := f.Radius - v.Dot(z)*math.Tan(f.HalfAngle)
 		return r > surfaceJoinTol && math.Abs(v.Cross(z).Len()-r) <= max(surfaceJoinTol, r*1e-7)
 	}
+	plus, minus := TopoID("@j+"), TopoID("@j-")
+	if b.Planar {
+		// A chord retains its plane/cone branch when the draft reaches
+		// zero. Only the analytic support changes to a cylinder.
+		plus, minus = "@p+", "@p-"
+	}
 	keys := make([]TopoID, len(chains))
 	for i, ch := range chains {
 		sign := 1.
-		keys[i] = "@j+"
+		keys[i] = plus
 		if verts[ch.verts[0]].Sub(a.Origin).Dot(side) < 0 {
 			sign = -1
-			keys[i] = "@j-"
+			keys[i] = minus
 		}
 		for _, index := range ch.verts {
 			p := verts[index]

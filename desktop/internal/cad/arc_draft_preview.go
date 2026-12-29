@@ -89,22 +89,20 @@ func (m *Mesh) previewArcDraft(sk *Sketch, opts ExtrudeOptions, stations []extru
 	if opts.EndCondition == "through" || opts.Thin {
 		return true, fmt.Errorf("非相切圆弧拔模需要有限深度的非薄壁轮廓")
 	}
-	wall := func(i int, face FaceSurface) TopoID {
-		face.ID = makeFaceID(id, fmt.Sprintf("side:%d:0:%d", ri, i))
+	wall := func(band, i int, face FaceSurface) TopoID {
+		role := fmt.Sprintf("%d:0:%d", ri, i)
 		if named && sources[i].ID != "" {
-			face.ID = makeFaceID(id, "side:entity:"+sources[i].ID)
+			role = "entity:" + sources[i].ID
 		}
-		face.FeatureID = id
-		face.profileSource = spans.wallSource(sk, reg.Outer, groups[i], false)
-		m.Faces[face.ID] = face
-		return face.ID
+		source := spans.wallSource(sk, reg.Outer, groups[i], false)
+		return m.draftWall(id, role, source, band, len(stations) == 3, face)
 	}
-	if multi {
+	if multi || len(stations) == 3 {
 		d, err := newConvexDraft(ring, stations)
 		if err != nil {
 			return true, err
 		}
-		holes, err := m.arcDraftBoreWalls(sk, spans, reg.Holes, ri, id, d.slope)
+		holes, err := m.arcDraftBoreWalls(sk, spans, reg.Holes, ri, id, d.slopes...)
 		if err != nil {
 			return true, err
 		}
@@ -127,9 +125,9 @@ func (m *Mesh) previewArcDraft(sk *Sketch, opts ExtrudeOptions, stations []extru
 	flat := make([]TopoID, len(lines))
 	for i, cut := range d.cuts {
 		p, n := d.plane(sk.Plane, cut)
-		flat[i] = wall((ai+1+i)%len(ring), FaceSurface{Kind: SurfacePlane, Origin: p, Normal: n, Planar: true})
+		flat[i] = wall(0, (ai+1+i)%len(ring), FaceSurface{Kind: SurfacePlane, Origin: p, Normal: n, Planar: true})
 	}
-	curved := wall(ai, FaceSurface{Kind: SurfaceCone, Origin: sk.Plane.ToWorld(d.center), Normal: sk.Plane.Normal(), Radius: d.radius, HalfAngle: -math.Atan(d.slope)})
+	curved := wall(0, ai, FaceSurface{Kind: SurfaceCone, Origin: sk.Plane.ToWorld(d.center), Normal: sk.Plane.Normal(), Radius: d.radius, HalfAngle: -math.Atan(d.slope)})
 	return true, d.tessellate(m, sk.Plane, stations, holes, flat, curved, makeFaceID(id, "cap_bot"), makeFaceID(id, "cap_top"))
 }
 

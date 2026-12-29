@@ -404,6 +404,13 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "Read inspect(what=rebuild) for the last committed rebuild, exact steps, reusedSteps, firstEvaluated feature, retried flag and issues. False restores automatic mode. New primitives, features and batches also accept requireExact:true. A retained display cannot be exported.",
 		Example:  `{"action":"set_kernel","requireExact":true}`,
 	},
+	"edge_point": {
+		Tool: "ref_geom", Kind: "edge_point", Summary: "Constrain a datum point to an edge or a named endpoint.",
+		Required: []string{"action=point", "kind=edge", "edgeTopoId"},
+		Optional: map[string]any{"datum.fraction": "0..1 along the selected line or circular arc, default 0.5", "id": "point to update"},
+		Notes:    "Use inspect edges. An arc needs two unique named corners. Fractions 0 and 1 refer to endpoints. A signed wall junction supports endpoints only. Inspect references for vertexId or startVertexId and use repair to change an anchor.",
+		Example:  `{"action":"point","kind":"edge","edgeTopoId":"<edge from inspect>","datum":{"fraction":0.25}}`,
+	},
 	"history": {
 		Tool: "inspect", Kind: "history", Summary: "Follow face, edge and supported corner names across successful feature boundaries.",
 		Required: []string{"what=references", "kind=history"},
@@ -709,11 +716,12 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"contourPoints": "local [[x,y],...] inside straight/circular cells or an ellipse split by a line, stored as IDs. One non-thin sketch, omit contourIds and regions",
 			"contourIds":    "region IDs from inspect sketches, or inner/outer (depth 1/0)", "profileSketchIds": "additional coplanar sketch IDs",
 			"offset": "number", "midplane": "bool", "both": "bool", "depth2": "number", "through": "bool",
+			"targetVertexId":   "Use an exact startVertexId or endVertexId from inspect edges. Implies upToVertex (one direction).",
 			"targetFaceTopoId": "upToSurface or offsetFromSurface end plane. Inclined planes allow untapered single direction curves with no thin wall. Offset along plane normal. Alternatively use faceFilter",
 			"endCondition":     "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption",
 			"reverse":          "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "thinType": "one|reverse|midplane|two. For circles one offsets outward, reverse inward. Line/arc corners use exact miters", "holes": "profile[]", "merge": "bool", "strict": "bool",
 		},
-		Notes:   "Profiles include rect, circle, lens, polygon, slot, ellipse, polyline, spline, chain. For untapered solids also conic, parabola, partial_ellipse, centerpoint_arc_slot. Use contourPoints for intersecting straight or circular supports. A circular segment, lens or strictly convex multi-arc chain (up to 32 walls) supports one continuous draft slope, parallel ends and round bores. Without picks holes must be inside the outer wire. attach auto-flips op=cut inward.",
+		Notes:   "Profiles include rect, circle, lens, polygon, slot, ellipse, polyline, spline, chain. For untapered solids also conic, parabola, partial_ellipse, centerpoint_arc_slot. Use contourPoints for intersecting straight or circular supports. A circular segment, lens or strictly convex multi-arc chain (up to 32 walls) supports parallel ends, round bores and independent drafts on two finite sides. Zero draft2 continues the first slope. Without picks holes must be inside the outer wire. attach auto-flips op=cut inward.",
 		Example: `{"kind":"extrude","op":"cut","attach":"top","profile":{"kind":"slot","width":12,"length":36},"through":true}`,
 	},
 	"revolve": {
@@ -1370,7 +1378,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   mcpFeatureKinds,
 		"profiles":   profs,
 		"inspection": []string{"flat", "wall", "measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "motion_study", "cam_curve", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
-		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "render", "sldprt", "sldasm", "slddrw"},
+		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "edge_point", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "render", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,

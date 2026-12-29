@@ -12,13 +12,14 @@ import (
 // face signature detects a changed boundary (e.g. a new inner loop) rather
 // than silently reusing the old, now incomplete set of projected edges.
 type ProjectionRef struct {
-	VertexID     TopoID `json:"vertexId,omitempty"`
-	Endpoint     string `json:"endpoint,omitempty"`
-	EndpointAxis *Vec3  `json:"endpointAxis,omitempty"`
-	EdgeID       TopoID `json:"edgeTopoId"`
-	CurveKind    string `json:"curveKind"`
-	FaceID       TopoID `json:"faceTopoId,omitempty"`
-	Boundary     string `json:"boundary,omitempty"`
+	StartVertexID TopoID `json:"startVertexId,omitempty"`
+	VertexID      TopoID `json:"vertexId,omitempty"`
+	Endpoint      string `json:"endpoint,omitempty"`
+	EndpointAxis  *Vec3  `json:"endpointAxis,omitempty"`
+	EdgeID        TopoID `json:"edgeTopoId"`
+	CurveKind     string `json:"curveKind"`
+	FaceID        TopoID `json:"faceTopoId,omitempty"`
+	Boundary      string `json:"boundary,omitempty"`
 }
 
 func (s *Sketch) HasProjection() bool {
@@ -195,6 +196,9 @@ func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
 			delta := p.Sub(c)
 			return math.Atan2(delta.Dot(u.Perp())/e.Ry, delta.Dot(u)/e.Rx)
 		}
+		if sweep, ok := rimSweep(eg); ok {
+			dot *= sweep
+		}
 		e.StartAngle, e.EndAngle, e.CW = param(a), param(b), dot < 0
 		if e.IsClosed() {
 			return nil, fmt.Errorf("椭圆弧 %s 投影退化", eg.ID)
@@ -203,9 +207,12 @@ func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
 	return e, nil
 }
 
-func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tessellation, build *BuildResult) (*Entity, error) {
+func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tessellation, build *BuildResult, names map[Vec3]TopoID) (*Entity, error) {
 	if ref.CurveKind != edge.CurveKind {
-		return nil, fmt.Errorf("源边 %s 的曲线类型已改变", ref.EdgeID)
+		if ref.Endpoint == "" || ref.VertexID == "" || !edge.profileBranch {
+			return nil, fmt.Errorf("源边 %s 的曲线类型已改变", ref.EdgeID)
+		}
+		ref.CurveKind = edge.CurveKind
 	}
 	var e *Entity
 	if ref.Endpoint != "" {
@@ -219,7 +226,7 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tes
 		point := edge.Start
 		if ref.VertexID != "" {
 			var err error
-			if point, err = build.vertexOn(t, edge, ref.VertexID); err != nil {
+			if point, err = build.vertexFrom(t, edge, ref.VertexID, names); err != nil {
 				return nil, err
 			}
 		} else {
@@ -227,7 +234,7 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tes
 				point = edge.End
 			}
 			if edge.ID == ref.EdgeID {
-				ref.VertexID = t.VertexID(point)
+				ref.VertexID = vertexAt(t, names, point)
 			}
 		}
 		e = &Entity{Kind: EntityPoint, Pts: []Vec2{s.Plane.ToLocal(point)}, Construction: true}
@@ -238,24 +245,53 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tes
 			return nil, err
 		}
 	}
-	e.Projection = &ref
+	reverse := false
+	if ref.StartVertexID != "" {
+		start, err := build.vertexFrom(t, edge, ref.StartVertexID, names)
+		if err != nil {
+			return nil, err
+		}
+		reverse = start == edge.End
+	}
 	if old != nil {
 		if e.Kind != old.Kind || e.IsClosed() != old.IsClosed() {
 			return nil, fmt.Errorf("投影类型改变，请重新选择边线 %s", edge.ID)
 		}
 		e.ID, e.Construction = old.ID, old.Construction
-		// Edge traversal order can reverse during a boolean rebuild.
-		// Keep point indices stable for endpoint constraints.
-		if (e.Kind == EntityLine || e.Kind == EntityArc) && len(old.Pts) == len(e.Pts) {
+		// Retain the old orientation rule for geometry without a named
+		// endpoint, including the initial migration of older projections.
+		if ref.StartVertexID == "" && (e.Kind == EntityLine || e.Kind == EntityArc) && len(old.Pts) == len(e.Pts) {
 			i, j := len(e.Pts)-2, len(e.Pts)-1
-			if old.Pts[i].Dist(e.Pts[j])+old.Pts[j].Dist(e.Pts[i]) < old.Pts[i].Dist(e.Pts[i])+old.Pts[j].Dist(e.Pts[j]) {
-				e.Pts[i], e.Pts[j] = e.Pts[j], e.Pts[i]
-				if e.Kind == EntityArc {
-					e.CW = !e.CW
-				}
+			reverse = old.Pts[i].Dist(e.Pts[j])+old.Pts[j].Dist(e.Pts[i]) < old.Pts[i].Dist(e.Pts[i])+old.Pts[j].Dist(e.Pts[j])
+		}
+	}
+	if reverse {
+		if e.Kind == EntityEllipse {
+			e.StartAngle, e.EndAngle = e.EndAngle, e.StartAngle
+			e.CW = !e.CW
+		} else if e.Kind == EntityLine || e.Kind == EntityArc {
+			i, j := len(e.Pts)-2, len(e.Pts)-1
+			e.Pts[i], e.Pts[j] = e.Pts[j], e.Pts[i]
+			if e.Kind == EntityArc {
+				e.CW = !e.CW
 			}
 		}
 	}
+	// An authored rim has a stable starting vertex even if the sketch
+	// rotates by more than a right angle or a boolean reverses traversal.
+	if ref.Endpoint == "" && edge.CurveKind == "arc" && ref.StartVertexID == "" && edge.ID == ref.EdgeID {
+		if names == nil {
+			names = t.VertexIDs([]Vec3{edge.Start, edge.End})
+		}
+		a, z := names[edge.Start], names[edge.End]
+		if a != "" && z != "" && a != z {
+			ref.StartVertexID = a
+			if reverse {
+				ref.StartVertexID = z
+			}
+		}
+	}
+	e.Projection = &ref
 	return e, nil
 }
 
@@ -266,9 +302,15 @@ func (s *Sketch) refreshProjections(set topologySet) error {
 }
 
 func (s *Sketch) refreshProjectionsAt(set topologySet, build *BuildResult) error {
-	trial := s.Clone()
+	var queries []edgeQuery
+	for _, old := range s.Entities {
+		if ref := old.Projection; ref != nil {
+			queries = append(queries, edgeQuery{ref.EdgeID, ref.Endpoint != "" || ref.CurveKind == "arc"})
+		}
+	}
+	ix := set.lookup(build, queries, false)
+	var trial *Sketch
 	faces := map[TopoID]string{}
-	changed := false
 	for i, old := range s.Entities {
 		ref := old.Projection
 		if ref == nil {
@@ -296,18 +338,22 @@ func (s *Sketch) refreshProjectionsAt(set topologySet, build *BuildResult) error
 				return fmt.Errorf("面 %s 的边界已改变，请重新转换", ref.FaceID)
 			}
 		}
-		edge, body, err := build.resolveEdge(set, ref.EdgeID)
+		edge, body, err := ix.edge(ref.EdgeID)
 		if err != nil {
 			return err
 		}
-		e, err := reproject(s, old, edge, *ref, set[body], build)
+		e, err := reproject(s, old, edge, *ref, set[body], build, ix.vertices(body))
 		if err != nil {
 			return err
 		}
-		trial.Entities[i] = e
-		changed = changed || !reflect.DeepEqual(e, old)
+		if !reflect.DeepEqual(e, old) {
+			if trial == nil {
+				trial = s.Clone()
+			}
+			trial.Entities[i] = e
+		}
 	}
-	if changed {
+	if trial != nil {
 		if len(s.Constraints) > 0 {
 			if solved := Solve(trial, SolveOptions{SkipDiagnostics: true}); !solved.Solved {
 				return fmt.Errorf("转换引用与草图约束冲突，%s", solved.Message)
@@ -351,16 +397,26 @@ func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceR
 			seen[sourceKey{e.Projection.EdgeID, e.Projection.Endpoint}] = true
 		}
 	}
+	var queries []edgeQuery
+	if len(edges) > 2 {
+		queries = make([]edgeQuery, 0, len(edges))
+		for _, ref := range edges {
+			if ref.TopoID != "" {
+				queries = append(queries, edgeQuery{ref.TopoID, ref.Endpoint != "" || ref.CurveKind == "arc" || ref.CurveKind == ""})
+			}
+		}
+	}
+	ix := set.lookup(nil, queries, false)
 	add := func(id, face TopoID, signature, endpoint string) error {
 		key := sourceKey{id, endpoint}
 		if seen[key] {
 			return nil
 		}
-		edge, body, err := set.edge(id)
+		edge, body, err := ix.edge(id)
 		if err != nil {
 			return err
 		}
-		e, err := reproject(s, nil, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, FaceID: face, Boundary: signature, Endpoint: endpoint}, set[body], nil)
+		e, err := reproject(s, nil, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, FaceID: face, Boundary: signature, Endpoint: endpoint}, set[body], nil, ix.vertices(body))
 		if err != nil {
 			return err
 		}
@@ -434,7 +490,7 @@ func (d *Document) RebindProjection(s *Sketch, bodies []*Mesh, id string, source
 	if err != nil {
 		return err
 	}
-	e, err := reproject(s, old, edge, ProjectionRef{EdgeID: source, CurveKind: edge.CurveKind, Endpoint: old.Projection.Endpoint, EndpointAxis: old.Projection.EndpointAxis}, set[body], nil)
+	e, err := reproject(s, old, edge, ProjectionRef{EdgeID: source, CurveKind: edge.CurveKind, Endpoint: old.Projection.Endpoint, EndpointAxis: old.Projection.EndpointAxis}, set[body], nil, nil)
 	if err != nil {
 		return err
 	}
@@ -458,7 +514,7 @@ func (t *Tessellation) MatchProjection(pl Plane, old *Entity, id TopoID, endpoin
 	if err != nil {
 		return nil
 	}
-	current, err := reproject(&Sketch{Plane: pl}, old, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, Endpoint: endpoint}, t, nil)
+	current, err := reproject(&Sketch{Plane: pl}, old, edge, ProjectionRef{EdgeID: id, CurveKind: edge.CurveKind, Endpoint: endpoint}, t, nil, nil)
 	if err != nil || len(current.Pts) != len(old.Pts) || current.CW != old.CW || math.Abs(current.Radius-old.Radius) > 1e-7 {
 		return nil
 	}

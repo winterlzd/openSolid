@@ -128,6 +128,9 @@ func (d *Document) repairSlots(owner string, b *BuildResult) []repairSlot {
 		}
 	}
 	for _, p := range d.RefPoints {
+		if slot := add(p.ID, "弧长起点", "vertex", p.StartVertexID, "vertex"); slot != nil {
+			slot.point = p
+		}
 		if slot := add(p.ID, "参考点端点", "vertex", p.VertexID, "vertex"); slot != nil {
 			slot.point = p
 		}
@@ -302,7 +305,7 @@ func (s repairSlot) resolve(ix repairIndex, id TopoID, apply bool) (ReferenceTar
 			} else {
 				*s.datum = id
 				if s.point != nil {
-					s.point.VertexID, s.point.Forward = "", nil
+					s.point.VertexID, s.point.StartVertexID, s.point.Forward = "", "", nil
 				}
 			}
 		}
@@ -355,7 +358,7 @@ func (s repairSlot) vertexChoices(set, current *BuildResult) map[TopoID]endpoint
 		var points []Vec3
 		for i := range body.EdgeGroups {
 			e := &body.EdgeGroups[i]
-			if (s.point == nil || wanted[e.ID]) && ix.edges[e.ID] == e && e.CurveKind == "line" {
+			if (s.point == nil || wanted[e.ID]) && ix.edges[e.ID] == e && (e.CurveKind == "line" || e.CurveKind == "arc" || e.profileBranch) {
 				edges = append(edges, e)
 				points = append(points, e.Start, e.End)
 			}
@@ -381,6 +384,16 @@ func (s repairSlot) vertexChoices(set, current *BuildResult) map[TopoID]endpoint
 			out[id] = endpointChoice{ReferenceTarget{ID: id, Geometry: "vertex", Point: point}, edges[i/2], float64(i % 2)}
 		}
 	}
+	var display topologyLookup
+	if current != nil && !current.Retained && !current.HistoryLimited {
+		queries := make([]edgeQuery, 0, len(out))
+		for _, c := range out {
+			if c.edge != nil {
+				queries = append(queries, edgeQuery{c.edge.ID, true})
+			}
+		}
+		display = topologySet(current.BodyTess).lookup(nil, queries, false)
+	}
 	for id, c := range out {
 		if c.edge == nil {
 			delete(out, id)
@@ -389,12 +402,12 @@ func (s repairSlot) vertexChoices(set, current *BuildResult) map[TopoID]endpoint
 		if current == nil || current.Retained || current.HistoryLimited {
 			continue
 		}
-		e, i, err := topologySet(current.BodyTess).edge(c.edge.ID)
+		e, i, err := display.edge(c.edge.ID)
 		if err != nil {
 			continue
 		}
 		body := current.BodyTess[i]
-		if live, err := current.vertexOn(body, e, id); err == nil && live.Dist(c.Point) <= 1e-7 {
+		if live, err := current.vertexFrom(body, e, id, display.vertices(i)); err == nil && live.Dist(c.Point) <= 1e-7 {
 			c.DisplayBodyID = body.BodyID
 			out[id] = c
 		}
@@ -493,7 +506,14 @@ func (d *Document) TrialReferenceRepair(owner string, replacements map[string]st
 				}
 				if s.point != nil {
 					forward := c.edge.End.Sub(c.edge.Start).Unit()
-					s.point.EdgeID, s.point.VertexID, s.point.Forward, s.point.Fraction = c.edge.ID, c.ID, &forward, c.fraction
+					if s.point.StartVertexID == s.From {
+						if c.fraction == 1 {
+							forward = forward.Scale(-1)
+						}
+						s.point.EdgeID, s.point.StartVertexID, s.point.Forward = c.edge.ID, c.ID, &forward
+					} else {
+						s.point.EdgeID, s.point.VertexID, s.point.Forward, s.point.Fraction = c.edge.ID, c.ID, &forward, c.fraction
+					}
 				} else {
 					*s.face = FaceRef{TopoID: c.ID, Point: c.Point}
 				}

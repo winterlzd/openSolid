@@ -72,6 +72,21 @@ func (s *Sketch) hasCurvedText() bool {
 // different side wall or end face. Keep ordinary draft and parallel
 // termination on the lowest compatible document version.
 func (d *Document) limitVersion(f *Feature) int {
+	// Earlier readers assigned the same source to both bands and cannot
+	// keep :dir2 on its physical side after a reversal. Dormant names on
+	// a continuous taper do not change its reconstruction.
+	split := false
+	if f.Kind == FeatExtrude && f.Draft2 != 0 {
+		stations, err := f.draftOptions().stations()
+		split = err == nil && len(stations) == 3
+		if split {
+			for key := range f.ProfileNames {
+				if strings.HasPrefix(key, draftAbove) || strings.HasPrefix(key, draftBelow) {
+					return 54
+				}
+			}
+		}
+	}
 	if f.Kind != FeatExtrude || f.Thin || f.Draft == 0 && f.Draft2 == 0 &&
 		f.EndCondition != "upToSurface" && f.EndCondition != "offsetFromSurface" {
 		return 0
@@ -101,6 +116,9 @@ func (d *Document) limitVersion(f *Feature) int {
 				return 54
 			}
 			if _, _, ok := arcDraftProfile(r[0]); ok {
+				if split {
+					return 54
+				}
 				version = 53
 			}
 		}

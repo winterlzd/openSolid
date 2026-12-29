@@ -184,13 +184,18 @@ func exactDraftExtrusion(f *Feature, s *Sketch) (ExactStep, error) {
 	return exactDraftRings(f, s, rings)
 }
 
+func (f *Feature) draftOptions() ExtrudeOptions {
+	return ExtrudeOptions{Depth: f.Depth, Depth2: f.Depth2, Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both,
+		EndCondition: f.EndCondition, Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward}
+}
+
 func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, error) {
 	var empty ExactStep
 	var err error
 	if f.Kind != FeatExtrude || f.Through || f.EndCondition == "through" {
 		return empty, fmt.Errorf("拔模精确重建需要有限深度拉伸")
 	}
-	opts := ExtrudeOptions{Depth: f.Depth, Depth2: f.Depth2, Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both, EndCondition: f.EndCondition, Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward}
+	opts := f.draftOptions()
 	var clip []float64
 	if len(rings) == 0 {
 		return empty, fmt.Errorf("拔模需要封闭轮廓")
@@ -199,7 +204,7 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 	drafted := f.Draft != 0 || f.Draft2 != 0
 	segment = segment && drafted
 	multiArc := drafted && multiArcDraft(rings[0])
-	switch f.EndCondition {
+	switch f.exactExtrusionEnd() {
 	case "", "blind", "midplane", "twoDir":
 	case "upToVertex", "upToSurface", "offsetFromSurface":
 		opts.Depth, err = targetDepth(s, f)
@@ -244,9 +249,9 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 	if err != nil {
 		return empty, err
 	}
-	if multiArc {
+	if multiArc || segment && len(stations) == 3 {
 		if f.Thin {
-			return empty, fmt.Errorf("多弧拔模需要非薄壁轮廓")
+			return empty, fmt.Errorf("圆弧拔模需要非薄壁轮廓")
 		}
 		d, err := newConvexDraft(rings[0], stations)
 		if err != nil {

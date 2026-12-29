@@ -335,9 +335,13 @@ func placeProfileTool(kind int32, p []float64, m Mat4) error {
 		}
 		return nil
 	}
-	if p[0] == ruledConvexDraft {
-		if len(p) < 17 || p[1] < 2 || p[1] > maxConvexDraftWalls || p[5] < 0 || p[5] > 256 ||
-			p[1] != float64(int(p[1])) || p[5] != float64(int(p[5])) || len(p) != 17+5*(int(p[1])+int(p[5])) {
+	if p[0] == ruledConvexDraft || p[0] == ruledSplitDraft {
+		header, limit := 17, maxConvexDraftWalls
+		if p[0] == ruledSplitDraft {
+			header, limit = 19, max(maxArcDraftCuts+1, maxConvexDraftWalls)
+		}
+		if len(p) < header || p[1] < 2 || p[1] > float64(limit) || p[5] < 0 || p[5] > 256 ||
+			p[1] != float64(int(p[1])) || p[5] != float64(int(p[5])) || len(p) != header+5*(int(p[1])+int(p[5])) {
 			return invalid
 		}
 		transform(p[8:], false)
