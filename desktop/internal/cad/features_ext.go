@@ -303,80 +303,50 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 func extrudeToInclinedPlane(s *Sketch, opts ExtrudeOptions, id string, sn, tn, target Vec3) (*Mesh, error) {
 	opts.Depth = 1
 	opts.inclined = &extrusionLimit{point: target, normal: tn, speed: sn.Dot(tn)}
-	if opts.Draft != 0 && !opts.Thin && s.hasProfileEntity(EntityCircle) {
-		if regions, err := s.profileRegions(); err == nil {
-			for _, r := range regions {
-				if !ordinaryPilotRegion(r) {
-					continue
-				}
-				rows, _, err := inclinedGeneratorRows(s.Plane, r, opts, *opts.inclined)
-				if err != nil {
-					return nil, err
-				}
-				for _, row := range rows {
-					opts.Depth = min(opts.Depth, row[1].plane.Origin.Dist(row[0].plane.Origin))
-				}
-			}
-		}
-	}
 	return ExtrudeSketchTagged(s, opts, id)
 }
 
-func (m *Mesh) projectInclinedGenerators(s *Sketch, opts ExtrudeOptions, id string) error {
-	sn := s.Plane.Normal()
-	tn, target := opts.inclined.normal, opts.inclined.point
-	capID := makeFaceID(id, "cap_top")
-	if opts.Reverse {
-		capID = makeFaceID(id, "cap_bot")
-		sn = sn.Scale(-1)
+// Intersect every straight generator with the target before triangulating
+// its cap. Reusing the triangles of a horizontal stock section can fold
+// the cap around an expanding, off-centre hole and create fictitious edges.
+// The projection to the sketch is one-to-one. Lift its local coordinates
+// back to the target using the same affine map for caps and side quads.
+func (limit extrusionLimit) projectGenerators(pl Plane, base, moving [][]Vec2, z float64) ([][]Vec2, func(Vec2, float64) Vec3, error) {
+	axis := pl.Normal()
+	speed := axis.Dot(limit.normal)
+	if !(speed*z > 0) || len(base) == 0 || len(base[0]) == 0 || len(moving) != len(base) {
+		return nil, nil, fmt.Errorf("无法确定倾斜终止面的拉伸方向或轮廓")
 	}
-	// Straight-wall generators are parallel to the sketch normal. A
-	// triangulated cap vertex need not occur in a side quad after welding.
-	// Only drafted walls need the base point from each side quad.
-	var generators map[int]Vec3
-	if opts.Draft != 0 || opts.Draft2 != 0 {
-		generators = map[int]Vec3{}
-		for i, tr := range m.Tris {
-			if m.FaceIDs[i] == capID {
-				continue
+	ref := base[0][0]
+	origin := pl.ToWorld(ref)
+	h := limit.point.Sub(origin).Dot(limit.normal)
+	g := V2(limit.normal.Dot(pl.XDir), limit.normal.Dot(pl.YDir))
+	end := make([][]Vec2, len(base))
+	for i, ring := range base {
+		if len(moving[i]) != len(ring) {
+			return nil, nil, fmt.Errorf("倾斜终止前后的轮廓边数不符")
+		}
+		end[i] = make([]Vec2, len(ring))
+		for j, p := range ring {
+			x, v := p.Sub(ref), moving[i][j].Sub(p)
+			gap, along := h-g.Dot(x), z*speed+g.Dot(v)
+			t := gap / along
+			if !(t > 0 && along > 0) || !isFinite(t) {
+				return nil, nil, fmt.Errorf("目标面未覆盖整个拉伸轮廓")
 			}
-			a, b, c := tr[0], tr[1], tr[2]
-			if math.Abs(m.Verts[a].Sub(m.Verts[c]).Dot(sn)) < opts.Depth/2 {
-				continue
-			}
-			if math.Abs(m.Verts[a].Sub(m.Verts[b]).Dot(sn)) < opts.Depth/2 {
-				a = b
-			}
-			if opts.Reverse {
-				a, c = c, a
-			}
-			generators[c] = m.Verts[a]
+			end[i][j] = x.Add(v.Scale(t))
 		}
 	}
-	for i, p := range m.Verts {
-		if p.Sub(s.Plane.Origin).Dot(sn) < opts.Depth/2 {
-			continue
+	center := origin.Add(axis.Scale(h / speed))
+	u := pl.XDir.Sub(axis.Scale(g.X / speed))
+	v := pl.YDir.Sub(axis.Scale(g.Y / speed))
+	lift := func(p Vec2, station float64) Vec3 {
+		if station == 0 {
+			return pl.ToWorld(p)
 		}
-		base, v := p.Sub(sn.Scale(opts.Depth)), sn
-		if generators != nil {
-			var ok bool
-			base, ok = generators[i]
-			if !ok {
-				return fmt.Errorf("无法确定拉伸侧边")
-			}
-			v = p.Sub(base)
-		}
-		cos := v.Dot(tn)
-		depth := target.Sub(base).Dot(tn) / cos
-		if !isFinite(depth) || cos <= 0 || depth <= 0 {
-			return fmt.Errorf("目标面未覆盖整个拉伸轮廓")
-		}
-		m.Verts[i] = base.Add(v.Scale(depth))
+		return center.Add(u.Scale(p.X)).Add(v.Scale(p.Y))
 	}
-	cap := m.Faces[capID]
-	cap.Origin, cap.Normal = target, tn
-	m.Faces[capID] = cap
-	return nil
+	return end, lift, nil
 }
 
 // BodyBounds returns the combined display mesh bounds in the mesh coordinate frame.

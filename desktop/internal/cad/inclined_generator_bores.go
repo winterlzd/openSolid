@@ -135,3 +135,41 @@ func (f *Feature) usesLocalPilots(pl Plane, r profileRegion) bool {
 	_, err = sectionRows(pl, r, stations)
 	return err != nil
 }
+
+// A circular pilot can intersect the outer wall or another pilot before
+// the end of a blind draft. A triangulation of the caps does not prove
+// clearance. Keep legacy display-only profiles on their existing path.
+func (opts *ExtrudeOptions) pilotStations(s *Sketch, stations []extrusionStation) ([]extrusionStation, error) {
+	if !s.hasProfileEntity(EntityCircle) {
+		return stations, nil
+	}
+	regions, err := s.profileRegions()
+	if err != nil {
+		return stations, nil
+	}
+	depth := opts.Depth
+	for _, r := range regions {
+		if !ordinaryPilotRegion(r) {
+			continue
+		}
+		if opts.inclined == nil {
+			if _, err := sectionRows(s.Plane, r, stations); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		rows, _, err := inclinedGeneratorRows(s.Plane, r, *opts, *opts.inclined)
+		if err != nil {
+			return nil, err
+		}
+		// Shorten the construction section before a shallow bore closes.
+		for _, row := range rows {
+			depth = min(depth, row[1].plane.Origin.Dist(row[0].plane.Origin))
+		}
+	}
+	if opts.Depth == depth {
+		return stations, nil
+	}
+	opts.Depth = depth
+	return opts.stations()
+}

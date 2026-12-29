@@ -33,14 +33,15 @@ func TestArcDraftBoreClearance(t *testing.T) {
 			f := &Feature{ID: "draft", Kind: FeatExtrude, SketchID: s.ID, Depth: 4, Draft: tc.angle}
 			step, err := exactSweep(f, s)
 			m, displayErr := ExtrudeSketchTagged(s, ExtrudeOptions{Depth: f.Depth, Draft: f.Draft}, f.ID)
+			_, anchorErr := extrusionAnchor(f, s, s.Plane)
 			if !tc.valid {
-				if err == nil || displayErr == nil {
-					t.Fatalf("unexpected success exact=%v display=%v", err, displayErr)
+				if err == nil || displayErr == nil || anchorErr == nil {
+					t.Fatalf("unexpected success exact=%v display=%v anchor=%v", err, displayErr, anchorErr)
 				}
 				return
 			}
-			if err != nil || displayErr != nil {
-				t.Fatalf("exact=%v display=%v", err, displayErr)
+			if err != nil || displayErr != nil || anchorErr != nil {
+				t.Fatalf("exact=%v display=%v anchor=%v", err, displayErr, anchorErr)
 			}
 			if step.Values[0] != ruledToPlane || step.Values[10] != ruledContours || int(step.Values[11]) != len(s.Entities)-1 {
 				t.Fatal("missing nested holes")

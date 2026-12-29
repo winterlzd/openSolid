@@ -54,6 +54,23 @@ func TestInclinedGeneratorBores(t *testing.T) {
 				t.Fatalf("preview profile=%d: %v", i, err)
 			}
 			assertClosedWatertight(t, "local pilot", m)
+			// A folded cap has the right incidence and can still produce
+			// fictitious selection edges inside one planar face.
+			for j, tr := range m.Tris {
+				cap := m.Faces[m.FaceIDs[j]]
+				if !cap.profileCap {
+					continue
+				}
+				a, b, c := m.Verts[tr[0]], m.Verts[tr[1]], m.Verts[tr[2]]
+				if b.Sub(a).Cross(c.Sub(a)).Dot(cap.Normal) <= 0 {
+					t.Fatalf("folded cap %s, profile=%d sign=%g", cap.ID, i, sign)
+				}
+			}
+			for _, e := range m.BuildTessellation("body").EdgeGroups {
+				if e.FaceIDs[0] == e.FaceIDs[1] && m.Faces[e.FaceIDs[0]].profileCap {
+					t.Fatalf("fictitious edge inside cap %s", e.ID)
+				}
+			}
 		}
 	}
 }
@@ -122,5 +139,44 @@ func TestInclinedGeneratorPilotRefusals(t *testing.T) {
 				t.Fatal("unsafe pilot preview")
 			}
 		})
+	}
+}
+
+func TestInclinedGeneratorCapProjection(t *testing.T) {
+	const g, h = .4, 5.
+	for _, sign := range []float64{1, -1} {
+		s := localCirclePilot(.4, 2.8, .9)
+		s.Plane = AxisAlignedPlane(V3(1234, -678, 233), V3(1, -2, 3))
+		axis := s.Plane.Normal().Scale(sign)
+		n := axis.Add(s.Plane.YDir.Scale(g)).Unit()
+		f := tiltedBoreFeature(sign)
+		f.SketchID = s.ID
+		f.TargetFaces = []FaceRef{{Normal: n.Scale(-1), Point: s.Plane.Origin.Add(axis.Scale(h))}}
+		m, err := ResolveExtrudeToSurface(s, f, []*Mesh{BoxMesh(V3(-12, -12, 9), V3(12, 12, 10))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertClosedWatertight(t, "projected cap", m)
+		var area float64
+		for i, tr := range m.Tris {
+			face := m.Faces[m.FaceIDs[i]]
+			if !face.profileCap || face.Normal.Dot(n) < .999 {
+				continue
+			}
+			a, b, c := m.Verts[tr[0]], m.Verts[tr[1]], m.Verts[tr[2]]
+			part := b.Sub(a).Cross(c.Sub(a)).Dot(n) / 2
+			if !(part > 0) || math.Abs(a.Sub(f.TargetFaces[0].Point).Dot(n)) > 1e-8 {
+				t.Fatalf("invalid projected triangle %d: %g", i, part)
+			}
+			area += part
+		}
+		// Two cones sharing the same absolute taper have identical
+		// oblique stretch. Compare the sampled planar area independently.
+		k := sign * .2
+		a, b := 5.8+k*h, .9-k*(h-g*2.8)
+		want := math.Pi * (a*a - b*b) * math.Hypot(1, g) / math.Pow(1-k*k*g*g, 1.5)
+		if math.Abs(area/want-1) > .012 {
+			t.Fatalf("sign=%g cap area %.12g, expected %.12g", sign, area, want)
+		}
 	}
 }

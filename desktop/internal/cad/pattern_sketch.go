@@ -136,11 +136,35 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 	var sum Vec3
 	if f.Draft != 0 || f.Draft2 != 0 {
 		polynomial := rings[:0]
-		for _, ring := range rings {
-			arc, lines, ok := arcDraftProfile(ring)
-			if multiArcDraft(ring) || ok && len(stations) == 3 {
+		// A ring's signed moments alone do not prove that it is a hole
+		// throughout the extrusion. Keep each hole with its own outer
+		// boundary until the same clearance checks as exact replay pass.
+		for _, region := range regions {
+			ring := region[0]
+			arc, lines, single := arcDraftProfile(ring)
+			multi := multiArcDraft(ring)
+			if !single && !multi {
+				if len(region) > 1 {
+					if _, err := sectionRows(s.Plane, region, stations); err != nil {
+						return Vec3{}, err
+					}
+				}
+				polynomial = append(polynomial, region...)
+				continue
+			}
+			if f.Thin {
+				return Vec3{}, fmt.Errorf("圆弧拔模需要非薄壁轮廓")
+			}
+			holes, err := exactArcDraftBores(region[1:])
+			if err != nil {
+				return Vec3{}, err
+			}
+			if multi || len(stations) == 3 {
 				d, err := newConvexDraft(ring, stations)
 				if err != nil {
+					return Vec3{}, err
+				}
+				if err = d.checkBores(holes); err != nil {
 					return Vec3{}, err
 				}
 				volume, moment, err := d.moments(ref)
@@ -149,19 +173,19 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 				}
 				total += volume
 				sum = sum.Add(moment)
-				continue
+			} else {
+				d, err := newArcDraft(arc, lines, stations)
+				if err != nil {
+					return Vec3{}, err
+				}
+				if err = d.checkBores(stations, holes); err != nil {
+					return Vec3{}, err
+				}
+				volume, moment := d.moments(ref)
+				total += volume
+				sum = sum.Add(moment)
 			}
-			if !ok {
-				polynomial = append(polynomial, ring)
-				continue
-			}
-			d, err := newArcDraft(arc, lines, stations)
-			if err != nil {
-				return Vec3{}, err
-			}
-			volume, moment := d.moments(ref)
-			total += volume
-			sum = sum.Add(moment)
+			polynomial = append(polynomial, region[1:]...)
 		}
 		rings = polynomial
 	}

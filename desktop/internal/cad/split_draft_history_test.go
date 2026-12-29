@@ -109,6 +109,9 @@ func TestSplitDraftRejectsUnsafe(t *testing.T) {
 			if _, err := exactSweep(f, s); err == nil {
 				t.Fatal("unsafe split operation accepted")
 			}
+			if _, err := extrusionAnchor(f, s, s.Plane); err == nil {
+				t.Fatal("unsafe split array origin accepted")
+			}
 			d := NewDocument()
 			d.Sketches = []*Sketch{s}
 			if _, err := d.featureMesh(f, &BuildResult{}); err == nil {

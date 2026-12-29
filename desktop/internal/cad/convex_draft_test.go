@@ -212,6 +212,9 @@ func TestConvexDraftRejectsUnsafe(t *testing.T) {
 			if _, err := exactSweep(f, s); err == nil {
 				t.Error("accepted unsafe exact draft")
 			}
+			if _, err := extrusionAnchor(f, s, s.Plane); err == nil {
+				t.Error("accepted unsafe array origin")
+			}
 			if test != "thin" {
 				d := NewDocument()
 				d.Sketches = []*Sketch{s}

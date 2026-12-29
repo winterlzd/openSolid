@@ -42,7 +42,6 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 	if err != nil {
 		return nil, err
 	}
-	z0, z1 := stations[0].z, stations[len(stations)-1].z
 	drafted := opts.Draft != 0 || opts.Draft2 != 0
 
 	var regions []LoopSet
@@ -67,6 +66,19 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		}
 	}
 
+	if drafted && !opts.Thin {
+		for _, region := range regions {
+			if len(region.Holes) == 0 {
+				continue
+			}
+			stations, err = opts.pilotStations(s, stations)
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	z0, z1 := stations[0].z, stations[len(stations)-1].z
 	n := s.Plane.Normal()
 	at := func(p Vec2, z float64) Vec3 {
 		return s.Plane.ToWorld(p).Add(n.Scale(z))
@@ -90,16 +102,18 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 	byEntity := !opts.Thin && !drafted && (opts.sampledSpans != nil || len(s.Corners) > 0 || s.hasProfileEntity(EntitySpline))
 	segmentDraft := drafted && s.hasProfileEntity(EntityArc)
 	traceArcs := !drafted && (s.hasProfileEntity(EntityArc) || s.hasConicWall())
-	// A tapered arc can meet a neighbour on a curved intersection.
-	// Build such regions directly on the inclined plane and keep them
-	// separate from regions with straight projectable generators.
-	arcMesh := m
-	if opts.inclined != nil && segmentDraft {
-		arcMesh = &Mesh{Faces: make(map[TopoID]FaceSurface)}
+	if limit := opts.inclined; limit != nil {
+		id := capTopID
+		if opts.Reverse {
+			id = capBotID
+		}
+		cap := m.Faces[id]
+		cap.Origin, cap.Normal = limit.point, limit.normal
+		m.Faces[id] = cap
 	}
 	for ri, reg := range regions {
 		if segmentDraft && len(spans) > 0 {
-			if handled, err := arcMesh.previewArcDraft(s, opts, stations, reg, ri, spans, featureID); err != nil {
+			if handled, err := m.previewArcDraft(s, opts, stations, reg, ri, spans, featureID); err != nil {
 				return nil, err
 			} else if handled {
 				continue
@@ -114,21 +128,37 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		if err != nil {
 			return nil, err
 		}
-		caps0 := triangulateLoops(loops0)
-		caps1 := triangulateLoops(loops1)
+		// Horizontal samples classify the original planes and cones.
+		// Only the displayed rings follow the actual inclined cut.
+		section0, section1, point := loops0, loops1, at
+		if limit := opts.inclined; limit != nil {
+			if opts.Reverse {
+				section0, point, err = limit.projectGenerators(s.Plane, loops, loops0, z0)
+			} else {
+				section1, point, err = limit.projectGenerators(s.Plane, loops, loops1, z1)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		caps0 := triangulateLoops(section0)
+		caps1 := triangulateLoops(section1)
 		if len(caps0) == 0 || len(caps1) == 0 {
+			if opts.inclined != nil {
+				return nil, fmt.Errorf("倾斜终止面无法完整显示，请检查轮廓间距")
+			}
 			continue
 		}
 		// Triangulate top and bottom caps independently so differing ear-clip counts never panic.
 		for _, t := range caps1 {
 			b := len(m.Verts)
-			m.Verts = append(m.Verts, at(t[0], z1), at(t[1], z1), at(t[2], z1))
+			m.Verts = append(m.Verts, point(t[0], z1), point(t[1], z1), point(t[2], z1))
 			m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
 			m.FaceIDs = append(m.FaceIDs, capTopID)
 		}
 		for _, t := range caps0 {
 			b := len(m.Verts)
-			m.Verts = append(m.Verts, at(t[0], z0), at(t[2], z0), at(t[1], z0))
+			m.Verts = append(m.Verts, point(t[0], z0), point(t[2], z0), point(t[1], z0))
 			m.Tris = append(m.Tris, Tri{b, b + 1, b + 2})
 			m.FaceIDs = append(m.FaceIDs, capBotID)
 		}
@@ -145,6 +175,10 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 				l0, l1 := lower[li], upper[li]
 				if len(l0) != len(l1) {
 					continue
+				}
+				v0, v1 := l0, l1
+				if opts.inclined != nil {
+					v0, v1 = section0[li], section1[li]
 				}
 				segGroups, sources, entityNames := spans.extrusionGroups(l0, byEntity, traceArcs)
 				for gi, segIdxs := range segGroups {
@@ -179,12 +213,12 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 					m.Faces[sideID] = face
 					for _, i := range segIdxs {
 						j := (i + 1) % len(l0)
-						a0, b0 := l0[i], l0[j]
-						a1, b1 := l1[i], l1[j]
-						pA0, pB0 := at(a0, z0), at(b0, z0)
-						pA1 := at(a1, z1)
+						a0, b0 := v0[i], v0[j]
+						a1, b1 := v1[i], v1[j]
+						pA0, pB0 := point(a0, z0), point(b0, z0)
+						pA1 := point(a1, z1)
 						base := len(m.Verts)
-						m.Verts = append(m.Verts, pA0, pB0, at(b1, z1), pA1)
+						m.Verts = append(m.Verts, pA0, pB0, point(b1, z1), pA1)
 						m.Tris = append(m.Tris,
 							Tri{base, base + 1, base + 2},
 							Tri{base, base + 2, base + 3})
@@ -195,14 +229,6 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		}
 	}
 	out := m.Weld(1e-6)
-	if opts.inclined != nil {
-		if err := out.projectInclinedGenerators(s, opts, featureID); err != nil {
-			return nil, err
-		}
-		if arcMesh != m && len(arcMesh.Tris) > 0 {
-			out.Append(arcMesh.Weld(1e-6))
-		}
-	}
 	out.Orient()
 	if out.Volume() < 1e-9 {
 		return nil, fmt.Errorf("轮廓无法生成有效实体")

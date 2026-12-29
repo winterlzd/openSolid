@@ -31,6 +31,20 @@ func TestNativeInclinedGeneratorLocalBore(t *testing.T) {
 				count, volume, first = 3, volume+net, (x-12)*net
 			}
 			b := checkBodyHistory(t, d, nil, count, volume, first/volume)
+			if !b.Kernel.NativeDisplay || len(b.BodyTess) != count {
+				t.Fatalf("lost inclined native display: %+v", b.Kernel)
+			}
+			for _, body := range b.BodyTess[1:] {
+				closed := 0
+				for _, e := range body.EdgeGroups {
+					if e.CurveKind == "ellipse" && !e.Ambiguous {
+						closed++
+					}
+				}
+				if closed != 2 || len(body.EdgeGroups) != 4 {
+					t.Fatalf("missing complete inclined rims on %s", body.BodyID)
+				}
+			}
 			plan, err := d.ExactHistory(b)
 			if err != nil || len(plan.Steps) != count {
 				t.Fatal(err)
