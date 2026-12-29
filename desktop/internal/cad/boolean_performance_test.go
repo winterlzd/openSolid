@@ -30,6 +30,20 @@ func TestBooleanVertexPoolBoundaryAndTie(t *testing.T) {
 	if pool.intern(V3(1.49, -2.5, 0)) == id {
 		t.Fatal("welded beyond tolerance")
 	}
+	// Four distinct vertices in the same cell, all within tolerance of the
+	// centre. Preserve insertion order even after an exact duplicate.
+	corners := [4]Vec3{V3(.25, .25, 0), V3(1.5, .25, 0), V3(1.5, 1.5, 0), V3(.25, 1.5, 0)}
+	for offset := range corners {
+		bucket := newVertPool(1)
+		for i := range corners {
+			if got := bucket.intern(corners[(i+offset)%len(corners)]); got != i {
+				t.Fatalf("merged distinct points in one cell at %d: %d", i, got)
+			}
+		}
+		if bucket.intern(corners[offset]) != 0 || bucket.intern(V3(.875, .875, 0)) != 3 {
+			t.Fatal("changed same-cell duplicate or tie resolution")
+		}
+	}
 }
 
 func TestBooleanInputsAndOutputAreIndependent(t *testing.T) {

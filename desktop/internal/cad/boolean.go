@@ -103,14 +103,21 @@ type vertPool struct {
 	verts    []Vec3
 	cellSize float64
 	tol2     float64
-	buckets  map[[3]int64][]int
+	// A cell usually contains just one vertex. Additional distinct points in
+	// the same cell are stored in insertion order for equal-distance ties.
+	first map[[3]int64]int // one-based vertex index, zero for empty
+	more  map[int][]int    // keyed by the first vertex
 }
 
 func newVertPool(tol float64) *vertPool {
+	// A box fits in the initial buffer. Imported meshes may repeat
+	// each point many times, so grow with actual welded vertices.
+	const initial = 8
 	return &vertPool{
+		verts:    make([]Vec3, 0, initial),
 		cellSize: tol * 2.5,
 		tol2:     tol * tol,
-		buckets:  make(map[[3]int64][]int),
+		first:    make(map[[3]int64]int, initial),
 	}
 }
 
@@ -137,15 +144,23 @@ func (vp *vertPool) intern(v Vec3) int {
 	c := [3]int64{x, y, z}
 	best := -1
 	bestD2 := vp.tol2
+	consider := func(id int) {
+		d := vp.verts[id].Sub(v)
+		if d2 := d.Dot(d); d2 <= bestD2 {
+			bestD2, best = d2, id
+		}
+	}
 	for dx := x0; dx <= x1; dx++ {
 		for dy := y0; dy <= y1; dy++ {
 			for dz := z0; dz <= z1; dz++ {
-				nc := [3]int64{c[0] + dx, c[1] + dy, c[2] + dz}
-				for _, id := range vp.buckets[nc] {
-					d := vp.verts[id].Sub(v)
-					if d2 := d.Dot(d); d2 <= bestD2 {
-						bestD2 = d2
-						best = id
+				first := vp.first[[3]int64{x + dx, y + dy, z + dz}] - 1
+				if first < 0 {
+					continue
+				}
+				consider(first)
+				if vp.more != nil {
+					for _, id := range vp.more[first] {
+						consider(id)
 					}
 				}
 			}
@@ -156,7 +171,14 @@ func (vp *vertPool) intern(v Vec3) int {
 	}
 	id := len(vp.verts)
 	vp.verts = append(vp.verts, v)
-	vp.buckets[c] = append(vp.buckets[c], id)
+	if first := vp.first[c] - 1; first < 0 {
+		vp.first[c] = id + 1
+	} else {
+		if vp.more == nil {
+			vp.more = make(map[int][]int)
+		}
+		vp.more[first] = append(vp.more[first], id)
+	}
 	return id
 }
 
