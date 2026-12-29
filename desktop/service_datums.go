@@ -9,16 +9,18 @@ import (
 
 // Every view owns its input so opening a property editor cannot mutate history.
 type DatumView struct {
-	ID      string         `json:"id"`
-	Name    string         `json:"name"`
-	Kind    string         `json:"kind"`
-	Hidden  bool           `json:"hidden,omitempty"`
-	Error   string         `json:"error,omitempty"`
-	AfterID string         `json:"afterId,omitempty"`
-	Pos     cad.Vec3       `json:"pos"`
-	XDir    cad.Vec3       `json:"xdir"`
-	YDir    cad.Vec3       `json:"ydir"`
-	Input   cad.DatumInput `json:"input"`
+	VertexID      cad.TopoID     `json:"vertexId,omitempty"`
+	StartVertexID cad.TopoID     `json:"startVertexId,omitempty"`
+	ID            string         `json:"id"`
+	Name          string         `json:"name"`
+	Kind          string         `json:"kind"`
+	Hidden        bool           `json:"hidden,omitempty"`
+	Error         string         `json:"error,omitempty"`
+	AfterID       string         `json:"afterId,omitempty"`
+	Pos           cad.Vec3       `json:"pos"`
+	XDir          cad.Vec3       `json:"xdir"`
+	YDir          cad.Vec3       `json:"ydir"`
+	Input         cad.DatumInput `json:"input"`
 }
 
 func datumViews(d *cad.Document, b *cad.BuildResult) []DatumView {
@@ -32,7 +34,8 @@ func datumViews(d *cad.Document, b *cad.BuildResult) []DatumView {
 			t := p.Fraction
 			in.Fraction = &t
 		}
-		out = append(out, DatumView{ID: p.ID, Name: p.Name, Kind: "refPoint", Hidden: p.Hidden, Error: b.PointErrors[p.ID], AfterID: p.AfterID, Pos: p.Pos, Input: in})
+		out = append(out, DatumView{ID: p.ID, Name: p.Name, Kind: "refPoint", Hidden: p.Hidden,
+			Error: b.PointErrors[p.ID], AfterID: p.AfterID, Pos: p.Pos, Input: in, VertexID: p.VertexID, StartVertexID: p.StartVertexID})
 	}
 	for _, f := range d.RefFrames {
 		in := cad.DatumInput{ID: f.ID, Name: f.Name, Kind: "frame", OriginID: f.OriginID, XRef: f.XRef, YRef: f.YRef, FlipX: f.FlipX, FlipY: f.FlipY}

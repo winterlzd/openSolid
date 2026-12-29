@@ -128,7 +128,11 @@ func (d *Document) repairSlots(owner string, b *BuildResult) []repairSlot {
 		}
 	}
 	for _, p := range d.RefPoints {
-		if slot := add(p.ID, "弧长起点", "vertex", p.StartVertexID, "vertex"); slot != nil {
+		origin := "弧长起点"
+		if p.EdgeKind == "line" {
+			origin = "边线起点"
+		}
+		if slot := add(p.ID, origin, "vertex", p.StartVertexID, "vertex"); slot != nil {
 			slot.point = p
 		}
 		if slot := add(p.ID, "参考点端点", "vertex", p.VertexID, "vertex"); slot != nil {

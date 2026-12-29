@@ -4369,6 +4369,9 @@ func measureRefs(refs []MeasureRef, build *cad.BuildResult, assembly *cad.Assemb
 	basis := ""
 	for i, r := range refs {
 		item := cad.MeasureTarget{Kind: r.Kind, Point: r.Point, Normal: r.Normal, Edge: r.Edge, Face: r.Face, Area: r.Area, Radius: r.Radius}
+		if r.Kind == "vertex" {
+			item.VertexID = cad.TopoID(r.ID)
+		}
 		var target cad.MeasureTarget
 		var err error
 		switch {
@@ -4376,12 +4379,15 @@ func measureRefs(refs []MeasureRef, build *cad.BuildResult, assembly *cad.Assemb
 			return MeasureResult{}, fmt.Errorf("零件内测量不能引用装配实例")
 		case r.ComponentID != "":
 			target, err = assembly.ResolveMeasurement(r.ComponentID, item)
-		case assembly != nil && (r.Edge.TopoID != "" || r.Face.TopoID != ""):
-			return MeasureResult{}, fmt.Errorf("装配面或边需要指定零件路径")
+		case assembly != nil && (r.Edge.TopoID != "" || r.Face.TopoID != "" || item.VertexID != ""):
+			return MeasureResult{}, fmt.Errorf("装配面、边或顶点需要指定零件路径")
 		default:
 			target, err = item.Resolve(build, m)
 		}
 		if err == nil {
+			if item.VertexID != "" && basis == "" {
+				basis = "topology"
+			}
 			if target.Kind == "edge" && (target.Edge.CurveKind == "ellipse" || target.Edge.CurveKind == "ellipseArc") {
 				// Resolve verified the finite conic on the current model.
 				basis = "analytic"

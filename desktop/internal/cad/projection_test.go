@@ -62,8 +62,23 @@ func TestProjectionFollowsDepthConstraintsAndFirstConsumer(t *testing.T) {
 		t.Fatal(err)
 	}
 	cp, err := UnmarshalDocument(raw)
+	if err != nil || cp.Version != 54 || cp.Sketch(s.ID).Entity(upper.ID).Projection.StartVertexID == "" {
+		t.Fatalf("reopen named projection: %v", err)
+	}
+	// A version 6 document contains positional projections only. Read it
+	// independently and bind its saved orientation at the first rebuild.
+	for _, e := range cp.Sketch(s.ID).Entities {
+		if e.Projection != nil {
+			e.Projection.StartVertexID = ""
+		}
+	}
+	legacy, err := cp.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err = UnmarshalDocument(legacy)
 	if err != nil || cp.Version != 6 {
-		t.Fatalf("reopen: %v", err)
+		t.Fatalf("reopen legacy projection: %v", err)
 	}
 	if got := cp.Rebuild(); len(got.Warnings) != 0 || math.Abs(got.Volume-revised.Volume) > 1e-6 {
 		t.Fatalf("reopened: %v", got.Warnings)

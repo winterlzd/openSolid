@@ -133,9 +133,25 @@ func TestFrameDrivenCutRebuildAndHistory(t *testing.T) {
 	if err := s.SavePath(file); err != nil {
 		t.Fatal(err)
 	}
-	data, _ := os.ReadFile(file)
-	if !bytes.Contains(data, []byte("\"version\": 11")) {
-		t.Fatal("file version")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := cad.UnmarshalDocument(data)
+	if err != nil || stored.Version != 54 || stored.RefPointByID(origin).StartVertexID == "" {
+		t.Fatal("expected a named origin", err)
+	}
+	// Files written before named origins save this fixture as v11.
+	// Recover its direction on first rebuild without changing the frame.
+	stored.RefPointByID(origin).StartVertexID = ""
+	legacy, err := stored.Marshal()
+	if err != nil || !bytes.Contains(legacy, []byte("\"version\": 11")) {
+		t.Fatal("legacy file version", err)
+	}
+	reopened, rebuilt, err := cad.OpenDocument(legacy)
+	if err != nil || len(rebuilt.Warnings) != 0 || math.Abs(rebuilt.Volume-edited.Volume) > 1e-5 ||
+		reopened.RefPointByID(origin).StartVertexID != edited.Datums[0].StartVertexID {
+		t.Fatal("lost legacy point or frame", err)
 	}
 	s = newSolid()
 	z, err := s.OpenPath(file)
@@ -324,5 +340,50 @@ func TestTopologicalMeasurementHandlesCirclesNotChords(t *testing.T) {
 		if _, err := s.Measure([]MeasureRef{face, p}); err == nil {
 			t.Fatal("used cylinder as supporting plane")
 		}
+	}
+}
+
+func TestNamedVertexPickPreviewAndEdit(t *testing.T) {
+	s := newSolid()
+	sk, base := buildPlateInActivePart(t, s, 12)
+	ts := s.ws.activeTab().partBuild.BodyTess[0]
+	var pick cad.EdgeRef
+	for _, e := range ts.EdgeGroups {
+		if e.CurveKind == "line" && math.Abs(e.Start.Z-12) < 1e-7 && math.Abs(e.End.Z-12) < 1e-7 {
+			pick = cad.EdgeRef{TopoID: e.ID, A: e.Start, B: e.End, Endpoint: "end"}
+			break
+		}
+	}
+	id := ts.VertexID(pick.B)
+	if id == "" {
+		t.Fatal("missing plate corner")
+	}
+	in := cad.DatumInput{Kind: "vertex", TargetVertex: &pick}
+	point := datumCommit(t, s, in)
+	if point.VertexID != id || point.Input.Kind != "edge" || point.Input.TargetVertex != nil || point.Pos.Dist(pick.B) > 1e-8 {
+		t.Fatalf("raw pick or incorrect binding %+v", point)
+	}
+	state, err := s.UpdateFeature(base, FeatureInput{Kind: "extrude", SketchID: sk, Op: "boss", Depth: 19})
+	if err != nil || state.Datums[0].VertexID != id || math.Abs(state.Datums[0].Pos.Z-19) > 1e-8 {
+		t.Fatal("lost named corner", err, state.Datums)
+	}
+	measured, err := s.Measure([]MeasureRef{{Kind: "vertex", ID: string(id)}})
+	if err != nil || measured.Basis != "topology" || measured.Center.Dist(state.Datums[0].Pos) > 1e-9 {
+		t.Fatal(measured, err)
+	}
+	// Reuse the live doc revision with the old pick. The two endpoints
+	// themselves must still match, even with the same authoring edge ID.
+	unchangedSketch(t, s, func() {
+		for _, bad := range []cad.DatumInput{in, {Kind: "xyz", TargetVertex: &pick}, {Kind: "vertex", Refs: []string{string(id)}, TargetVertex: &pick}} {
+			if _, err := s.PreviewDatum(bad, state.DocID, state.Revision); err == nil {
+				t.Fatal("accepted stale datum preview", bad)
+			}
+			if _, err := s.ApplyDatum(bad, state.DocID, state.Revision); err == nil {
+				t.Fatal("accepted stale datum", bad)
+			}
+		}
+	})
+	if s.Undo().Datums[0].Pos.Dist(pick.B) > 1e-8 || s.Redo().Datums[0].VertexID != id {
+		t.Fatal("lost link on undo/redo")
 	}
 }

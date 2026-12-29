@@ -61,12 +61,24 @@ func TestDatumEdgeChangeAndOrder(t *testing.T) {
 	}
 	e := edge
 	e.Start, e.End = e.End, e.Start
-	set := topologySet{{EdgeGroups: []EdgeGroup{e}}}
+	// Reversing the authoring edge retains its two neighboring supports.
+	set := topologySet(copyDisplay(b.BodyTess))
+	for i := range set[0].EdgeGroups {
+		if set[0].EdgeGroups[i].ID == edge.ID {
+			set[0].EdgeGroups[i] = e
+		}
+	}
+	if p.StartVertexID == "" {
+		t.Fatal("no stable starting corner")
+	}
 	if err = p.sample(set); err != nil || p.Pos.Dist(want) > 1e-8 {
 		t.Fatal("reversed edge changed end", err, p)
 	}
+	if err = p.sample(topologySet{{EdgeGroups: []EdgeGroup{e}}}); err == nil {
+		t.Fatal("silently dropped a named endpoint")
+	}
 	e.CurveKind = "arc"
-	set[0].EdgeGroups[0] = e
+	set[0].EdgeGroups = []EdgeGroup{e}
 	if err = p.sample(set); err == nil {
 		t.Fatal("accepted changed curve")
 	}

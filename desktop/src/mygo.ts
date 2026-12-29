@@ -903,6 +903,8 @@ export interface DatumAxisOrientation {
  * new point or frame. A missing edge fraction defaults to the midpoint.
  */
 export interface DatumInput {
+  /** TargetVertex is a live pick. Only the verified name is persisted. */
+  targetVertex?: EdgeRef;
   id?: string;
   name?: string;
   kind: string;
@@ -919,6 +921,8 @@ export interface DatumInput {
 
 /** Every view owns its input so opening a property editor cannot mutate history. */
 export interface DatumView {
+  vertexId?: TopoID;
+  startVertexId?: TopoID;
   id: string;
   name: string;
   kind: string;
@@ -3374,7 +3378,7 @@ export interface RefPlaneView {
 
 /** RefPoint is a reference point in 3D model space. */
 export interface RefPoint {
-  /** StartVertexID fixes the sense of an interior arc-length fraction. */
+  /** StartVertexID fixes the sense of an interior edge fraction. */
   startVertexId?: TopoID;
   vertexId?: TopoID;
   /** xyz, edge, center, planes, axisPlane, axes */

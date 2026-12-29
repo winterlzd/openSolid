@@ -1120,7 +1120,13 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 #### 参考点与装夹坐标系
 
-`ref_geom` 的 `action=point` 可用 `kind=xyz` 与 `origin:[x,y,z]`，或 `kind=edge` 与直边或可追踪圆弧的 `edgeTopoId` 及 `datum:{fraction:0.5}`（0 到 1，圆弧按弧长计），或 `kind=center` 与圆／圆弧 `edgeTopoId`。交点使用 `datum.refs` 传引用 ID。按三平面、两轴、轴与平面的顺序，分别为 `planes`、`axes`、`axisPlane`。有歧义或不相交时返回错误。
+`ref_geom` 的 `action=point` 可用 `kind=xyz` 与 `origin:[x,y,z]`，或 `kind=edge` 与直边、圆弧或椭圆弧的 `edgeTopoId` 及 `datum:{fraction:0.5}`（0 到 1，按长度计），或 `kind=center` 与圆、椭圆及其弧段的 `edgeTopoId`。交点使用 `datum.refs` 传引用 ID。按三平面、两轴、轴与平面的顺序，分别为 `planes`、`axes`、`axisPlane`。有歧义或不相交时返回错误。
+
+从 `inspect what="edges"` 读到 `startVertexId` 或 `endVertexId` 后，可直接向 `ref_geom` 传下面的定义。也适用于 `build_part` 的 `type="ref_geom"`。提交后将其保存为带顶点名称的边线端点，`inspect what="references"` 返回 `method="edge"`、`edgeTopoId`、`vertexId` 和求值位置 `afterId`。不要同时传坐标、比例或另一条边线。
+
+```json
+{"action":"point","kind":"vertex","datum":{"refs":["<startVertexId>"]}}
+```
 
 `action=frame` 的 `datum` 包含 `originId`（默认全局原点）、`xRef`、`yRef`（X/Y/Z、参考轴 ID 或参考点 ID）和可选 `flipX`、`flipY`。优先保留 X 方向。对点或坐标系传 `id` 和完整定义可保留 ID 更新，删除用 `action=delete_datum`。使用坐标系 ID 作为 `plane` 即可在其 XY 面建模，不叠加偏移。
 
@@ -1154,7 +1160,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 `targetVertexId` 隐含 `endCondition:"upToVertex"`，不能同时指定终止面、贯穿、中面或方向 2。`inspect what="features"` 返回原始 ID 和当前 `targetPoint`。`manage_feature action="update"` 可以在 `params` 中改选顶点，或用 `{"endCondition":"blind","depth":3}` 改回固定深度。保存的特征只依赖顶点名称和历史，不依赖视口边线编号。
 
-查看 `inspect what="schema" kind="edge_point"` 获取参考点参数。比例 0、1 对应端点，其他比例从持久起点沿弧长计算。支持圆弧和斜截椭圆弧。两侧壁之间的非圆弧分支交线只接受端点。用 `inspect what="references"` 核对 `vertexId` 或 `startVertexId`。丢失起点时可从原边的两个端点中重选，用 `manage_feature action="repair"` 单独修复，比例不变。
+查看 `inspect what="schema" kind="edge_point"` 获取参考点参数。比例 0、1 对应端点，其他比例按长度计算。直边在两端可命名时保留起点，圆弧和斜截椭圆弧要求两端均可命名。两侧壁之间的非圆弧分支交线只接受端点。用 `inspect what="references"` 核对 `vertexId` 或 `startVertexId`。丢失起点时可从原边的两个端点中重选，用 `manage_feature action="repair"` 单独修复，比例不变。
 
 `resolution.status` 可为 `unchanged`、`remapped`、`support_split`、`merged` 或 `support_missing`。一对一替换时可读 `newTopoId`。分裂后仅剩一个子项，或在连续两次重建中确认分裂子面合回原平面时，都需要人工核对 `candidates`，候选过多时另给 `candidateCount`。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。
 
@@ -1195,7 +1201,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 `inspect` 使用 `what="measure"` 和 `params.requireExact=true`。也可在面或边引用中使用 `mode="trimmed"`。输入 `bodyIndex` 自动启用此方式。可带 `docId`、`ifRevision` 防止引用过期，计算期间编辑或切换文档会废弃结果。
 
 - 单选面返回 `area` 和 `perimeter`，包含内孔边，不计周期接缝。单选边返回 `length`，可识别弧段和样条。单选实体返回 `area` 与 `volume`。
-- 两个引用可组合零件面、边、实体、点坐标、参考点或中心、锥顶。`distance` 和 `closest` 是实际边界的最短距离及一对最近点，保留 OCCT 返回的数值精度。实体视作包含内部的闭集，相交或内含时距离为零。需判断重叠体积时使用装配干涉检查。
+- 两个引用可组合零件面、边、实体、点坐标、命名顶点、参考点或中心、锥顶。`distance` 和 `closest` 是实际边界的最短距离及一对最近点，保留 OCCT 返回的数值精度。实体视作包含内部的闭集，相交或内含时距离为零。需判断重叠体积时使用装配干涉检查。
 - `basis="occt"` 的测量需要当前版本的 OCCT 组件和可验证的引用。公共边必须能通过相邻面唯一确定。来自同一圆环的两段半圆柱，只有验证支撑、连通性和外部边界后才合计。无唯一对应时返回错误。无限轴、延长线和无限平面沿用普通 `geometry` 或 `axis`，请省略精确边界选项。
 
 在空白零件上把[圆环槽与密封圈](testdata/advanced/ring-clearance.json)传给 `build_part`。该样件有一个 R2.5 的半圆截面环槽和独立的 R2 圆环，两者主半径均为 18 mm，设计间隙为 0.5 mm。接着分别调用 `inspect`。
@@ -1211,6 +1217,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 #### 轴线与实例测量
 
 `inspect.what=measure` 接受一或两个 `refs`。每项的 `mode` 默认为 `geometry`。圆或圆弧的 `center` 表示圆心，`axis` 表示过圆心的法轴。圆柱、圆锥和圆环面可选 `axis` 量轴线，直边可选 `axis` 量延长线。平面及轴线无限延伸，边线按实际有限段取最近点。轴与平面的夹角以平面为准，轴与直线、另一轴或平面的夹角范围均为 0–90°。
+
+测量命名顶点时，`refs` 中使用 `{"kind":"vertex","id":"<endVertexId>"}`。单选的 `basis="topology"` 表示通过当前支撑面和端点求得，`center` 是报告坐标系中的顶点坐标。装配中还须指定完整的 `componentId`。可与椭圆弧配对求距离（`basis="analytic"`），也可与实际裁剪面或边配对做 OCCT 测量。名称失效时返回错误，请勿同时传 `point`。
 
 对 `inspect what=edges` 中由模型确认的 `ellipse` 和 `ellipseArc`，`geometry` 单选返回实际周长或弧长。`center` 返回椭圆中心，`axis` 返回通过该中心且垂直于截面的直线。斜截圆锥时，这条直线通常与圆锥轴线不同。单选轴线时 `center` 为轴上一点，`direction` 为单位方向。
 
@@ -2278,6 +2286,8 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 可改用 `profile.kind="chain"` 或在现有草图上用 `contourPoints`，选择含至少两段凸圆弧的闭合截面。多弧拔模允许最多 32 条直边与圆弧，角点须严格凸且不相切。可带完整圆孔，支持平行端面和单向倾斜终止。薄壁、通孔式无限拔模、角点消失或孔穿出外壁会被拒绝。`inspect what="edges"` 返回的两条相对交线带有不同的 `@j+`、`@j-` 后缀，测量和曲面混接应使用完整的 `topoId` 与 `supportFaces`。用 `inspect what="features"` 可核对 `draft` 和 `midplane`。
 
 [倾斜面透镜](testdata/advanced/lens-inclined-draft.json)先创建法向沿 `[0,0.2,1]` 的底板，再用 `upToNext` 把带圆孔的透镜拔模并入底板。OCCT 核对整张终止面及体积，样例总体积约为 3076.244342 mm³。也可用 `targetFaceTopoId` 指定 `upToSurface` 或 `offsetFromSurface`。新切换至偏移终止时，未指定的 `depth` 为零。倾斜终止仅支持单向，整段必须能验证侧壁、交线和孔间隙。
+
+[双孔斜面透镜](testdata/advanced/lens-inclined-pilots.json)使用法向为 `[0,0.4,1]` 的底板、斜率 0.2 和位于不同高度的两处圆孔。每个孔按自身与端面的交线检查，合并体积约 3155.195679 mm³。将第一孔半径从 0.95 mm 缩小到 0.76 mm 会使孔尖恰好落在端面上，整批拒绝。单段和双段拔模也会检查孔间及孔壁间隙。
 
 独立保留该凸台时，`inspect what="edges"` 中已验证的斜截边类型为 `ellipseArc` 或 `ellipse`。可读取 `length`、`center`、`normal`、`majorRadius` 和 `minorRadius`。用 `inspect what="select" kind="edge"` 配合 `params.geometry="ellipseArc"` 和 `furthest` 寻找某方向的最远弧线。对已验证的截线会在真实弧段内求极值，结果给出长轴方向 `majorAxis`。用 `ref_geom action="point" kind="center"` 取椭圆中心。两端唯一命名的 `ellipseArc` 还可用 `kind="edge"` 与 `datum.fraction` 指定弧长比例。完整椭圆没有固定接缝，不能指定比例。
 

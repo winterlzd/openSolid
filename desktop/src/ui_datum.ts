@@ -6,7 +6,7 @@ import { escapeHTML as esc, fromUserUnit, icon, toUserUnit, unitLabel, type Unit
 
 type Option = [string,string];
 const baseAxes: Option[] = [["X","全局 X"],["Y","全局 Y"],["Z","全局 Z"]];
-const methods: Option[] = [["xyz","指定坐标"],["edge","沿直边或弧线"],["center","圆或椭圆中心"],["axisPlane","轴与平面交点"],["axes","两轴交点"],["planes","三平面交点"]];
+const methods: Option[] = [["xyz","指定坐标"],["vertex","关联实体顶点"],["edge","沿直边或弧线"],["center","圆或椭圆中心"],["axisPlane","轴与平面交点"],["axes","两轴交点"],["planes","三平面交点"]];
 function options(list: Option[], current: string) {
   const values = list.map(([id,name]) => `<option value="${esc(id)}" ${id === current ? "selected" : ""}>${esc(name)}</option>`);
   if (!list.some(([id]) => id === current)) values.unshift(`<option selected value="${esc(current)}">${current ? "原引用 · " + esc(current) : "请选择…"}</option>`);
@@ -59,7 +59,7 @@ export class DatumEditor {
     this.preview(null);
   }
   get pickingEdgePoint() {
-    return !this.frame && this.input.kind === "edge";
+    return !this.frame && (this.input.kind === "edge" || this.input.kind === "vertex");
   }
   private readPick(it: SelectionItem) {
     const d = this.input;
@@ -67,6 +67,9 @@ export class DatumEditor {
       if (it.kind !== "refPoint") return false;
       d[this.nextPoint] = it.id;
       this.nextPoint = this.nextPoint === "originId" ? "xRef" : "yRef";
+    } else if (d.kind === "vertex") {
+      if (it.kind !== "vertex" || !it.edgeRef?.topoId || !it.edgeRef.endpoint) return false;
+      d.targetVertex = { ...it.edgeRef };
     } else if (it.kind === "edge" && it.topoId) {
       const kind = it.edgeRef?.curveKind ?? this.snap.bodies
         .find(b => b.edgeGroups?.some(e => e.topoId === it.topoId))
@@ -93,6 +96,7 @@ export class DatumEditor {
   private setMethod(kind:string) {
     const d = this.input;
     d.kind = kind;
+    d.targetVertex = undefined;
     d.fraction = kind === "edge" ? 0.5 : undefined;
     if (kind !== "edge" && kind !== "center" || !this.snap.bodies.some(b =>
       b.edgeGroups?.some(e => e.topoId === d.edgeId && (e.curveKind === "arc" || e.curveKind === "ellipseArc")))) d.edgeId = undefined;
@@ -112,6 +116,11 @@ export class DatumEditor {
         '<p class="pm-note">依次选择原点、X 方向点和 Y 方向点，也可使用基准轴。保留 X 方向，正交化 Y，按右手定则求 Z。</p>';
     }
     const title = field("kind","定义方式",methods,d.kind);
+    if (d.kind === "vertex") {
+      const selected = d.targetVertex;
+      return title + '<p class="pm-note">在视口选择一个实体顶点。参考点会随相邻面更新。</p>' +
+        (selected ? `<div class="pm-row"><label>实体顶点</label><span title="${esc(selected.topoId ?? "")}">${triple(selected.endpoint === "end" ? selected.b : selected.a,units)} ${unitLabel(units)}</span></div>` : "");
+    }
     if (d.kind === "edge" || d.kind === "center") {
       const entries: Option[] = [];
       for (const b of this.snap.bodies) {
@@ -196,6 +205,12 @@ export class DatumEditor {
     clearTimeout(this.timer);
     this.preview(null);
     const stamp = ++this.version;
+    const missingVertex = this.input.kind === "vertex" && !this.input.targetVertex;
+    const accept = this.root?.querySelector<HTMLButtonElement>("#pm-ok");
+    if (accept) accept.disabled = missingVertex;
+    if (missingVertex) {
+      this.report("在视口单击实体边线的端点"); return;
+    }
     if (this.root?.querySelector(":invalid")) { this.report("请输入有效数值",true); return; }
     if ((this.input.kind === "edge" || this.input.kind === "center") && !this.input.edgeId) {
       this.report("请在视口或下拉列表选择参考边"); return;
@@ -212,7 +227,7 @@ export class DatumEditor {
     }, 75);
   }
   async accept() {
-    if (this.closed || this.saving) return;
+    if (this.closed || this.saving || (this.input.kind === "vertex" && !this.input.targetVertex)) return;
     const invalid = this.root?.querySelector<HTMLInputElement>(":invalid");
     if (invalid) { invalid.reportValidity(); return; }
     this.saving = true;

@@ -5248,6 +5248,9 @@ func datumArgs(d *cad.Document, r mcpRefGeomArgs) (cad.DatumInput, error) {
 		in.FlipX, in.FlipY = args.FlipX, args.FlipY
 		return in, nil
 	}
+	if in.Kind == "vertex" && (len(args.Refs) != 1 || r.EdgeTopoID != "" || r.FaceTopoID != "" || args.Fraction != nil) {
+		return in, fmt.Errorf("顶点参考点需要 datum.refs 中一个命名顶点")
+	}
 	if in.Kind == "frame" || args.OriginID != "" || args.XRef != "" || args.YRef != "" || args.FlipX || args.FlipY {
 		return in, fmt.Errorf("use action=frame for a coordinate system")
 	}
@@ -6166,6 +6169,15 @@ func compactAssemblyTarget(t *docTab, id string, start, limit int) (map[string]a
 // Two instances can share every TopoID but have different world poses.
 func (r mcpMeasureRefArg) measureRef() (MeasureRef, error) {
 	m := MeasureRef{Kind: strings.ToLower(strings.TrimSpace(r.Kind)), Mode: strings.ToLower(strings.TrimSpace(r.Mode)), ComponentID: r.ComponentID, ID: r.ID}
+	if m.Kind == "vertex" {
+		if r.BodyIndex != nil || r.FaceTopoID != "" || r.EdgeTopoID != "" ||
+			len(r.Normal)+len(r.A)+len(r.B) != 0 || r.Area != 0 || r.Radius != 0 || r.ID != "" && len(r.Point) != 0 {
+			return m, fmt.Errorf("顶点不能与其他测量引用混用，命名顶点无需坐标")
+		}
+		if r.ID != "" {
+			return m, nil
+		}
+	}
 	if r.BodyIndex != nil {
 		if *r.BodyIndex < 0 || r.FaceTopoID != "" || r.EdgeTopoID != "" || len(r.Point)+len(r.A)+len(r.B) != 0 || m.Kind != "" && m.Kind != "body" {
 			return m, fmt.Errorf("bodyIndex 需要非负实体索引且不能与点、面、边混用")

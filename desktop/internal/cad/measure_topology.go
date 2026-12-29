@@ -97,6 +97,18 @@ func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error
 			return t, fmt.Errorf("基准面缺少法线")
 		}
 	case "point", "vertex", "":
+		if t.VertexID != "" {
+			if build == nil || t.Kind != "vertex" {
+				return t, fmt.Errorf("测量命名顶点需要当前模型")
+			}
+			p, _, err := build.resolveVertex(build.BodyTess, t.VertexID)
+			if err != nil {
+				return t, err
+			}
+			// Downstream operations consume a point in the reporting frame.
+			// A pending name must never be interpreted as a cached position.
+			t.Kind, t.Point, t.VertexID = "point", p, ""
+		}
 		t.Point = m.Transform(t.Point)
 	default:
 		return t, fmt.Errorf("无法测量 %q", t.Kind)

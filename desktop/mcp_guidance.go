@@ -406,9 +406,9 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	},
 	"edge_point": {
 		Tool: "ref_geom", Kind: "edge_point", Summary: "Constrain a datum point to an edge or a named endpoint.",
-		Required: []string{"action=point", "kind=edge", "edgeTopoId"},
+		Required: []string{"action=point", "kind=edge or center with edgeTopoId, or kind=vertex with datum.refs:[vertexId]"},
 		Optional: map[string]any{"datum.fraction": "0..1 by length on a line, arc or ellipseArc, default 0.5", "id": "point to update"},
-		Notes:    "Use inspect edges. An arc needs two unique named corners. Use kind=center for circle, arc, ellipse or ellipseArc. Fractions 0 and 1 refer to endpoints. A signed wall junction supports endpoints only. Inspect references for vertexId or startVertexId and use repair to change an anchor.",
+		Notes:    "Use startVertexId or endVertexId from inspect edges for a single vertex. Two named corners keep the same length origin through rotation. An arc requires both. Use kind=center for circle, arc, ellipse or ellipseArc. Fractions 0 and 1 refer to endpoints. A signed wall junction supports endpoints only. Inspect references for vertexId or startVertexId and use repair to change an anchor.",
 		Example:  `{"action":"point","kind":"edge","edgeTopoId":"<edge from inspect>","datum":{"fraction":0.25}}`,
 	},
 	"history": {
@@ -778,7 +778,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"measure": {
 		Tool: "inspect", Kind: "measure", Summary: "Measure 1 entity or minimum distance between 2 references. mm, mm², mm³.",
 		Required: []string{"what=measure", "refs (1..2)"},
-		Optional: map[string]any{"params.requireExact": "true = OCCT trimmed geometry, 1 face (area, perimeter), edge (length) or body (area, volume), 2 refs for closest points. No infinite axes or planes.", "refs[]": "faceTopoId, edgeTopoId, bodyIndex (zero based), point:[x,y,z], {a,b} segment or kind:refPoint with id. Set componentId for assembled topology.", "refs[].mode": "geometry (default), trimmed (OCCT, both refs), axis (line, circle, arc, ellipse/ellipseArc section normal, cylinder, cone or torus), center (circle, arc, ellipse/ellipseArc, sphere or torus), apex (cone)", "frameId": "part reporting frame"},
+		Optional: map[string]any{"params.requireExact": "true = OCCT trimmed geometry, 1 face (area, perimeter), edge (length) or body (area, volume), 2 refs for closest points. No infinite axes or planes.", "refs[]": "faceTopoId, edgeTopoId, bodyIndex (zero based), point:[x,y,z], {a,b} segment or kind:refPoint or vertex with id. For vertex use startVertexId or endVertexId from inspect edges, without coordinates. Set componentId for assembled topology.", "refs[].mode": "geometry (default), trimmed (OCCT, both refs), axis (line, circle, arc, ellipse/ellipseArc section normal, cylinder, cone or torus), center (circle, arc, ellipse/ellipseArc, sphere or torus), apex (cone)", "frameId": "part reporting frame"},
 		Notes:    "Single face: areaBasis occt = B-Rep integration, mesh = triangle sum. Radius of a torus is tube radius, majorRadius is ring radius. Signed cone halfAngleDeg uses r(z)=radius-z*tan(halfAngle). Plane and axis references are infinite unless trimmed. A single axis returns center and unit direction. Analytic ellipse sections keep finite trims against points, segments, planes or axes. For two curves use requireExact. A common edge must be unique between two mapped faces. bodyIndex implies trimmed.",
 		Example:  `{"what":"measure","params":{"requireExact":true},"refs":[{"faceTopoId":"<trimmed face>"},{"point":[0,0,0]}]}`,
 	},
@@ -1326,7 +1326,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Summary:  "Closed intersection of two disks with two distinct crossings.",
 		Required: []string{"kind", "a", "b", "radius"},
 		Optional: map[string]any{"radius2": "radius at b, defaults to radius", "holes": "profile[]"},
-		Notes:    "a and b are [x,y] centres. Use draft with circular holes. Choose two finite sides or one planar stop (upToSurface, offsetFromSurface or upToNext). End planes may be inclined if the complete section clears the sketch and all supports remain valid.",
+		Notes:    "a and b are [x,y] centres. Use draft with circular holes. Choose two finite sides or one planar stop (upToSurface, offsetFromSurface or upToNext). End planes may be inclined if the complete section clears the sketch. Each circular hole must stay open and clear the walls and other holes for its local depth.",
 		Example:  `{"kind":"lens","a":[-6,0],"b":[6,0],"radius":10}`,
 	},
 	"chain": {

@@ -95,7 +95,7 @@ type RefAxis struct {
 
 // RefPoint is a reference point in 3D model space.
 type RefPoint struct {
-	// StartVertexID fixes the sense of an interior arc-length fraction.
+	// StartVertexID fixes the sense of an interior edge fraction.
 	StartVertexID TopoID   `json:"startVertexId,omitempty"`
 	VertexID      TopoID   `json:"vertexId,omitempty"`
 	Kind          string   `json:"kind,omitempty"` // xyz, edge, center, planes, axisPlane, axes
@@ -1524,7 +1524,7 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 			if isEllipseKind(p.EdgeKind) && d.Version < 54 {
 				return fmt.Errorf("椭圆截线参考点需要文档版本 54 或更高")
 			}
-			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.Kind == "edge" && p.EdgeID != "" && p.VertexID == "" && isRimArc(p.EdgeKind) && p.Fraction > 0 && p.Fraction < 1); err != nil {
+			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.Kind == "edge" && p.EdgeID != "" && p.VertexID == "" && hasFiniteEnds(p.EdgeKind) && p.Fraction > 0 && p.Fraction < 1); err != nil {
 				return err
 			}
 			if err := validateVertex(p.VertexID, p.Kind == "edge" && p.EdgeID != "" && (p.Fraction == 0 || p.Fraction == 1)); err != nil {
@@ -1544,7 +1544,9 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 			if isEllipseKind(p.CurveKind) && d.Version < 54 {
 				return fmt.Errorf("椭圆截线投影需要文档版本 54 或更高")
 			}
-			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.EdgeID != "" && p.VertexID == "" && p.Endpoint == "" && isRimArc(p.CurveKind) && (e.Kind == EntityArc || e.Kind == EntityEllipse)); err != nil {
+			anchorable := p.CurveKind == "line" && e.Kind == EntityLine ||
+				isRimArc(p.CurveKind) && (e.Kind == EntityArc || e.Kind == EntityEllipse)
+			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.EdgeID != "" && p.VertexID == "" && p.Endpoint == "" && anchorable); err != nil {
 				return err
 			}
 			if err := validateVertex(p.VertexID, p.EdgeID != "" && e.Kind == EntityPoint && (p.Endpoint == "start" || p.Endpoint == "end")); err != nil {

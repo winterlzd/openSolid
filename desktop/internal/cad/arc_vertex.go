@@ -13,6 +13,23 @@ func isRimArc(kind string) bool {
 	return kind == "arc" || kind == "ellipseArc"
 }
 
+// A trimmed line and a conic arc both have a direction. Anchor that
+// direction in topology whenever the two ends can be distinguished.
+func hasFiniteEnds(kind string) bool {
+	return kind == "line" || isRimArc(kind)
+}
+
+func namedEnds(t *Tessellation, names map[Vec3]TopoID, e EdgeGroup) (TopoID, TopoID) {
+	if names == nil {
+		names = t.VertexIDs([]Vec3{e.Start, e.End})
+	}
+	a, z := names[e.Start], names[e.End]
+	if a == "" || z == "" || a == z {
+		return "", ""
+	}
+	return a, z
+}
+
 // Only a persistent corner can certify that a changing end-plane tilt
 // carried the same bounded trim across the circular section.
 func followsRimTilt(from, to string, id TopoID) bool {

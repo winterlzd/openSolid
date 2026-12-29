@@ -103,6 +103,7 @@ async function extrusionLimits() {
   const point = (await rpc("State")).datums[0];
   assert.equal(point.input.edgeId,arc.topoId);
   assert.equal(point.input.fraction,.25);
+  assert.match(point.startVertexId,/^vertex:/);
   assert.ok(Math.abs(point.pos.z-5)<1e-6);
 
   // An L has an unambiguous concave corner at the centre of its fitted
@@ -149,7 +150,19 @@ async function extrusionLimits() {
   assert.equal(target.targetFaces[0].point.z,10);
   assert.ok(!target.targetVertex);
   assert.equal(Math.round((await rpc("State")).volume),3090);
-  console.log("split draft, rim point, planar and vertex limits");
+  await command("ref:point");
+  await page.selectOption("#datum-kind","vertex");
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  await page.mouse.click(x,y);
+  await page.locator("#pm-ok:enabled").waitFor();
+  await page.click("#pm-ok");
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+  const linked = (await rpc("State")).datums[0];
+  assert.equal(linked.vertexId,target.targetFaces[0].topoId);
+  assert.equal(linked.pos.z,10);
+  assert.equal(linked.input.kind,"edge");
+  assert.ok(!linked.input.targetVertex);
+  console.log("split draft, rim point, planar and vertex limits, linked vertex");
 }
 
 try {

@@ -237,7 +237,8 @@ type MeasureTarget struct {
 	majorRadius, halfAngle float64
 	curve                  *EdgeGroup
 	nonplanar              bool
-	Kind                   string  `json:"kind"` // "point" | "vertex" | "edge" | "face" | "plane" | "axis"
+	Kind                   string  `json:"kind"`               // "point" | "vertex" | "edge" | "face" | "plane" | "axis"
+	VertexID               TopoID  `json:"vertexId,omitempty"` // pending model vertex, consumed by Resolve
 	Point                  Vec3    `json:"point"`
 	Normal                 Vec3    `json:"normal,omitempty"`
 	Edge                   EdgeRef `json:"edge,omitempty"`
@@ -267,6 +268,9 @@ type MeasureOutput struct {
 
 // MeasureItems computes exact measurements for 1 or 2 selected geometric items.
 func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
+	if a.VertexID != "" || b != nil && b.VertexID != "" {
+		return MeasureOutput{}, fmt.Errorf("请先解析命名顶点再测量")
+	}
 	if a.unresolvedEllipse() || b != nil && b.unresolvedEllipse() {
 		return MeasureOutput{}, fmt.Errorf("测量椭圆截线需要已验证的完整边线引用")
 	}

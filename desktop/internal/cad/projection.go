@@ -284,18 +284,13 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tes
 			}
 		}
 	}
-	// An authored rim has a stable starting vertex even if the sketch
+	// A bounded edge has a stable starting vertex even if the sketch
 	// rotates by more than a right angle or a boolean reverses traversal.
-	if ref.Endpoint == "" && isRimArc(edge.CurveKind) && ref.StartVertexID == "" && edge.ID == ref.EdgeID {
-		if names == nil {
-			names = t.VertexIDs([]Vec3{edge.Start, edge.End})
-		}
-		a, z := names[edge.Start], names[edge.End]
-		if a != "" && z != "" && a != z {
-			ref.StartVertexID = a
-			if reverse {
-				ref.StartVertexID = z
-			}
+	if ref.Endpoint == "" && hasFiniteEnds(edge.CurveKind) && ref.StartVertexID == "" && edge.ID == ref.EdgeID {
+		a, z := namedEnds(t, names, edge)
+		ref.StartVertexID = a
+		if reverse {
+			ref.StartVertexID = z
 		}
 	}
 	e.Projection = &ref

@@ -1296,12 +1296,12 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		}
 		if mRes.Direction != nil {
 			res["center"], res["direction"] = measurementXYZ(mRes.Center), measurementXYZ(*mRes.Direction)
-		} else if mRes.Basis == "analytic" && len(mRefs) == 1 {
+		} else if (mRes.Basis == "analytic" || mRes.Basis == "topology") && len(mRefs) == 1 {
 			res["center"] = measurementXYZ(mRes.Center)
 		} else if mRes.Center != (cad.Vec3{}) || mRes.Kind == "point" || mRes.Kind == "face" {
 			res["center"] = vec3Arr(mRes.Center)
 		}
-		precise := mRes.Basis == "occt" || mRes.Basis == "analytic"
+		precise := mRes.Basis == "occt" || mRes.Basis == "analytic" || mRes.Basis == "topology"
 		if w := measureWitnesses(mRes.Closest, precise); len(w) > 0 {
 			res["closest"] = w
 		}

@@ -94,6 +94,16 @@ func TestAssemblyResolveMeasurementLinesFacesPointsAndPose(t *testing.T) {
 
 	res := asm.Rebuild(nil)
 
+	vertex := V3(20, 20, 30)
+	id := blockBuild.BodyTess[0].VertexID(vertex)
+	for instance, pose := range map[string]Pose{"c1": p1, "c2": p2} {
+		resolved, err := res.ResolveMeasurement(instance, MeasureTarget{Kind: "vertex", VertexID: id, Point: V3(-10, -20, -30)})
+		if err != nil || id == "" {
+			t.Fatal(instance, id, err)
+		}
+		assertMeasureVec3Near(t, instance, resolved.Point, pose.ToMat4().Transform(vertex), 1e-8)
+	}
+
 	// 1. Face-to-face parallel distance (top face of c1 at z=30 vs top face of c2 at z=40 -> 10 mm).
 	// Intentionally supply bogus viewport coordinates to verify topology + Comp.Pose takes precedence.
 	f1, err := res.ResolveMeasurement("c1", MeasureTarget{

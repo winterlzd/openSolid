@@ -13474,6 +13474,12 @@ func TestMCPLensInclinedDraft(t *testing.T) {
 		return c.mustTool("inspect", obj{"what": "measure", "requireExact": native, "refs": items})
 	}
 	ref := obj{"edgeTopoId": edited["topoId"]}
+	corner := obj{"kind": "vertex", "id": arc["startVertexId"]}
+	for _, result := range []obj{measure(false, ref, corner), measure(false, corner, ref)} {
+		if result["basis"] != "analytic" || math.Abs(num(result, "distance")) > 1e-8 {
+			t.Fatal("named end of an elliptic arc", result)
+		}
+	}
 	analytic := measure(false, ref)
 	if analytic["basis"] != "analytic" || math.Abs(num(analytic, "length")-num(edited, "length")) > .0001 {
 		t.Fatal("wrong section length", analytic, edited)
@@ -13494,6 +13500,10 @@ func TestMCPLensInclinedDraft(t *testing.T) {
 		t.Fatal("wrong witness order", pair, reverse)
 	}
 	if exchange.Available() {
+		touch := measure(true, ref, corner)
+		if touch["basis"] != "occt" || math.Abs(num(touch, "distance")) > 1e-6 {
+			t.Fatal("OCCT rim misses selected corner", touch)
+		}
 		measured := measure(true, ref)
 		nearest := measure(true, ref, probe)
 		if nearest["basis"] != "occt" || math.Abs(num(nearest, "distance")-num(pair, "distance")) > 1e-6 {
@@ -13502,5 +13512,86 @@ func TestMCPLensInclinedDraft(t *testing.T) {
 		if measured["basis"] != "occt" || math.Abs(num(measured, "length")-num(edited, "length")) > .0001 {
 			t.Fatal("inconsistent occt section", measured, edited)
 		}
+	}
+}
+
+func TestMCPNamedVertex(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 20, "height": 15, "depth": 8})
+	edge := c.mustTool("inspect", obj{"what": "edges", "limit": 1})["edges"].([]any)[0].(obj)
+	start, end := str(edge, "startVertexId"), str(edge, "endVertexId")
+	vertex := func(name string) obj { return obj{"kind": "vertex", "id": name} }
+	measure := func(refs ...obj) obj { return c.mustTool("inspect", obj{"what": "measure", "refs": refs}) }
+	if result := measure(vertex(start)); result["basis"] != "topology" || result["kind"] != "point" || !reflect.DeepEqual(result["center"], edge["start"]) {
+		t.Fatal(edge, result)
+	}
+	if result := measure(vertex(end), vertex(start)); num(result, "distance") != num(edge, "length") {
+		t.Fatal(edge, result)
+	}
+	op := func(name string) obj {
+		return obj{"type": "ref_geom", "params": obj{"action": "point", "kind": "vertex", "datum": obj{"refs": []string{name}}}}
+	}
+	before := s.State().Revision
+	for _, bad := range []obj{
+		vertex("vertex:missing|x|y"), vertex(str(edge, "topoId")),
+		{"kind": "vertex", "id": start, "point": []int{1, 2, 3}},
+		{"kind": "vertex", "id": start, "edgeTopoId": edge["topoId"]},
+		{"kind": "vertex", "faceTopoId": "f1:cap_top"},
+		{"kind": "vertex", "id": start, "componentId": "c1"},
+	} {
+		if _, fail, _ := c.callTool("inspect", obj{"what": "measure", "refs": []obj{bad}}); !fail {
+			t.Fatal("accepted invalid measurement", bad)
+		}
+	}
+	if _, fail, _ := c.callTool("build_part", obj{"ops": []obj{op(start), op("vertex:missing|x|y")}}); !fail || s.State().Revision != before || len(s.State().Datums) != 0 {
+		t.Fatal("incomplete datum batch committed")
+	}
+	c.mustTool("build_part", obj{"ops": []obj{op(start)}})
+	row := c.mustTool("inspect", obj{"what": "references"})["references"].([]any)[0].(obj)
+	if row["vertexId"] != start || row["edgeTopoId"] == nil || row["afterId"] == nil {
+		t.Fatal(row)
+	}
+	point := obj{"kind": "refPoint", "id": row["id"]}
+	if m := measure(point, vertex(start)); num(m, "distance") != 0 {
+		t.Fatal(m)
+	}
+	c.mustTool("ref_geom", obj{"action": "point", "kind": "vertex", "id": row["id"], "datum": obj{"refs": []string{end}}})
+	if m := measure(point, vertex(end)); num(m, "distance") != 0 {
+		t.Fatal(m)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if m := measure(point, vertex(start)); num(m, "distance") != 0 {
+		t.Fatal(m)
+	}
+}
+
+func TestMCPLensInclinedPilotClearance(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	example := exactRebuildExample(t, "lens-inclined-pilots")
+	ops := example["ops"].([]any)
+	profile := ops[2].(obj)["params"].(obj)["profile"].(obj)
+	hole := profile["holes"].([]any)[0].(obj)
+	// The bore at y=3 meets z=5-0.4y exactly at its apex for r=.76.
+	// Reject this singular end before publishing any of the three steps.
+	before := s.State()
+	hole["radius"] = .76
+	if _, bad, _ := c.callTool("build_part", example); !bad {
+		t.Fatal("accepted a closed bore")
+	}
+	if after := s.State(); after.DocID != before.DocID || after.Revision != before.Revision || len(after.Features) != 0 {
+		t.Fatal("failed batch changed the active part")
+	}
+	hole["radius"] = .95
+	result := c.mustTool("build_part", example)
+	// Integrate the lens and bore widths below y=(5-z)/.4 at each z.
+	// The smaller bore stays open at its own stop, although its apex
+	// would be inside the maximum bounding depth of the lens.
+	const want = 2600 + 568.690462934 - 4.452943812 - 9.041840071
+	if v := num(result["summary"].(obj), "volume"); math.Abs(v-want) > 2 || exchange.Available() && math.Abs(v-want) > .001 {
+		t.Fatalf("two local stops: volume %g want %g", v, want)
 	}
 }

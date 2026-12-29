@@ -98,24 +98,32 @@ func (b *BuildResult) VertexReference(pick EdgeRef) (FaceRef, error) {
 	return FaceRef{TopoID: id, Point: live}, nil
 }
 
-// An extrusion limit does not own an edge. Use the first two names as
-// a unique trimmed edge, then verify all three supports at its endpoints.
-// For a curved rim the cap is always first, avoiding the branched joint.
 func (b *BuildResult) resolveVertex(set topologySet, id TopoID) (Vec3, TopoID, error) {
+	point, live, _, err := b.vertexSource(set, id)
+	return point, live, err
+}
+
+// A vertex selected by name does not own a particular incident edge. Find
+// the canonical edge, then verify all three supports at one of its ends.
+// For a curved rim the cap is always first, avoiding the branched joint.
+func (b *BuildResult) vertexSource(set topologySet, id TopoID) (Vec3, TopoID, EdgeGroup, error) {
+	if b != nil && (b.Retained || b.HistoryLimited) {
+		return Vec3{}, "", EdgeGroup{}, fmt.Errorf("无法验证顶点 %s 的重建历史", id)
+	}
 	live, err := b.liveVertex(id)
 	if err != nil {
-		return Vec3{}, "", err
+		return Vec3{}, "", EdgeGroup{}, err
 	}
 	faces := live.SupportFaces()
 	if len(faces) != 3 {
-		return Vec3{}, "", fmt.Errorf("顶点 %s 的来源面无效", id)
+		return Vec3{}, "", EdgeGroup{}, fmt.Errorf("顶点 %s 的来源面无效", id)
 	}
 	e, i, err := set.edge(makeEdgeID(faces[0], faces[1], 0))
 	if err != nil {
-		return Vec3{}, "", err
+		return Vec3{}, "", EdgeGroup{}, err
 	}
 	point, err := (*BuildResult)(nil).vertexOn(set[i], e, live)
-	return point, live, err
+	return point, live, e, err
 }
 
 func (b *BuildResult) vertexOn(t *Tessellation, e EdgeGroup, id TopoID) (Vec3, error) {

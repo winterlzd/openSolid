@@ -140,6 +140,9 @@ func (t MeasureTarget) AsReference(mode string) (MeasureTarget, error) {
 // MeasureWithAxis computes exact analytic measurements when one or both selected
 // targets have Kind == "axis".
 func MeasureWithAxis(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
+	if a.VertexID != "" || b != nil && b.VertexID != "" {
+		return MeasureOutput{}, fmt.Errorf("请先解析命名顶点再测量")
+	}
 	if b == nil {
 		if a.Kind != "axis" {
 			return MeasureOutput{}, fmt.Errorf("单轴测量要求目标类型为 axis，当前为 %q", a.Kind)

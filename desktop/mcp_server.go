@@ -505,7 +505,7 @@ func (a *mcpAdapter) registerPrompts() {
 		text := "Model step-by-step in openSolid (mm units, Y-up right-handed planes):\n" +
 			"- Plane 2D axes (u,v)->world & extrude normal: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X, Left=(+Z,+Y)/-X.\n" +
 			"- Prefer semantic attach:\"top\"|\"front\"|{\"face\":\"top\",\"featureId\":\"$last\"} (auto-flips cuts inward) or world coordinates (box: worldCenter+size3 or min+max; cylinder/tube/cone: from+to) instead of manual plane offset math.\n" +
-			"- For tapered lenses see inspect schema lens. Use inspect edges for ellipseArc lengths and named corners. Measure center or section normal with mode=center or axis. See schema edge_point for arc-length fractions.\n" +
+			"- For tapered lenses see inspect schema lens. Use inspect edges for ellipseArc lengths and named corners. Measure center or section normal with mode=center or axis. Use kind=vertex with id to measure a named corner, or ref_geom action=point kind=vertex with datum.refs containing its name. See schema edge_point for length fractions.\n" +
 			"- Use box.cornerRadius for rounded plates, and hole.boltCircle / hole.rectGrid for hole patterns.\n" +
 			"- Check deltaVolume, size, and warnings after each call; if unsure of parameters, call inspect(what=\"schema\", kind=\"...\").\n" +
 			"- For complex parts, split into 2-3 small stages (base -> cuts/holes -> fillets/chamfers) instead of one huge build_part.\n" +
