@@ -766,7 +766,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		}
 	}
 
-	previousBuild := t.partBuild
+	previousBuild, previousSession := t.partBuild, t.sketchSession
 	var before undoFrame
 	var restore func()
 	if args.DryRun || args.NewPart {
@@ -939,6 +939,13 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		rollbackBatchLocked()
 		a.svc.mu.Unlock()
 		return mcp.ErrorResult(err.Error()), nil
+	}
+	// Changes to an existing profile must rebuild its consumers before
+	// validation. An unfinished edit would otherwise validate the old solid.
+	if session := t.sketchSession; session != nil && session != previousSession && !session.isNew {
+		rollbackBatchLocked()
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult("build_part 中的 sketch edit 必须以 sketch finish 结束"), nil
 	}
 	if failure := validateMCPKernel(ctx, t, previousBuild, args.RequireExact, args.Strict); failure != nil {
 		rollbackBatchLocked()
@@ -4432,6 +4439,20 @@ func (args mcpSketchArgs) projectSelection(doc *cad.Document, sk *cad.Sketch, bo
 		kind = "tangent_edges"
 	}
 	return doc.ProjectConnected(sk, bodies, kind, cad.TopoID(args.EdgeTopoID), cad.TopoID(args.FaceTopoID))
+}
+
+func (args mcpSketchArgs) editProjection(d *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh, action string) (string, error) {
+	if args.FaceTopoID != "" {
+		return "", fmt.Errorf("修改转换引用时不能同时指定面")
+	}
+	if args.EdgeEndpoint == "" {
+		return editProjection(d, sk, bodies, action, args.EntityIDs, args.EdgeTopoID)
+	}
+	if action != "rebind" || len(args.EntityIDs) != 1 || args.EdgeTopoID == "" {
+		return "", fmt.Errorf("重选端点需要一个转换图元和一条源边")
+	}
+	pick := cad.EdgeRef{TopoID: cad.TopoID(args.EdgeTopoID), Endpoint: args.EdgeEndpoint}
+	return "已重新关联源端点", d.RebindProjectionTo(sk, bodies, args.EntityIDs[0], pick)
 }
 
 func projectionSelection(args mcpSketchArgs) (edges []cad.EdgeRef, faces []cad.FaceRef) {

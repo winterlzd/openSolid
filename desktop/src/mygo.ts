@@ -5363,6 +5363,12 @@ export const Solid = {
    * in the final body. A failed trial must not change undo history or linked tabs.
    */
   reattachSketchSupport: bind<[string, SketchSupportInput], Snapshot>("Solid.ReattachSketchSupport", (id: string, in_: SketchSupportInput) => [id, in_]),
+  /**
+   * RebindProjectionEndpoint applies an oriented vertex pick to the
+   * same sketch revision shown in the viewport. The source may precede
+   * a feature which has already consumed the selected edge.
+   */
+  rebindProjectionEndpoint: bind<[string, number, string, EdgeRef], Snapshot>("Solid.RebindProjectionEndpoint", (docID: string, revision: number, id: string, pick: EdgeRef) => [docID, revision, id, pick]),
   /** RebuildAll forces a full kernel rebuild of the active document. */
   rebuildAll: bind<[], Snapshot>("Solid.RebuildAll", () => []),
   /** RebuildChanged checks the active history and reuses unchanged part geometry. */

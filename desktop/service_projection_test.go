@@ -204,3 +204,55 @@ func TestConvertedLipRebuildSample(t *testing.T) {
 	}
 	checkExactVolume(t, report.Model, 45696)
 }
+
+// A viewport endpoint is relative to the displayed edge. A stale pick
+// must not silently choose an endpoint of a different edge or revision.
+func TestRebindProjectionEndpointRevision(t *testing.T) {
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	var edge cad.EdgeRef
+	for _, e := range s.State().Bodies[0].EdgeGroups {
+		if e.CurveKind == "line" && math.Abs(e.A.Z-12) < 1e-7 && math.Abs(e.B.Z-12) < 1e-7 {
+			edge = cad.EdgeRef{TopoID: cad.TopoID(e.TopoID), Endpoint: "start", A: e.A, B: e.B}
+			break
+		}
+	}
+	if edge.TopoID == "" {
+		t.Fatal("no upper edge")
+	}
+	if _, err := s.BeginSketch("Front"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ConvertEntities([]cad.EdgeRef{edge}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := first.Sketch.Entities[0]
+	if e.Projection == nil || e.Projection.VertexID == "" {
+		t.Fatal(e)
+	}
+	pick := edge
+	pick.Endpoint = "end"
+	if _, err := s.RebindProjectionEndpoint(first.DocID, first.Revision-1, e.ID, pick); err == nil {
+		t.Fatal("stale revision")
+	}
+	if _, err := s.RebindProjectionEndpoint("wrong", first.Revision, e.ID, pick); err == nil {
+		t.Fatal("wrong tab")
+	}
+	stale := pick
+	stale.A, stale.B = stale.B, stale.A
+	if _, err := s.RebindProjectionEndpoint(first.DocID, first.Revision, e.ID, stale); err == nil || s.State().Revision != first.Revision {
+		t.Fatal("invalid pick changed sketch")
+	}
+	next, err := s.RebindProjectionEndpoint(first.DocID, first.Revision, e.ID, pick)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := next.Sketch.Entities[0]
+	if got.ID != e.ID || got.Projection.Endpoint != "end" || got.Projection.VertexID == e.Projection.VertexID || got.Pts[0].Dist(next.Sketch.Plane.ToLocal(edge.B)) > 1e-8 {
+		t.Fatal("incorrect rebind", got, e)
+	}
+	if s.Undo().Sketch.Entities[0].Projection.VertexID != e.Projection.VertexID || s.Redo().Sketch.Entities[0].Projection.VertexID != got.Projection.VertexID {
+		t.Fatal("selection lost across sketch history")
+	}
+}

@@ -224,3 +224,101 @@ func TestProjectionProvenancePersistence(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectionOrientedRebind(t *testing.T) {
+	d := NewPresetPart("block")
+	b := d.Rebuild()
+	body := b.BodyTess[0]
+	var edge EdgeGroup
+	for _, e := range body.EdgeGroups {
+		if e.Start.Z > 29 && e.End.Z > 29 {
+			edge = e
+			break
+		}
+	}
+	a, z := namedEnds(body, nil, edge)
+	if a == "" {
+		t.Fatal("missing end names")
+	}
+	s := &Sketch{ID: "pin", Plane: PlaneXY()}
+	d.Sketches = append(d.Sketches, s)
+	ids, err := d.ProjectEntities(s, b.Bodies, []EdgeRef{{TopoID: edge.ID}, {TopoID: edge.ID, Endpoint: "start"}}, nil)
+	if err != nil || len(ids) != 2 {
+		t.Fatal(ids, err)
+	}
+	for _, id := range ids {
+		err := d.RebindProjectionTo(s, b.Bodies, id, EdgeRef{TopoID: edge.ID, Endpoint: "end"})
+		if err != nil || s.Entity(id).Pts[0].Dist(s.Plane.ToLocal(edge.End)) > 1e-8 {
+			t.Fatal(id, err, s.Entity(id))
+		}
+	}
+	if s.Entity(ids[0]).Projection.StartVertexID != z || s.Entity(ids[1]).Projection.VertexID != z {
+		t.Fatal("missing new origin")
+	}
+	set := topologySet(copyDisplay(b.BodyTess))
+	for i := range set[0].EdgeGroups {
+		e := &set[0].EdgeGroups[i]
+		if e.ID == edge.ID {
+			e.Start, e.End = e.End, e.Start
+		}
+	}
+	if err := s.refreshProjections(set); err != nil {
+		t.Fatal(err)
+	}
+	p := s.Entity(ids[1]).Projection
+	// A legacy reference without a vertex can acquire one after the
+	// source reverses, including when a different edge is rebound.
+	legacy := *p
+	legacy.VertexID = ""
+	before, err := reproject(s, nil, edge, legacy, body, nil, nil)
+	if err != nil || before.Projection.VertexID != z || before.Projection.Endpoint != "end" {
+		t.Fatal("migration exposed a stale traversal", err, before)
+	}
+	if p.Endpoint != "start" || p.VertexID != z || s.Entity(ids[0]).Projection.StartVertexID != z {
+		t.Fatal("exposed a stale endpoint after traversal reversal", p)
+	}
+	added, err := convertSelection(s, set, []EdgeRef{{TopoID: edge.ID, Endpoint: "end"}}, nil, d.NewID)
+	if err != nil || len(added) != 1 || s.Entity(added[0]).Projection.VertexID != a {
+		t.Fatal("new end should be free", added, err)
+	}
+	if _, err := convertSelection(s, set, []EdgeRef{{TopoID: edge.ID, Endpoint: "start"}}, nil, d.NewID); err == nil {
+		t.Fatal("duplicated the same projected point")
+	}
+	if err := s.refreshProjections(b.BodyTess); err != nil {
+		t.Fatal(err)
+	}
+	for _, endpoint := range []string{"end", "bogus"} {
+		before := s.Clone()
+		if err := d.RebindProjectionTo(s, b.Bodies, added[0], EdgeRef{TopoID: edge.ID, Endpoint: endpoint}); err == nil || !reflect.DeepEqual(before, s) {
+			t.Fatal("accepted duplicate or invalid endpoint", endpoint)
+		}
+	}
+}
+
+func TestProjectionRebindArcStartAndEndpoint(t *testing.T) {
+	d, sk, f := rimFeature(true)
+	b := d.Rebuild()
+	arc := topLensArc(t, b)
+	last := b.BodyTess[0].VertexID(arc.End)
+	s := &Sketch{ID: "links", Plane: Plane{XDir: V3(1, 0, 0), YDir: V3(0, .8, .6)}}
+	d.Sketches = append(d.Sketches, s)
+	ids, err := d.ProjectEntities(s, b.Bodies, []EdgeRef{{TopoID: arc.ID}, {TopoID: arc.ID, Endpoint: "start"}}, nil)
+	if err != nil || len(ids) != 2 {
+		t.Fatal(ids, err)
+	}
+	for _, id := range ids {
+		if err := d.RebindProjectionTo(s, b.Bodies, id, EdgeRef{TopoID: arc.ID, Endpoint: "end"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turnLens(sk, 11, 2.96)
+	f.Depth, f.Draft = 6, 7
+	b = d.RebuildFrom(b)
+	if len(b.Issues)+len(b.SupportErrors) > 0 || s.Entity(ids[0]).Projection.StartVertexID != last || s.Entity(ids[1]).Projection.VertexID != last {
+		t.Fatal("lost signed corner", b.Issues, b.SupportErrors)
+	}
+	want := s.Plane.ToLocal(lensFraction(arc.Start.Y, 1, 11, 2.96, f))
+	if s.Entity(ids[0]).Polyline()[0].Dist(want) > 1e-7 || s.Entity(ids[1]).Pts[0].Dist(want) > 1e-7 {
+		t.Fatal("elliptic arc and point moved to different ends")
+	}
+}

@@ -162,7 +162,31 @@ async function extrusionLimits() {
   assert.equal(linked.pos.z,10);
   assert.equal(linked.input.kind,"edge");
   assert.ok(!linked.input.targetVertex);
-  console.log("split draft, rim point, planar and vertex limits, linked vertex");
+  // Re-select the same named corner from a different projected
+  // vertex. This goes through the property panel and a real mouse pick.
+  const edge = (await rpc("State")).bodies[0].edgeGroups.find(e => e.curveKind === "line" &&
+    e.a.x < -9 && Math.abs(e.a.z-10)<1e-7 && Math.abs(e.b.z-10)<1e-7);
+  assert.ok(edge?.topoId);
+  await rpc("BeginSketch", "Front");
+  const projected = await rpc("ConvertEntities", [{topoId:edge.topoId,endpoint:"start"}], []);
+  const entity = projected.sketch.entities[0];
+  assert.ok(entity.projection.vertexId);
+  assert.notEqual(entity.projection.vertexId,linked.vertexId);
+  await open();
+  for (const id of ["view:front","view:fit"]) {
+    await page.evaluate(id=>window.trigger(id),id);
+    await page.waitForSelector("#canvas:not([data-camera-transition])");
+  }
+  await page.click(`[data-projection-id="${entity.id}"]`);
+  await page.click("[data-rebind]");
+  const canvas = await page.locator("#canvas").boundingBox();
+  await page.mouse.click(canvas.x+canvas.width/2,canvas.y+canvas.height/2);
+  const refreshed = await page.waitForFunction(async ({id,vertex})=>{
+    const state=await window.mygo.call("Solid.State");
+    return state.sketch?.entities?.some(e => e.id===id && e.projection?.vertexId===vertex);
+  },{id:entity.id,vertex:linked.vertexId},{polling:200});
+  await refreshed.dispose();
+  console.log("split draft, rim point, planar and vertex limits, linked vertex and projection rebind");
 }
 
 try {

@@ -16,6 +16,25 @@ func (s *Solid) EditProjection(action string, ids []string, edgeID string) (Snap
 	})
 }
 
+// RebindProjectionEndpoint applies an oriented vertex pick to the
+// same sketch revision shown in the viewport. The source may precede
+// a feature which has already consumed the selected edge.
+func (s *Solid) RebindProjectionEndpoint(docID string, revision int, id string, pick cad.EdgeRef) (Snapshot, error) {
+	s.mu.Lock()
+	t, err := s.requirePartTab()
+	if err != nil {
+		s.mu.Unlock()
+		return Snapshot{}, err
+	}
+	if t.id != docID || t.rev != revision || pick.Endpoint == "" || pick.A == pick.B {
+		s.mu.Unlock()
+		return Snapshot{}, fmt.Errorf("请从当前模型重新选择实体端点")
+	}
+	return s.changeSketchLocked("编辑转换引用", true, func(d *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error) {
+		return "已重新关联源端点", d.RebindProjectionTo(sk, bodies, id, pick)
+	})
+}
+
 func editProjection(d *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh, action string, ids []string, edgeID string) (string, error) {
 	if sk == nil {
 		return "", fmt.Errorf("请先编辑草图")

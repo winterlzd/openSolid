@@ -13595,3 +13595,100 @@ func TestMCPLensInclinedPilotClearance(t *testing.T) {
 		t.Fatalf("two local stops: volume %g want %g", v, want)
 	}
 }
+
+// Both direct calls and the batch path must honour the selected end.
+// A stale request cannot rebind or detach an unrelated sketch entity.
+func TestMCPProjectionExplicitEnds(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "plane": "Front", "width": 30, "height": 16, "depth": 5})
+	var edge obj
+	for _, raw := range c.mustTool("inspect", obj{"what": "edges"})["edges"].([]any) {
+		e := raw.(obj)
+		if num(e, "length") == 30 && e["startVertexId"] != nil && e["endVertexId"] != nil {
+			edge = e
+			break
+		}
+	}
+	if edge == nil {
+		t.Fatal("no named edge")
+	}
+	c.mustTool("sketch", obj{"action": "begin", "plane": "Front"})
+	add := func(p obj) string {
+		p["action"], p["edgeTopoId"] = "convert", edge["topoId"]
+		return c.mustTool("sketch", p)["createdIds"].([]any)[0].(string)
+	}
+	entity, point := add(obj{}), add(obj{"edgeEndpoint": "start"})
+	current := s.State()
+	sid := current.Sketch.ID
+	check := func(end string) {
+		t.Helper()
+		var count int
+		for _, raw := range c.mustTool("inspect", obj{"what": "sketches"})["sketches"].([]any) {
+			sk := raw.(obj)
+			if sk["id"] != sid {
+				continue
+			}
+			for _, row := range sk["entities"].([]any) {
+				e := row.(obj)
+				switch e["id"] {
+				case entity:
+					if e["startVertexId"] != edge[end+"VertexId"] || e["vertexId"] != nil {
+						t.Fatal("segment", e)
+					}
+				case point:
+					if e["vertexId"] != edge[end+"VertexId"] || e["edgeEndpoint"] != end {
+						t.Fatal("point", e)
+					}
+				default:
+					t.Fatal(e)
+				}
+				count++
+			}
+		}
+		if count != 2 {
+			t.Fatal(count)
+		}
+	}
+	check("start")
+	rebind := func(id, end string) obj {
+		return obj{"action": "rebind", "entityIds": []string{id}, "edgeTopoId": edge["topoId"], "edgeEndpoint": end}
+	}
+	for _, bad := range []obj{
+		{"action": "detach", "entityIds": []string{entity}, "ifRevision": current.Revision - 1},
+		{"action": "detach", "entityIds": []string{point}, "sketchId": "gone"},
+		{"action": "rebind", "entityIds": []string{point}, "docId": "gone", "edgeTopoId": edge["topoId"], "edgeEndpoint": "end"},
+		{"action": "rebind", "entityIds": []string{point}, "edgeTopoId": edge["topoId"], "faceTopoId": "not-an-edge"},
+	} {
+		if _, fail, _ := c.callTool("sketch", bad); !fail || s.State().Revision != current.Revision {
+			t.Fatal("accepted stale rebind", bad)
+		}
+	}
+	for _, id := range []string{point, entity} {
+		c.mustTool("sketch", rebind(id, "end"))
+	}
+	check("end")
+	c.mustTool("sketch", obj{"action": "finish"})
+	op := func(args obj) obj { return obj{"type": "sketch", "params": args} }
+	batch := []obj{op(obj{"action": "edit", "sketchId": sid}), op(rebind(point, "start")), op(rebind(entity, "start")), op(obj{"action": "finish"})}
+	rev := s.State().Revision
+	for _, invalid := range [][]obj{
+		batch[:3],
+		{batch[0], batch[1], op(obj{"action": "rebind", "entityIds": []string{entity}, "edgeTopoId": "missing"}), batch[3]},
+		{batch[0], batch[1], op(obj{"action": "detach", "sketchId": "other", "entityIds": []string{entity}}), batch[3]},
+		{batch[0], batch[1], op(obj{"action": "finish", "sketchId": "other"})},
+		{batch[0], batch[0], batch[3]},
+	} {
+		if _, fail, _ := c.callTool("build_part", obj{"ops": invalid}); !fail || s.State().Revision != rev || s.State().SketchID != "" {
+			t.Fatal("partial sketch edit escaped rollback", invalid)
+		}
+		check("end")
+	}
+	c.mustTool("build_part", obj{"ops": batch, "dryRun": true})
+	check("end")
+	c.mustTool("build_part", obj{"ops": batch, "ifRevision": rev})
+	check("start")
+	c.mustTool("workspace", obj{"action": "undo"})
+	check("end")
+}

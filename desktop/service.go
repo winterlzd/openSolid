@@ -1943,18 +1943,31 @@ func (s *Solid) EditSketch(id string) (Snapshot, error) {
 		s.mu.Unlock()
 		return snap, err
 	}
-	sk := t.partDoc.Sketch(id)
-	if sk == nil {
+	if err := stageExistingSketch(t, id); err != nil {
 		snap := s.snapshot(true)
 		s.mu.Unlock()
-		return snap, fmt.Errorf("草图不存在")
+		return snap, err
+	}
+	t.rev++
+	t.sketchRev++
+	return s.unlockAndNotify(true), nil
+}
+
+// stageExistingSketch also opens an edit on an isolated build_part trial.
+// Only a successful finish may publish the batch and its undo frame.
+func stageExistingSketch(t *docTab, id string) error {
+	sk := t.partDoc.Sketch(id)
+	if sk == nil || id == "" {
+		return fmt.Errorf("草图不存在")
 	}
 	before, err := t.partDoc.Checkpoint()
 	if err != nil {
-		s.mu.Unlock()
-		return Snapshot{}, err
+		return err
 	}
-	raw, _ := json.Marshal(sk)
+	raw, err := json.Marshal(sk)
+	if err != nil {
+		return err
+	}
 	t.editID = id
 	t.sketchSession = &sketchSession{
 		id:           id,
@@ -1965,10 +1978,8 @@ func (s *Solid) EditSketch(id string) (Snapshot, error) {
 		beforeDesign: t.partDoc.Design,
 	}
 	t.solve = cad.Solve(sk, cad.SolveOptions{})
-	t.rev++
-	t.sketchRev++
 	t.last = "正在编辑" + sk.Name
-	return s.unlockAndNotify(true), nil
+	return nil
 }
 
 // FinishSketch publishes a solved sketch only after checking downstream

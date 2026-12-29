@@ -1860,9 +1860,11 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 #### 草图转换引用
 
-- `sketch` 的 `convert` 操作接受 `edgeTopoId` 或 `faceTopoId`。面会转换整组边界。单独调用返回 `createdIds`。可用 `inspect {"what":"sketches"}` 查询图元来源。重选一条边用 `rebind` 和 `entityIds:[id]`、`edgeTopoId`。解除关联用 `detach` 和 `entityIds`。
+- `sketch` 的 `convert` 操作接受 `edgeTopoId` 或 `faceTopoId`。面会转换整组边界。单独调用返回 `createdIds`。可用 `inspect {"what":"sketches"}` 查询图元来源。对已转换的点，`edgeEndpoint` 表示当前边的遍历端，能追踪时另有 `vertexId`。曲线保存起点时返回 `startVertexId`。
+- 在编辑中的草图上用 `rebind`，传 `entityIds:[id]` 和 `edgeTopoId`。指定 `edgeEndpoint:"start"` 或 `"end"` 时，投影点跟随该端点，直线段、圆弧或椭圆弧以该端点为起点。指定曲线方向要求两个端点都有可区分的拓扑名。解除关联用 `detach` 和 `entityIds`。可带 `docId`、`ifRevision`、`sketchId` 检查当前编辑会话。
 - 相邻平面分离后，`convert` 可以关联投影两端仍能唯一确定的直边。使用 `inspect what=edges` 返回的完整 `topoId`，包括分支后缀。
 - `build_part` 可以按顺序执行 `sketch` 的 `begin`、`convert`、`check_profile`、`finish`，再执行 `feature`，其中 `sketchId:"$last"` 指向当前零件最后创建的草图。批处理失败按默认策略撤销整批。退出草图时如果重建失败，单独调用会保持编辑状态。
+- 修复已有草图时，在同一批次执行 `sketch` 的 `edit`（带 `sketchId`）、一次或多次 `rebind` 或 `detach` 和 `finish`。省略 `finish` 会拒绝提交。默认整批提交或回滚，可一次撤销。用批次顶层的 `docId`、`ifRevision` 保护试算结果。
 - 不要在批处理中猜测拓扑标识。先用 `inspect` 选择已有的有效源边或面。
 
 #### 历史与依赖

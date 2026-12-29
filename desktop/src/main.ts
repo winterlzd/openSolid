@@ -1452,13 +1452,18 @@ async function editDimensionInline(dimId: string, screenX: number, screenY: numb
 }
 
 async function handleViewportConvertPick(ev: CanvasEvent) {
-  const hit = projectionPick ? vp.pickAt(ev.x, ev.y, "edge") : vp.pickProjectionSource(ev.x, ev.y);
+  const point = projectionPick && snap?.sketch?.entities?.find(e => e?.id === projectionPick)?.projection?.endpoint;
+  const hit = projectionPick && !point ? vp.pickAt(ev.x, ev.y, "edge") : vp.pickProjectionSource(ev.x, ev.y);
   if (!hit || hit.kind === "none") return;
-  if (projectionPick) {
-    if (!hit.topoId) return showToast("请选择带拓扑标识的实体边线", true);
+  if (projectionPick && snap) {
+    if (point) {
+      if (hit.kind !== "vertex" || !hit.edgeRef?.endpoint || !hit.edgeRef.topoId) return showToast(t("在视口单击实体边线的端点"), true);
+    } else if (!hit.topoId) return showToast("请选择带拓扑标识的实体边线", true);
     try {
       const id = projectionPick;
-      const next = await Solid.editProjection("rebind", [id], hit.topoId);
+      const next = point
+        ? await Solid.rebindProjectionEndpoint(snap.docId, snap.revision, id, hit.edgeRef!)
+        : await Solid.editProjection("rebind", [id], hit.topoId!);
       projectionPick = "";
       sketch.setTool("select");
       apply(next);
@@ -4398,7 +4403,8 @@ function renderProps() {
         activeTool = "convert";
         sketch.setTool("convert");
         renderProps();
-        showToast("单击新的实体边线，按 Esc 取消重选", false);
+        const point = snap?.sketch?.entities?.find(e => e?.id === id)?.projection?.endpoint;
+        showToast(point ? t("在视口单击实体边线的端点") : "单击新的实体边线，按 Esc 取消重选", false);
       },
       detachProjection(ids) {
         projectionPick = "";

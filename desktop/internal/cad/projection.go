@@ -244,6 +244,14 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tes
 				ref.VertexID = vertexAt(t, names, point)
 			}
 		}
+		if ref.VertexID != "" {
+			// The name is persistent. Endpoint and its legacy direction
+			// describe today's traversal for another pick or a rebind.
+			ref.Endpoint, ref.EndpointAxis = "start", &axis
+			if point == edge.End {
+				ref.Endpoint = "end"
+			}
+		}
 		e = &Entity{Kind: EntityPoint, Pts: []Vec2{s.Plane.ToLocal(point)}, Construction: true}
 	} else {
 		var err error
@@ -483,6 +491,14 @@ func convertSelection(s *Sketch, set topologySet, edges []EdgeRef, faces []FaceR
 }
 
 func (d *Document) RebindProjection(s *Sketch, bodies []*Mesh, id string, source TopoID) error {
+	return d.RebindProjectionTo(s, bodies, id, EdgeRef{TopoID: source})
+}
+
+// RebindProjectionTo keeps the identity and constraints of a converted
+// entity. For a point, an explicit endpoint selects the new vertex. For
+// a complete segment or arc it selects the new origin of the curve.
+func (d *Document) RebindProjectionTo(s *Sketch, bodies []*Mesh, id string, pick EdgeRef) error {
+	source := pick.TopoID
 	if s == nil {
 		return fmt.Errorf("请先开始或编辑草图")
 	}
@@ -490,10 +506,8 @@ func (d *Document) RebindProjection(s *Sketch, bodies []*Mesh, id string, source
 	if old == nil || old.Projection == nil {
 		return fmt.Errorf("请选择一个转换图元")
 	}
-	for _, e := range s.Entities {
-		if e.ID != id && e.Projection != nil && e.Projection.EdgeID == source && e.Projection.Endpoint == old.Projection.Endpoint {
-			return fmt.Errorf("源边已被同一草图中的其他图元引用")
-		}
+	if pick.Endpoint != "" && pick.Endpoint != "start" && pick.Endpoint != "end" {
+		return fmt.Errorf("端点必须为 start 或 end")
 	}
 	set, err := d.projectionSource(s.ID, bodies)
 	if err != nil {
@@ -503,9 +517,35 @@ func (d *Document) RebindProjection(s *Sketch, bodies []*Mesh, id string, source
 	if err != nil {
 		return err
 	}
-	e, err := reproject(s, old, edge, ProjectionRef{EdgeID: source, CurveKind: edge.CurveKind, Endpoint: old.Projection.Endpoint, EndpointAxis: old.Projection.EndpointAxis}, set[body], nil, nil)
+	ref := ProjectionRef{EdgeID: source, CurveKind: edge.CurveKind, Endpoint: old.Projection.Endpoint, EndpointAxis: old.Projection.EndpointAxis}
+	var names map[Vec3]TopoID
+	if pick.Endpoint != "" {
+		if (pick.A != (Vec3{}) || pick.B != (Vec3{})) && (!vertexNear(pick.A, edge.Start) || !vertexNear(pick.B, edge.End)) {
+			return fmt.Errorf("源边端点已改变，请重新选择")
+		}
+		names = set[body].VertexIDs([]Vec3{edge.Start, edge.End})
+		if ref.Endpoint != "" {
+			ref.Endpoint, ref.EndpointAxis = pick.Endpoint, nil
+		} else {
+			a, z := namedEnds(set[body], names, edge)
+			if !hasFiniteEnds(edge.CurveKind) || a == "" {
+				return fmt.Errorf("指定转换方向需要两个可追踪的端点")
+			}
+			ref.StartVertexID = a
+			if pick.Endpoint == "end" {
+				ref.StartVertexID = z
+			}
+		}
+	}
+	e, err := reproject(s, old, edge, ref, set[body], nil, names)
 	if err != nil {
 		return err
+	}
+	for _, other := range s.Entities {
+		p := other.Projection
+		if other.ID != id && p != nil && p.EdgeID == source && p.Endpoint == e.Projection.Endpoint {
+			return fmt.Errorf("源边已被同一草图中的其他图元引用")
+		}
 	}
 	trial := s.Clone()
 	*trial.Entity(id) = *e

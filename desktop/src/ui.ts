@@ -3440,7 +3440,9 @@ export function renderSketchPanel(
     const pointsOn = new Set(selectedPts.map(p => p.entity));
     const selected = projected.filter(e => entitySelection.has(e.id) || pointsOn.has(e.id));
     const picked = new Set(selected);
-    const notice = handlers.projectionPick ? "单击新的源边，按 Esc 取消重选。" :
+    const pickingPoint = projected.find(e => e.id === handlers.projectionPick)?.projection?.endpoint;
+    const notice = pickingPoint ? t("选择新的实体端点，按 Esc 取消重选。") :
+      handlers.projectionPick ? "单击新的源边，按 Esc 取消重选。" :
       handlers.activeTool === "convert" ? "选择实体边线或面，按 Esc 结束转换。" : "单击列表定位图元。断开引用后可独立编辑。";
     const g = makeGroupBox("sk-projections", `转换实体引用（${projected.length}）`,
       `<div class="pm-note">${notice}</div>
@@ -3452,7 +3454,7 @@ export function renderSketchPanel(
         <small>${escapeHTML(sourceName(e.projection!.edgeTopoId))}</small></button>`).join("")}
       </div>
       ${selected.length ? `<div class="sk-projection-actions">
-        ${selected.length === 1 ? '<button type="button" class="relbtn" data-rebind>重选源边</button>' : ""}
+        ${selected.length === 1 ? `<button type="button" class="relbtn" data-rebind>${selected[0]?.projection?.endpoint ? t("重选端点") : t("重选源边")}</button>` : ""}
         <button type="button" class="relbtn" data-detach>${t("断开引用")}</button></div>` : ""}`);
     g.querySelectorAll<HTMLButtonElement>("[data-projection-id]").forEach(b => {
       b.onclick = () => handlers.selectProjection?.(b.dataset.projectionId!);

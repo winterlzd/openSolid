@@ -1413,6 +1413,8 @@
   "单击仅用于当前图元，双击连续使用。再次单击取消。": ["Click once for one entity, twice for continuous use. Click again to cancel.", "クリックで 1 回、ダブルクリックで連続使用。再クリックで解除。"],
   "全部归位": ["Restore All", "すべて戻す"],
   "在图形区域单击或框选草图实体与端点…": ["Click or box-select entities and endpoints…", "要素や端点をクリックまたは範囲選択…"],
+  "重选端点": ["Reselect endpoint", "端点を再選択"],
+  "选择新的实体端点，按 Esc 取消重选。": ["Select another solid endpoint. Press Esc to cancel.", "ソリッドの新しい端点を選択します。Esc でキャンセルします。"],
   "重选源边": ["Reselect edge", "元エッジを再選択"],
   "断开引用": ["Break link", "参照解除"],
   "暂无几何关系": ["No relations", "拘束なし"],

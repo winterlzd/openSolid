@@ -1841,6 +1841,12 @@ func describeEntity(e *cad.Entity) map[string]any {
 		if ref.Endpoint != "" {
 			item["edgeEndpoint"] = ref.Endpoint
 		}
+		if ref.VertexID != "" {
+			item["vertexId"] = ref.VertexID
+		}
+		if ref.StartVertexID != "" {
+			item["startVertexId"] = ref.StartVertexID
+		}
 		if ref.FaceID != "" {
 			item["faceTopoId"] = ref.FaceID
 		}
@@ -2985,8 +2991,8 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			}
 		}
 		return mcp.JSONResult(r), nil
-	case "convert":
-		// The topology IDs select projection sources independently of viewport picks.
+	case "convert", "rebind", "detach":
+		// Check the sketch, tab and revision under the same lock as the edit.
 		var guard mcpRevisionGuard
 		if err := json.Unmarshal(flattenMCPParams(raw), &guard); err != nil {
 			return nil, sketchInvalidParams("bad docId or ifRevision")
@@ -3001,6 +3007,15 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			a.svc.mu.Unlock()
 			return mcp.ErrorResult("Active sketch changed. Inspect sketches before converting."), nil
 		}
+		if action != "convert" {
+			_, err := a.svc.changeSketchLocked("编辑转换引用", true, func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error) {
+				return args.editProjection(doc, sk, bodies, action)
+			})
+			if err != nil {
+				return sketchErr(err), nil
+			}
+			return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
+		}
 		var created []string
 		_, err := a.svc.changeSketchLocked("转换实体引用", false, func(doc *cad.Document, sk *cad.Sketch, bodies []*cad.Mesh) (string, error) {
 			var err error
@@ -3011,11 +3026,6 @@ func (a *mcpAdapter) handleSketch(_ context.Context, raw json.RawMessage) (*mcp.
 			return sketchErr(err), nil
 		}
 		return mcp.JSONResult(map[string]any{"createdIds": created, "summary": appendSketchWarns(a.mutationSummary(""))}), nil
-	case "detach", "rebind":
-		if _, err := a.svc.EditProjection(strings.ToLower(strings.TrimSpace(args.Action)), args.EntityIDs, args.EdgeTopoID); err != nil {
-			return sketchErr(err), nil
-		}
-		return mcp.JSONResult(appendSketchWarns(a.mutationSummary(""))), nil
 	case "toggle_construction":
 		if _, err := a.svc.ToggleConstruction(args.EntityIDs); err != nil {
 			return sketchErr(err), nil
@@ -3416,6 +3426,9 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 	case "fillet", "chamfer", "add_dimension", "add_relation", "repair", "repair_profile", "trim":
 		return applySketchBatchEdit(t, args)
 	case "convert", "detach", "rebind":
+		if args.SketchID != "" && args.SketchID != t.editID {
+			return "", fmt.Errorf("正在编辑的草图与 sketchId 不一致")
+		}
 		var bodies []*cad.Mesh
 		if t.partBuild != nil {
 			bodies = t.partBuild.Bodies
@@ -3429,7 +3442,7 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 			_, err := args.projectSelection(t.partDoc, sk, bodies)
 			return sk.ID, err
 		}
-		_, err := editProjection(t.partDoc, sk, bodies, action, args.EntityIDs, args.EdgeTopoID)
+		_, err := args.editProjection(t.partDoc, sk, bodies, action)
 		return sk.ID, err
 	case "toggle_construction":
 		entities, err := constructionSelection(t.partDoc.Sketch(t.editID), args.EntityIDs)
@@ -3445,6 +3458,11 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 		}
 		t.partDoc, t.partBuild = trial, build
 		return args.SketchID, nil
+	case "edit":
+		if t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
+			return "", fmt.Errorf("请先结束当前草图或拖动操作")
+		}
+		return args.SketchID, stageExistingSketch(t, args.SketchID)
 	case "begin":
 		if t.editID != "" {
 			return "", fmt.Errorf("请先结束当前草图")
@@ -3468,6 +3486,9 @@ func (a *mcpAdapter) execSketchLocked(t *docTab, args mcpSketchArgs) (string, er
 	case "finish":
 		if t.editID == "" {
 			return "", fmt.Errorf("没有正在编辑的草图")
+		}
+		if args.SketchID != "" && args.SketchID != t.editID {
+			return "", fmt.Errorf("正在编辑的草图与 sketchId 不一致")
 		}
 		return "", stageFinishedSketch(t)
 	default:
