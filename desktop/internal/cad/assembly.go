@@ -479,7 +479,7 @@ func NewAssemblyDoc(title string) *AssemblyDoc {
 		Patterns:      []*ComponentPattern{},
 		ExplodedViews: []*ExplodedView{},
 		NextID:        1,
-		Created:       time.Now().UTC(),
+		Created:       documentClock.next(time.Now()),
 	}
 }
 

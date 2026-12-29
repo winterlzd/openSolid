@@ -288,7 +288,7 @@ func NewDocument() *Document {
 		Version: DocumentVersion,
 		Title:   DefaultPartTitle,
 		Units:   "mm",
-		Created: time.Now().UTC(),
+		Created: documentClock.next(time.Now()),
 		NextID:  1,
 	}
 }
