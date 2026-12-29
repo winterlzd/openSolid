@@ -390,6 +390,9 @@ func rimNormal(p, axis Vec3, wall *FaceGroup, rim *EdgeGroup) (Vec3, bool) {
 		v := n.Sub(axis.Scale(n.Dot(axis)))
 		return v.Unit(), wall.Planar && rim.CurveKind == "line" && v.Len() > .5
 	case SurfaceCylinder, SurfaceCone:
+		if !wall.Planar && rim.CurveKind == "ellipseArc" {
+			return rim.profileEllipse.normal(p, axis)
+		}
 		if wall.Planar || rim.CurveKind != "arc" || !(math.Abs(n.Dot(axis)) >= 1-1e-10) {
 			return Vec3{}, false
 		}

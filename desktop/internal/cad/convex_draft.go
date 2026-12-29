@@ -47,8 +47,8 @@ func newConvexDraft(ring []exactSeg, stations []extrusionStation) (convexDraft, 
 		if len(ring) > maxConvexDraftWalls {
 			return d, fmt.Errorf("多弧拔模最多支持 %d 条外轮廓边", maxConvexDraftWalls)
 		}
-	} else if _, lines, ok := arcDraftProfile(ring); !split || !ok || len(lines) > maxArcDraftCuts {
-		return d, fmt.Errorf("双向单弧拔模需要 1 至 %d 条直边", maxArcDraftCuts)
+	} else if _, lines, ok := arcDraftProfile(ring); !ok || len(lines) > maxArcDraftCuts {
+		return d, fmt.Errorf("单弧拔模需要 1 至 %d 条直边", maxArcDraftCuts)
 	}
 	d.edges, d.stations = ring, stations
 	d.lo, d.hi = stations[0].offset, stations[0].offset

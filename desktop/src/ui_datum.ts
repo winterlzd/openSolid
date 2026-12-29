@@ -6,7 +6,7 @@ import { escapeHTML as esc, fromUserUnit, icon, toUserUnit, unitLabel, type Unit
 
 type Option = [string,string];
 const baseAxes: Option[] = [["X","全局 X"],["Y","全局 Y"],["Z","全局 Z"]];
-const methods: Option[] = [["xyz","指定坐标"],["edge","沿直边或圆弧"],["center","圆或圆弧中心"],["axisPlane","轴与平面交点"],["axes","两轴交点"],["planes","三平面交点"]];
+const methods: Option[] = [["xyz","指定坐标"],["edge","沿直边或弧线"],["center","圆或椭圆中心"],["axisPlane","轴与平面交点"],["axes","两轴交点"],["planes","三平面交点"]];
 function options(list: Option[], current: string) {
   const values = list.map(([id,name]) => `<option value="${esc(id)}" ${id === current ? "selected" : ""}>${esc(name)}</option>`);
   if (!list.some(([id]) => id === current)) values.unshift(`<option selected value="${esc(current)}">${current ? "原引用 · " + esc(current) : "请选择…"}</option>`);
@@ -71,7 +71,7 @@ export class DatumEditor {
       const kind = it.edgeRef?.curveKind ?? this.snap.bodies
         .find(b => b.edgeGroups?.some(e => e.topoId === it.topoId))
         ?.edgeGroups?.find(e => e.topoId === it.topoId)?.curveKind;
-      d.kind = kind === "circle" || kind === "arc" && d.kind !== "edge" ? "center" : "edge";
+      d.kind = kind === "circle" || kind === "ellipse" || (kind === "arc" || kind === "ellipseArc") && d.kind !== "edge" ? "center" : "edge";
       d.edgeId = it.topoId;
       d.refs = undefined;
       d.fraction = d.kind === "edge" ? d.fraction ?? 0.5 : undefined;
@@ -95,7 +95,7 @@ export class DatumEditor {
     d.kind = kind;
     d.fraction = kind === "edge" ? 0.5 : undefined;
     if (kind !== "edge" && kind !== "center" || !this.snap.bodies.some(b =>
-      b.edgeGroups?.some(e => e.topoId === d.edgeId && e.curveKind === "arc"))) d.edgeId = undefined;
+      b.edgeGroups?.some(e => e.topoId === d.edgeId && (e.curveKind === "arc" || e.curveKind === "ellipseArc")))) d.edgeId = undefined;
     d.refs = kind === "axes" ? ["X","Y"] : kind === "planes" ? standardPlanes() : kind === "axisPlane" ? ["Z","Front"] : undefined;
     this.draw();
   }
@@ -119,17 +119,21 @@ export class DatumEditor {
         for (const e of b.edgeGroups ?? []) {
           const line = e.curveKind === "line";
           const arc = e.curveKind === "arc";
-          if (!e.topoId || !(arc || (d.kind === "edge" ? line : e.curveKind === "circle"))) continue;
-          const label = (line ? "直边 " : arc ? "圆弧 " : "圆边 ") + (entries.length+1) + " · " + (line ? "L " : "R ") +
-            toUserUnit((line ? e.length : e.radius) ?? 0,units) + " " + unitLabel(units);
+          const elliptic = e.curveKind === "ellipseArc" || e.curveKind === "ellipse";
+          const open = arc || e.curveKind === "ellipseArc";
+          if (!e.topoId || !(open || (d.kind === "edge" ? line : e.curveKind === "circle" || e.curveKind === "ellipse"))) continue;
+          const type = line ? "直边" : arc ? "圆弧" : elliptic ? (open ? "椭圆弧" : "椭圆") : "圆边";
+          const length = line || elliptic;
+          const label = type + " " + (entries.length+1) + " · " + (length ? "L " : "R ") +
+            toUserUnit((length ? e.length : e.radius) ?? 0,units) + " " + unitLabel(units);
           entries.push([e.topoId,label]);
         }
       }
       return title + field("edgeId","参考边",entries,d.edgeId ?? "") + (d.kind !== "edge" ? "" :
         `<div class="pm-row"><label for="datum-fraction">位置</label><input required id="datum-fraction" type="number" min="0" max="100" step="any" value="${Number(((d.fraction ?? 0.5)*100).toPrecision(12))}"><span class="unit">%</span></div>
          <div class="datum-quick">${["起点","中点","终点"].map((n,i) => `<button class="relbtn" data-percent="${i*50}">${n}</button>`).join("")}</div>`) +
-         (d.kind === "edge" ? '<p class="pm-note">单击直边、圆弧或端点。圆弧按弧长等分，需要能唯一追踪的两端。</p>' :
-          '<p class="pm-note">在视口点选圆边或圆弧，圆心将跟随源特征更新。</p>');
+         (d.kind === "edge" ? '<p class="pm-note">选择直边、圆弧、椭圆弧或端点。弧线按弧长定位，两端都需要唯一的顶点名称。</p>' :
+          '<p class="pm-note">可选择圆、椭圆或它们的弧线。中心点将跟随源特征更新。</p>');
     }
     if (d.kind === "xyz") return title + (["x","y","z"] as const).map(k =>
       `<div class="pm-row"><label for="datum-${k}">${k.toUpperCase()}</label><input required data-coordinate="${k}" id="datum-${k}" type="number" step="any" value="${Number((d.pos[k]/fromUserUnit(1,units)).toPrecision(12))}"><span class="unit">${unitLabel(units)}</span></div>`).join("") +

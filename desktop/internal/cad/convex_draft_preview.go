@@ -5,6 +5,16 @@ import (
 	"math"
 )
 
+func draftSupport(pl Plane, e exactSeg, slope float64) FaceSurface {
+	axis := pl.Normal()
+	if e.kind == 0 {
+		n := profileRight(e, e.p0)
+		normal := pl.XDir.Scale(n.X).Add(pl.YDir.Scale(n.Y)).Sub(axis.Scale(slope)).Unit()
+		return FaceSurface{Kind: SurfacePlane, Origin: pl.ToWorld(e.p0), Normal: normal, Planar: true}
+	}
+	return FaceSurface{Kind: SurfaceCone, Origin: pl.ToWorld(e.center), Normal: axis, Radius: e.radius, HalfAngle: -math.Atan(slope)}
+}
+
 // Sample each moving corner on both of its analytic supports. Equal
 // angular subdivisions at every height keep a single strip per source
 // arc even when the amount retained by its neighbours changes.
@@ -95,15 +105,7 @@ func (d convexDraft) tessellate(m *Mesh, pl Plane, holes []arcDraftBore, wall fu
 	for j, slope := range d.slopes {
 		faces = faces[:0]
 		for i, e := range d.edges {
-			var face FaceSurface
-			if e.kind == 0 {
-				n := profileRight(e, e.p0)
-				normal := pl.XDir.Scale(n.X).Add(pl.YDir.Scale(n.Y)).Sub(axis.Scale(slope)).Unit()
-				face = FaceSurface{Kind: SurfacePlane, Origin: pl.ToWorld(e.p0), Normal: normal, Planar: true}
-			} else {
-				face = FaceSurface{Kind: SurfaceCone, Origin: pl.ToWorld(e.center), Normal: axis, Radius: e.radius, HalfAngle: -math.Atan(slope)}
-			}
-			id := wall(j, i, face)
+			id := wall(j, i, draftSupport(pl, e, slope))
 			for range counts[i] {
 				faces = append(faces, id)
 			}

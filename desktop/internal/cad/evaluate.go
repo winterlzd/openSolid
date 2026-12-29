@@ -274,6 +274,10 @@ func MeasureItems(a MeasureTarget, b *MeasureTarget) (MeasureOutput, error) {
 		switch a.Kind {
 		case "edge":
 			l := a.Edge.Length()
+			if a.curve != nil && a.curve.profileEllipse != nil {
+				l = a.curve.profileEllipse.length
+				return MeasureOutput{Kind: "edge", Length: l, Label: fmt.Sprintf("椭圆截线长度 %.3f mm", l)}, nil
+			}
 			if a.curve != nil {
 				var err error
 				l, err = CircularLength(*a.curve)

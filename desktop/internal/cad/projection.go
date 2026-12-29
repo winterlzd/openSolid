@@ -132,7 +132,7 @@ func (s *Sketch) mappedBoundary(b *BuildResult, ref *ProjectionRef, ids []TopoID
 	return slices.Equal(mapped, ids) && boundarySignature(old) == ref.Boundary
 }
 
-// Orthographic projection of analytic lines, circles and circular arcs.
+// Orthographic projection of analytic lines, circles and trimmed conics.
 // A tilted circle becomes an ellipse whose major axis is the intersection
 // direction of the two planes. Never pretend a polyline is a smooth curve.
 func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
@@ -149,9 +149,11 @@ func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
 	switch eg.CurveKind {
 	case "line":
 		return line(a, b)
+	case "ellipse", "ellipseArc":
+		return projectProfileEllipse(pl, eg)
 	case "circle", "arc":
 	default:
-		return nil, fmt.Errorf("边线 %s 暂不支持关联转换，请选择直线、圆或圆弧", eg.ID)
+		return nil, fmt.Errorf("边线 %s 暂不支持关联转换，请选择直线、圆弧、圆或已验证的椭圆截线", eg.ID)
 	}
 	if eg.Normal.Len() < 0.5 || eg.Radius < 1e-6 {
 		return nil, fmt.Errorf("边线 %s 的圆弧参数无效", eg.ID)
@@ -209,7 +211,12 @@ func projectCurve(pl Plane, eg EdgeGroup) (*Entity, error) {
 
 func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tessellation, build *BuildResult, names map[Vec3]TopoID) (*Entity, error) {
 	if ref.CurveKind != edge.CurveKind {
-		if ref.Endpoint == "" || ref.VertexID == "" || !edge.profileBranch {
+		anchor := ref.StartVertexID
+		if ref.Endpoint != "" {
+			anchor = ref.VertexID
+		}
+		sameJoint := ref.Endpoint != "" && ref.VertexID != "" && edge.profileBranch
+		if !sameJoint && !followsRimTilt(ref.CurveKind, edge.CurveKind, anchor) {
 			return nil, fmt.Errorf("源边 %s 的曲线类型已改变", ref.EdgeID)
 		}
 		ref.CurveKind = edge.CurveKind
@@ -279,7 +286,7 @@ func reproject(s *Sketch, old *Entity, edge EdgeGroup, ref ProjectionRef, t *Tes
 	}
 	// An authored rim has a stable starting vertex even if the sketch
 	// rotates by more than a right angle or a boolean reverses traversal.
-	if ref.Endpoint == "" && edge.CurveKind == "arc" && ref.StartVertexID == "" && edge.ID == ref.EdgeID {
+	if ref.Endpoint == "" && isRimArc(edge.CurveKind) && ref.StartVertexID == "" && edge.ID == ref.EdgeID {
 		if names == nil {
 			names = t.VertexIDs([]Vec3{edge.Start, edge.End})
 		}

@@ -85,6 +85,9 @@ type FaceGroup struct {
 // EdgeGroup describes a logical CAD edge (straight segment, circular arc, full circle,
 // or smooth spline chain) extracted from B-Rep face boundaries.
 type EdgeGroup struct {
+	// Non-circular inclined sections retain a verified analytic trim for
+	// length and attachment. Never expose a fitted circle to a client.
+	profileEllipse *profileEllipseRim
 	// A split cylinder is never a usable face reference. For a unique
 	// generator or rim arc on an intact plane, the branch and both end
 	// supports are hashed into ID. This proof is rebuilt, never decoded.
@@ -96,7 +99,7 @@ type EdgeGroup struct {
 	Ambiguous     bool      `json:"ambiguous,omitempty"`
 	ID            TopoID    `json:"id"`
 	FeatureID     string    `json:"featureId"`
-	CurveKind     string    `json:"curveKind"` // "line", "circle", "arc", "polyline"
+	CurveKind     string    `json:"curveKind"` // "line", "circle", "arc", "ellipse", "ellipseArc", "polyline"
 	Points        []Vec3    `json:"points"`
 	Start         Vec3      `json:"start"`
 	End           Vec3      `json:"end"`
@@ -726,9 +729,20 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, order []int, normals []Vec3
 			}
 			kind, center, norm, radius := classifyCurve(pts)
 			var rimEnds *[2]Vec3
+			var ellipse *profileEllipseRim
 			exactArc := false
 			if branches != nil && !generators || first.splineWall && second.profileCap || second.splineWall && first.profileCap {
 				kind, center, norm, radius = "polyline", Vec3{}, Vec3{}, 0
+			} else if rim, inclined := inclinedProfileRim(pts, first, second); inclined {
+				kind, center, norm, radius = "polyline", Vec3{}, Vec3{}, 0
+				if rim != nil {
+					kind = "ellipseArc"
+					if rim.closed {
+						kind = "ellipse"
+					}
+					ellipse, length = rim, rim.length
+					center, norm = rim.center, rim.u.Cross(rim.v).Unit()
+				}
 			} else if c, axis, r, ok := sectionRing(pts, first, second); ok {
 				kind, center, norm, radius, length = "circle", c, axis, r, 2*math.Pi*r
 			} else if k, c, axis, r, span, ok := splitDraftRim(pts, first, second); ok {
@@ -790,8 +804,9 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, order []int, normals []Vec3
 				}
 			}
 			groups = append(groups, EdgeGroup{
-				profileBranch: len(chains) == 2 && branches != nil && (strings.HasPrefix(string(branches[ci]), "@j") || strings.HasPrefix(string(branches[ci]), "@p")),
-				ID:            id, Ambiguous: ambiguous, branchWall: branchWall, planarBranch: planarBranch, CylinderRoot: cylinderRoot, rimEnds: rimEnds,
+				profileEllipse: ellipse,
+				profileBranch:  len(chains) == 2 && branches != nil && (strings.HasPrefix(string(branches[ci]), "@j") || strings.HasPrefix(string(branches[ci]), "@p")),
+				ID:             id, Ambiguous: ambiguous, branchWall: branchWall, planarBranch: planarBranch, CylinderRoot: cylinderRoot, rimEnds: rimEnds,
 				FeatureID: featID,
 				CurveKind: kind,
 				Points:    pts,

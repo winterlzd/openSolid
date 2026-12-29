@@ -833,6 +833,10 @@ func encodeCurveKind(k string) uint8 {
 		return 2
 	case "arc":
 		return 3
+	case "ellipse":
+		return 4
+	case "ellipseArc":
+		return 5
 	default:
 		return 0
 	}
@@ -846,6 +850,10 @@ func decodeCurveKind(v uint8) string {
 		return "circle"
 	case 3:
 		return "arc"
+	case 4:
+		return "ellipse"
+	case 5:
+		return "ellipseArc"
 	default:
 		return "polyline"
 	}

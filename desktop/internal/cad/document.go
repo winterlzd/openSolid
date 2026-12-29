@@ -1415,7 +1415,7 @@ func (d *Document) forStorage() *Document {
 	}
 	for _, p := range d.RefPoints {
 		cp.Version = max(cp.Version, p.VertexID.vertexVersion())
-		if p.StartVertexID != "" {
+		if p.StartVertexID != "" || isEllipseKind(p.EdgeKind) {
 			cp.Version = max(cp.Version, 54)
 		}
 	}
@@ -1442,7 +1442,7 @@ func (d *Document) forStorage() *Document {
 		for _, e := range s.Entities {
 			if e != nil && e.Projection != nil {
 				cp.Version = max(cp.Version, e.Projection.VertexID.vertexVersion())
-				if e.Projection.StartVertexID != "" {
+				if e.Projection.StartVertexID != "" || isEllipseKind(e.Projection.CurveKind) {
 					cp.Version = max(cp.Version, 54)
 				}
 			}
@@ -1516,7 +1516,10 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 	}
 	for _, p := range d.RefPoints {
 		if p != nil {
-			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.Kind == "edge" && p.EdgeID != "" && p.VertexID == "" && p.EdgeKind == "arc" && p.Fraction > 0 && p.Fraction < 1); err != nil {
+			if isEllipseKind(p.EdgeKind) && d.Version < 54 {
+				return fmt.Errorf("椭圆截线参考点需要文档版本 54 或更高")
+			}
+			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.Kind == "edge" && p.EdgeID != "" && p.VertexID == "" && isRimArc(p.EdgeKind) && p.Fraction > 0 && p.Fraction < 1); err != nil {
 				return err
 			}
 			if err := validateVertex(p.VertexID, p.Kind == "edge" && p.EdgeID != "" && (p.Fraction == 0 || p.Fraction == 1)); err != nil {
@@ -1533,7 +1536,10 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 				continue
 			}
 			p := e.Projection
-			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.EdgeID != "" && p.VertexID == "" && p.Endpoint == "" && p.CurveKind == "arc" && (e.Kind == EntityArc || e.Kind == EntityEllipse)); err != nil {
+			if isEllipseKind(p.CurveKind) && d.Version < 54 {
+				return fmt.Errorf("椭圆截线投影需要文档版本 54 或更高")
+			}
+			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.EdgeID != "" && p.VertexID == "" && p.Endpoint == "" && isRimArc(p.CurveKind) && (e.Kind == EntityArc || e.Kind == EntityEllipse)); err != nil {
 				return err
 			}
 			if err := validateVertex(p.VertexID, p.EdgeID != "" && e.Kind == EntityPoint && (p.Endpoint == "start" || p.Endpoint == "end")); err != nil {
@@ -1999,7 +2005,7 @@ func (d *Document) patternPlacementsAt(f *Feature, b *BuildResult) ([]patternPla
 	case FeatCurvePattern:
 		return d.curvePlacements(f, false)
 	case FeatSketchPattern:
-		items, _, err := d.sketchPlacements(f, nil)
+		items, _, err := d.sketchPlacements(f, nil, b)
 		return items, err
 	}
 	var out []patternPlacement

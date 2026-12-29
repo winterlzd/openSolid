@@ -1999,13 +1999,17 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 				item["problem"] = reason
 			} else if eg.CylinderRoot {
 				item["cylinderRoot"] = true
-			} else if eg.CurveKind == "line" || eg.CurveKind == "arc" || eg.CurveKind == "polyline" {
+			} else if eg.CurveKind == "line" || eg.CurveKind == "arc" || eg.CurveKind == "ellipseArc" || eg.CurveKind == "polyline" {
 				endpoints = append(endpoints, len(out)-first)
 				points = append(points, eg.Start, eg.End)
 			}
 			if eg.Radius > 0 {
 				item["radius"] = round4(eg.Radius)
 				item["center"] = vec3Arr(eg.Center)
+			} else if major, minor, ok := eg.EllipseAxes(); ok {
+				item["majorRadius"], item["minorRadius"] = major.Len(), minor.Len()
+				item["center"] = vec3Arr(eg.Center)
+				item["normal"] = vec3Arr(eg.Normal)
 			}
 			out = append(out, item)
 			if limit > 0 && len(out) >= limit {

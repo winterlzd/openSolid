@@ -2729,7 +2729,13 @@ func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage
 	if vertex && face || (vertex || face) && fields["targetFaces"] != nil {
 		return fmt.Errorf("请只指定一个拉伸终止目标")
 	}
-	if mode || vertex || face || fields["both"] != nil || fields["through"] != nil || fields["midplane"] != nil {
+	// A false flag disables only its own active mode. Sending a form's
+	// inactive checkboxes must not drop a face or vertex termination.
+	changesFlag := func(field string, active bool) bool {
+		val := fields[field]
+		return val != nil && (active || string(val) == "true")
+	}
+	if mode || vertex || face || changesFlag("both", cur.Both) || changesFlag("through", cur.Through) || changesFlag("midplane", cur.Midplane) {
 		previous := cur.EndCondition
 		cur.Both, cur.Midplane, cur.Through = false, false, false
 		cur.EndCondition = ""
@@ -2767,17 +2773,20 @@ func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage
 			cur.Midplane && cur.EndCondition != "midplane" || cur.Through && cur.EndCondition != "through" {
 			return fmt.Errorf("请只指定一种拉伸终止条件")
 		}
-		if !cur.Both {
-			if fields["draft2"] != nil && cur.Draft2 != 0 || fields["depth2"] != nil && cur.Depth2 != 0 {
-				return fmt.Errorf("第二方向参数需要双向拉伸")
-			}
-			cur.Draft2, cur.Depth2 = 0, 0
+		if cur.EndCondition == "offsetFromSurface" && previous != cur.EndCondition && fields["depth"] == nil {
+			cur.Depth = 0 // a previous blind length is not a signed clearance
 		}
 		if cur.EndCondition != "upToVertex" && cur.EndCondition != "upToSurface" && cur.EndCondition != "offsetFromSurface" {
 			cur.TargetFaces = nil
 		}
 	} else if err := json.Unmarshal(raw, cur); err != nil {
 		return err
+	}
+	if !cur.Both {
+		if fields["draft2"] != nil && cur.Draft2 != 0 || fields["depth2"] != nil && cur.Depth2 != 0 {
+			return fmt.Errorf("第二方向参数需要双向拉伸")
+		}
+		cur.Draft2, cur.Depth2 = 0, 0
 	}
 	if face {
 		var id string

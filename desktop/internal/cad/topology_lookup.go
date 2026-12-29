@@ -94,7 +94,7 @@ func (set topologySet) lookup(build *BuildResult, queries []edgeQuery, checkPair
 			m.edge, m.body = e, i
 			// Whether an arc needs an origin follows the verified curve,
 			// never a potentially stale hint on a viewport selection.
-			if m.ends || e.CurveKind == "arc" {
+			if m.ends || isRimArc(e.CurveKind) {
 				points = append(points, e.Start, e.End)
 			}
 			if checkPairs {

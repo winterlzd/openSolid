@@ -1486,7 +1486,7 @@ func (d *Document) buildDrivenPattern(f *Feature, res *BuildResult, curve bool) 
 	if curve {
 		items, err = d.curvePlacements(f, true)
 	} else {
-		items, sites, err = d.sketchPlacements(f, src)
+		items, sites, err = d.sketchPlacements(f, src, res)
 	}
 	if err != nil {
 		return nil, err

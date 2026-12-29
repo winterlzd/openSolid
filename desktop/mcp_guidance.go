@@ -407,8 +407,8 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 	"edge_point": {
 		Tool: "ref_geom", Kind: "edge_point", Summary: "Constrain a datum point to an edge or a named endpoint.",
 		Required: []string{"action=point", "kind=edge", "edgeTopoId"},
-		Optional: map[string]any{"datum.fraction": "0..1 along the selected line or circular arc, default 0.5", "id": "point to update"},
-		Notes:    "Use inspect edges. An arc needs two unique named corners. Fractions 0 and 1 refer to endpoints. A signed wall junction supports endpoints only. Inspect references for vertexId or startVertexId and use repair to change an anchor.",
+		Optional: map[string]any{"datum.fraction": "0..1 by length on a line, arc or ellipseArc, default 0.5", "id": "point to update"},
+		Notes:    "Use inspect edges. An arc needs two unique named corners. Use kind=center for circle, arc, ellipse or ellipseArc. Fractions 0 and 1 refer to endpoints. A signed wall junction supports endpoints only. Inspect references for vertexId or startVertexId and use repair to change an anchor.",
 		Example:  `{"action":"point","kind":"edge","edgeTopoId":"<edge from inspect>","datum":{"fraction":0.25}}`,
 	},
 	"history": {
@@ -717,11 +717,11 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"contourIds":    "region IDs from inspect sketches, or inner/outer (depth 1/0)", "profileSketchIds": "additional coplanar sketch IDs",
 			"offset": "number", "midplane": "bool", "both": "bool", "depth2": "number", "through": "bool",
 			"targetVertexId":   "Use an exact startVertexId or endVertexId from inspect edges. Implies upToVertex (one direction).",
-			"targetFaceTopoId": "upToSurface or offsetFromSurface end plane. Inclined planes allow untapered single direction curves with no thin wall. Offset along plane normal. Alternatively use faceFilter",
+			"targetFaceTopoId": "upToSurface or offsetFromSurface end plane. Inclined planes also support a single tapered convex circular profile with optional circular holes. Omit thin walls and direction 2. Offset along plane normal. Alternatively use faceFilter",
 			"endCondition":     "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption",
 			"reverse":          "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "thinType": "one|reverse|midplane|two. For circles one offsets outward, reverse inward. Line/arc corners use exact miters", "holes": "profile[]", "merge": "bool", "strict": "bool",
 		},
-		Notes:   "Profiles include rect, circle, lens, polygon, slot, ellipse, polyline, spline, chain. For untapered solids also conic, parabola, partial_ellipse, centerpoint_arc_slot. Use contourPoints for intersecting straight or circular supports. A circular segment, lens or strictly convex multi-arc chain (up to 32 walls) supports parallel ends, round bores and independent drafts on two finite sides. Zero draft2 continues the first slope. Without picks holes must be inside the outer wire. attach auto-flips op=cut inward.",
+		Notes:   "Profiles include rect, circle, lens, polygon, slot, ellipse, polyline, spline, chain. For untapered solids also conic, parabola, partial_ellipse, centerpoint_arc_slot. Use contourPoints for intersecting straight or circular supports. A circular segment, lens or strictly convex multi-arc chain (up to 32 walls) supports round bores and either independent drafts on two finite sides or a single draft ending on an inclined plane. Zero draft2 continues the first slope. Without picks holes must be inside the outer wire. attach auto-flips op=cut inward.",
 		Example: `{"kind":"extrude","op":"cut","attach":"top","profile":{"kind":"slot","width":12,"length":36},"through":true}`,
 	},
 	"revolve": {
@@ -786,7 +786,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "inspect", Kind: "select", Summary: "Filter current solid topology without changing selection. All filters must pass.",
 		Required: []string{"what=select", "kind=face|edge"},
 		Optional: map[string]any{
-			"params.geometry":                 "face: plane|cylinder|cone|sphere|torus|general, edge: line|circle|arc|circular|polyline",
+			"params.geometry":                 "face: plane|cylinder|cone|sphere|torus|general, edge: line|circle|arc|circular|ellipse|ellipseArc|polyline",
 			"params.mode":                     "all (default) or one. one refuses ambiguity, no match or unstable references.",
 			"params.parentTopoId|splitBy":     "faces only, direct parent or splitting feature from inspect references kind=history",
 			"params.adjacentTo":               "1..16 face topoIds, up to 2 for edges. Require every neighbor.",
@@ -1326,7 +1326,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Summary:  "Closed intersection of two disks with two distinct crossings.",
 		Required: []string{"kind", "a", "b", "radius"},
 		Optional: map[string]any{"radius2": "radius at b, defaults to radius", "holes": "profile[]"},
-		Notes:    "a and b are [x,y] centres. Use draft with parallel ends and circular holes.",
+		Notes:    "a and b are [x,y] centres. Use draft with circular holes. Choose two finite sides or one planar stop (upToSurface, offsetFromSurface or upToNext). End planes may be inclined if the complete section clears the sketch and all supports remain valid.",
 		Example:  `{"kind":"lens","a":[-6,0],"b":[6,0],"radius":10}`,
 	},
 	"chain": {

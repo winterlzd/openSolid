@@ -194,6 +194,9 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 	if s == nil || f == nil || len(bodies) == 0 {
 		return nil, fmt.Errorf("终止条件需要草图、特征和已有目标实体")
 	}
+	if f.Both || f.Midplane || f.Through || f.Draft2 != 0 {
+		return nil, fmt.Errorf("按目标终止需要单向拉伸")
+	}
 	opts := ExtrudeOptions{selected: selected, Reverse: f.Reverse, Thin: f.Thin, ThinType: f.ThinType, Thickness: f.ThinThickness, Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward}
 	sn := s.Plane.Normal()
 	if f.Reverse {
@@ -299,14 +302,17 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 // prism this preserves face IDs and does not depend on the target body's size.
 func extrudeToInclinedPlane(s *Sketch, opts ExtrudeOptions, id string, sn, tn, target Vec3) (*Mesh, error) {
 	opts.Depth = 1
-	opts.inclined = true
-	m, err := ExtrudeSketchTagged(s, opts, id)
-	if err != nil {
-		return nil, err
-	}
+	opts.inclined = &extrusionLimit{point: target, normal: tn, speed: sn.Dot(tn)}
+	return ExtrudeSketchTagged(s, opts, id)
+}
+
+func (m *Mesh) projectInclinedGenerators(s *Sketch, opts ExtrudeOptions, id string) error {
+	sn := s.Plane.Normal()
+	tn, target := opts.inclined.normal, opts.inclined.point
 	capID := makeFaceID(id, "cap_top")
 	if opts.Reverse {
 		capID = makeFaceID(id, "cap_bot")
+		sn = sn.Scale(-1)
 	}
 	// Straight-wall generators are parallel to the sketch normal. A
 	// triangulated cap vertex need not occur in a side quad after welding.
@@ -340,21 +346,21 @@ func extrudeToInclinedPlane(s *Sketch, opts ExtrudeOptions, id string, sn, tn, t
 			var ok bool
 			base, ok = generators[i]
 			if !ok {
-				return nil, fmt.Errorf("无法确定拉伸侧边")
+				return fmt.Errorf("无法确定拉伸侧边")
 			}
 			v = p.Sub(base)
 		}
 		cos := v.Dot(tn)
 		depth := target.Sub(base).Dot(tn) / cos
 		if !isFinite(depth) || cos <= 0 || depth <= 0 {
-			return nil, fmt.Errorf("目标面未覆盖整个拉伸轮廓")
+			return fmt.Errorf("目标面未覆盖整个拉伸轮廓")
 		}
 		m.Verts[i] = base.Add(v.Scale(depth))
 	}
 	cap := m.Faces[capID]
 	cap.Origin, cap.Normal = target, tn
 	m.Faces[capID] = cap
-	return m, nil
+	return nil
 }
 
 // BodyBounds returns the combined display mesh bounds in the mesh coordinate frame.

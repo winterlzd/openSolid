@@ -121,7 +121,7 @@ func TestArcDraftConvexHistory(t *testing.T) {
 }
 
 func TestArcDraftConvexReject(t *testing.T) {
-	for _, name := range []string{"corner", "emptyArc", "concave", "splitSide", "outside", "inclined"} {
+	for _, name := range []string{"corner", "emptyArc", "concave", "splitSide", "outside", "inclinedCrossing"} {
 		t.Run(name, func(t *testing.T) {
 			s := convexDraftSketch(name == "emptyArc")
 			f := &Feature{ID: "ex", Kind: FeatExtrude, SketchID: s.ID, Depth: 10, Draft: 8}
@@ -140,9 +140,9 @@ func TestArcDraftConvexReject(t *testing.T) {
 			case "outside":
 				s.Entities[1].Pts[1] = V2(-8, -8)
 				s.Entities[2].Pts[0] = V2(-8, -8)
-			case "inclined":
+			case "inclinedCrossing":
 				f.EndCondition = "upToSurface"
-				f.TargetFaces = []FaceRef{{Normal: V3(.15, 0, 1), Point: V3(0, 0, 10)}}
+				f.TargetFaces = []FaceRef{{Normal: V3(.15, 0, 1), Point: V3(0, 0, .4)}}
 			}
 			if _, err := exactSweep(f, s); err == nil {
 				t.Fatal("unsafe analytic profile accepted")

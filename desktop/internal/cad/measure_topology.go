@@ -31,7 +31,12 @@ func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error
 				t.curve = &e
 			case "line":
 			default:
-				return t, fmt.Errorf("当前仅能测量直线、圆和圆弧边")
+				if e.profileEllipse == nil {
+					return t, fmt.Errorf("当前仅能测量直线、圆、圆弧和已验证的椭圆截线")
+				}
+				// Rigid assembly placements preserve the verified arc length.
+				e.Center = m.Transform(e.profileEllipse.center)
+				t.curve = &e
 			}
 		}
 		if t.curve == nil && (t.Radius > 0 || t.Edge.CurveKind == "arc" || t.Edge.CurveKind == "circle") {

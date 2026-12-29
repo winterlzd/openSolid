@@ -8,7 +8,7 @@ import (
 // ExtrudeOptions are a boss or cut extrusion's parameters.
 type ExtrudeOptions struct {
 	selected []LoopSet
-	inclined bool // Projected generators cannot represent curved wall intersections.
+	inclined *extrusionLimit
 	// Generated profiles may use matched angular samples on opposed
 	// walls. Retain the generating entity for each such display chord.
 	sampledSpans spanIndex
@@ -90,9 +90,16 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 	byEntity := !opts.Thin && !drafted && (opts.sampledSpans != nil || len(s.Corners) > 0 || s.hasProfileEntity(EntitySpline))
 	segmentDraft := drafted && s.hasProfileEntity(EntityArc)
 	traceArcs := !drafted && (s.hasProfileEntity(EntityArc) || s.hasConicWall())
+	// A tapered arc can meet a neighbour on a curved intersection.
+	// Build such regions directly on the inclined plane and keep them
+	// separate from regions with straight projectable generators.
+	arcMesh := m
+	if opts.inclined != nil && segmentDraft {
+		arcMesh = &Mesh{Faces: make(map[TopoID]FaceSurface)}
+	}
 	for ri, reg := range regions {
 		if segmentDraft && len(spans) > 0 {
-			if handled, err := m.previewArcDraft(s, opts, stations, reg, ri, spans, featureID); err != nil {
+			if handled, err := arcMesh.previewArcDraft(s, opts, stations, reg, ri, spans, featureID); err != nil {
 				return nil, err
 			} else if handled {
 				continue
@@ -188,6 +195,14 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 		}
 	}
 	out := m.Weld(1e-6)
+	if opts.inclined != nil {
+		if err := out.projectInclinedGenerators(s, opts, featureID); err != nil {
+			return nil, err
+		}
+		if arcMesh != m && len(arcMesh.Tris) > 0 {
+			out.Append(arcMesh.Weld(1e-6))
+		}
+	}
 	out.Orient()
 	if out.Volume() < 1e-9 {
 		return nil, fmt.Errorf("轮廓无法生成有效实体")

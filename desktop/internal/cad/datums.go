@@ -128,21 +128,26 @@ func (p *RefPoint) sampleUsing(ix topologyLookup) error {
 		return err
 	}
 	endpoint := p.Kind == "edge" && (p.Fraction == 0 || p.Fraction == 1)
-	if p.EdgeKind != "" && p.EdgeKind != edge.CurveKind && !(endpoint && edge.profileBranch && p.VertexID != "") {
+	anchor := p.StartVertexID
+	if endpoint {
+		anchor = p.VertexID
+	}
+	if p.EdgeKind != "" && p.EdgeKind != edge.CurveKind && !(endpoint && edge.profileBranch && p.VertexID != "") && !followsRimTilt(p.EdgeKind, edge.CurveKind, anchor) {
 		return fmt.Errorf("边线 %s 的几何类型已改变", p.EdgeID)
 	}
 	if ix.hasSibling(p.EdgeID, body, edge) && !(edge.profileBranch && endpoint) {
 		return fmt.Errorf("两相邻面间有多条边线，无法唯一定位 %s", edge.ID)
 	}
 	if p.Kind == "center" {
-		if edge.CurveKind != "circle" && edge.CurveKind != "arc" || edge.Radius <= 0 {
-			return fmt.Errorf("请选择圆或圆弧边线")
+		circle := (edge.CurveKind == "circle" || edge.CurveKind == "arc") && edge.Radius > 0
+		if !circle && !(isEllipseKind(edge.CurveKind) && edge.profileEllipse != nil) {
+			return fmt.Errorf("请选择圆、圆弧或已验证的椭圆截线")
 		}
 		p.Pos, p.EdgeKind = edge.Center, edge.CurveKind
 		return nil
 	}
-	if edge.CurveKind != "line" && edge.CurveKind != "arc" && !(endpoint && edge.profileBranch) {
-		return fmt.Errorf("参考点需要直边、可验证的圆弧或轮廓交线端点")
+	if edge.CurveKind != "line" && !isRimArc(edge.CurveKind) && !(endpoint && edge.profileBranch) {
+		return fmt.Errorf("参考点需要直边、可验证的圆弧或椭圆弧，或轮廓交线端点")
 	}
 	if !isFinite(p.Fraction) || p.Fraction < 0 || p.Fraction > 1 {
 		return fmt.Errorf("边线比例应在 0 到 1 之间")
@@ -159,7 +164,7 @@ func (p *RefPoint) sampleUsing(ix topologyLookup) error {
 		// If the next edit changes an endpoint into a fraction, the
 		// direction must be that of the current edge, even after a turn
 		// greater than 90 degrees since the point was created.
-		if edge.CurveKind == "arc" {
+		if isRimArc(edge.CurveKind) {
 			dir := edge.End.Sub(edge.Start).Unit()
 			if (point == edge.End) != (p.Fraction == 1) {
 				dir = dir.Scale(-1)
@@ -213,13 +218,13 @@ func (p *RefPoint) sampleUsing(ix topologyLookup) error {
 			return fmt.Errorf("轮廓边 %s 的端点无法唯一确认", edge.ID)
 		}
 		start = ""
-	case edge.CurveKind == "arc":
+	case isRimArc(edge.CurveKind):
 		if names == nil {
 			names = tess.VertexIDs([]Vec3{edge.Start, edge.End})
 		}
 		a, z := names[edge.Start], names[edge.End]
 		if a == "" || z == "" || a == z {
-			return fmt.Errorf("圆弧 %s 缺少可追踪的两端", edge.ID)
+			return fmt.Errorf("弧线 %s 缺少可追踪的两端", edge.ID)
 		}
 		if start == "" {
 			start = a

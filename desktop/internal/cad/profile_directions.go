@@ -72,6 +72,18 @@ func (s *Sketch) hasCurvedText() bool {
 // different side wall or end face. Keep ordinary draft and parallel
 // termination on the lowest compatible document version.
 func (d *Document) limitVersion(f *Feature) int {
+	// A driven pattern using a live stopping plane would be positioned
+	// about a stale blind depth or display centre by an earlier reader.
+	if f.Kind == FeatSketchPattern && f.PatternOrigin == nil {
+		if seed := d.patternSeed(f); seed != nil && seed.Kind == FeatExtrude {
+			if seed.EndCondition == "upToNext" {
+				return 54
+			}
+			if sk := d.Sketch(seed.SketchID); sk != nil && seed.inclinedStop(sk.Plane) && !sk.hasCurvedLimitProfile() {
+				return 54
+			}
+		}
+	}
 	// Earlier readers assigned the same source to both bands and cannot
 	// keep :dir2 on its physical side after a reversal. Dormant names on
 	// a continuous taper do not change its reconstruction.
@@ -116,7 +128,7 @@ func (d *Document) limitVersion(f *Feature) int {
 				return 54
 			}
 			if _, _, ok := arcDraftProfile(r[0]); ok {
-				if split {
+				if split || op.EndCondition == "upToNext" || op.inclinedStop(sk.Plane) {
 					return 54
 				}
 				version = 53

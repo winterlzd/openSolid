@@ -186,7 +186,7 @@ func exactDraftExtrusion(f *Feature, s *Sketch) (ExactStep, error) {
 
 func (f *Feature) draftOptions() ExtrudeOptions {
 	return ExtrudeOptions{Depth: f.Depth, Depth2: f.Depth2, Reverse: f.Reverse, Midplane: f.Midplane, Both: f.Both,
-		EndCondition: f.EndCondition, Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward}
+		EndCondition: f.EndCondition, Thin: f.Thin, Draft: f.Draft, Draft2: f.Draft2, DraftOutward: f.DraftOutward}
 }
 
 func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, error) {
@@ -227,7 +227,15 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 				return empty, err
 			}
 			if segment || multiArc {
-				return empty, fmt.Errorf("非相切圆弧拔模暂不支持倾斜终止面")
+				limit, err := f.extrusionLimit(axis)
+				if err != nil {
+					return empty, err
+				}
+				d, err := newInclinedDraft(s.Plane, rings[0], opts, limit)
+				if err != nil {
+					return empty, err
+				}
+				return d.exact(s.Plane, rings[1:], f.solidMode())
 			}
 			if f.EndCondition == "offsetFromSurface" {
 				point = point.Sub(n.Scale(f.Depth))

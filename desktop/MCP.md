@@ -1154,7 +1154,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 `targetVertexId` 隐含 `endCondition:"upToVertex"`，不能同时指定终止面、贯穿、中面或方向 2。`inspect what="features"` 返回原始 ID 和当前 `targetPoint`。`manage_feature action="update"` 可以在 `params` 中改选顶点，或用 `{"endCondition":"blind","depth":3}` 改回固定深度。保存的特征只依赖顶点名称和历史，不依赖视口边线编号。
 
-查看 `inspect what="schema" kind="edge_point"` 获取参考点参数。比例 0、1 对应端点，其他比例从持久起点沿弧长计算。轮廓侧壁的非圆弧分支交线只接受端点。用 `inspect what="references"` 核对 `vertexId` 或 `startVertexId`。丢失起点时可从原边的两个端点中重选，用 `manage_feature action="repair"` 单独修复，比例不变。
+查看 `inspect what="schema" kind="edge_point"` 获取参考点参数。比例 0、1 对应端点，其他比例从持久起点沿弧长计算。支持圆弧和斜截椭圆弧。两侧壁之间的非圆弧分支交线只接受端点。用 `inspect what="references"` 核对 `vertexId` 或 `startVertexId`。丢失起点时可从原边的两个端点中重选，用 `manage_feature action="repair"` 单独修复，比例不变。
 
 `resolution.status` 可为 `unchanged`、`remapped`、`support_split`、`merged` 或 `support_missing`。一对一替换时可读 `newTopoId`。分裂后仅剩一个子项，或在连续两次重建中确认分裂子面合回原平面时，都需要人工核对 `candidates`，候选过多时另给 `candidateCount`。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。
 
@@ -1238,7 +1238,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 - `mode=one` 仅在唯一且标识可用时返回顶层 `topoId`。找不到、歧义或引用失效分别返回 `no_match`、`ambiguous_selection`、`unstable_reference`，用 `detail.matches` 细化条件。默认 `mode=all`，按 `start` 和 `limit` 分页，每页默认 8、最多 24 个。原样重放 `nextInspect`，修改文档后重新查询。
-- 每个条件都须满足。可按 `featureId`、从零计数的 `bodyIndex`、`center`（面参考点、圆心或两端中点）与 `adjacentTo` 限定。相邻面须逐一共边，边须属于列出的每个面。共点不计。面支持 `plane/cylinder/cone/sphere/torus/general`、`area` 和平面的有向 `normal`。边支持 `line/circle/arc/circular/polyline`、`length`、`convex`、`cylinderRoot`，其中 `circular` 合并圆和圆弧。
+- 每个条件都须满足。可按 `featureId`、从零计数的 `bodyIndex`、`center`（面参考点、圆心、椭圆中心或两端中点）与 `adjacentTo` 限定。相邻面须逐一共边，边须属于列出的每个面。共点不计。面支持 `plane/cylinder/cone/sphere/torus/general`、`area` 和平面的有向 `normal`。边支持 `line/circle/arc/circular/ellipse/ellipseArc/polyline`、`length`、`convex`、`cylinderRoot`，其中 `circular` 合并圆和圆弧。
 - `radius`、`length`、`area` 支持数值或含端点区间（如 `{"min":18,"max":19}`，任一界可省）。`axis` 不区分正负，`axisPoint` 检查点到轴线的距离。`furthest` 按指定方向找最远对象，同一高度优先选朝外平面或整体处在该高度的边。默认 `tolerance=0.000001`（mm，面积用 mm²）和 `angleTolerance=0.5` 度。
 - `source=previewTopology` 使用建模面的解析属性与预览拓扑。圆柱与垂直平面的交圆可保留设计半径。面积见 `areaBasis`。极值及缺少解析来源的曲线仍可能近似，最终交付要检查精确结果。返回的向量仅描述参考点、方向和轴。
 
@@ -2265,7 +2265,11 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 [带偏心孔的透镜拔模](testdata/advanced/lens-draft.json)可直接交给 `build_part`。在 `profile` 中用 `{"kind":"lens","a":[-6,0],"b":[6,0],"radius":10}` 取两圆盘的相交部分。`a`、`b` 是两个圆心，`radius` 是第一半径，第二半径 `radius2` 默认与第一半径相同。两圆必须有两个独立的交点。示例另带半径 1.4 mm 的圆孔，拉伸 5 mm，拔模 8°，精确体积约 497.28630 mm³。
 
-可改用 `profile.kind="chain"` 或在现有草图上用 `contourPoints`，选择含至少两段凸圆弧的闭合截面。多弧拔模允许最多 32 条直边与圆弧，角点须严格凸且不相切。可带完整圆孔，端面平行。倾斜终止、薄壁、通孔式无限拔模、角点消失或孔穿出外壁会被拒绝。`inspect what="edges"` 返回的两条相对交线带有不同的 `@j+`、`@j-` 后缀，测量和曲面混接应使用完整的 `topoId` 与 `supportFaces`。用 `inspect what="features"` 可核对 `draft` 和 `midplane`。
+可改用 `profile.kind="chain"` 或在现有草图上用 `contourPoints`，选择含至少两段凸圆弧的闭合截面。多弧拔模允许最多 32 条直边与圆弧，角点须严格凸且不相切。可带完整圆孔，支持平行端面和单向倾斜终止。薄壁、通孔式无限拔模、角点消失或孔穿出外壁会被拒绝。`inspect what="edges"` 返回的两条相对交线带有不同的 `@j+`、`@j-` 后缀，测量和曲面混接应使用完整的 `topoId` 与 `supportFaces`。用 `inspect what="features"` 可核对 `draft` 和 `midplane`。
+
+[倾斜面透镜](testdata/advanced/lens-inclined-draft.json)先创建法向沿 `[0,0.2,1]` 的底板，再用 `upToNext` 把带圆孔的透镜拔模并入底板。OCCT 核对整张终止面及体积，样例总体积约为 3076.244342 mm³。也可用 `targetFaceTopoId` 指定 `upToSurface` 或 `offsetFromSurface`。新切换至偏移终止时，未指定的 `depth` 为零。倾斜终止仅支持单向，整段必须能验证侧壁、交线和孔间隙。
+
+独立保留该凸台时，`inspect what="edges"` 中已验证的斜截边类型为 `ellipseArc` 或 `ellipse`。可读取 `length`、`center`、`normal`、`majorRadius` 和 `minorRadius`。用 `inspect what="select" kind="edge"` 配合 `params.geometry="ellipseArc"` 和 `furthest` 寻找某方向的最远弧线。对已验证的截线会在真实弧段内求极值，结果给出长轴方向 `majorAxis`。用 `ref_geom action="point" kind="center"` 取椭圆中心。两端唯一命名的 `ellipseArc` 还可用 `kind="edge"` 与 `datum.fraction` 指定弧长比例。完整椭圆没有固定接缝，不能指定比例。
 
 [双向透镜拔模](testdata/advanced/lens-split-draft.json)在同一草图两侧设置 `both:true`、`depth:5`、`depth2:3`、`draft:8`、`draft2:12`。也可用 `endCondition:"twoDir"` 启用方向 2。`depth2` 省略时沿用主深度。第一角以草图正法向为基准，`reverse:true` 会反转主方向。`draft2` 非零时以第二侧向外的距离为基准，正值使外壁扩张、孔收缩。零值延续第一侧斜率。斜率不同才在中性面形成腰线。示例体积约 791.16471 mm³，有两个端面和六个锥面。用 `manage_feature action="update"` 修改第二角度，或传 `params:{"both":false}` 退出双向模式。
 

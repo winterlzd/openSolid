@@ -295,7 +295,7 @@ func (s repairSlot) resolve(ix repairIndex, id TopoID, apply bool) (ReferenceTar
 			return choice, fmt.Errorf("目标边的几何类型不匹配")
 		}
 		choice = ReferenceTarget{ID: id, Geometry: e.CurveKind, Point: e.Start, Direction: e.End.Sub(e.Start).Unit()}
-		if e.CurveKind == "circle" {
+		if e.CurveKind == "circle" || e.CurveKind == "ellipse" {
 			choice.Point, choice.Direction = e.Center, e.Normal.Unit()
 		}
 		if apply {
@@ -358,7 +358,7 @@ func (s repairSlot) vertexChoices(set, current *BuildResult) map[TopoID]endpoint
 		var points []Vec3
 		for i := range body.EdgeGroups {
 			e := &body.EdgeGroups[i]
-			if (s.point == nil || wanted[e.ID]) && ix.edges[e.ID] == e && (e.CurveKind == "line" || e.CurveKind == "arc" || e.profileBranch) {
+			if (s.point == nil || wanted[e.ID]) && ix.edges[e.ID] == e && (e.CurveKind == "line" || isRimArc(e.CurveKind) || e.profileBranch) {
 				edges = append(edges, e)
 				points = append(points, e.Start, e.End)
 			}

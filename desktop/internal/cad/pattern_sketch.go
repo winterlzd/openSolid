@@ -77,7 +77,7 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 	if err != nil {
 		return Vec3{}, err
 	}
-	if f.Draft == 0 && f.Draft2 == 0 && !f.Thin && f.needsRuledExtrusion(s) && s.hasCurvedLimitProfile() {
+	if f.Draft == 0 && f.Draft2 == 0 && !f.Thin && f.needsRuledExtrusion(s) {
 		return inclinedAnchor(f, s)
 	}
 	section, err := s.chordSection()
@@ -111,6 +111,9 @@ func extrusionAnchor(f *Feature, s *Sketch, plane Plane) (Vec3, error) {
 	} else if f.EndCondition == "upToVertex" || f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface" {
 		opts.Depth, err = targetDepth(s, f)
 		if err != nil {
+			if f.Draft != 0 && f.EndCondition != "upToVertex" && f.inclinedStop(s.Plane) {
+				return inclinedDraftAnchor(f, s, regions)
+			}
 			return Vec3{}, err
 		}
 	}
@@ -217,6 +220,10 @@ func (d *Document) patternSeed(f *Feature) *Feature {
 }
 
 func (d *Document) sketchAnchor(f *Feature, plane Plane) (Vec3, error) {
+	return d.sketchAnchorAt(f, plane, nil)
+}
+
+func (d *Document) sketchAnchorAt(f *Feature, plane Plane, build *BuildResult) (Vec3, error) {
 	if f.PatternOrigin != nil {
 		if !isFiniteVec3(*f.PatternOrigin) {
 			return Vec3{}, fmt.Errorf("定位点无效")
@@ -235,6 +242,15 @@ func (d *Document) sketchAnchor(f *Feature, plane Plane) (Vec3, error) {
 				}
 				if seed.Kind == FeatRevolve {
 					return revolutionAnchor(&op, profile)
+				}
+				if op.EndCondition == "upToNext" {
+					// The saved blind depth is unrelated to a live stopping
+					// plane. Use the same per-revision candidate as OCCT.
+					limit, ok := build.NextLimit(op.ID)
+					if !ok {
+						return Vec3{}, fmt.Errorf("草图阵列缺少已解析的下一终止面，请指定阵列定位点")
+					}
+					op.EndCondition, op.TargetFaces = "upToSurface", []FaceRef{limit}
 				}
 				return extrusionAnchor(&op, profile, plane)
 			case FeatHole:
@@ -285,14 +301,15 @@ func (f *Feature) patternSiteIndex() (map[PatternSite]bool, error) {
 // including the point at the seed. Retain retired slots so a new point can
 // never capture a deleted point's face, edge or body references. Only the
 // caller building the pattern commits the new slice, never exact queries.
-func (d *Document) sketchPlacements(f *Feature, display *Mesh) ([]patternPlacement, []PatternSite, error) {
+func (d *Document) sketchPlacements(f *Feature, display *Mesh, build *BuildResult) ([]patternPlacement, []PatternSite, error) {
 	sk := d.Sketch(f.SketchID)
 	if sk == nil || sk.ID == "" {
 		return nil, nil, fmt.Errorf("草图驱动阵列缺少点位草图")
 	}
-	center, err := d.sketchAnchor(f, sk.Plane)
+	center, err := d.sketchAnchorAt(f, sk.Plane, build)
 	if err != nil {
-		if display == nil {
+		seed := d.patternSeed(f)
+		if display == nil || seed != nil && seed.Kind == FeatExtrude && seed.EndCondition == "upToNext" {
 			return nil, nil, err
 		}
 		center = display.Center()

@@ -5,6 +5,21 @@ import (
 	"math"
 )
 
+func isEllipseKind(kind string) bool {
+	return kind == "ellipse" || kind == "ellipseArc"
+}
+
+func isRimArc(kind string) bool {
+	return kind == "arc" || kind == "ellipseArc"
+}
+
+// Only a persistent corner can certify that a changing end-plane tilt
+// carried the same bounded trim across the circular section.
+func followsRimTilt(from, to string, id TopoID) bool {
+	v, ok := parseVertexName(id)
+	return ok && v.rim != 0 && isRimArc(from) && isRimArc(to)
+}
+
 // A trimmed circle has two possible sweeps between the same endpoints.
 // Check the sampled traversal on its exact support, including major arcs.
 // Samples choose the sense only; the two verified radii determine the angle.
@@ -46,6 +61,14 @@ func rimSweep(e EdgeGroup) (float64, bool) {
 }
 
 func pointOnRim(e EdgeGroup, fraction float64) (Vec3, error) {
+	if e.CurveKind == "ellipseArc" {
+		if e.profileEllipse != nil {
+			if point, ok := e.profileEllipse.atFraction(fraction); ok {
+				return point, nil
+			}
+		}
+		return Vec3{}, fmt.Errorf("椭圆弧 %s 的解析支撑或弧长无法确认", e.ID)
+	}
 	angle, ok := rimSweep(e)
 	if !ok {
 		return Vec3{}, fmt.Errorf("圆弧 %s 的解析支撑或方向无法确认", e.ID)

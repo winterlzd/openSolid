@@ -35,7 +35,7 @@ func (d convexDraft) bandMoments(ref Vec2, a, b extrusionStation) (float64, Vec3
 		a, b = b, a
 	}
 	section := make([]exactSeg, len(d.edges))
-	integrate := func(nodes [][2]float64, lo, hi float64) (float64, Vec3) {
+	integrate := func(nodes [][2]float64, lo, hi float64) (float64, Vec3, error) {
 		var vol float64
 		var sum Vec3
 		for _, pair := range nodes {
@@ -48,12 +48,22 @@ func (d convexDraft) bandMoments(ref Vec2, a, b extrusionStation) (float64, Vec3
 				sum = sum.Add(V3(moment.X, moment.Y, z*area).Scale(weight))
 			}
 		}
-		return vol, sum
+		return vol, sum, nil
 	}
+	return integrateDraftMoments(integrate)
+}
+
+func integrateDraftMoments(integrate func([][2]float64, float64, float64) (float64, Vec3, error)) (float64, Vec3, error) {
 	var visit func(float64, float64, int) (float64, Vec3, error)
 	visit = func(lo, hi float64, depth int) (float64, Vec3, error) {
-		v, m := integrate(gauss16Positive[:], lo, hi)
-		u, n := integrate(gauss8Positive[:], lo, hi)
+		v, m, err := integrate(gauss16Positive[:], lo, hi)
+		if err != nil {
+			return 0, Vec3{}, err
+		}
+		u, n, err := integrate(gauss8Positive[:], lo, hi)
+		if err != nil {
+			return 0, Vec3{}, err
+		}
 		if v > 0 && isFinite(v) && isFiniteVec3(m) && math.Abs(v-u) <= 1e-11*max(v, 1) && m.Dist(n) <= 1e-11*max(m.Len(), v, 1) {
 			return v, m, nil
 		}
@@ -90,6 +100,10 @@ func (d convexDraft) exact(pl Plane, inner [][]exactSeg, mode float64) (ExactSte
 			volume -= math.Pi * (b.z - a.z) * (r0*r0 + r0*r1 + r1*r1) / 3
 		}
 	}
+	return d.encode(pl, holes, mode, volume, nil)
+}
+
+func (d convexDraft) encode(pl Plane, holes []arcDraftBore, mode, volume float64, stop *extrusionLimit) (ExactStep, error) {
 	fraction, exponent := math.Frexp(volume)
 	if !isFinite(volume) || volume <= 1e-8 || exponent > 102 {
 		return ExactStep{}, fmt.Errorf("圆弧拔模体积无效或超出精确重建范围")
@@ -102,10 +116,22 @@ func (d convexDraft) exact(pl Plane, inner [][]exactSeg, mode float64) (ExactSte
 	last := len(d.slopes) - 1
 	base := d.stations[last]
 	height := d.stations[last+1].z - base.z
+	if stop != nil {
+		// The auxiliary end of an inclined extrusion can lie on either
+		// side of the original sketch. Its start is always the sketch.
+		if base.z < 0 {
+			height = -height
+		}
+		base = extrusionStation{}
+	}
 	o := pl.Origin.Add(z.Scale(base.z))
 	values := []float64{ruledConvexDraft, float64(len(d.edges)), fraction, mode, float64(exponent), float64(len(holes)), height, d.slopes[last],
 		o.X, o.Y, o.Z, z.X, z.Y, z.Z, x.X, x.Y, x.Z}
-	if last == 1 {
+	if stop != nil {
+		p, n := stop.point, stop.normal
+		values[0] = ruledInclinedDraft
+		values = append(values, p.X, p.Y, p.Z, n.X, n.Y, n.Z)
+	} else if last == 1 {
 		values[0] = ruledSplitDraft
 		values = append(values, -d.stations[0].z, d.slopes[0])
 	}

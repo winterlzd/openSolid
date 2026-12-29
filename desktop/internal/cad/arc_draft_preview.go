@@ -83,9 +83,6 @@ func (m *Mesh) previewArcDraft(sk *Sketch, opts ExtrudeOptions, stations []extru
 		return false, nil
 	}
 	named = named || sk.hasProfileEntity(EntitySpline) || len(sk.Corners) > 0
-	if opts.inclined {
-		return true, fmt.Errorf("非相切圆弧拔模暂不支持倾斜终止面")
-	}
 	if opts.EndCondition == "through" || opts.Thin {
 		return true, fmt.Errorf("非相切圆弧拔模需要有限深度的非薄壁轮廓")
 	}
@@ -96,6 +93,20 @@ func (m *Mesh) previewArcDraft(sk *Sketch, opts ExtrudeOptions, stations []extru
 		}
 		source := spans.wallSource(sk, reg.Outer, groups[i], false)
 		return m.draftWall(id, role, source, band, len(stations) == 3, face)
+	}
+	if opts.inclined != nil {
+		d, err := newInclinedDraft(sk.Plane, ring, opts, *opts.inclined)
+		if err != nil {
+			return true, err
+		}
+		holes, err := m.arcDraftBoreWalls(sk, spans, reg.Holes, ri, id, d.stock.slopes...)
+		if err != nil {
+			return true, err
+		}
+		if err := d.stock.checkBores(holes); err != nil {
+			return true, err
+		}
+		return true, d.tessellate(m, sk.Plane, holes, wall, makeFaceID(id, "cap_bot"), makeFaceID(id, "cap_top"))
 	}
 	if multi || len(stations) == 3 {
 		d, err := newConvexDraft(ring, stations)

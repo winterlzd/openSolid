@@ -335,10 +335,13 @@ func placeProfileTool(kind int32, p []float64, m Mat4) error {
 		}
 		return nil
 	}
-	if p[0] == ruledConvexDraft || p[0] == ruledSplitDraft {
+	if p[0] == ruledConvexDraft || p[0] == ruledSplitDraft || p[0] == ruledInclinedDraft {
 		header, limit := 17, maxConvexDraftWalls
-		if p[0] == ruledSplitDraft {
+		if p[0] != ruledConvexDraft {
 			header, limit = 19, max(maxArcDraftCuts+1, maxConvexDraftWalls)
+			if p[0] == ruledInclinedDraft {
+				header = 23
+			}
 		}
 		if len(p) < header || p[1] < 2 || p[1] > float64(limit) || p[5] < 0 || p[5] > 256 ||
 			p[1] != float64(int(p[1])) || p[5] != float64(int(p[5])) || len(p) != header+5*(int(p[1])+int(p[5])) {
@@ -347,6 +350,10 @@ func placeProfileTool(kind int32, p []float64, m Mat4) error {
 		transform(p[8:], false)
 		transform(p[11:], true)
 		transform(p[14:], true)
+		if p[0] == ruledInclinedDraft {
+			transform(p[17:], false)
+			transform(p[20:], true)
+		}
 		return nil
 	}
 	if p[0] == ruledClippedCone {

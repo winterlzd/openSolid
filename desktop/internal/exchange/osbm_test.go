@@ -101,10 +101,20 @@ func TestOSBMRoundTripExactAndFloat32(t *testing.T) {
 	if len(got.FaceGroups) != len(tess.FaceGroups) {
 		t.Fatalf("FaceGroups len: got %d want %d", len(got.FaceGroups), len(tess.FaceGroups))
 	}
-	for i, fg := range tess.FaceGroups {
-		if got.FaceGroups[i] != fg {
-			t.Fatalf("FaceGroup[%d] mismatch:\n got: %+v\nwant: %+v", i, got.FaceGroups[i], fg)
-		}
+	// Compare every public face property. The private profile provenance
+	// used to certify named corners exists only on the live authoring model.
+	// A display stream must neither transfer nor invent those certificates.
+	wantFaces, err := json.Marshal(tess.FaceGroups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotFaces, err := json.Marshal(got.FaceGroups)
+	if err != nil || !bytes.Equal(gotFaces, wantFaces) {
+		t.Fatalf("FaceGroups mismatch: %v\n got: %s\nwant: %s", err, gotFaces, wantFaces)
+	}
+	repeated, err := EncodeOSBMBodies(doc64.DocRevision, false, doc64.Bodies...)
+	if err != nil || !bytes.Equal(repeated, raw64) {
+		t.Fatalf("OSBM f64 stream changed after decoding and re-encoding: %v", err)
 	}
 	if gm := doc64.Bodies[0].FaceMeta[tess.FaceGroups[0].ID]; gm != meta[tess.FaceGroups[0].ID] {
 		t.Fatalf("FaceMeta mismatch: got %+v want %+v", gm, meta[tess.FaceGroups[0].ID])
@@ -248,6 +258,19 @@ func TestOSBMMultiBodyStringDeduplicationAndKinds(t *testing.T) {
 	}
 }
 
+func TestOSBMSectionKinds(t *testing.T) {
+	// Existing codes stay fixed for binary viewers. Older readers fall
+	// back to polyline for the two new display-only type codes.
+	for code, kind := range []string{"polyline", "line", "circle", "arc", "ellipse", "ellipseArc"} {
+		if decodeCurveKind(uint8(code)) != kind || encodeCurveKind(kind) != uint8(code) {
+			t.Fatalf("OSBM curve %d: %s", code, kind)
+		}
+	}
+	if decodeCurveKind(255) != "polyline" {
+		t.Fatal("unknown curve lost its fallback")
+	}
+}
+
 func TestOSBMRejectsMalformedInputs(t *testing.T) {
 	tess := buildTestFilletCylinderTessellation(t)
 	valid, err := EncodeOSBM(1, true, tess)
@@ -320,5 +343,48 @@ func BenchmarkDecodeOSBMFloat32(b *testing.B) {
 		if _, _, err := DecodeOSBMTessellations(raw); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// The display wire retains type, centre, normal, and measured span, but
+// cannot prove which authoring walls intersected at a selected endpoint.
+func TestOSBMSectionDisplay(t *testing.T) {
+	d, _, _, _ := makeInclinedDraft(t, "offset", 5, .2)
+	b := d.Rebuild()
+	if len(b.BodyTess) != 2 {
+		t.Fatal(b.Issues)
+	}
+	tess := b.BodyTess[1]
+	raw, err := EncodeOSBM(7, false, tess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, _, err := DecodeOSBMTessellations(raw)
+	if err != nil || len(ts) != 1 {
+		t.Fatal(err)
+	}
+	arcs, loops := 0, 0
+	for i, e := range tess.EdgeGroups {
+		if e.CurveKind != "ellipse" && e.CurveKind != "ellipseArc" {
+			continue
+		}
+		other := ts[0].EdgeGroups[i]
+		if other.ID != e.ID || other.CurveKind != e.CurveKind || other.Normal != e.Normal || other.Center != e.Center || other.Length != e.Length || other.Radius != 0 {
+			t.Fatal("invalid conic fields", other)
+		}
+		if _, _, ok := other.EllipseAxes(); ok {
+			t.Fatal("trusted a display-only curve")
+		}
+		if e.CurveKind == "ellipseArc" {
+			arcs++
+			if tess.VertexID(e.Start) == "" || ts[0].VertexID(e.Start) != "" {
+				t.Fatal("invalid display vertex", e.ID)
+			}
+		} else {
+			loops++
+		}
+	}
+	if arcs != 2 || loops != 1 {
+		t.Fatal("missing display sections", arcs, loops)
 	}
 }

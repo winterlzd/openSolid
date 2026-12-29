@@ -13366,3 +13366,113 @@ func TestMCPLensVertexLimit(t *testing.T) {
 		t.Fatal(meta)
 	}
 }
+
+func TestMCPLensInclinedDraft(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	example := exactRebuildExample(t, "lens-inclined-draft")
+	built := c.mustTool("build_part", example)
+	if got := num(built["summary"].(obj), "volume"); math.Abs(got-3076.24434210138) > 2 || exchange.Available() && math.Abs(got-3076.24434210138) > .001 {
+		t.Fatalf("inclined upToNext volume %g", got)
+	}
+	features := func() []any { return c.mustTool("inspect", obj{"what": "features"})["features"].([]any) }
+	rows := features()
+	limit := rows[1].(obj)
+	if limit["endCondition"] != "upToNext" || limit["nextPlane"] == nil {
+		t.Fatal(limit)
+	}
+	// Preserve two bodies with a small clearance so the inclined end face
+	// and both finite rims remain selectable after the edit.
+	plate := str(rows[0].(obj), "id") + ":cap_bot"
+	update := func(p obj) obj { return obj{"action": "update", "featureId": limit["id"], "params": p} }
+	c.mustTool("manage_feature", update(obj{"targetFaceTopoId": plate, "endCondition": "offsetFromSurface", "depth": .5, "merge": false}))
+	read := func() (obj, obj) {
+		t.Helper()
+		var rim, bore obj
+		ids := map[string]int{}
+		for _, rec := range c.mustTool("inspect", obj{"what": "edges", "limit": 40})["edges"].([]any) {
+			e := rec.(obj)
+			switch e["kind"] {
+			case "ellipseArc", "ellipse":
+				if e["radius"] != nil || e["center"] == nil || e["normal"] == nil || num(e, "length") < 1 {
+					t.Fatal("missing analytic section", e)
+				}
+			default:
+				continue
+			}
+			start, end := str(e, "startVertexId"), str(e, "endVertexId")
+			if e["kind"] == "ellipse" {
+				if start != "" || end != "" {
+					t.Fatal("artificial seam", e)
+				}
+				bore = e
+				continue
+			}
+			if start == "" || start == end || end == "" {
+				t.Fatal("missing signed endpoints", e)
+			}
+			ids[start]++
+			ids[end]++
+			if e["center"].([]any)[0].(float64) < 0 {
+				rim = e
+			}
+		}
+		if len(ids) != 2 || rim == nil || bore == nil {
+			t.Fatal("missing rims", ids, rim, bore)
+		}
+		for _, n := range ids {
+			if n != 2 {
+				t.Fatal("inconsistent vertices", ids)
+			}
+		}
+		return rim, bore
+	}
+	arc, bore := read()
+	choice := c.mustTool("inspect", obj{"what": "select", "kind": "edge", "params": obj{"geometry": "ellipseArc", "mode": "one", "furthest": []int{1, 0, 0}}})
+	if choice["topoId"] != arc["topoId"] {
+		t.Fatal("wrong extreme ellipse", choice, arc)
+	}
+	z := 5 - .5*math.Hypot(1, .2)
+	maxX := (10+.1*z)/math.Sqrt(1-.02*.02) - 6
+	row := choice["matches"].([]any)[0].(obj)
+	if math.Abs(num(row, "reach")-maxX) > 1e-7 || num(row, "majorRadius") <= num(row, "minorRadius") {
+		t.Fatal("incorrect analytic reach", row, maxX)
+	}
+	c.mustTool("ref_geom", obj{"action": "point", "kind": "edge", "edgeTopoId": arc["topoId"], "datum": obj{"fraction": .375}})
+	c.mustTool("ref_geom", obj{"action": "point", "kind": "center", "edgeTopoId": bore["topoId"]})
+	before := s.State().Revision
+	for _, invalid := range []obj{
+		update(obj{"draft2": 3}), update(obj{"depth2": 1}), update(obj{"targetVertexId": arc["startVertexId"], "targetFaceTopoId": plate}),
+	} {
+		reply := c.rpc("tools/call", obj{"name": "manage_feature", "arguments": invalid})
+		if reply.Error == nil || reply.Error.Code != -32602 || s.State().Revision != before {
+			t.Fatal("accepted invalid limit", invalid, reply.Error)
+		}
+	}
+	if _, bad, _ := c.callTool("ref_geom", obj{"action": "point", "kind": "edge", "edgeTopoId": bore["topoId"]}); !bad || s.State().Revision != before {
+		t.Fatal("accepted a seam on the bore")
+	}
+	c.mustTool("manage_feature", update(obj{"depth": .65, "draft": 4.2, "both": false, "midplane": false}))
+	next := features()[1].(obj)
+	if next["targetFaceTopoId"] != plate || next["endCondition"] != "offsetFromSurface" {
+		t.Fatal("lost target", next)
+	}
+	edited, _ := read()
+	if edited["topoId"] != arc["topoId"] || edited["length"] == arc["length"] {
+		t.Fatal(edited, arc)
+	}
+	refs := c.mustTool("inspect", obj{"what": "references"})["references"].([]any)
+	if !slices.ContainsFunc(refs, func(value any) bool {
+		ref := value.(obj)
+		return ref["edgeTopoId"] == arc["topoId"] && ref["startVertexId"] == arc["startVertexId"] && num(ref, "fraction") == .375
+	}) {
+		t.Fatal("lost arc-length origin", refs)
+	}
+	if exchange.Available() {
+		measured := c.mustTool("inspect", obj{"what": "measure", "requireExact": true, "refs": []obj{{"edgeTopoId": edited["topoId"]}}})
+		if measured["basis"] != "occt" || math.Abs(num(measured, "length")-num(edited, "length")) > .0001 {
+			t.Fatal("inconsistent occt section", measured, edited)
+		}
+	}
+}

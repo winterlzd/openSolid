@@ -161,7 +161,9 @@ func readTopologyFilter(raw json.RawMessage) (topologyFilter, error) {
 			return f, fmt.Errorf("area, normal, majorRadius and coneAngleDeg apply to faces")
 		}
 		switch f.Geometry {
-		case "", "line", "circle", "arc", "circular", "polyline":
+		case "ellipsearc":
+			f.Geometry = "ellipseArc"
+		case "", "line", "circle", "arc", "circular", "ellipse", "polyline":
 		default:
 			return f, fmt.Errorf("unsupported edge geometry %q", f.Geometry)
 		}
@@ -256,6 +258,8 @@ func edgeMatch(bi int, e *cad.EdgeGroup) topologyMatch {
 	switch e.CurveKind {
 	case "line":
 		m.axis = e.End.Sub(e.Start).Unit()
+	case "ellipse", "ellipseArc":
+		m.center, m.axis = e.Center, e.Normal.Unit()
 	case "circle", "arc":
 		m.center, m.axis = e.Center, e.Normal.Unit()
 		if length, err := cad.CircularLength(*e); err == nil {
@@ -269,9 +273,8 @@ func (m *topologyMatch) extent(t *cad.Tessellation, dir cad.Vec3) {
 	m.lo, m.hi = math.Inf(1), math.Inf(-1)
 	visit := func(p cad.Vec3) { x := p.Dot(dir); m.lo = math.Min(m.lo, x); m.hi = math.Max(m.hi, x) }
 	if e := m.edge; e != nil {
-		if e.CurveKind == "circle" && m.radius > 0 && m.axis.Len() > .5 {
-			w := m.axis.Cross(dir).Len() * m.radius
-			m.lo, m.hi = m.center.Dot(dir)-w, m.center.Dot(dir)+w
+		if lo, hi, ok := e.ConicExtent(dir); ok {
+			m.lo, m.hi = lo, hi
 			return
 		}
 		visit(e.Start)
@@ -431,6 +434,9 @@ func (m topologyMatch) row(problem string, projected bool) map[string]any {
 	row := map[string]any{"bodyIndex": m.body, "topoId": m.id, "geometry": m.kind, "center": xyz(m.center)}
 	if e := m.edge; e != nil {
 		row["length"], row["convex"], row["faceTopoIds"] = m.measure, e.Convex, e.FaceIDs
+		if major, minor, ok := e.EllipseAxes(); ok {
+			row["majorRadius"], row["minorRadius"], row["majorAxis"] = major.Len(), minor.Len(), xyz(major.Unit())
+		}
 		if e.CylinderRoot {
 			row["cylinderRoot"] = true
 		}
