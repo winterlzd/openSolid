@@ -2,6 +2,7 @@ package cad
 
 import (
 	"fmt"
+	"hash/maphash"
 	"math"
 )
 
@@ -47,27 +48,60 @@ func connectedFace(m *Mesh, tris []int) bool {
 	if len(tris) < 2 {
 		return len(tris) == 1
 	}
+	rounded := func(t Tri) [3]facePointKey {
+		return [3]facePointKey{facePoint(m.Verts[t[0]]), facePoint(m.Verts[t[1]]), facePoint(m.Verts[t[2]])}
+	}
+	// Two triangles cover a rectangular support. Direct comparison avoids
+	// building an index for this common case.
+	if len(tris) == 2 {
+		p, q := rounded(m.Tris[tris[0]]), rounded(m.Tris[tris[1]])
+		for k, a := range p {
+			b := p[(k+1)%3]
+			if a == b {
+				continue
+			}
+			for j, x := range q {
+				if sameTriangleEdge(a, b, x, q[(j+1)%3]) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	// A slot points to the first side with this rounded geometric edge.
+	// Keep the rounded corners for exact comparison on hash collisions.
+	corners := make([][3]facePointKey, len(tris))
+	slots := newTriangleEdgeSlots(len(tris))
 	parts := newTriangleSets(len(tris))
-	edges := make(map[[2]facePointKey]int, len(tris)*2)
 	groups := len(tris)
 	for i, ti := range tris {
-		t := m.Tris[ti]
-		points := [3]facePointKey{facePoint(m.Verts[t[0]]), facePoint(m.Verts[t[1]]), facePoint(m.Verts[t[2]])}
-		for j := 0; j < 3; j++ {
-			a, b := points[j], points[(j+1)%3]
+		points := rounded(m.Tris[ti])
+		corners[i] = points
+		for k, a := range points {
+			b := points[(k+1)%3]
 			if a == b {
 				continue
 			}
 			if a.x > b.x || a.x == b.x && (a.y > b.y || a.y == b.y && a.z > b.z) {
 				a, b = b, a
 			}
-			k := [2]facePointKey{a, b}
-			if prev, ok := edges[k]; ok {
-				if parts.join(i, prev) {
-					groups--
+			key := [2]facePointKey{a, b}
+			hash := maphash.Comparable(slots.seed, key)
+			for slot := slots.start(hash); ; slot = slots.next(slot) {
+				prev := slots.values[slot] - 1
+				if prev < 0 {
+					slots.values[slot] = 3*i + k + 1
+					break
 				}
-			} else {
-				edges[k] = i
+				t := &corners[prev/3]
+				x := t[prev%3]
+				y := t[(prev+1)%3]
+				if sameTriangleEdge(a, b, x, y) {
+					if parts.join(i, prev/3) {
+						groups--
+					}
+					break
+				}
 			}
 		}
 	}
