@@ -84,8 +84,8 @@ func generatorBoreInside(outer []exactSeg, h arcDraftBore) bool {
 	return true
 }
 
-func ordinaryPilotRegion(r profileRegion) bool {
-	if len(r) < 2 || multiArcDraft(r[0]) {
+func ordinaryDraftRegion(r profileRegion) bool {
+	if len(r) == 0 || multiArcDraft(r[0]) {
 		return false
 	}
 	if _, err := checkDraftRings(r); err != nil {
@@ -98,35 +98,36 @@ func ordinaryPilotRegion(r profileRegion) bool {
 	return err == nil
 }
 
-func (f *Feature) usesLocalPilots(pl Plane, r profileRegion) bool {
-	if f.Draft == 0 || f.Thin {
-		return false
-	}
-	// An up-to-next stop is resolved only during replay.
-	if f.EndCondition == "upToNext" {
-		return ordinaryPilotRegion(r)
-	}
-	if !f.inclinedStop(pl) || !ordinaryPilotRegion(r) {
-		return false
-	}
-	axis := pl.Normal()
-	if f.Reverse {
-		axis = axis.Scale(-1)
-	}
-	stop, err := f.extrusionLimit(axis)
-	if err != nil {
+func (f *Feature) needsAdaptiveDraft(pl Plane, r profileRegion) bool {
+	if f.Draft == 0 || f.Thin || (f.EndCondition != "upToNext" && !f.inclinedStop(pl)) || !ordinaryDraftRegion(r) {
 		return false
 	}
 	opts := f.draftOptions()
-	rows, local, err := inclinedGeneratorRows(pl, r, opts, stop)
-	if err != nil || local {
-		return err == nil
+	if f.EndCondition == "upToNext" {
+		// The final stop is resolved only during replay. A pilot can
+		// require a shorter cutter even if the 1 mm section is valid.
+		if len(r) > 1 {
+			return true
+		}
+	} else {
+		axis := pl.Normal()
+		if f.Reverse {
+			axis = axis.Scale(-1)
+		}
+		stop, err := f.extrusionLimit(axis)
+		if err != nil {
+			return false
+		}
+		rows, local, err := inclinedGeneratorRows(pl, r, opts, stop)
+		if err != nil || local {
+			return err == nil
+		}
+		if rows[0][0].plane.Origin.Dist(rows[0][1].plane.Origin) >= 1 {
+			return false
+		}
 	}
 	// Before projection older readers built a fixed 1 mm ring. It can
 	// collapse even when every section of a short part is valid.
-	if rows[0][0].plane.Origin.Dist(rows[0][1].plane.Origin) >= 1 {
-		return false
-	}
 	opts.Depth = 1
 	stations, err := opts.stations()
 	if err != nil {
@@ -136,11 +137,12 @@ func (f *Feature) usesLocalPilots(pl Plane, r profileRegion) bool {
 	return err != nil
 }
 
-// A circular pilot can intersect the outer wall or another pilot before
-// the end of a blind draft. A triangulation of the caps does not prove
-// clearance. Keep legacy display-only profiles on their existing path.
-func (opts *ExtrudeOptions) pilotStations(s *Sketch, stations []extrusionStation) ([]extrusionStation, error) {
-	if !s.hasProfileEntity(EntityCircle) {
+// A circular pilot may run into another wall before a blind cap. On an
+// inclined stop even an isolated outer cone can pass its apex, producing
+// a closed but folded mesh. Match the exact checks before projecting, and
+// keep display-only profiles on their existing path.
+func (opts *ExtrudeOptions) displayDraftStations(s *Sketch, stations []extrusionStation) ([]extrusionStation, error) {
+	if opts.inclined == nil && !s.hasProfileEntity(EntityCircle) {
 		return stations, nil
 	}
 	regions, err := s.profileRegions()
@@ -149,7 +151,7 @@ func (opts *ExtrudeOptions) pilotStations(s *Sketch, stations []extrusionStation
 	}
 	depth := opts.Depth
 	for _, r := range regions {
-		if !ordinaryPilotRegion(r) {
+		if opts.inclined == nil && len(r) < 2 || !ordinaryDraftRegion(r) {
 			continue
 		}
 		if opts.inclined == nil {
@@ -162,7 +164,7 @@ func (opts *ExtrudeOptions) pilotStations(s *Sketch, stations []extrusionStation
 		if err != nil {
 			return nil, err
 		}
-		// Shorten the construction section before a shallow bore closes.
+		// Shorten the construction section before a shallow contour closes.
 		for _, row := range rows {
 			depth = min(depth, row[1].plane.Origin.Dist(row[0].plane.Origin))
 		}

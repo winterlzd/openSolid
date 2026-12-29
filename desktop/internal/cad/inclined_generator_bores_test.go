@@ -180,3 +180,57 @@ func TestInclinedGeneratorCapProjection(t *testing.T) {
 		}
 	}
 }
+
+// A true cut at h=.45 is above the sketch and below the apex of a
+// .14 mm radius cone. A fixed 1 mm trial ring would already be inverted.
+// Conversely, projecting a valid trial ring through its apex can give a
+// closed mesh even though the exact end wall no longer exists.
+func TestInclinedGeneratorOuterStop(t *testing.T) {
+	for _, sign := range []float64{1, -1} {
+		for _, tc := range []struct {
+			r, h    float64
+			valid   bool
+			version int
+		}{
+			{.14, .45, true, 54},
+			{.5, 5, false, 0},
+			{1, 5, false, 0},
+			{1.3, 5, true, 0},
+		} {
+			r := tc.r
+			frame := sketchOnXY(rect(2*r, 2*r)...)
+			for _, e := range frame.Entities {
+				for i, p := range e.Pts {
+					e.Pts[i] = p.Sub(V2(r, r))
+				}
+			}
+			for _, s := range []*Sketch{sketchOnXY(circle(Vec2{}, r)), frame} {
+				f := &Feature{ID: "cut", Kind: FeatExtrude, SketchID: s.ID, EndCondition: "upToSurface", Reverse: sign < 0,
+					Draft: -sign * math.Atan(.2) * 180 / math.Pi, TargetFaces: []FaceRef{{Point: V3(0, 0, sign*tc.h), Normal: V3(0, .1, sign)}}}
+				_, exact := exactSweep(f, s)
+				_, anchor := extrusionAnchor(f, s, s.Plane)
+				m, preview := ResolveExtrudeToSurface(s, f, []*Mesh{BoxMesh(V3(-4, -4, 7), V3(4, 4, 8))})
+				if (exact == nil) != tc.valid || (anchor == nil) != tc.valid || (preview == nil) != tc.valid {
+					t.Fatalf("r=%g sign=%g entities=%d expected valid=%v exact=%v anchor=%v preview=%v", r, sign, len(s.Entities), tc.valid, exact, anchor, preview)
+				}
+				if !tc.valid {
+					continue
+				}
+				assertClosedWatertight(t, "outer wall", m)
+				d := NewDocument()
+				d.Sketches = []*Sketch{s}
+				if v := d.limitVersion(f); v != tc.version {
+					t.Fatalf("r=%g sign=%g entities=%d version=%d want %d", r, sign, len(s.Entities), v, tc.version)
+				}
+				f.TargetFaces[0].Normal = V3(0, 0, sign)
+				if v := d.limitVersion(f); v != 0 {
+					t.Fatalf("parallel stop raised version to %d", v)
+				}
+				f.EndCondition, f.TargetFaces = "upToNext", nil
+				if v := d.limitVersion(f); v != tc.version {
+					t.Fatalf("dynamic stop r=%g version=%d want %d", r, v, tc.version)
+				}
+			}
+		}
+	}
+}

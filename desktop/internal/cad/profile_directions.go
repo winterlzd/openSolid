@@ -124,7 +124,7 @@ func (d *Document) limitVersion(f *Feature) int {
 	version := 0
 	for _, r := range regions {
 		if len(r) != 0 {
-			if op.usesLocalPilots(sk.Plane, r) {
+			if op.needsAdaptiveDraft(sk.Plane, r) {
 				return 54
 			}
 			if multiArcDraft(r[0]) {

@@ -1,6 +1,7 @@
 package exchange
 
 import (
+	"bytes"
 	"math"
 	"testing"
 
@@ -56,6 +57,56 @@ func TestNativeInclinedGeneratorLocalBore(t *testing.T) {
 			if q[0] != 8 || q[10] != 7 || q[11] != 2 {
 				t.Fatal("missing independently clipped circles")
 			}
+		})
+	}
+}
+
+// The shallow cut is valid although a 1 mm construction ring would
+// already be beyond the apex. Read the little cone back in isolation
+// so a tolerance relative to the much larger plate cannot mask its loss.
+func TestNativeInclinedGeneratorShallow(t *testing.T) {
+	requireOCCT(t)
+	const r, h, g = .14, .45, .1
+	want := inclinedConeVolume(r, -.2, h, g)
+	for _, mode := range []string{"offset", "reverse"} {
+		t.Run(mode, func(t *testing.T) {
+			d, _, _, _ := makeInclinedDraft(t, mode, h, g)
+			s, f := d.Sketches[1], d.Features[1]
+			s.Entities = []*cad.Entity{{ID: "rim", Kind: cad.EntityCircle, Radius: r, Pts: []cad.Vec2{{}}}}
+			f.ContourIDs = nil
+			f.Draft = -math.Atan(.2) * 180 / math.Pi
+			if f.Reverse {
+				f.Draft = -f.Draft
+			}
+			b := checkBodyHistory(t, d, nil, 2, 80000+want, 0)
+			if !b.Kernel.NativeDisplay || len(b.BodyTess) != 2 {
+				t.Fatalf("missing native shallow cone: %+v", b.Kernel)
+			}
+			// Full circles enter the section encoder as two semicircles,
+			// so STEP has two exact conical faces separated by generators.
+			// The display must expose only the two complete end rims.
+			rims := map[string]int{}
+			for _, edge := range b.BodyTess[1].EdgeGroups {
+				if edge.Ambiguous {
+					t.Fatalf("ambiguous shallow rim %s", edge.ID)
+				}
+				rims[edge.CurveKind]++
+			}
+			if len(rims) != 2 || rims["circle"] != 1 || rims["ellipse"] != 1 {
+				t.Fatalf("shallow rims: %v", rims)
+			}
+			plan, err := d.ExactHistory(b)
+			if err != nil || len(plan.Steps) != 2 || plan.Steps[1].Values[0] != 8 {
+				t.Fatalf("missing exact cone: %v", err)
+			}
+			var out bytes.Buffer
+			result, err := Evaluate(&cad.ExactPlan{Steps: plan.Steps[1:]}, "step", &out)
+			q := result.Readback
+			if err != nil || q == nil || q.Solids != 1 || q.Faces != 4 || q.Planes != 2 || q.Cylinders != 0 || q.Edges != 6 || q.Vertices != 4 ||
+				!bytes.Contains(out.Bytes(), []byte("CONICAL_SURFACE")) || !bytes.Contains(out.Bytes(), []byte("ELLIPSE")) {
+				t.Fatalf("isolated shallow cone: %+v %v", q, err)
+			}
+			assertRelNear(t, "shallow cone volume ratio", q.Volume/want, 1, 1e-6)
 		})
 	}
 }

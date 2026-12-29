@@ -68,10 +68,10 @@ func ExtrudeSketchTagged(s *Sketch, opts ExtrudeOptions, featureID string) (*Mes
 
 	if drafted && !opts.Thin {
 		for _, region := range regions {
-			if len(region.Holes) == 0 {
+			if opts.inclined == nil && len(region.Holes) == 0 {
 				continue
 			}
-			stations, err = opts.pilotStations(s, stations)
+			stations, err = opts.displayDraftStations(s, stations)
 			if err != nil {
 				return nil, err
 			}
