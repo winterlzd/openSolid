@@ -35,6 +35,7 @@ struct Boundary {
     gp_Dir direction; // Outward normal for a plane, seam direction for a curved wall.
     double radius;
     double slope;
+    double height = 0; // Signed stock height of this disk or bore.
 
     bool matches(const TopoDS_Face &face, const BRepAdaptor_Surface &surface, const gp_Dir &axis) const {
         if (!radius) {
@@ -74,15 +75,40 @@ TopoDS_Shape intersect(const TopoDS_Shape &a, const TopoDS_Shape &b) {
     return op.Shape();
 }
 
+// Each outward offset decreases a bore's radius by the same amount.
+// The worst clearance is at its largest radius. Two cutters only coexist
+// up to the shorter span. Reject tangency before any Boolean operation.
+void checkInclinedBores(const std::vector<Boundary> &sides, size_t walls) {
+    for (size_t i=walls; i<sides.size(); ++i) {
+        const auto &hole = sides[i];
+        const double growth = std::max(0., hole.height*hole.slope);
+        check(hole.radius+std::min(0., hole.height*hole.slope) > 1.e-5,
+              "倾斜拔模的圆孔半径无效");
+        for (size_t j=0; j<i; ++j) {
+            const auto &other = sides[j];
+            if (j < walls) {
+                const double gap = other.radius ? other.radius-hole.point.Distance(other.point)
+                    : gp_Vec(hole.point, other.point).Dot(gp_Vec(other.direction))*std::hypot(1., other.slope);
+                check(gap > hole.radius+2*growth+1.e-6, "倾斜拔模使圆孔与外壁相交或相切");
+            } else {
+                const double both = std::min(growth, std::max(0., other.height*other.slope));
+                check(hole.point.Distance(other.point) > hole.radius+other.radius+2*both+1.e-6,
+                      "倾斜拔模使圆孔重叠或相切");
+            }
+        }
+    }
+}
+
 // Both halves start on the same exact circle. A negative height reverses
 // the cone axis, while all support slopes remain signed in sketch Z.
 TopoDS_Shape draftBand(const std::vector<Boundary> &sides, size_t walls,
-                       const gp_Dir &axis, double height) {
+                       const gp_Dir &axis, const Boundary *stop) {
     TopoDS_Shape tool;
     TopTools_ListOfShape holes;
     for (size_t i=0; i<sides.size(); ++i) {
         const auto &s = sides[i];
         if (!s.radius) continue;
+        const double height = s.height;
         const gp_Ax2 frame(s.point, height < 0 ? axis.Reversed() : axis, s.direction);
         TopoDS_Shape disk;
         if (s.slope == 0) disk = BRepPrimAPI_MakeCylinder(frame, s.radius, std::abs(height)).Shape();
@@ -96,6 +122,15 @@ TopoDS_Shape draftBand(const std::vector<Boundary> &sides, size_t walls,
         check(plane.IsDone(), "圆弧拔模无法构建直边支撑面");
         BRepPrimAPI_MakeHalfSpace half(plane.Face(), s.point.Translated(-gp_Vec(s.direction)));
         check(half.IsDone(), "圆弧拔模无法构建裁剪半空间");
+        tool = intersect(tool, half.Solid());
+    }
+    if (stop) {
+        // Trim before cutting the holes. Their auxiliary end faces can
+        // lie inside the untrimmed stock but must miss the retained solid.
+        BRepBuilderAPI_MakeFace plane{gp_Pln(stop->point, stop->direction)};
+        check(plane.IsDone(), "圆弧拔模无法构建倾斜终止面");
+        BRepPrimAPI_MakeHalfSpace half(plane.Face(), stop->point.Translated(-gp_Vec(stop->direction)));
+        check(half.IsDone(), "圆弧拔模无法构建倾斜终止半空间");
         tool = intersect(tool, half.Solid());
     }
     if (!holes.IsEmpty()) {
@@ -143,6 +178,17 @@ bool sharesRim(const TopoDS_Face &upper, const TopoDS_Face &lower,
     return full == bore && circle.Location().Distance(source.point) <= 1.e-6 &&
            circle.Axis().Direction().IsParallel(axis, 1.e-8) && std::abs(circle.Radius()-source.radius) <= 1.e-6;
 }
+
+bool sharesInclinedTrim(const TopoDS_Face &side, const TopoDS_Face &cap,
+                        const Boundary &source, bool bore) {
+    const auto rim = sharedTrim(side, cap);
+    if (rim.IsNull()) return false;
+    const BRepAdaptor_Curve curve(rim);
+    if (source.radius == 0) return curve.GetType() == GeomAbs_Line;
+    if (curve.GetType() != GeomAbs_Ellipse) return false;
+    const double sweep = curve.LastParameter()-curve.FirstParameter();
+    return (std::abs(sweep-2*std::acos(-1.)) <= 1.e-8) == bore;
+}
 } // namespace
 
 // OSG1 14/15 starts at the bottom of one continuous taper.
@@ -187,6 +233,9 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
               "圆弧拔模终止面的方向无效或与锥面不成椭圆");
         endNormal = gp_Dir(normal);
     }
+    const Boundary top{endPoint, endNormal, 0, 0};
+    const double axial = endNormal.Dot(forward);
+    const double radial = gp_Vec(endNormal).Crossed(gp_Vec(forward)).Magnitude();
     std::vector<Boundary> sides;
     auto band = [&](double h, double taper) {
         size_t arcs = 0;
@@ -197,27 +246,34 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
             const auto point = origin.Translated(x*q[0]+y*q[1]);
             const auto direction = x*q[2]+y*q[3];
             const double r = q[4], k = i < walls ? taper : -taper;
+            double span = h;
+            if (inclined && i >= walls) {
+                // Along a generator at radial projection t the directed
+                // height is (gap-r*t)/(axial+kForward*t). For a complete
+                // elliptic rim it is maximal at t=-radial.
+                const double gap = gp_Vec(point, endPoint).Dot(gp_Vec(endNormal));
+                const double reach = (gap+r*radial)/(axial-(h < 0 ? -k : k)*radial);
+                check(gap-r*radial > 1.e-6 && reach+1.e-7 < std::abs(h),
+                      "倾斜终止未覆盖完整圆孔或圆孔超出拔模范围");
+                const double extra = std::max(1.e-4/axial, reach*1.e-6);
+                span = std::copysign(std::min(std::abs(h), reach+extra), h);
+            }
             check(std::abs(direction.Magnitude()-1) < 1.e-9 &&
-                  ((i < walls && r == 0) || (r > 1.e-6 && r+h*k > 1.e-6)),
+                  ((i < walls && r == 0) || (r > 1.e-6 && r+span*k > 1.e-6)),
                   "圆弧拔模的侧壁方向或半径无效");
             if (r && i < walls) ++arcs;
-            bounds.push_back({point, gp_Dir(r ? direction : direction-z*k), r, k});
+            bounds.push_back({point, gp_Dir(r ? direction : direction-z*k), r, k, span});
         }
         check((arcs >= 2 && walls <= 32) || ((split || inclined) && arcs == 1),
               "圆弧拔模的弧面数或直边数无效");
+        if (inclined) checkInclinedBores(bounds, walls);
         sides.insert(sides.end(), bounds.begin(), bounds.end());
-        return draftBand(bounds, walls, axis, h);
+        return draftBand(bounds, walls, axis, inclined ? &top : nullptr);
     };
     TopoDS_Shape tool = band(height, slope);
     if (split) {
         const auto other = band(-lower, p[18]);
         tool = combine(tool, other, 1);
-    } else if (inclined) {
-        BRepBuilderAPI_MakeFace plane{gp_Pln(endPoint, endNormal)};
-        check(plane.IsDone(), "圆弧拔模无法构建倾斜终止面");
-        BRepPrimAPI_MakeHalfSpace half(plane.Face(), endPoint.Translated(-gp_Vec(endNormal)));
-        check(half.IsDone(), "圆弧拔模无法构建倾斜终止半空间");
-        tool = intersect(tool, half.Solid());
     }
     TopExp_Explorer solids(tool, TopAbs_SOLID);
     check(solids.More() && BRepCheck_Analyzer(tool, Standard_True).IsValid(), "圆弧拔模实体无效");
@@ -229,7 +285,7 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
     // Require a bijection with the authored supports. A split by a seam,
     // a vanished side or a second face on an old support must fail closed.
     sides.push_back({origin.Translated(z*(-lower)), forward.Reversed(), 0, 0});
-    sides.push_back({endPoint, endNormal, 0, 0});
+    sides.push_back(top);
     std::vector<TopoDS_Face> foundFaces(sides.size());
     for (TopExp_Explorer it(tool, TopAbs_FACE); it.More(); it.Next()) {
         const auto &face = TopoDS::Face(it.Current());
@@ -252,10 +308,8 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
         // No vanishing wall, missed hole or auxiliary end of the stock may
         // remain. Check both its original trim and its new conic section.
         for (size_t i=0; i<count; ++i) {
-            const auto rim = sharedTrim(foundFaces[i], foundFaces[count+1]);
             check(sharesRim(foundFaces[i], foundFaces[count], sides[i], axis, i >= walls) &&
-                  !rim.IsNull() && BRepAdaptor_Curve(rim).GetType() ==
-                  (sides[i].radius ? GeomAbs_Ellipse : GeomAbs_Line),
+                  sharesInclinedTrim(foundFaces[i], foundFaces[count+1], sides[i], i >= walls),
                   "倾斜圆弧拔模未保留完整的两端解析边界");
         }
     }
