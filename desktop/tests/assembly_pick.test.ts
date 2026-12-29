@@ -38,10 +38,11 @@ function model(components: ComponentView[], batches?: AssemblyBatches) {
   };
   const update = (components: ComponentView[], delta = false) =>
     layer.update({components} as AssemblyView, delta, "shadedEdges", "#fff", null);
-  const mesh = (id: string) => layer.root.getObjectByName("comp:"+id)!.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  const group = (id: string) => layer.root.getObjectByName("comp:"+id)!;
+  const mesh = (id: string) => group(id).children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
   layer.setVisible(true);
   update(components);
-  return { layer, mesh, update, pick, camera };
+  return { layer, group, mesh, update, pick, camera };
 }
 
 test("standard planes do not tint populated assemblies or reappear on pose-only updates", () => {
@@ -167,23 +168,25 @@ test("selected rigid child moves without rewriting stationary instance buffers",
   const parts = Array.from({length: 70}, (_, i) => part(`p${i}`, i ? 10 + i * 3 : 0, i ? [] : [box()], i ? "p0" : undefined));
   const root = part("root", 0, []);
   parts[0]!.ownerId = root.id;
-  const { layer, pick, update } = model([root, ...parts]);
+  const { layer, group, pick, update } = model([root, ...parts]);
   const pose = part("a", 6, []).pose;
   const placements = [root, parts[0]!].map(c => ({id:c.id, pose, displayPose:pose, worldMat4:new THREE.Matrix4().makeTranslation(6,0,0).toArray()}));
   const bounds = new THREE.Sphere();
   expect(layer.previewPlacements(placements, bounds)).toBeFalse();
-  expect(layer.getComponentWorldPosition(root.id)?.x).toBe(0);
+  expect(group(root.id).position.x).toBe(0);
   layer.highlightComponents([root.id]);
   const batch = layer.root.getObjectByName("assembly-instances") as THREE.InstancedMesh;
   const version = batch.instanceMatrix.version;
   expect(pick(0,0)?.componentId).toBe("p0");
   expect(layer.previewPlacements(placements, bounds)).toBeTrue();
+  expect(group(root.id).position.x).toBe(6);
   expect(bounds.distanceToPoint(new THREE.Vector3(7,1,1))).toBeLessThan(1e-9);
   expect(batch.instanceMatrix.version).toBe(version);
   expect(pick(0,0)).toBeNull();
   expect(pick(6,0)?.componentId).toBe("p0");
   expect(parts[0]!.pose.pos.x).toBe(0);
   update([root, ...parts]);
+  expect(group(root.id).position.x).toBe(0);
   expect(pick(0,0)?.componentId).toBe("p0");
   layer.dispose();
 });
@@ -265,7 +268,7 @@ test("travel playback moves one occurrence without rewriting other instance buff
 test("travel preview hides interference and restores the selected pair and original display pose", () => {
   const parts = [part("a",0,[box()]), part("b",1,[],"a"), part("c",5,[],"a")];
   parts[0]!.displayPose = {...parts[0]!.pose, pos:{x:-1,y:0,z:0}};
-  const {layer, mesh} = model(parts);
+  const {layer, group, mesh} = model(parts);
   const pairs = [{compA:"a",compB:"b",volume:1,body:box()}];
   layer.update({components:parts,interference:{pairs}} as AssemblyView, true, "shadedEdges", "#fff", null);
   layer.highlightInterferencePair(0);
@@ -274,10 +277,11 @@ test("travel preview hides interference and restores the selected pair and origi
   expect(highlight.opacity).toBe(0.96);
   expect(mesh("c").material.opacity).toBe(0.2);
   layer.previewTranslation("a", {x:10,y:0,z:0}, new THREE.Sphere());
+  expect(group("a").position.x).toBe(10);
   expect(overlay.visible).toBe(false);
   expect(mesh("c").material.opacity).toBe(1);
   layer.endTranslation();
-  expect(layer.getComponentWorldPosition("a")?.x).toBe(-1);
+  expect(group("a").position.x).toBe(-1);
   expect(overlay.visible).toBe(true);
   expect(highlight.opacity).toBe(0.96);
   expect(mesh("c").material.opacity).toBe(0.2);
