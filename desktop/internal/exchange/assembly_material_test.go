@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,11 +41,28 @@ func TestSTEPDensityUnits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := strings.NewReplacer("SI_UNIT($,.GRAM.)", "SI_UNIT("+tc.mass+",.GRAM.)", "SI_UNIT(.CENTI.,.METRE.)", "SI_UNIT("+tc.length+",.METRE.)").Replace(orig)
-			// The STEP writer may wrap the numeric value or keep trailing zeros.
-			src = regexp.MustCompile(`NUMERIC_MEASURE\(\s*7\.850*\s*\)`).ReplaceAllString(src, "NUMERIC_MEASURE("+tc.steel+")")
-			src = regexp.MustCompile(`NUMERIC_MEASURE\(\s*8\.50*\s*\)`).ReplaceAllString(src, "NUMERIC_MEASURE("+tc.brass+")")
-			if !strings.Contains(src, "NUMERIC_MEASURE("+tc.brass+")") {
-				t.Fatal("missing STEP density fixture")
+			// 7.85 and 7.8499999999999996 denote the same binary64 value.
+			// Change both the unit and the number, independent of line
+			// wrapping and the writer's decimal precision.
+			const prefix = "NUMERIC_MEASURE("
+			number := regexp.MustCompile(`NUMERIC_MEASURE\([^()]+\)`)
+			counts := map[float64]int{}
+			src = number.ReplaceAllStringFunc(src, func(field string) string {
+				rho, err := strconv.ParseFloat(strings.TrimSpace(field[len(prefix):len(field)-1]), 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				counts[rho]++
+				switch rho {
+				case 7.85:
+					return prefix + tc.steel + ")"
+				case 8.5:
+					return prefix + tc.brass + ")"
+				}
+				return field
+			})
+			if counts[7.85] != 2 || counts[8.5] != 1 {
+				t.Fatal("unexpected STEP density records", counts)
 			}
 			path := filepath.Join(t.TempDir(), "part.step")
 			if err := os.WriteFile(path, []byte(src), 0600); err != nil {
