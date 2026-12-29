@@ -3159,10 +3159,10 @@ func (s *Solid) dragSketch(id string, options cad.SolveOptions) (Snapshot, error
 
 // AddFeature creates an extrude, revolve, hole, pattern, detail, or advanced feature.
 func (s *Solid) AddFeature(in FeatureInput) (Snapshot, error) {
-	return s.applyFeature(context.Background(), "", in, false)
+	return s.applyFeature(context.Background(), "", in, false, "", 0)
 }
 
-func (s *Solid) applyFeature(parent context.Context, id string, in FeatureInput, edit bool) (out Snapshot, resultErr error) {
+func (s *Solid) applyFeature(parent context.Context, id string, in FeatureInput, edit bool, docID string, revision int) (out Snapshot, resultErr error) {
 	progress := s.startProgress("重建特征", "正在准备参数…")
 	defer progress.finishFrame(&out, &resultErr)
 	s.mu.Lock()
@@ -3174,6 +3174,11 @@ func (s *Solid) applyFeature(parent context.Context, id string, in FeatureInput,
 	t, err := s.requirePartTab()
 	if err != nil {
 		return fail(err)
+	}
+	// An MCP parameter patch is relative to a particular feature read. Do not
+	// replay it against a newer edit or a similarly named feature on another tab.
+	if docID != "" && (t.id != docID || t.rev != revision) {
+		return fail(fmt.Errorf("文档已更改，请重新读取特征参数"))
 	}
 	if edit {
 		old := t.partDoc.Feature(id)
@@ -3241,6 +3246,10 @@ func (s *Solid) applyFeature(parent context.Context, id string, in FeatureInput,
 func (s *Solid) GetFeature(id string) (FeatureInput, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.getFeatureLocked(id)
+}
+
+func (s *Solid) getFeatureLocked(id string) (FeatureInput, error) {
 	t, err := s.requirePartTab()
 	if err != nil {
 		return FeatureInput{}, err
@@ -3259,7 +3268,7 @@ func (s *Solid) GetFeature(id string) (FeatureInput, error) {
 
 // UpdateFeature edits a feature's parameters and rebuilds the history.
 func (s *Solid) UpdateFeature(id string, in FeatureInput) (Snapshot, error) {
-	return s.applyFeature(context.Background(), id, in, true)
+	return s.applyFeature(context.Background(), id, in, true, "", 0)
 }
 
 // PreviewFeature evaluates a non-mutating live preview for PropertyManager via kernel PreviewFeature.
@@ -3875,11 +3884,18 @@ func (s *Solid) ReorderFeature(id, beforeID string) (Snapshot, error) {
 
 // RenameItem renames a part, assembly, drawing, component, sheet, sketch, feature, or reference geometry.
 func (s *Solid) RenameItem(kind, id, name string) (Snapshot, error) {
+	s.mu.Lock()
+	return s.renameItemLocked(kind, id, name)
+}
+
+// renameItemLocked releases the workspace lock on all paths.
+func (s *Solid) renameItemLocked(kind, id, name string) (Snapshot, error) {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
-		return s.State(), fmt.Errorf("名称不能为空")
+		snap := s.snapshot(false)
+		s.mu.Unlock()
+		return snap, fmt.Errorf("名称不能为空")
 	}
-	s.mu.Lock()
 	t := s.ws.activeTab()
 	switch kind {
 	case "assembly":

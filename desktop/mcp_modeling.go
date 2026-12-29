@@ -1273,6 +1273,9 @@ func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType st
 		if err := json.Unmarshal(payload, &m); err != nil {
 			return "", nil, err
 		}
+		if m.DocID != "" || m.IfRevision != nil {
+			return "", nil, fmt.Errorf("use docId and ifRevision on build_part, not on individual manage_feature operations")
+		}
 		if err := resolveBatchRefs(previous, &m.FeatureID, &m.BeforeID); err != nil {
 			return "", nil, err
 		}

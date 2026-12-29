@@ -680,10 +680,10 @@ class OpenSolidClient:
         elif effective_track and is_mutating and not is_doc_switch and self._revision is not None:
             payload.setdefault("ifRevision", self._revision)
             sent_if_revision = int(payload["ifRevision"])
-            if self.send_doc_guard and name in ("assembly", "drawing", "build_part"):
+            if self.send_doc_guard and name in ("assembly", "drawing", "build_part", "manage_feature"):
                 if self._doc_id:
                     payload.setdefault("docId", self._doc_id)
-                if name != "build_part":
+                if name in ("assembly", "drawing"):
                     payload.setdefault("revision", self._revision)
 
         if "ifRevision" in payload and sent_if_revision is None:

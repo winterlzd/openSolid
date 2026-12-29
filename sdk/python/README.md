@@ -54,7 +54,7 @@ with OpenSolidClient() as cad:
 
 `snapshot()` accepts optional `doc_id` and `if_revision` guards. Pass both to capture the exact revision you measured. A conflicting edit or tab switch raises `RevisionConflictError`. An unguarded call captures the active document.
 
-`OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations (plus `docId` / `revision` guards on `assembly` and `drawing` mutations). If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
+`OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations when tracking is enabled. It also sends the active `docId` for `manage_feature` and in-place `build_part`, and both `docId` and `revision` for `assembly` and `drawing` mutations. If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
 
 For a small preview of another open tab, read its `id` and `revision` from `client.workspace("status")["tabs"]`, then call `client.workspace("thumbnail", doc_id=tab["id"], if_revision=tab["revision"])`. Check `available` before using the base64 PNG in `image.data`. A preview returns `tabId` and `tabRevision` and leaves the client's active edit guards unchanged. Text-only profiles omit this action.
 

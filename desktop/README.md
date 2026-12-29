@@ -2,6 +2,8 @@
 
 openSolid 是面向 macOS、Windows 和 Linux 的参数化 CAD 原型。可以在同一工作区编辑零件、装配体和工程图，也可以通过本地 MCP 服务与 AI 助手协作。
 
+多个客户端协作时，调用 MCP 的 `manage_feature` 可用 `docId` 和 `ifRevision` 防止旧参数覆盖新编辑。见[特征编辑与修订冲突](MCP.md#多个客户端同时编辑特征)。
+
 ## 试用精确建模和拓扑引用
 
 用带 OCCT 7.9.3 的桌面版打开下列 `.osd`。三个零件都启用了严格精确重建，保存格式为 v54。

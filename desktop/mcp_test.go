@@ -13957,3 +13957,52 @@ func TestMCPDraftReferenceParts(t *testing.T) {
 		})
 	}
 }
+
+// A parameter patch must be applied to the same snapshot it was read from,
+// even when two clients address a feature with the same ID.
+func TestMCPFeatureRevisionGuards(t *testing.T) {
+	s := newSolid()
+	c := referenceClient(t, s)
+	other := newMCPTestClient(t, strings.TrimPrefix(c.baseURL, "http://"))
+	c.mustTool("create_primitive", objMap{"kind": "box", "width": 20, "height": 10, "depth": 3})
+	first := s.State()
+	id := first.Features[0].ID
+	edit := objMap{"action": "update", "featureId": id, "docId": first.DocID, "ifRevision": first.Revision, "params": objMap{"depth": 5}}
+	read, err := s.GetFeature(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mustTool("manage_feature", edit)
+	live := s.State()
+	if live.Revision != first.Revision+1 || math.Abs(live.reportedVolume()-1000) > 1e-6 {
+		t.Fatal(live.Revision, live.reportedVolume())
+	}
+	// The initial read can be current, yet go stale before the rebuild.
+	if _, err := s.applyFeature(t.Context(), id, read, true, first.DocID, first.Revision); err == nil {
+		t.Fatal("applied a stale parameter patch")
+	}
+	for _, action := range []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "repair", "rename", "set_visible", "isolate"} {
+		for _, guard := range []objMap{{"ifRevision": first.Revision}, {"docId": "other", "ifRevision": live.Revision}} {
+			guard["action"], guard["featureId"] = action, id
+			if r, fail, msg := other.callTool("manage_feature", guard); !fail || r["error"] != "revision_conflict" {
+				t.Fatalf("%s ignored guard: %s", action, msg)
+			}
+		}
+	}
+	op := objMap{"type": "manage_feature", "params": edit}
+	if _, failed, _ := other.callTool("build_part", objMap{"ops": []objMap{op}}); !failed {
+		t.Fatal("accepted a per-operation guard")
+	}
+	if cur := s.State(); cur.Revision != live.Revision || cur.UndoLabel != live.UndoLabel || cur.reportedVolume() != live.reportedVolume() {
+		t.Fatal("a rejected operation modified the part")
+	}
+	other.mustTool("manage_feature", objMap{"action": "rename", "featureId": id, "name": "Pilot", "docId": live.DocID, "ifRevision": live.Revision})
+	cur := s.State()
+	if cur.Revision != live.Revision+1 || cur.Features[0].Name != "Pilot" {
+		t.Fatal("guarded rename failed")
+	}
+	other.mustTool("workspace", objMap{"action": "undo", "docId": cur.DocID, "ifRevision": cur.Revision})
+	if got := s.State(); got.Features[0].Name != live.Features[0].Name || got.reportedVolume() != live.reportedVolume() {
+		t.Fatal("guarded undo failed")
+	}
+}

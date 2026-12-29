@@ -6,7 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from opensolid import OpenSolidClient
+from opensolid import OpenSolidClient, RevisionConflictError
 
 ops = [
     {"type": "primitive", "params": {"kind": "box", "width": 40, "height": 30, "depth": 8}},
@@ -215,3 +215,23 @@ with OpenSolidClient(sys.argv[1].partition("?")[0], timeout=130) as client:
                                min_offset=-100, max_offset=100, intervals=4, doc_id=doc, revision=rev)
         assert scan["sampled"] and abs(scan["ranges"][0]["span"] - 160) < 0.002, scan
         assert (client.doc_id, client.revision) == (doc, rev)
+
+
+# Both clients read the same part. A stale depth edit must not replace
+# the first client's newer parameters or take an undo slot.
+with OpenSolidClient(sys.argv[1]) as left, OpenSolidClient(sys.argv[1]) as right:
+    left.workspace("new", doc_kind="part")
+    box = left.create_primitive("box", width=20, height=10, depth=3)
+    right.inspect()
+    initial = right.revision
+    left.manage_feature("update", feature_id=box.created_id, params={"depth": 5})
+    try:
+        right.manage_feature("update", feature_id=box.created_id, params={"depth": 4})
+    except RevisionConflictError as exc:
+        assert exc.expected_revision == initial and exc.actual_revision == left.revision
+    else:
+        raise AssertionError("A stale client overwrote the current depth")
+    assert right.inspect()["revision"] == left.revision
+    assert right.manage_feature("get", feature_id=box.created_id)["params"]["depth"] == 5
+    right.workspace("undo")
+    assert right.manage_feature("get", feature_id=box.created_id)["params"]["depth"] == 3

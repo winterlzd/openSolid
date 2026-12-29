@@ -180,7 +180,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files. First save needs path.",
+		Description: "Files/tabs.",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -326,14 +326,16 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"cascade":   boolT,
-				"action":    map[string]any{"enum": []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "repair", "repair_references", "rename", "set_visible", "isolate"}},
-				"featureId": strT,
-				"beforeId":  strT,
-				"name":      strT,
-				"visible":   boolT,
-				"kind":      strT,
-				"params":    objT,
+				"docId":      strT,
+				"ifRevision": intT,
+				"cascade":    boolT,
+				"action":     map[string]any{"enum": []string{"get", "update", "pmi", "delete", "suppress", "reorder", "rollback", "repair", "repair_references", "rename", "set_visible", "isolate"}},
+				"featureId":  strT,
+				"beforeId":   strT,
+				"name":       strT,
+				"visible":    boolT,
+				"kind":       strT,
+				"params":     objT,
 			},
 		},
 	}, a.handleManageFeature)
@@ -361,7 +363,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "Sketch/constrain/project",
+		Description: "Sketch/project",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -385,7 +387,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Export. skipReadback for step-exact/iges.",
+		Description: "Export.",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",

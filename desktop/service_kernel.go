@@ -235,6 +235,11 @@ func activeRebuildError(b, previous *cad.BuildResult) error {
 
 func (s *Solid) checkedRollback(id string) (Snapshot, error) {
 	s.mu.Lock()
+	return s.checkedRollbackLocked(id)
+}
+
+// checkedRollbackLocked releases the workspace lock on all paths.
+func (s *Solid) checkedRollbackLocked(id string) (Snapshot, error) {
 	fail := func(err error) (Snapshot, error) {
 		state := s.snapshot(false)
 		state.Message = err.Error()

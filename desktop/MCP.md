@@ -2,6 +2,16 @@
 
 openSolid Desktop 内置默认开启的本地 **Model Context Protocol (MCP)** 服务，允许外部 AI Agent 直接连接正在运行的 openSolid 桌面应用进行**无草图（Sketchless）参数化 3D 建模**、装配体管理、工程图生成、几何检查与多格式导出，并实时同步刷新桌面端 3D 视口与特征树。
 
+## 多个客户端同时编辑特征
+
+先用 `inspect what="summary"` 读取活动文档的 `docId` 和 `revision`。直接调用 `manage_feature` 时，把它们分别放在请求顶层的 `docId` 和 `ifRevision`。文档或修订号过期时会收到 `revision_conflict`。请重新读取特征后决定如何合并，避免原样重发参数。单独的 `repair` 和 `isolate` 仍需提供各自在 `params` 内要求的字段。使用 `build_part` 时只在批次顶层传保护字段。
+
+```json
+{"action":"update","featureId":"f1","docId":"p1","ifRevision":6,"params":{"depth":7}}
+```
+
+将示例标识和修订号替换为当前值。修改参数时，服务会检查读取特征与开始重建之间是否发生切换或编辑。Python SDK 的默认修订跟踪会为 `manage_feature` 写操作补上两个保护字段。
+
 ## 检查装配转动
 
 `assembly(action="inspect")` 对支持绕固定轴拖动的组件返回 `rotation` 四元数。指定 `componentId` 可读取 `dragAxis.point`（世界坐标，mm）和 `dragAxis.direction`（单位向量）。转轴通过零件原点时，旋转前后 `pos` 可保持不变，比较姿态时应考虑四元数 `q` 和 `-q` 表示同一旋转。

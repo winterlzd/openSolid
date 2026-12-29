@@ -869,6 +869,8 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(upd["revision"], 4)
             self.assertEqual(client.revision, 4)
             self.assertEqual(self.state.calls[-1]["arguments"]["ifRevision"], 3)
+            self.assertEqual(self.state.calls[-1]["arguments"]["docId"], ws["docId"])
+            self.assertNotIn("revision", self.state.calls[-1]["arguments"])
 
             # 5. ref_geom -> sends ifRevision=4 -> 5
             rg = client.ref_geom("add_plane", kind="offset", base="front", params={"offset": 10})

@@ -2035,6 +2035,7 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 // --- 6. manage_feature ---
 
 type mcpManageFeatureArgs struct {
+	mcpRevisionGuard
 	Cascade   bool            `json:"cascade,omitempty"`
 	Action    string          `json:"action"`
 	FeatureID string          `json:"featureId,omitempty"`
@@ -2058,6 +2059,56 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		return nil, err
 	}
 	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if (action == "get" || action == "update") && args.FeatureID == "" {
+		return nil, mcp.InvalidParamsError("featureId is required for action=%s", action)
+	}
+	// Read the patch base under the same lock as its guards. The three
+	// immediate commands release that lock themselves. Longer operations
+	// recheck this exact document and revision when taking the service lock.
+	a.svc.mu.Lock()
+	t := a.svc.ws.activeTab()
+	if failure := args.conflictLocked(t); failure != nil {
+		a.svc.mu.Unlock()
+		return failure, nil
+	}
+	docID, revision := t.id, t.rev
+	var in FeatureInput
+	switch action {
+	case "get", "update":
+		in, err = a.svc.getFeatureLocked(args.FeatureID)
+	case "rollback":
+		if _, err := a.svc.checkedRollbackLocked(args.FeatureID); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
+
+	case "rename":
+		kind := strings.TrimSpace(args.Kind)
+		if kind == "" {
+			kind = "feature"
+		}
+		if _, err := a.svc.renameItemLocked(kind, args.FeatureID, args.Name); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
+
+	case "set_visible":
+		kind := strings.TrimSpace(args.Kind)
+		if kind == "" {
+			kind = "feature"
+		}
+		vis := true
+		if args.Visible != nil {
+			vis = *args.Visible
+		}
+		a.svc.setVisibleLocked(kind, args.FeatureID, vis)
+		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
+
+	}
+	a.svc.mu.Unlock()
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
 	switch action {
 	case "repair":
 		var in RepairRequest
@@ -2070,6 +2121,9 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		if in.Owner != args.FeatureID && args.FeatureID != "" {
 			return nil, mcp.InvalidParamsError("repair owner must match featureId")
 		}
+		if in.DocID != docID || in.Revision != revision {
+			return mcp.ErrorResult("文档已更改，请重新获取引用"), nil
+		}
 		out, err := a.svc.RepairReference(in)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
@@ -2080,19 +2134,12 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		if err := json.Unmarshal(args.Params, &edit); err != nil {
 			return nil, mcp.InvalidParamsError("pmi requires params: %v", err)
 		}
-		snap, err := a.svc.ApplyModelDimensions(edit, "", 0)
+		snap, err := a.svc.ApplyModelDimensions(edit, docID, revision)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 	case "get":
-		if args.FeatureID == "" {
-			return nil, mcp.InvalidParamsError("featureId is required for action=get")
-		}
-		in, err := a.svc.GetFeature(args.FeatureID)
-		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
 		if in.LoftContinuity != "" || (in.Kind == string(cad.FeatLoft) || in.Kind == string(cad.FeatBoundary)) && len(in.BlendEnds) > 0 {
 			return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": in,
 				"nextInspect": map[string]any{"what": "surfaces", "id": args.FeatureID, "params": map[string]any{"uv": []float64{.5, .5}}}}), nil
@@ -2167,66 +2214,33 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": in}), nil
 
 	case "update":
-		if args.FeatureID == "" {
-			return nil, mcp.InvalidParamsError("featureId is required for action=update")
-		}
-		cur, err := a.svc.GetFeature(args.FeatureID)
-		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
 		if len(args.Params) > 0 {
-			if err := patchFeatureParams(args.Params, &cur); err != nil {
+			if err := patchFeatureParams(args.Params, &in); err != nil {
 				return nil, mcp.InvalidParamsError("invalid params patch: %v", err)
 			}
 		}
-		if _, err := a.svc.applyFeature(ctx, args.FeatureID, cur, true); err != nil {
+		if _, err := a.svc.applyFeature(ctx, args.FeatureID, in, true, docID, revision); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
 
-	case "delete":
+	case "delete", "suppress", "reorder":
 		if args.FeatureID == "" {
-			return nil, mcp.InvalidParamsError("featureId is required for action=delete")
+			return nil, mcp.InvalidParamsError("featureId is required for action=%s", action)
 		}
-		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.FeatureID, Kind: "feature", Cascade: args.Cascade}, "", 0); err != nil {
+		change := cad.HistoryChange{Action: action, ID: args.FeatureID, Kind: "feature"}
+		if action == "reorder" {
+			change.BeforeID = args.BeforeID
+		} else {
+			change.Cascade = args.Cascade
+		}
+		if _, err := a.svc.ChangeHistory(change, docID, revision); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
-
-	case "suppress":
-		if args.FeatureID == "" {
-			return nil, mcp.InvalidParamsError("featureId is required for action=suppress")
-		}
-		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "suppress", ID: args.FeatureID, Kind: "feature", Cascade: args.Cascade}, "", 0); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+		if action == "delete" {
+			return mcp.JSONResult(a.mutationSummary("")), nil
 		}
 		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
-
-	case "reorder":
-		if args.FeatureID == "" {
-			return nil, mcp.InvalidParamsError("featureId is required for action=reorder")
-		}
-		if _, err := a.svc.ReorderFeature(args.FeatureID, args.BeforeID); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
-
-	case "rollback":
-		if _, err := a.svc.checkedRollback(args.FeatureID); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
-
-	case "rename":
-		kind := strings.TrimSpace(args.Kind)
-		if kind == "" {
-			kind = "feature"
-		}
-		if _, err := a.svc.RenameItem(kind, args.FeatureID, args.Name); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
-
 	case "isolate":
 		var req struct {
 			Mode       string
@@ -2237,22 +2251,14 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		if err := json.Unmarshal(args.Params, &req); err != nil || req.Mode == "" || req.DocID == "" || req.IfRevision < 1 {
 			return nil, mcp.InvalidParamsError("isolate requires params.docId, ifRevision, mode and optionally ids")
 		}
+		if req.DocID != docID || req.IfRevision != revision {
+			return mcp.ErrorResult("文档已更改，请重新获取隔离对象"), nil
+		}
 		updated, err := a.svc.SetIsolation(req.IDs, req.Mode, req.DocID, req.IfRevision)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
 		return mcp.JSONResult(map[string]any{"docId": updated.DocID, "revision": updated.Revision, "isolation": compactIsolation(updated.Isolation)}), nil
-	case "set_visible":
-		kind := strings.TrimSpace(args.Kind)
-		if kind == "" {
-			kind = "feature"
-		}
-		vis := true
-		if args.Visible != nil {
-			vis = *args.Visible
-		}
-		a.svc.SetVisible(kind, args.FeatureID, vis)
-		return mcp.JSONResult(a.mutationSummary(args.FeatureID)), nil
 
 	default:
 		return nil, mcp.InvalidParamsError("unknown manage_feature action %q", args.Action)
