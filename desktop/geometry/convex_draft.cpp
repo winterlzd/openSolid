@@ -61,7 +61,7 @@ struct Boundary {
 };
 
 TopoDS_Shape intersect(const TopoDS_Shape &a, const TopoDS_Shape &b) {
-    if (a.IsNull()) return b;
+    check(!a.IsNull() && !b.IsNull(), "圆弧拔模的支撑体缺失");
     TopTools_ListOfShape args, tools;
     args.Append(a);
     tools.Append(b);
@@ -73,6 +73,27 @@ TopoDS_Shape intersect(const TopoDS_Shape &a, const TopoDS_Shape &b) {
     check(op.IsDone() && !op.HasErrors() && !op.Shape().IsNull() &&
           TopExp_Explorer(op.Shape(), TopAbs_SOLID).More(), "圆弧拔模的支撑面交集无效");
     return op.Shape();
+}
+
+// A left fold keeps re-intersecting an increasingly complex operand.
+// Pair supports from opposite halves of the cyclic list. Each layer
+// keeps an odd unpaired item and halves the number of remaining tools.
+// Every intermediate common must already contain a solid. The final
+// volume, exact supports and trim validation are independent of order.
+TopoDS_Shape diskIntersection(std::vector<TopoDS_Shape> &disks) {
+    check(!disks.empty(), "圆弧拔模缺少圆弧支撑体");
+    if (disks.size() < 8) {
+        auto tool = disks.front();
+        for (size_t i=1; i<disks.size(); ++i) tool = intersect(tool, disks[i]);
+        return tool;
+    }
+    while (disks.size() > 1) {
+        const size_t half = (disks.size()+1)/2;
+        for (size_t i=half; i<disks.size(); ++i)
+            disks[i-half] = intersect(disks[i-half], disks[i]);
+        disks.resize(half);
+    }
+    return disks.front();
 }
 
 // Each outward offset decreases a bore's radius by the same amount.
@@ -103,7 +124,8 @@ void checkInclinedBores(const std::vector<Boundary> &sides, size_t walls) {
 // the cone axis, while all support slopes remain signed in sketch Z.
 TopoDS_Shape draftBand(const std::vector<Boundary> &sides, size_t walls,
                        const gp_Dir &axis, const Boundary *stop) {
-    TopoDS_Shape tool;
+    std::vector<TopoDS_Shape> disks;
+    disks.reserve(walls);
     TopTools_ListOfShape holes;
     for (size_t i=0; i<sides.size(); ++i) {
         const auto &s = sides[i];
@@ -113,9 +135,11 @@ TopoDS_Shape draftBand(const std::vector<Boundary> &sides, size_t walls,
         TopoDS_Shape disk;
         if (s.slope == 0) disk = BRepPrimAPI_MakeCylinder(frame, s.radius, std::abs(height)).Shape();
         else disk = BRepPrimAPI_MakeCone(frame, s.radius, s.radius+height*s.slope, std::abs(height)).Shape();
-        if (i < walls) tool = intersect(tool, disk);
+        check(!disk.IsNull(), "圆弧拔模的支撑体缺失");
+        if (i < walls) disks.push_back(disk);
         else holes.Append(disk);
     }
+    auto tool = diskIntersection(disks);
     for (const auto &s : sides) {
         if (s.radius) continue;
         BRepBuilderAPI_MakeFace plane{gp_Pln(s.point, s.direction)};
