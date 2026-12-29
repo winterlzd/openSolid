@@ -171,7 +171,7 @@ jobs:
           # stage-occt exports the host's absolute path. An empty path
           # would let the native tests skip silently.
           test -n "$OPEN_SOLID_OCCT_WORKER"
-          cases='NativeClippedCone|NativeEllipsePartition|NativeSketchSupportFrame|NativeScale|NativeGroupedScale|NativeArcDraft|NativeInclined|ExactInstanceDatum|NativeInstanceDatum|MCPExactScale|MCPArcDraft|MCPInclined|MCPInstanceDatum|NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap'
+          cases='NativeClippedCone|NativeConvexDraft|NativeSplitDraft|MCPLens|NativeEllipsePartition|NativeSketchSupportFrame|NativeScale|NativeGroupedScale|NativeArcDraft|NativeInclined|ExactInstanceDatum|NativeInstanceDatum|MCPExactScale|MCPArcDraft|MCPInclined|MCPInstanceDatum|NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap'
           if [[ "$RUNNER_OS" == Linux ]]; then
             export OPEN_SOLID_E2E_BROWSER=1 OPEN_SOLID_E2E_FOCUS=advanced OPEN_SOLID_E2E_TIMEOUT_MS=45000
             cases='BrowserInteractions$|'"$cases"
@@ -246,7 +246,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          go test -count=1 -timeout=20m ./... 2>&1 | tee "$RUNNER_TEMP/desktop-tests.log"
+          # Independent native trim and STEP round trips run in pairs.
+          # Bound peak memory per package on all three hosted runners.
+          go test -count=1 -parallel=2 -timeout=60m ./... 2>&1 | tee "$RUNNER_TEMP/desktop-tests.log"
 
       - name: 竞态检查
         id: race_checks
@@ -254,11 +256,11 @@ jobs:
         if: runner.os == 'Linux' || runner.os == 'macOS'
         env:
           CGO_ENABLED: "1"
-        # This is a per-package timeout. The full desktop race suite can
-        # take over ten minutes on macOS, even when individual tests pass.
+        # Per-package budget for the dense periodic trim / STEP fixtures.
+        # Each exchange operation still has its own worker deadline.
         run: |
           set -o pipefail
-          go test -race -count=1 -timeout=25m ./... 2>&1 | tee "$RUNNER_TEMP/desktop-tests.log"
+          go test -race -count=1 -parallel=2 -timeout=75m ./... 2>&1 | tee "$RUNNER_TEMP/desktop-tests.log"
 
       - name: 在检查摘要中显示失败用例和断言
         if: failure() && (steps.profile_checks.outcome == 'failure' || steps.go_checks.outcome == 'failure' || steps.race_checks.outcome == 'failure')

@@ -16,6 +16,7 @@ import (
 // their exact common volume must equal the smaller volume, including
 // coincident trims and the two pairs of split support faces.
 func TestDenseSplitBarrels(t *testing.T) {
+	t.Parallel()
 	requireOCCT(t)
 	raw, err := os.ReadFile("../../testdata/advanced/trim-barrel-split.osd")
 	if err != nil {
@@ -31,43 +32,52 @@ func TestDenseSplitBarrels(t *testing.T) {
 // Both occurrences contain two disconnected solids. Increasing the bore
 // leaves a strict subset on both lobes, with coincident rational supports.
 func TestDenseMultiSpan(t *testing.T) {
+	t.Parallel()
 	denseBore(t, "trim-multi-weight")
 }
 
 func TestDenseWave(t *testing.T) {
+	t.Parallel()
 	denseBore(t, "trim-wave-edit")
 }
 
 func TestDenseOffsetWave(t *testing.T) {
+	t.Parallel()
 	denseBore(t, "trim-wave-offset-edit")
 }
 
 func TestDenseWinding(t *testing.T) {
+	t.Parallel()
 	requireOCCT(t)
 	d := windingDocument()
 	checkDenseNested(t, d, func(i int) { d.Sketch("tool").Entities[0].Radius = []float64{19.02, 19}[i] })
 }
 
 func TestDenseFoldPoses(t *testing.T) {
+	t.Parallel()
 	requireOCCT(t)
 	checkDensePoses(t, spiralDocument(5, true), cad.V3(0, 0, 1))
 }
 
 func TestDenseAxialPoses(t *testing.T) {
+	t.Parallel()
 	requireOCCT(t)
 	checkDensePoses(t, axialDocument(), cad.V3(.15, .08, 1).Unit())
 }
 
 func TestDenseAlternatingPoses(t *testing.T) {
+	t.Parallel()
 	requireOCCT(t)
 	checkDensePoses(t, alternatingDocument(), cad.V3(.15, .08, 1).Unit())
 }
 
 func TestDenseMainCharts(t *testing.T) {
+	t.Parallel()
 	checkDenseCharts(t, false)
 }
 
 func TestDenseEditedMainCharts(t *testing.T) {
+	t.Parallel()
 	checkDenseCharts(t, true)
 }
 
@@ -95,6 +105,7 @@ func checkDenseCharts(t *testing.T, edit bool) {
 // Exercise distinct definitions together. Each pose has 16 copies, so
 // the six cross-definition intersections occur 256 times each.
 func TestDenseMixedCharts(t *testing.T) {
+	t.Parallel()
 	requireOCCT(t)
 	var plan cad.ExactAssemblyPlan
 	var want float64
@@ -240,6 +251,7 @@ func checkDenseNested(t *testing.T, d *cad.Document, configure func(int)) {
 }
 
 func TestBarrelTrimSTEP(t *testing.T) {
+	t.Parallel()
 	requireOCCT(t)
 	d := cad.NewDocument()
 	d.Title = "多曲面斜切闭环"

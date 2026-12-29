@@ -96,6 +96,9 @@ func rotateTool(d *cad.Document, angle float64) {
 }
 
 func checkWaveTrim(t *testing.T, angle float64, axis string) {
+	if os.Getenv("WAVE_OUTPUT") == "" {
+		t.Parallel()
+	}
 	requireOCCT(t)
 	d := waveDocument()
 	if angle != 0 {

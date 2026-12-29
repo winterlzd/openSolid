@@ -28,6 +28,7 @@ func TestSaddleTrimSTEP(t *testing.T) {
 }
 
 func checkSmoothSolidTrim(t *testing.T, n int, modes []string, bow [2]float64) {
+	t.Parallel()
 	requireOCCT(t)
 	dual := bow != [2]float64{}
 	plan := &cad.ExactPlan{}
@@ -277,6 +278,7 @@ func stripPlan(n, degree int) *cad.ExactPlan {
 }
 
 func TestStreamedSheetSTEP(t *testing.T) {
+	t.Parallel()
 	requireOCCT(t)
 	const n = 4097
 	plan := stripPlan(n, 7)

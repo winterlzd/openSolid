@@ -181,6 +181,9 @@ func checkWindingReferences(t *testing.T, d *cad.Document, u bool, samples [2]in
 }
 
 func TestWindingTrim(t *testing.T) {
+	if os.Getenv("WAVE_OUTPUT") == "" {
+		t.Parallel()
+	}
 	requireOCCT(t)
 	d := windingDocument()
 	b := d.Rebuild()
@@ -365,6 +368,9 @@ func checkMainCharts(t *testing.T, mode string) {
 }
 
 func checkSpiralChart(t *testing.T, degree int, fold, axial bool, radius float64, mode string, u, reverse bool) {
+	if os.Getenv("WAVE_OUTPUT") == "" {
+		t.Parallel()
+	}
 	requireOCCT(t)
 	var d *cad.Document
 	if axial && fold {

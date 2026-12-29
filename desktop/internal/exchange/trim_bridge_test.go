@@ -170,6 +170,7 @@ func TestIndexedTrimChainSTEP(t *testing.T) {
 }
 
 func checkLongTrim(t *testing.T, n int, curved bool) {
+	t.Parallel()
 	requireOCCT(t)
 	d := cad.NewDocument()
 	d.RequireExact = true

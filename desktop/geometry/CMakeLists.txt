@@ -40,6 +40,10 @@ target_link_libraries(opensolid-occt PRIVATE TKDESTEP TKXCAF TKCAF TKLCAF TKCDF 
     TKFillet TKOffset TKPrim TKMesh TKTopAlgo TKGeomAlgo TKShHealing TKBRep TKGeomBase TKG3d TKG2d TKMath TKernel)
 if(MSVC)
     target_compile_options(opensolid-occt PRIVATE /utf-8 /EHsc)
+    # OCCT walks long sewn strips recursively. The MSVC default (1 MiB)
+    # overflows on the 4,097-patch STEP round trip. Reserve address space
+    # for the worker's main stack without committing it up front.
+    target_link_options(opensolid-occt PRIVATE /STACK:33554432)
     target_compile_definitions(opensolid-occt PRIVATE NOMINMAX _USE_MATH_DEFINES)
 else()
     target_compile_options(opensolid-occt PRIVATE -Wall -Wextra)
