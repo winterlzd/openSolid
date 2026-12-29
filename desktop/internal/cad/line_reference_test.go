@@ -140,3 +140,51 @@ func TestNamedVertexMeasurementAndRejection(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyMidpointGetsAnchorOnlyWhenDirected(t *testing.T) {
+	d, b := dimensionExample(t, "r3/fixture-frame")
+	p := d.RefPointByID("pt17")
+	if got := d.forStorage().Version; got != 11 || p == nil || p.StartVertexID != "" || p.Fraction != .5 || p.Forward == nil {
+		t.Fatalf("unexpected midpoint migration, v%d %+v", got, p)
+	}
+	// At a quarter turn the old direction is uninformative. The midpoint
+	// is still unique. Never guess which end a quarter should use.
+	// The notch consumes this edge after the first pad. Resolve it at
+	// the same feature as the historical datum, before that cut.
+	pad, err := d.RebuildInput()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad.Features = pad.Features[:1]
+	base := pad.Rebuild()
+	set := topologySet(base.BodyTess)
+	q := *p
+	ortho := V3(0, 1, 0)
+	q.Forward = &ortho
+	if err := q.sample(set); err != nil || q.Pos.Dist(p.Pos) > 1e-8 || q.StartVertexID != "" {
+		t.Fatal("legacy midpoint lost at right angle", err, q)
+	}
+	q.Fraction = .25
+	if err := q.sample(set); err == nil {
+		t.Fatal("guessed a start at right angles")
+	}
+	r := .25
+	id, b, err := d.StageDatum(DatumInput{ID: p.ID, Kind: "edge", EdgeID: p.EdgeID, Fraction: &r}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = d.RefPointByID(id)
+	origin := p.StartVertexID
+	if origin == "" || d.forStorage().Version != 54 {
+		t.Fatal("missing start after fraction edit", p)
+	}
+	r = .5
+	_, _, err = d.StageDatum(DatumInput{ID: id, Kind: "edge", EdgeID: p.EdgeID, Fraction: &r}, b)
+	if err != nil || d.RefPointByID(id).StartVertexID != origin {
+		t.Fatal("dropped named midpoint", err)
+	}
+	next, _, err := pad.StageDatum(DatumInput{Kind: "edge", EdgeID: p.EdgeID}, base)
+	if err != nil || pad.RefPointByID(next).StartVertexID == "" {
+		t.Fatal("new midpoint needs a named direction", err)
+	}
+}

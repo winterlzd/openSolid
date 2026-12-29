@@ -183,6 +183,10 @@ func (p *RefPoint) sampleUsing(ix topologyLookup) error {
 		forward = &dir
 	}
 	t := p.Fraction
+	// Older files already store a direction for straight midpoints. Replaying
+	// one needs no extra dependency or format upgrade. A new point, a named
+	// point or a change away from 1/2 still fixes the start for later edits.
+	midpoint := p.EdgeKind == "line" && edge.CurveKind == "line" && t == .5 && p.Forward != nil
 	if p.StartVertexID != "" {
 		origin, err := ix.build.vertexFrom(tess, edge, p.StartVertexID, names)
 		if err != nil {
@@ -196,7 +200,7 @@ func (p *RefPoint) sampleUsing(ix topologyLookup) error {
 		forward = &sense
 	} else {
 		dot := dir.Dot(*forward)
-		if !isFinite(dot) || math.Abs(dot) < datumAngleSinMin {
+		if !isFinite(dot) || !midpoint && math.Abs(dot) < datumAngleSinMin {
 			return fmt.Errorf("边线方向无法匹配，请重新选择")
 		}
 		if dot < 0 {
@@ -220,7 +224,7 @@ func (p *RefPoint) sampleUsing(ix topologyLookup) error {
 		start = ""
 	default:
 		arc := isRimArc(edge.CurveKind)
-		if arc || start == "" && edge.ID == p.EdgeID {
+		if arc || start == "" && !midpoint && edge.ID == p.EdgeID {
 			a, z := namedEnds(tess, names, edge)
 			if a == "" && arc {
 				return fmt.Errorf("弧线 %s 缺少可追踪的两端", edge.ID)

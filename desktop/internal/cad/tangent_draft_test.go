@@ -1,6 +1,7 @@
 package cad
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"math"
@@ -276,6 +277,116 @@ func TestInclinedGeneratorShortSlotMoments(t *testing.T) {
 			if err != nil || p.Dist(want) > 1e-10 {
 				t.Fatalf("sign=%g R=%g anchor %v want %v, %v", sign, tc.r, p, want, err)
 			}
+		}
+	}
+}
+
+// A v5 part saved with the height-10 profile has two long sides (0, 2)
+// and two unnamed groups (1, 3). The reference axis on group 3 used
+// to be at the upper left. Replacing the upper-right arc while widening
+// the profile must not reassign the old axis to the opposite corner.
+func TestTangentDraftLegacyAxis(t *testing.T) {
+	profile := func(h float64) *Sketch {
+		s := roundedRectSketch("round", 18, h, 4.8)
+		s.Entities[0].ID, s.Entities[2].ID = "bottom", "right"
+		s.Entities[4].ID, s.Entities[6].ID = "top", "left"
+		return s
+	}
+	const top, merged TopoID = "boss:side:0:0:2", "boss:side:0:0:3"
+	d := NewDocument()
+	d.Version = 5
+	d.Sketches = []*Sketch{profile(10)}
+	d.Features = []*Feature{{ID: "boss", Kind: FeatExtrude, SketchID: "round", Op: "boss", Depth: 2, Draft: 8, ProfileNames: map[string]TopoID{
+		"5:round:line:bottom": "boss:side:0:0:0", "5:round:line:top": top,
+	}}}
+	angle := 8 * math.Pi / 180
+	d.RefAxes = []*RefAxis{{ID: "axis", Kind: "edge", EdgeKind: "line", EdgeID: makeEdgeID(top, merged, 0), Origin: V3(4.8, 10, 0), Dir: V3(0, math.Sin(angle), math.Cos(angle))}}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, b, err := OpenDocument(raw)
+	if err != nil || b.AxisErrors["axis"] == "" {
+		t.Fatalf("old mixed axis still bound after loading: %v", err)
+	}
+	names := maps.Clone(d.Feature("boss").ProfileNames)
+	if names["5:round:line:top"] != top || len(names) != 8 {
+		t.Fatalf("lost prior names: %v", names)
+	}
+	for i, h := range []float64{16, 10, 16, 10} {
+		s := profile(h)
+		if i < 2 {
+			s.Entities[3].ID = "fresh"
+		}
+		if i%2 == 1 {
+			slices.Reverse(s.Entities)
+		}
+		d.Sketches = []*Sketch{s}
+		b = d.RebuildFrom(b)
+		if len(b.Bodies) != 1 || len(b.Bodies[0].Faces) != 10 || b.AxisErrors["axis"] == "" {
+			t.Fatalf("i=%d rebound axis to %+v, issues %v", i, d.RefAxes[0], b.Issues)
+		}
+		if _, ok := b.Bodies[0].Faces[merged]; ok {
+			t.Fatal("reused legacy group", merged)
+		}
+		bound := d.Feature("boss").ProfileNames
+		for key, id := range names {
+			if bound[key] != id {
+				t.Fatalf("i=%d moved %s from %s to %s", i, key, id, bound[key])
+			}
+		}
+		if i < 2 {
+			replacement := bound["5:round:arc:fresh"]
+			if e, _, err := ResolveEdge(b.Bodies, makeEdgeID(top, replacement, 0)); err != nil || e.CurveKind != "line" {
+				t.Fatalf("missing replacement line: %v", err)
+			}
+		}
+		raw, err = d.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, b, err = OpenDocument(raw)
+		if err != nil || b.AxisErrors["axis"] == "" {
+			t.Fatalf("i=%d restored stale axis on disk: %v", i, err)
+		}
+	}
+}
+
+// Only unregistered numeric slots on a feature with previously derived
+// arc names are at risk. IDs on existing walls and independent profiles
+// survive, including punctuation in a sketch or entity name.
+func TestTangentDraftAliasScope(t *testing.T) {
+	for _, tc := range []struct {
+		source                    string
+		derived, numbered, hashed bool
+	}{
+		{"1:r:line:replacement:arc:a", true, true, false},
+		{"7:s:arc:x:line:new", true, true, false},
+		{"1:r:arc:a", false, true, false},
+		{"1:r:arc:a", true, false, false},
+		{"1:r:arc:a", true, true, true},
+		{draftBelow + "3:孔:arc:old", true, true, true},
+	} {
+		f := &Feature{ID: "ex", Kind: FeatExtrude}
+		prior := TopoID("ex:side:0:0:7")
+		if tc.derived {
+			prior = profileSourceID(f.ID, "side", tc.source)
+		}
+		id := TopoID("ex:side:0:0:1")
+		if !tc.numbered {
+			id = "ex:side:entity:new"
+		}
+		const fresh = "1:r:line:new"
+		f.ProfileNames = map[string]TopoID{tc.source: prior}
+		m := &Mesh{Faces: map[TopoID]FaceSurface{id: {ID: id, profileSource: fresh}}}
+		if err := f.bindProfileNames(m); err != nil {
+			t.Fatal(err)
+		}
+		if tc.hashed {
+			id = profileSourceID(f.ID, "side", fresh)
+		}
+		if f.ProfileNames[tc.source] != prior || f.ProfileNames[fresh] != id || m.Faces[id].ID != id {
+			t.Fatalf("wrong scope %+v: got %v", tc, f.ProfileNames)
 		}
 	}
 }

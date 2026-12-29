@@ -2622,6 +2622,31 @@ func TestMCPDatumBatchAndMeasurement(t *testing.T) {
 	}
 }
 
+func TestMCPLegacyMidpointEdit(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	if _, err := s.OpenPath("testdata/r3/fixture-frame.osd"); err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	read := func() obj {
+		return c.mustTool("inspect", obj{"what": "references", "id": "pt17"})["references"].([]any)[0].(obj)
+	}
+	before := read()
+	if before["startVertexId"] != nil || num(before, "fraction") != .5 || before["error"] != nil {
+		t.Fatal(before)
+	}
+	c.mustTool("ref_geom", obj{"action": "point", "id": "pt17", "kind": "edge", "edgeTopoId": before["edgeTopoId"], "datum": obj{"fraction": .25}})
+	after := read()
+	if str(after, "startVertexId") == "" || after["edgeTopoId"] != before["edgeTopoId"] || num(after, "fraction") != .25 || after["error"] != nil {
+		t.Fatal(after)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	if back := read(); !reflect.DeepEqual(before, back) {
+		t.Fatal("undo migrated the old reference", back)
+	}
+}
+
 func TestMCPFixtureFrameExactAndMeasurement(t *testing.T) {
 	type obj = map[string]any
 	s := newSolid()

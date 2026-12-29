@@ -408,7 +408,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "ref_geom", Kind: "edge_point", Summary: "Constrain a datum point to an edge or a named endpoint.",
 		Required: []string{"action=point", "kind=edge or center with edgeTopoId, or kind=vertex with datum.refs:[vertexId]"},
 		Optional: map[string]any{"datum.fraction": "0..1 by length on a line, arc or ellipseArc, default 0.5", "id": "point to update"},
-		Notes:    "Use startVertexId or endVertexId from inspect edges for a single vertex. Two named corners keep the same length origin through rotation. An arc requires both. Use kind=center for circle, arc, ellipse or ellipseArc. Fractions 0 and 1 refer to endpoints. A signed wall junction supports endpoints only. Inspect references for vertexId or startVertexId and use repair to change an anchor.",
+		Notes:    "Use startVertexId or endVertexId from inspect edges for a single vertex. Two named corners keep the same length origin through rotation. Legacy line midpoints may omit startVertexId. An arc requires both. Use kind=center for circle, arc, ellipse or ellipseArc. Fractions 0 and 1 refer to endpoints. A signed wall junction supports endpoints only. Inspect references for vertexId or startVertexId and use repair to change an anchor.",
 		Example:  `{"action":"point","kind":"edge","edgeTopoId":"<edge from inspect>","datum":{"fraction":0.25}}`,
 	},
 	"history": {

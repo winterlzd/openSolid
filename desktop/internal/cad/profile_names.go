@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 )
 
@@ -55,6 +56,28 @@ func profileSourceID(featureID, prefix, source string) TopoID {
 	return makeFaceID(featureID, fmt.Sprintf("%s:src:%x", prefix, digest[:12]))
 }
 
+// A repaired tangent group had an ordinal but no unique source. Its
+// old name therefore never made it into ProfileNames. A missing ordinal
+// is not provably free after such a repair. Parse the length-prefixed
+// sketch key so an entity ID containing ":arc:" cannot opt a line in.
+func (f *Feature) hasArcAlias(key string, id TopoID) bool {
+	if f.Kind != FeatExtrude || !strings.HasPrefix(string(id), f.ID+":side:src:") {
+		return false
+	}
+	key = strings.TrimPrefix(strings.TrimPrefix(key, draftAbove), draftBelow)
+	size, tail, ok := strings.Cut(key, ":")
+	if !ok {
+		return false
+	}
+	n, err := strconv.Atoi(size)
+	return err == nil && n >= 0 && n < len(tail) && strings.HasPrefix(tail[n:], ":"+string(EntityArc)+":")
+}
+
+func (f *Feature) isWallOrdinal(id TopoID) bool {
+	tail, ok := strings.CutPrefix(string(id), f.ID+":side:")
+	return ok && len(tail) > 0 && tail[0] >= '0' && tail[0] <= '9'
+}
+
 func (f *Feature) bindProfileNames(m *Mesh) error {
 	if m == nil || f.Kind != FeatExtrude && f.Kind != FeatRevolve {
 		return nil
@@ -64,8 +87,10 @@ func (f *Feature) bindProfileNames(m *Mesh) error {
 		names = make(map[string]TopoID)
 	}
 	reserved := map[TopoID]bool{}
-	for _, id := range names {
+	protectOrdinals := false
+	for key, id := range names {
 		reserved[id] = true
+		protectOrdinals = protectOrdinals || f.hasArcAlias(key, id)
 	}
 	// One entity split across multiple walls cannot be rebound by its ID.
 	counts := map[string]int{}
@@ -84,7 +109,7 @@ func (f *Feature) bindProfileNames(m *Mesh) error {
 		target, exists := names[source]
 		if !exists {
 			target = id
-			if reserved[id] {
+			if reserved[id] || protectOrdinals && f.isWallOrdinal(id) {
 				prefix := "side"
 				if f.Kind == FeatRevolve {
 					prefix = "rev"
