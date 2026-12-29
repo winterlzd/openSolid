@@ -11,6 +11,15 @@ on:
       - "desktop/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: macOS ARM64 镜像（默认队列拥塞时可选 macOS 15）
+        required: false
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-15
 
 permissions:
   contents: read
@@ -27,7 +36,9 @@ jobs:
         include:
           - os: windows-latest
             package: Windows x64（exe + 安装包）
-          - os: macos-latest
+          # Keep the installer name independent of the selected ARM64 image.
+          - os: ${{ inputs.macos_runner == 'macos-15' && 'macos-15' || 'macos-latest' }}
+            artifact_os: macos-latest
             package: macOS arm64（.app + .dmg）
           # Build on the oldest supported Linux runner: bundled OCCT must not
           # inherit the newer glibc required by the rolling ubuntu-latest image.
@@ -122,7 +133,7 @@ jobs:
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/LICENSE_LGPL_21.txt
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/OCCT_LGPL_EXCEPTION.txt
             .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/README.md
-          key: opensolid-occt-7.9.3-${{ runner.os == 'Linux' && matrix.os || runner.os }}-${{ runner.arch }}-v2
+          key: opensolid-occt-7.9.3-${{ (runner.os == 'Linux' || matrix.os == 'macos-15') && matrix.os || runner.os }}-${{ runner.arch }}-v2
 
       - name: 构建并暂存本平台 OCCT 交换组件
         run: bun run build:occt
@@ -171,7 +182,7 @@ jobs:
           # stage-occt exports the host's absolute path. An empty path
           # would let the native tests skip silently.
           test -n "$OPEN_SOLID_OCCT_WORKER"
-          cases='NativeClippedCone|NativeConvexDraft|NativeSplitDraft|NativeRimVertex|ExtrudeToNamedVertex|MCPLens|NativeEllipsePartition|NativeSketchSupportFrame|NativeScale|NativeGroupedScale|NativeArcDraft|NativeInclined|ExactInstanceDatum|NativeInstanceDatum|MCPExactScale|MCPArcDraft|MCPInclined|MCPInstanceDatum|NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap'
+          cases='NativeClippedCone|NativeConvexDraft|NativeSplitDraft|NativeRimVertex|OSBMSection|StreamedSheetInterference|ExtrudeToNamedVertex|MCPLens|NativeEllipsePartition|NativeSketchSupportFrame|NativeScale|NativeGroupedScale|NativeArcDraft|NativeInclined|ExactInstanceDatum|NativeInstanceDatum|MCPExactScale|MCPArcDraft|MCPInclined|MCPInstanceDatum|NativeConic|NativeEllipticCap|NativeArcSlotRevolution|NativeTrimmed|NativePatternSite|MCPTrimmed|MCPConicRevolution|MCPEllipticCap'
           if [[ "$RUNNER_OS" == Linux ]]; then
             export OPEN_SOLID_E2E_BROWSER=1 OPEN_SOLID_E2E_FOCUS=advanced OPEN_SOLID_E2E_TIMEOUT_MS=45000
             cases='BrowserInteractions$|'"$cases"
