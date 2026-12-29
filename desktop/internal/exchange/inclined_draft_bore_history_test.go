@@ -1,6 +1,7 @@
 package exchange
 
 import (
+	"maps"
 	"math"
 	"testing"
 
@@ -28,14 +29,32 @@ func TestNativeInclinedDraftBoreHistory(t *testing.T) {
 			}
 			k := .2 * sign
 			var previous *cad.BuildResult
-			for _, h := range []float64{5, 4.93, 5.04} {
+			var names map[cad.TopoID]string
+			for _, h := range []float64{5, 4.93, 5.04, 5} {
 				d.Sketches[0].Plane.Origin.Z = sign * (h + f.Depth*math.Hypot(1, .4))
 				want := inclinedLensVolume(k, h, .4) - inclinedConeVolume(.95, -k, h-1.2, .4) - inclinedConeVolume(1.2, -k, h+.48, .4)
 				b := checkBodyHistory(t, d, previous, 2, 80*50*20+want, 0)
 				if !b.Kernel.NativeDisplay || len(b.BodyTess[1].FaceGroups) != 6 {
 					t.Fatalf("lost pilot walls: %+v", b.Kernel)
 				}
-				previous = b
+				current := make(map[cad.TopoID]string)
+				var closed int
+				for _, edge := range b.BodyTess[1].EdgeGroups {
+					if edge.CurveKind != "ellipse" && edge.CurveKind != "ellipseArc" {
+						continue
+					}
+					if edge.Ambiguous || current[edge.ID] != "" {
+						t.Fatalf("ambiguous inclined rim %s", edge.ID)
+					}
+					current[edge.ID] = edge.CurveKind
+					if edge.CurveKind == "ellipse" {
+						closed++
+					}
+				}
+				if closed != 2 || len(current) != 4 || names != nil && !maps.Equal(names, current) {
+					t.Fatalf("h=%g: pilot edit changed oblique rims %v -> %v", h, names, current)
+				}
+				names, previous = current, b
 			}
 		})
 	}

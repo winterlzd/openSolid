@@ -109,22 +109,67 @@ func TestNativeInclinedDraftOperations(t *testing.T) {
 			if q[0] != 17 || math.Abs(math.Abs(q[19])+.2*q[18]-5) > 1e-8 {
 				t.Fatal("wrong inclined target", q)
 			}
-			if mode == "offset" && !b.Kernel.NativeDisplay {
-				t.Fatalf("independent inclined draft lost native display: %+v", b.Kernel)
+			if count > 1 {
+				if !b.Kernel.NativeDisplay || len(b.BodyTess) != count {
+					t.Fatalf("independent inclined draft lost native display: %+v", b.Kernel)
+				}
+				k := .1
+				if mode == "reverse" {
+					k = -.1
+				}
+				checkInclinedInstanceRims(t, b, k)
 			}
 		})
+	}
+}
+
+// Independent copies retain two finite outer ellipses and the full
+// oblique bore rim. Verify each edge by name in the assembled result,
+// so a reused source ID or a missing mirror transform is observable.
+func checkInclinedInstanceRims(t *testing.T, b *cad.BuildResult, k float64) {
+	t.Helper()
+	seen := map[cad.TopoID]bool{}
+	for _, body := range b.BodyTess[1:] {
+		rims, bores := 0, 0
+		for _, e := range body.EdgeGroups {
+			if e.CurveKind != "ellipse" && e.CurveKind != "ellipseArc" {
+				continue
+			}
+			if seen[e.ID] || e.Ambiguous {
+				t.Fatalf("ambiguous rim %s on %s", e.ID, body.BodyID)
+			}
+			seen[e.ID] = true
+			rims++
+			closed := e.CurveKind == "ellipse"
+			if closed {
+				bores++
+			}
+			target := cad.MeasureTarget{Kind: "edge", Edge: cad.EdgeRef{TopoID: e.ID}}
+			item, err := target.Resolve(b, cad.Identity4())
+			if err != nil {
+				t.Fatalf("unresolved rim %s: %v", e.ID, err)
+			}
+			m, err := cad.MeasureItems(item, nil)
+			if err != nil || m.Radius != 0 {
+				t.Fatalf("invalid elliptical rim %s: %+v %v", e.ID, m, err)
+			}
+			assertRelNear(t, "inclined copy rim", m.Length, tiltedLensRimLength(5, k, closed), 1e-7)
+		}
+		if rims != 3 || bores != 1 {
+			t.Fatalf("missing conic rims on %s: %d rims, %d closed", body.BodyID, rims, bores)
+		}
 	}
 }
 
 // The tilted lens is symmetric about x=0. In the cap plane the two
 // outer ellipse arcs end where b*cos(t)=6. Integrate each half arc
 // independently of the measured edge's sample count or orientation.
-func tiltedLensRimLength(h float64, bore bool) float64 {
+func tiltedLensRimLength(h, k float64, bore bool) float64 {
 	const n, g = 2048, .2
-	w := math.Sqrt(1 - .1*.1*g*g)
-	r := 10 + .1*h
+	w := math.Sqrt(1 - k*k*g*g)
+	r := 10 + k*h
 	if bore {
-		r = 1.4 - .1*(h-g*2)
+		r = 1.4 - k*(h-g*2)
 	}
 	a, b := r*math.Hypot(1, g)/(w*w), r/w
 	limit := math.Pi
@@ -195,7 +240,7 @@ func TestNativeInclinedDraftEdits(t *testing.T) {
 			if err != nil || span.Radius != 0 || span.Kind != "edge" {
 				t.Fatalf("incorrect analytic rim %s: %+v %v", e.ID, span, err)
 			}
-			assertRelNear(t, "tilted lens rim", span.Length, tiltedLensRimLength(h, closed), 1e-7)
+			assertRelNear(t, "tilted lens rim", span.Length, tiltedLensRimLength(h, .1, closed), 1e-7)
 		}
 		if rims != 3 || bores != 1 {
 			t.Fatalf("expected two open ellipses and one bore, got %d rims and %d bores", rims, bores)
