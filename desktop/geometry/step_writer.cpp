@@ -19,7 +19,8 @@
 namespace opensolid_desktop {
 // A rotated ellipse far from the origin can lose the coincidence of the
 // seam vertex and the edge on STEP readback at OCCT's default precision.
-// Preserve 16 significant digits even on large Cartesian coordinates.
+// Also preserve short knot spans on high-degree G2 strips. A one-ulp change
+// to a pole is amplified by the inverse square of the length of a span.
 void writeModelSTEP(STEPControl_Writer &writer, const char *path) {
     const auto model = writer.Model();
     if (model.IsNull()) throw std::runtime_error("Missing STEP model");
@@ -34,6 +35,10 @@ void writeModelSTEP(STEPControl_Writer &writer, const char *path) {
     // 16 digits + sign, dot, E, exponent sign and 3 digits fit OCCT 7.9's
     // 24-byte including-NUL real parameter buffer.
     stream.FloatWriter().SetFormat("%#.16G");
+    // Inside this range an exponent has at most two digits, so a 17th
+    // significant digit fits the same buffer (including -0.0001...).
+    // This is sufficient for round-tripping an arbitrary binary64 pole.
+    stream.FloatWriter().SetFormatForRange("%#.17G", 1e-99, 1e99);
     stream.SendModel(protocol);
     std::ofstream out(path, std::ios::binary);
     out.exceptions(std::ios::failbit | std::ios::badbit);

@@ -24,9 +24,8 @@ func checkTrimSTEP(t *testing.T, data []byte, faces, spans, corners int, support
 	checkStripSTEP(t, data, faces, spans, corners, true, support)
 }
 
-func checkStripSTEP(t *testing.T, data []byte, faces, spans, corners int, closed bool, support func([]stepStrip, string, map[string]cad.Vec3)) {
+func stepCartesianPoints(t *testing.T, s string) map[string]cad.Vec3 {
 	t.Helper()
-	s := strings.Join(strings.Fields(string(data)), "")
 	points := map[string]cad.Vec3{}
 	for _, m := range regexp.MustCompile(`(#\d+)=CARTESIAN_POINT\('',\(([^,)]+),([^,)]+),([^,)]+)\)\);`).FindAllStringSubmatch(s, -1) {
 		var xyz [3]float64
@@ -39,6 +38,13 @@ func checkStripSTEP(t *testing.T, data []byte, faces, spans, corners int, closed
 		}
 		points[m[1]] = cad.V3(xyz[0], xyz[1], xyz[2])
 	}
+	return points
+}
+
+func checkStripSTEP(t *testing.T, data []byte, faces, spans, corners int, closed bool, support func([]stepStrip, string, map[string]cad.Vec3)) {
+	t.Helper()
+	s := strings.Join(strings.Fields(string(data)), "")
+	points := stepCartesianPoints(t, s)
 	var nets []stepStrip
 	rows := regexp.MustCompile(`B_SPLINE_SURFACE_WITH_KNOTS\('',8,5,\(([#0-9,()]+)\),\.UNSPECIFIED\.,\.F\.,\.F\.,\.F\.,\((9(?:,8)*,9)\),\(6,6\),`).FindAllStringSubmatch(s, -1)
 	if len(rows) != faces {
