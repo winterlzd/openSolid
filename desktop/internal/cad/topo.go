@@ -3,6 +3,7 @@ package cad
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"slices"
@@ -34,14 +35,11 @@ type FaceSurface struct {
 	// A sampled spline is never proven circular by a chord fit alone.
 	profileSource string
 	supportNet    string // immutable ONS1/ONS2 world-space spline data, independent of trims
-	nativeChart   bool   // require a full parameter lift on the OCCT tessellation
 	replaces      TopoID
 	// Only for a generated boss meeting its own support. The individual
 	// walls keep their exact IDs for picks, mates, and later machining.
 	footprint *supportBoundary
 
-	splineWall  bool
-	profileCap  bool
 	ParentID    TopoID      `json:"parentTopoId,omitempty"`
 	SplitBy     string      `json:"splitBy,omitempty"`
 	ID          TopoID      `json:"id"`
@@ -52,13 +50,15 @@ type FaceSurface struct {
 	Radius      float64     `json:"radius,omitempty"`
 	HalfAngle   float64     `json:"halfAngle,omitempty"`   // R(z) = Radius - z*tan(HalfAngle) along Normal
 	MajorRadius float64     `json:"majorRadius,omitempty"` // torus path radius, Radius is the tube radius
-	Planar      bool        `json:"planar"`
+	nativeChart bool        // require a full parameter lift on the OCCT tessellation
+	splineWall  bool
+	profileCap  bool
+	Planar      bool `json:"planar"`
 }
 
 // FaceGroup describes a contiguous range of triangles belonging to one logical B-Rep face.
 type FaceGroup struct {
 	// Authoring provenance only, never inferred from a circular fit.
-	profileCap    bool
 	profileSource string
 	Color         string      `json:"color,omitempty"`
 	kernelMate    TopoID      // other patch on a certified periodic surface
@@ -79,7 +79,8 @@ type FaceGroup struct {
 	Area          float64     `json:"area"`
 	TriStart      int         `json:"triStart"`
 	TriCount      int         `json:"triCount"`
-	Planar        bool        `json:"planar"`
+	profileCap    bool
+	Planar        bool `json:"planar"`
 }
 
 // EdgeGroup describes a logical CAD edge (straight segment, circular arc, full circle,
@@ -91,10 +92,10 @@ type EdgeGroup struct {
 	// A split cylinder is never a usable face reference. For a unique
 	// generator or rim arc on an intact plane, the branch and both end
 	// supports are hashed into ID. This proof is rebuilt, never decoded.
-	profileBranch bool // verified signed wall joint, not a general branch hash
 	branchWall    TopoID
-	planarBranch  bool
 	rimEnds       *[2]Vec3
+	profileBranch bool // verified signed wall joint, not a general branch hash
+	planarBranch  bool
 	CylinderRoot  bool      `json:"cylinderRoot,omitempty"`
 	Ambiguous     bool      `json:"ambiguous,omitempty"`
 	ID            TopoID    `json:"id"`
@@ -430,6 +431,9 @@ func (m *Mesh) BuildTessellation(bodyID string) *Tessellation {
 			if smooth == nil {
 				smooth = make([]Vec3, len(m.Verts))
 				used = make([]bool, len(m.Verts))
+				// A connected patch adds at most one new vertex per
+				// triangle after the first. Unwelded seams can grow it.
+				touched = make([]int, 0, min(len(m.Verts), len(indices)+2))
 			}
 			for _, ti := range indices {
 				t := m.Tris[ti]
@@ -534,40 +538,58 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, order []int, normals []Vec3
 	// For multiple disconnected chains on one pair of faces use the other
 	// incident faces at each end. A traversal index can silently switch sides
 	// when a cut splits an edge or when the tessellator reorders triangles.
-	var incident [][]TopoID
+	type corner struct {
+		faces     []TopoID
+		signature string
+	}
+	var incident []corner
 	incidentAt := func(v int) []TopoID {
 		if incident == nil {
-			// Triangles already visit faces in ID order. Deduplicate
-			// each vertex's list once instead of sorting at every end.
-			incident = make([][]TopoID, len(m.Verts))
+			// Triangles visit faces in ID order. Most corners touch
+			// three faces. Grow higher-valence lists independently.
+			incident = make([]corner, len(m.Verts))
+			pool := make([]TopoID, 3*min(len(m.Verts), len(order)))
 			for _, ti := range order {
 				id := m.FaceIDs[ti]
 				for _, vertex := range m.Tris[ti] {
-					ids := incident[vertex]
+					ids := incident[vertex].faces
+					if len(ids) == 0 && len(pool) >= 3 {
+						ids, pool = pool[:0:3], pool[3:]
+					}
 					if len(ids) == 0 || ids[len(ids)-1] != id {
-						incident[vertex] = append(ids, id)
+						incident[vertex].faces = append(ids, id)
 					}
 				}
 			}
 		}
-		return incident[v]
+		return incident[v].faces
 	}
 	endpoint := func(v int) string {
+		ids := incidentAt(v)
+		if sig := incident[v].signature; sig != "" {
+			return sig
+		}
 		var b strings.Builder
-		for _, id := range incidentAt(v) {
+		size := 0
+		for _, id := range ids {
+			size += len(strconv.Itoa(len(id))) + 1 + len(id)
+		}
+		b.Grow(size)
+		for _, id := range ids {
 			b.WriteString(strconv.Itoa(len(id)))
 			b.WriteByte(':')
 			b.WriteString(string(id))
 		}
-		return b.String()
+		incident[v].signature = b.String()
+		return incident[v].signature
 	}
 	branchID := func(base TopoID, start, end int) TopoID {
 		a, b := endpoint(start), endpoint(end)
 		if a > b {
 			a, b = b, a
 		}
-		hash := sha256.Sum256([]byte(fmt.Sprintf("%d:%s%s", len(a), a, b)))
-		return TopoID(fmt.Sprintf("%s@%x", base, hash[:12]))
+		hash := sha256.Sum256([]byte(strconv.Itoa(len(a)) + ":" + a + b))
+		return base + "@" + TopoID(hex.EncodeToString(hash[:12]))
 	}
 	planeAtEnd := func(v int, dir Vec3) bool {
 		return slices.ContainsFunc(incidentAt(v), func(id TopoID) bool {
@@ -584,19 +606,25 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, order []int, normals []Vec3
 			split[f.ID] = true
 		}
 	}
-	// A single segment always yields one two-point edge. Store these
-	// in one allocation, clipping each edge before exposing its points.
-	singles := 0
-	for i := range pairs {
-		if len(pairs[i].segments) == 1 {
-			singles++
-		}
-	}
-	endpoints := make([]Vec3, 2*singles)
+	// A chain of k segments uses k+1 points. Count chains before
+	// allocating the display buffers. Later periodic stitching can only
+	// join chains, never split them. Single segments need no adjacency.
 	var chainer segmentChainer
+	var multi [][]chainedSegs
+	n := 0
+	for _, pair := range pairs {
+		if len(pair.segments) == 1 {
+			n++
+			continue
+		}
+		chains := chainer.chain(m.Verts, pair.segments, false)
+		n += len(chains)
+		multi = append(multi, chains)
+	}
+	points := make([]Vec3, len(flatEdges)/6+n)
 	var ends [2]int
 	single := []chainedSegs{{verts: ends[:]}}
-	groups := make([]EdgeGroup, 0, len(pairs))
+	groups := make([]EdgeGroup, 0, n)
 	for _, pk := range pairs {
 		psegs := pk.segments
 		// Chain segments at shared vertices with same face pair and smooth direction (or circular loop).
@@ -605,7 +633,7 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, order []int, normals []Vec3
 			s := psegs[0]
 			ends[0], ends[1], single[0].convex = s.a, s.b, s.convex
 		} else {
-			chains = chainer.chain(m.Verts, psegs, false)
+			chains, multi = multi[0], multi[1:]
 		}
 		first, second := m.Faces[pk.f1], m.Faces[pk.f2]
 		var keys, branches []TopoID
@@ -711,15 +739,11 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, order []int, normals []Vec3
 				id = keys[ci]
 				if counts[id] > 1 {
 					ambiguous = true
-					id += TopoID(fmt.Sprintf("~%d", ci))
+					id += "~" + TopoID(strconv.Itoa(ci))
 				}
 			}
-			var pts []Vec3
-			if len(psegs) == 1 {
-				pts, endpoints = endpoints[:2:2], endpoints[2:]
-			} else {
-				pts = make([]Vec3, len(ch.verts))
-			}
+			pts := points[:len(ch.verts):len(ch.verts)]
+			points = points[len(ch.verts):]
 			var length float64
 			for i, vi := range ch.verts {
 				pts[i] = m.Verts[vi]

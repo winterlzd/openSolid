@@ -123,6 +123,26 @@ func TestTessellationCreaseThresholds(t *testing.T) {
 	}
 }
 
+func TestTessellationSharedFaceNames(t *testing.T) {
+	// Two islands of the same face pair have identical support lists.
+	// Keep both legacy IDs, including the encounter-order ambiguity suffix.
+	m := BoxMesh(Vec3{}, V3(2, 2, 2))
+	m.Append(BoxMesh(V3(4, 0, 0), V3(6, 2, 2)))
+	var ids []TopoID
+	for _, e := range m.BuildTessellation("shared").EdgeGroups {
+		if !e.Ambiguous || len(e.Points) != 2 || cap(e.Points) != 2 {
+			t.Fatalf("lost ambiguity or independent points: %+v", e)
+		}
+		if e.FaceIDs == [2]TopoID{"box:bot", "box:front"} {
+			ids = append(ids, e.ID)
+		}
+	}
+	const prefix = "edge:box:bot|box:front#0@88c8ec93d185268f7de4607b"
+	if !slices.Equal(ids, []TopoID{prefix + "~0", prefix + "~1"}) {
+		t.Fatalf("changed branch names: %q", ids)
+	}
+}
+
 func TestTessellationIndependentEdgePoints(t *testing.T) {
 	m := BoxMesh(Vec3{}, V3(10, 20, 30))
 	edges := m.BuildTessellation("box").EdgeGroups
@@ -170,6 +190,12 @@ func TestTessellationReversedChainAndFork(t *testing.T) {
 // Exercise many independently labelled faces and curves, complementing the
 // high-resolution, single-cylinder BenchmarkViewportTessellation.
 func BenchmarkTessellationPatterns(b *testing.B) {
+	shared := NewMesh()
+	for i := range 512 {
+		p := V3(4*float64(i%32), 4*float64(i/32), 0)
+		shared.Append(BoxMesh(p, p.Add(V3(2, 2, 2))))
+	}
+
 	curves := NewMesh()
 	for i := range 64 {
 		p := V3(4*float64(i%8), 4*float64(i/8), 0)
@@ -183,6 +209,7 @@ func BenchmarkTessellationPatterns(b *testing.B) {
 		edges int
 	}{
 		{"boxes512", topologyFixture(512), 512 * 12},
+		{"sharedFaces512", shared, 512 * 12},
 		{"pins64", curves, 64 * 2},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
