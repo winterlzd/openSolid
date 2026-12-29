@@ -166,15 +166,7 @@ func (m *Mesh) logicalSegments(out *Tessellation, order []int, normals []Vec3) (
 
 func (m *Mesh) segmentConvex(va, vb, t0, t1 int, n0, n1 Vec3) bool {
 	a := m.Verts[va]
-	var o0, o1 Vec3
-	for k := 0; k < 3; k++ {
-		if v := m.Tris[t0][k]; v != va && v != vb {
-			o0 = m.Verts[v]
-		}
-		if v := m.Tris[t1][k]; v != va && v != vb {
-			o1 = m.Verts[v]
-		}
-	}
+	o0, o1 := m.oppositeVerts(va, vb, t0, t1)
 	return n0.Dot(o1.Sub(a)) < -1e-6 && n1.Dot(o0.Sub(a)) < -1e-6
 }
 

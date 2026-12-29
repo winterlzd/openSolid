@@ -31,49 +31,54 @@ type StructuralEdge struct {
 
 // StructuralEdges lists the mesh edges a chamfer or fillet can act on (both convex and concave).
 func (m *Mesh) StructuralEdges(angleDeg float64) []StructuralEdge {
-	edges := m.edges()
+	edges := triangleEdges(m.Tris)
 	normals := m.faceNormals()
 	cosLimit := math.Cos(angleDeg * math.Pi / 180)
-	var out []StructuralEdge
+	// Filter in place before allocating the much larger detail records.
+	sharp := edges[:0]
 	for _, e := range edges {
-		if len(e.Faces) < 2 {
+		if e.second < 0 || normals[e.first].Dot(normals[e.second]) > cosLimit {
 			continue
 		}
-		n1, n2 := normals[e.Faces[0]], normals[e.Faces[1]]
-		if n1.Dot(n2) > cosLimit {
-			continue
-		}
-		a, b := m.Verts[e.A], m.Verts[e.B]
-		o1, o2 := m.oppositeVerts(e)
+		sharp = append(sharp, e)
+	}
+	if len(sharp) == 0 {
+		return nil
+	}
+	out := make([]StructuralEdge, 0, len(sharp))
+	for _, e := range sharp {
+		// Detail selections use canonical vertex order, while setbacks
+		// and convexity keep the first two incident triangles in mesh order.
+		key := makeEdgeKey(e.a, e.b)
+		a, b := m.Verts[key.a], m.Verts[key.b]
+		n1, n2 := normals[e.first], normals[e.second]
+		o1, o2 := m.oppositeVerts(key.a, key.b, e.first, e.second)
 		convex := n1.Dot(o2.Sub(a)) < -1e-6 && n2.Dot(o1.Sub(a)) < -1e-6
 		var first, second TopoID
 		if len(m.FaceIDs) == len(m.Tris) {
-			first, second = m.FaceIDs[e.Faces[0]], m.FaceIDs[e.Faces[1]]
+			first, second = m.FaceIDs[e.first], m.FaceIDs[e.second]
 		}
 		out = append(out, StructuralEdge{
 			first: first, second: second,
-			Ref:    EdgeRef{A: a, B: b},
-			N1:     n1,
-			N2:     n2,
-			O1:     o1,
-			O2:     o2,
+			Ref: EdgeRef{A: a, B: b},
+			N1:  n1, N2: n2,
+			O1: o1, O2: o2,
 			Convex: convex,
 		})
 	}
 	return out
 }
 
-func (m *Mesh) oppositeVerts(e Edge) (o1, o2 Vec3) {
-	f1, f2 := e.Faces[0], e.Faces[1]
-	for i := 0; i < 3; i++ {
-		if v := m.Tris[f1][i]; v != e.A && v != e.B {
+func (m *Mesh) oppositeVerts(a, b, first, second int) (o1, o2 Vec3) {
+	for i := range 3 {
+		if v := m.Tris[first][i]; v != a && v != b {
 			o1 = m.Verts[v]
 		}
-		if v := m.Tris[f2][i]; v != e.A && v != e.B {
+		if v := m.Tris[second][i]; v != a && v != b {
 			o2 = m.Verts[v]
 		}
 	}
-	return o1, o2
+	return
 }
 
 // PrismMesh sweeps a cross-section along dir for length.

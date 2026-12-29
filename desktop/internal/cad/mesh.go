@@ -361,24 +361,27 @@ type Edge struct {
 	Shared bool
 }
 
+// Contact-band checks count all users of non-manifold edges. Materialize
+// the complete lists only for callers that need more than two neighbours.
 func (m *Mesh) edges() []Edge {
-	type key struct{ a, b int }
-	seen := map[key]int{}
-	var out []Edge
-	for fi, t := range m.Tris {
-		for i := 0; i < 3; i++ {
-			a, b := t[i], t[(i+1)%3]
-			if a > b {
-				a, b = b, a
-			}
-			k := key{a, b}
-			if idx, ok := seen[k]; ok {
-				out[idx].Faces = append(out[idx].Faces, fi)
-				out[idx].Shared = true
+	if len(m.Tris) == 0 {
+		return nil
+	}
+	fans := indexTriangleFans(len(m.Tris), func(i int) Tri { return m.Tris[i] }, nil, nil)
+	out := make([]Edge, 0, len(m.Tris)*3/2)
+	users := make([]int, 0, len(fans))
+	for i, t := range m.Tris {
+		for k, a := range t {
+			if fans[3*i+k].first != 3*i+k+1 {
 				continue
 			}
-			seen[k] = len(out)
-			out = append(out, Edge{A: a, B: b, Faces: []int{fi}})
+			start := len(users)
+			for face := range fans.triangles(i, k) {
+				users = append(users, face)
+			}
+			key := makeEdgeKey(a, t[(k+1)%3])
+			ids := slices.Clip(users[start:])
+			out = append(out, Edge{A: key.a, B: key.b, Faces: ids, Shared: len(ids) > 1})
 		}
 	}
 	return out
@@ -387,20 +390,14 @@ func (m *Mesh) edges() []Edge {
 // Edges returns the line segments worth drawing: those on the boundary of
 // the surface and those where two faces meet at more than angleDeg.
 func (m *Mesh) Edges(angleDeg float64) []Vec3 {
-	edges := m.edges()
+	edges := triangleEdges(m.Tris)
 	normals := m.faceNormals()
 	cosLimit := math.Cos(angleDeg * math.Pi / 180)
 	out := make([]Vec3, 0, len(edges)*2)
 	for _, e := range edges {
-		if !e.Shared {
-			out = append(out, m.Verts[e.A], m.Verts[e.B])
-			continue
-		}
-		if len(e.Faces) >= 2 {
-			n1, n2 := normals[e.Faces[0]], normals[e.Faces[1]]
-			if n1.Dot(n2) < cosLimit {
-				out = append(out, m.Verts[e.A], m.Verts[e.B])
-			}
+		if e.second < 0 || normals[e.first].Dot(normals[e.second]) < cosLimit {
+			key := makeEdgeKey(e.a, e.b)
+			out = append(out, m.Verts[key.a], m.Verts[key.b])
 		}
 	}
 	return out
