@@ -55,6 +55,7 @@
 // The same private entry point as GeometryDataExchange.cpp. Compile these
 // sources into the process, without modifying the Swift app's dynamic ABI.
 namespace opensolid_internal {
+TopoDS_Shape readExchangeShape(const char *, bool);
 void tessellateImportedShape(const TopoDS_Shape &, double, const uint8_t *, OSGeometryMesh *, OSFaceDescriptor **, size_t *);
 bool evaluateHistoryToShape(const OSHistoryStep *, size_t, const uint8_t *const *,
                             const size_t *, const uint8_t *, size_t, TopoDS_Shape &, char *, size_t, int32_t *);
@@ -812,8 +813,13 @@ void execute(const std::string &mode) {
         }
         if (mode != "inspect" && mode != "inspect-assembly") {
             if (!assembly) job.save(shape, iges, path);
-            Import check;
-            const auto verified = check.load(iges, path);
+            // Keep the importer's size limit, B-Rep replay and independent
+            // property checks. A verified export has no viewport consumer.
+            const auto bytes = History::serialize(opensolid_internal::readExchangeShape(path, iges));
+            History check;
+            check.base = reinterpret_cast<const uint8_t *>(bytes.data());
+            check.size = bytes.size();
+            const auto verified = check.evaluate();
             const auto after = describe(verified, out, false);
             if (assembly) {
                 require(std::abs(before.area-after.area) <= std::max(1e-5, before.area * 1e-5),

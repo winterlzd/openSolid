@@ -191,7 +191,66 @@ void collectFaceColors(const TopoDS_Shape &shape, const XCAFPrs_IndexedDataMapOf
     }
 }
 
+// File import and verified export must agree on units, external references,
+// root selection and shape healing. Only a document import needs face styles.
+TopoDS_Shape readStepShape(const char *path, XCAFPrs_IndexedDataMapOfShapeStyle *styles) {
+    configureSTEPUnits();
+
+    STEPCAFControl_Reader reader;
+    reader.SetColorMode(true);
+    reader.SetNameMode(false);
+    reader.SetLayerMode(false);
+    reader.SetPropsMode(false);
+    reader.SetMatMode(false);
+    reader.SetGDTMode(false);
+    reader.SetViewMode(false);
+    const IFSelect_ReturnStatus status = reader.ReadFile(path);
+    if (status != IFSelect_RetDone) {
+        throw std::runtime_error("无法读取 STEP 文件，请检查文件是否损坏或路径有效。");
+    }
+    reader.ChangeReader().SetSystemLengthUnit(1.0);
+    STEPConstruct_ExternRefs refs(reader.Reader().WS());
+    refs.LoadExternRefs();
+    if (refs.NbExternRefs()) throw std::runtime_error("请先将外部引用打包为自包含的 STEP 文件");
+    Handle(TDocStd_Document) doc = new TDocStd_Document("BinXCAF");
+    if (!reader.Transfer(doc)) {
+        throw std::runtime_error("STEP 文件中没有可转换的根节点实体。");
+    }
+    if (styles) {
+        TDF_LabelSequence roots;
+        XCAFDoc_DocumentTool::ShapeTool(doc->Main())->GetFreeShapes(roots);
+        for (int i = 1; i <= roots.Length(); ++i)
+            XCAFPrs::CollectStyleSettings(roots.Value(i), TopLoc_Location(), *styles);
+    }
+    return cleanAndHealImportedShape(reader.Reader().OneShape());
+}
+
+TopoDS_Shape readIgesShape(const char *path) {
+    configureIGESUnits();
+
+    IGESControl_Reader reader;
+    const IFSelect_ReturnStatus status = reader.ReadFile(path);
+    if (status != IFSelect_RetDone) {
+        throw std::runtime_error("无法读取 IGES 文件，请检查文件是否损坏或路径有效。");
+    }
+    const Standard_Integer transferred = reader.TransferRoots();
+    if (transferred <= 0) {
+        throw std::runtime_error("IGES 文件中没有可转换的实体几何。");
+    }
+    return cleanAndHealImportedShape(reader.OneShape());
+}
+
 } // namespace
+
+namespace opensolid_internal {
+
+// Read the freshly written file independently. The worker consumes the B-Rep
+// for verification and does not need a preview mesh or display descriptors.
+TopoDS_Shape readExchangeShape(const char *path, bool iges) {
+    return iges ? readIgesShape(path) : readStepShape(path, nullptr);
+}
+
+} // namespace opensolid_internal
 
 extern "C" int32_t os_geometry_import_step(
     const char *path, double linear_deflection,
@@ -206,34 +265,8 @@ extern "C" int32_t os_geometry_import_step(
         if (!std::isfinite(linear_deflection) || linear_deflection <= 0.0) {
             throw std::invalid_argument("网格精度参数无效");
         }
-        configureSTEPUnits();
-
-        STEPCAFControl_Reader reader;
-        reader.SetColorMode(true);
-        reader.SetNameMode(false);
-        reader.SetLayerMode(false);
-        reader.SetPropsMode(false);
-        reader.SetMatMode(false);
-        reader.SetGDTMode(false);
-        reader.SetViewMode(false);
-        const IFSelect_ReturnStatus status = reader.ReadFile(path);
-        if (status != IFSelect_RetDone) {
-            throw std::runtime_error("无法读取 STEP 文件，请检查文件是否损坏或路径有效。");
-        }
-        reader.ChangeReader().SetSystemLengthUnit(1.0);
-        STEPConstruct_ExternRefs refs(reader.Reader().WS());
-        refs.LoadExternRefs();
-        if (refs.NbExternRefs()) throw std::runtime_error("请先将外部引用打包为自包含的 STEP 文件");
-        Handle(TDocStd_Document) doc = new TDocStd_Document("BinXCAF");
-        if (!reader.Transfer(doc)) {
-            throw std::runtime_error("STEP 文件中没有可转换的根节点实体。");
-        }
-        TDF_LabelSequence roots;
-        XCAFDoc_DocumentTool::ShapeTool(doc->Main())->GetFreeShapes(roots);
         XCAFPrs_IndexedDataMapOfShapeStyle styles;
-        for (int i = 1; i <= roots.Length(); ++i)
-            XCAFPrs::CollectStyleSettings(roots.Value(i), TopLoc_Location(), styles);
-        TopoDS_Shape shape = cleanAndHealImportedShape(reader.Reader().OneShape());
+        TopoDS_Shape shape = readStepShape(path, &styles);
         populateImportedResult(shape, linear_deflection, output);
         if (!styles.IsEmpty()) {
             size_t index = 0;
@@ -265,18 +298,7 @@ extern "C" int32_t os_geometry_import_iges(
         if (!std::isfinite(linear_deflection) || linear_deflection <= 0.0) {
             throw std::invalid_argument("网格精度参数无效");
         }
-        configureIGESUnits();
-
-        IGESControl_Reader reader;
-        const IFSelect_ReturnStatus status = reader.ReadFile(path);
-        if (status != IFSelect_RetDone) {
-            throw std::runtime_error("无法读取 IGES 文件，请检查文件是否损坏或路径有效。");
-        }
-        const Standard_Integer transferred = reader.TransferRoots();
-        if (transferred <= 0) {
-            throw std::runtime_error("IGES 文件中没有可转换的实体几何。");
-        }
-        TopoDS_Shape shape = cleanAndHealImportedShape(reader.OneShape());
+        TopoDS_Shape shape = readIgesShape(path);
         populateImportedResult(shape, linear_deflection, output);
         return 0;
     } catch (const Standard_Failure &failure) {
