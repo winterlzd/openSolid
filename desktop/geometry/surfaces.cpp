@@ -11,6 +11,7 @@
 #include <gp_Cone.hxx>
 #include <gp_Cylinder.hxx>
 #include <BRepAlgoAPI_Check.hxx>
+#include <OSD_Parallel.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -312,11 +313,15 @@ TopoDS_Shape finishSheet(SurfaceSewing &sew, size_t patches, size_t loops, doubl
           count(boundary.GetClosedWires(),TopAbs_WIRE)==loops,
           "精确曲面自由边界与截面不符");
     // Validate the full sewn shell, including interactions between batches.
-    // Dense NURBS sheets spend most of this check in independent edge/face
-    // intersections. Select OCCT's own parallel checker before Perform().
+    // OCCT keeps per-thread intersection state. Limit parallel checks to
+    // medium sheets: the added workspace on long strips can exceed the
+    // memory needed by the rest of the STEP operation several times over.
     BRepAlgoAPI_Check selfCheck;
     selfCheck.SetData(result, Standard_False, Standard_True);
-    if (patches >= 128) selfCheck.SetRunParallel(Standard_True);
+    if (patches >= 256 && patches <= 512) {
+        const int processors = OSD_Parallel::NbLogicalProcessors();
+        if (processors >= 2 && processors <= 8) selfCheck.SetRunParallel(Standard_True);
+    }
     selfCheck.Perform();
     check(!selfCheck.HasErrors() && selfCheck.IsValid(), "精确曲面自相交");
     return result;

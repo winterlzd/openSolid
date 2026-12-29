@@ -348,14 +348,14 @@ func TestStreamedSheetValidation(t *testing.T) {
 func TestStreamedSheetInterference(t *testing.T) {
 	requireOCCT(t)
 	for _, z := range []float64{.5, -.5} {
-		const n = 131
+		const run, n = 256, 256 + 3
 		plan := stripPlan(n, 1)
 		v := plan.Steps[0].Values
-		path := [][2]float64{{128, 0}, {128, 1}, {64.5, 1}, {64.5, z}}
+		path := [][2]float64{{run, 0}, {run, 1}, {run/2 + .5, 1}, {run/2 + .5, z}}
 		for k := range 3 {
 			for y := range 2 {
 				for x := range 2 {
-					i := 4 + (128+k)*28 + 12 + 4*(2*y+x)
+					i := 4 + (run+k)*28 + 12 + 4*(2*y+x)
 					v[i], v[i+2] = path[k+x][0], path[k+x][1]
 				}
 			}
@@ -371,7 +371,7 @@ func TestStreamedSheetInterference(t *testing.T) {
 			t.Fatal(err)
 		}
 		m, _, err := out.ExchangeData()
-		if err != nil || m.SurfaceFaces != n || math.Abs(m.SurfaceArea-193) > 1e-7 {
+		if err != nil || m.SurfaceFaces != n || math.Abs(m.SurfaceArea-(run+run/2+1)) > 1e-7 {
 			t.Fatal(m, err)
 		}
 	}

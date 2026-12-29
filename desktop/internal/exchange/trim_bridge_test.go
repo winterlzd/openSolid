@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -305,6 +307,31 @@ func checkLongTrim(t *testing.T, n int, curved bool) {
 			t.Fatal(out.Readback, want)
 		}
 		t.Logf("%d edges per side, depth %g, STEP faces %d, area %.8f", n, depth, out.Readback.SurfaceFaces, out.Readback.SurfaceArea)
+		if !curved {
+			// Two separate solids and two open sheet faces in one STEP file.
+			// The two groups of spans share end seams with one another, but
+			// their rails are not sewn to the solids.
+			path := filepath.Join(t.TempDir(), "bridge.step")
+			if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cp := cad.NewDocument()
+			cp.Imported, err = Import(path, "step")
+			if err != nil {
+				t.Fatal("reimport faceted bridge", err)
+			}
+			reloaded := cp.Rebuild()
+			if err := cp.CheckGeometryHistory(reloaded); err != nil {
+				t.Fatal(err)
+			}
+			sheet := reloaded.SurfaceDisplay("import")
+			if len(reloaded.Bodies) != 2 || sheet == nil || len(sheet.FaceGroups) != patches || sheet.Triangles != 2*n ||
+				len(reloaded.Surfaces) != 1 || reloaded.Surfaces[0].BoundaryLoops != 2 {
+				t.Fatalf("lost bridge or solid topology, bodies %d, surfaces %d", len(reloaded.Bodies), len(reloaded.Surfaces))
+			}
+			assertRelNear(t, "imported strip area", sheet.Area, want, 1e-8)
+			assertRelNear(t, "imported solid volumes", reloaded.Volume, out.Readback.Volume, 1e-8)
+		}
 		if depth == 10 {
 			raw, err := d.Marshal()
 			if err != nil {
