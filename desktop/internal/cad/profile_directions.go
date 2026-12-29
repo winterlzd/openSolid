@@ -79,7 +79,7 @@ func (d *Document) limitVersion(f *Feature) int {
 			if seed.EndCondition == "upToNext" {
 				return 54
 			}
-			if sk := d.Sketch(seed.SketchID); sk != nil && seed.inclinedStop(sk.Plane) && !sk.hasCurvedLimitProfile() {
+			if sk := d.Sketch(seed.SketchID); sk != nil && seed.inclinedStop(sk.Plane) && (seed.Draft != 0 || !sk.hasCurvedLimitProfile()) {
 				return 54
 			}
 		}

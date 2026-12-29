@@ -48,10 +48,14 @@ func (s draftSlice) circle(center Vec2, radius, k float64) (Vec2, float64) {
 	return s.project(c).Sub(s.d.g.Scale(s.u * k * r)), r
 }
 
+func (d *inclinedDraft) sliceFrame(u float64) draftSlice {
+	q := math.Abs(d.k*u) * d.g.Len()
+	return draftSlice{d: d, u: u, w: math.Sqrt((1 - q) * (1 + q))}
+}
+
 func (d *inclinedDraft) slice(u float64) (draftSlice, error) {
 	t := d.k * u
-	q := math.Abs(t) * d.g.Len()
-	s := draftSlice{d: d, u: u, w: math.Sqrt((1 - q) * (1 + q))}
+	s := d.sliceFrame(u)
 	supports := make([]exactSeg, len(d.stock.edges))
 	for i, e := range d.stock.edges {
 		if e.kind == 1 {
@@ -75,11 +79,11 @@ func (d *inclinedDraft) slice(u float64) (draftSlice, error) {
 	return s, nil
 }
 
-func newInclinedDraft(pl Plane, ring []exactSeg, opts ExtrudeOptions, stop extrusionLimit) (inclinedDraft, error) {
-	d := inclinedDraft{stop: stop, sign: 1}
-	if len(ring) < 2 || len(ring) > max(maxConvexDraftWalls, maxArcDraftCuts+1) || opts.Midplane || opts.Both ||
+func inclinedDraftFrame(pl Plane, ref Vec2, opts ExtrudeOptions, stop extrusionLimit) (inclinedDraft, error) {
+	d := inclinedDraft{stop: stop, ref: ref, sign: 1}
+	if opts.Midplane || opts.Both ||
 		opts.Thin || opts.Draft2 != 0 || opts.Draft == 0 || math.Abs(opts.Draft) >= 45 || !isFinite(opts.Draft) {
-		return d, fmt.Errorf("倾斜圆弧拔模需要单向、非薄壁拉伸和有效凸轮廓")
+		return d, fmt.Errorf("倾斜拔模需要单向、非薄壁拉伸和有效的拔模角")
 	}
 	if opts.Reverse {
 		d.sign = -1
@@ -89,7 +93,6 @@ func newInclinedDraft(pl Plane, ring []exactSeg, opts ExtrudeOptions, stop extru
 		d.k = math.Abs(d.k)
 	}
 	d.k *= d.sign
-	d.ref, d.stock.edges = ring[0].p0, ring
 	axial := stop.normal.Dot(pl.Normal()) * d.sign
 	transverse := V2(stop.normal.Dot(pl.XDir), stop.normal.Dot(pl.YDir))
 	if !(transverse.Len() > 1e-9 && axial > math.Abs(d.k)*transverse.Len()+1e-9) {
@@ -97,6 +100,19 @@ func newInclinedDraft(pl Plane, ring []exactSeg, opts ExtrudeOptions, stop extru
 	}
 	d.g, d.dir = transverse.Scale(1/axial), transverse.Unit()
 	d.h = stop.point.Sub(pl.ToWorld(d.ref)).Dot(stop.normal) / axial
+	return d, nil
+}
+
+func newInclinedDraft(pl Plane, ring []exactSeg, opts ExtrudeOptions, stop extrusionLimit) (inclinedDraft, error) {
+	if len(ring) < 2 || len(ring) > max(maxConvexDraftWalls, maxArcDraftCuts+1) {
+		return inclinedDraft{}, fmt.Errorf("倾斜圆弧拔模的凸轮廓边数无效")
+	}
+	d, err := inclinedDraftFrame(pl, ring[0].p0, opts, stop)
+	if err != nil {
+		return d, err
+	}
+	d.stock.edges = ring
+	axial := stop.normal.Dot(pl.Normal()) * d.sign
 	base := inclinedSection{rings: profileRegion{ring}}
 	_, hi := base.projectedRange(d.ref, d.g)
 	if !isFinite(d.h) || (d.h-hi)*axial <= surfaceJoinTol {
