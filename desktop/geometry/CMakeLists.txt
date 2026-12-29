@@ -15,6 +15,7 @@ add_executable(opensolid-occt
     affine.cpp
     body_edit.cpp
     face_draft.cpp
+    convex_draft.cpp
     direct_faces.cpp
     dome.cpp
     rib.cpp
