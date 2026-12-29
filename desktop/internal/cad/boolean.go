@@ -72,15 +72,18 @@ func refineBooleanContext(ctx context.Context, a, b *Mesh, op boolOp) (*Mesh, bo
 		}
 	}
 
-	// Normalize copies so topology & orientation are valid.
-	ma := a.Clone()
-	ma.EnsureTopology("a")
-	ma.Orient()
-	mb := b.Clone()
-	mb.EnsureTopology("b")
-	mb.Orient()
-
-	eng := newCorefineEngine(ma, mb)
+	// The engine reads its inputs and assembles a separate output. Only
+	// normalization of a legacy or inverted input may write to the mesh.
+	input := func(m *Mesh, id string) *Mesh {
+		if len(m.FaceIDs) == len(m.Tris) && len(m.Faces) > 0 && m.SignedVolume() >= 0 {
+			return m
+		}
+		normalized := m.Clone()
+		normalized.EnsureTopology(id)
+		normalized.Orient()
+		return normalized
+	}
+	eng := newCorefineEngine(input(a, "a"), input(b, "b"))
 	eng.ctx = ctx
 	eng.intersectAll()
 	subA, subB := eng.retriangulate()
@@ -94,7 +97,7 @@ func refineBooleanContext(ctx context.Context, a, b *Mesh, op boolOp) (*Mesh, bo
 	return out, contact
 }
 
-// --- Vertex Pool with 27-neighbor spatial deduplication ---
+// --- Vertex pool with spatial deduplication ---
 
 type vertPool struct {
 	verts    []Vec3
@@ -111,22 +114,32 @@ func newVertPool(tol float64) *vertPool {
 	}
 }
 
-func (vp *vertPool) cell(v Vec3) [3]int64 {
-	inv := 1.0 / vp.cellSize
-	return [3]int64{
-		int64(math.Floor(v.X * inv)),
-		int64(math.Floor(v.Y * inv)),
-		int64(math.Floor(v.Z * inv)),
+// A half-cell spans 1.25 welding tolerances. An endpoint of this
+// interval in the same cell rules out that neighbour, even at a cell
+// boundary. Use the same rounding as for the point itself.
+func (vp *vertPool) cellRange(v float64) (cell, lo, hi int64) {
+	inv := 1 / vp.cellSize
+	center := math.Floor(v * inv)
+	lo, hi = -1, 1
+	if math.Floor((v-.5*vp.cellSize)*inv) == center {
+		lo = 0
 	}
+	if math.Floor((v+.5*vp.cellSize)*inv) == center {
+		hi = 0
+	}
+	return int64(center), lo, hi
 }
 
 func (vp *vertPool) intern(v Vec3) int {
-	c := vp.cell(v)
+	x, x0, x1 := vp.cellRange(v.X)
+	y, y0, y1 := vp.cellRange(v.Y)
+	z, z0, z1 := vp.cellRange(v.Z)
+	c := [3]int64{x, y, z}
 	best := -1
 	bestD2 := vp.tol2
-	for dx := int64(-1); dx <= 1; dx++ {
-		for dy := int64(-1); dy <= 1; dy++ {
-			for dz := int64(-1); dz <= 1; dz++ {
+	for dx := x0; dx <= x1; dx++ {
+		for dy := y0; dy <= y1; dy++ {
+			for dz := z0; dz <= z1; dz++ {
 				nc := [3]int64{c[0] + dx, c[1] + dy, c[2] + dz}
 				for _, id := range vp.buckets[nc] {
 					d := vp.verts[id].Sub(v)
@@ -188,13 +201,12 @@ type corefineEngine struct {
 
 func newCorefineEngine(ma, mb *Mesh) *corefineEngine {
 	pool := newVertPool(1e-7)
-	buildTris := func(m *Mesh) ([]triData, map[edgeKey]bool) {
+	buildTris := func(m *Mesh) []triData {
 		out := make([]triData, len(m.Tris))
 		vmap := make([]int, len(m.Verts))
 		for i, v := range m.Verts {
 			vmap[i] = pool.intern(v)
 		}
-		edgeFaces := make(map[edgeKey][]int, len(m.Tris)*2)
 		for i, t := range m.Tris {
 			va, vb, vc := vmap[t[0]], vmap[t[1]], vmap[t[2]]
 			pa, pb, pc := pool.verts[va], pool.verts[vb], pool.verts[vc]
@@ -217,24 +229,10 @@ func newCorefineEngine(ma, mb *Mesh) *corefineEngine {
 				v: [3]int{va, vb, vc}, normal: n, w: n.Dot(pa),
 				min: mn, max: mx, faceID: fid,
 			}
-			for k := 0; k < 3; k++ {
-				ek := makeEdgeKey(out[i].v[k], out[i].v[(k+1)%3])
-				edgeFaces[ek] = append(edgeFaces[ek], i)
-			}
 		}
-		internal := make(map[edgeKey]bool)
-		for ek, fl := range edgeFaces {
-			if len(fl) == 2 {
-				n0, n1 := out[fl[0]].normal, out[fl[1]].normal
-				if n0.Len() > 0.5 && n1.Len() > 0.5 && n0.Dot(n1) > 1-1e-5 {
-					internal[ek] = true
-				}
-			}
-		}
-		return out, internal
+		return out
 	}
-	ta, intA := buildTris(ma)
-	tb, intB := buildTris(mb)
+	ta, tb := buildTris(ma), buildTris(mb)
 	return &corefineEngine{
 		ctx:       context.Background(),
 		pool:      pool,
@@ -242,8 +240,6 @@ func newCorefineEngine(ma, mb *Mesh) *corefineEngine {
 		mb:        mb,
 		trisA:     ta,
 		trisB:     tb,
-		internalA: intA,
-		internalB: intB,
 		edgePtsA:  make(map[edgeKey][]int),
 		edgePtsB:  make(map[edgeKey][]int),
 		seamEdges: make(map[edgeKey]bool),
@@ -296,6 +292,14 @@ func (e *corefineEngine) intersectFaces(selected map[TopoID]bool) {
 			return
 		}
 		ta := &e.trisA[ia]
+		// A's minimum X only increases. A leading B triangle entirely
+		// to its left can never participate again. Preserve sweep order.
+		for len(activeB) > 0 && e.trisB[activeB[0]].max.X+eps < ta.min.X {
+			activeB = activeB[1:]
+			if len(activeB)%256 == 0 && e.ctx.Err() != nil {
+				return
+			}
+		}
 		for i, ib := range activeB {
 			if i%256 == 0 && e.ctx.Err() != nil {
 				return
@@ -441,7 +445,7 @@ type planeInterval struct {
 }
 
 func triPlaneClipInterval(pool *vertPool, td *triData, d [3]float64, dir Vec3, eps float64) (planeInterval, bool) {
-	var pts []Vec3
+	pts := make([]Vec3, 0, 3)
 	for k := 0; k < 3; k++ {
 		if math.Abs(d[k]) <= eps {
 			pts = append(pts, pool.verts[td.v[k]])
@@ -473,7 +477,28 @@ func triPlaneClipInterval(pool *vertPool, td *triData, d [3]float64, dir Vec3, e
 	return planeInterval{t0: minT, t1: maxT, p0: pMin, p1: pMax}, true
 }
 
+// Interior diagonals matter only for coplanar pairs. Use the welded
+// vertex indices and exclude open and multiply incident edges.
+func coplanarDiagonals(tris []triData) map[edgeKey]bool {
+	edges := indexTriangleEdges(len(tris), func(i int) Tri { return tris[i].v })
+	internal := make(map[edgeKey]bool)
+	for _, edge := range edges {
+		if edge.second < 0 || edge.multiple {
+			continue
+		}
+		n0, n1 := tris[edge.first].normal, tris[edge.second].normal
+		if n0.Len() > .5 && n1.Len() > .5 && n0.Dot(n1) > 1-1e-5 {
+			internal[makeEdgeKey(edge.a, edge.b)] = true
+		}
+	}
+	return internal
+}
+
 func (e *corefineEngine) intersectCoplanar(ia, ib int) {
+	if e.internalA == nil {
+		e.internalA = coplanarDiagonals(e.trisA)
+		e.internalB = coplanarDiagonals(e.trisB)
+	}
 	ta := &e.trisA[ia]
 	tb := &e.trisB[ib]
 	pl := PlaneFromNormal(e.pool.verts[ta.v[0]], ta.normal)
@@ -569,7 +594,7 @@ func (e *corefineEngine) retriangulate() ([]subTri, []subTri) {
 }
 
 func (e *corefineEngine) subdivideMesh(tris []triData, edgePts map[edgeKey][]int) []subTri {
-	var out []subTri
+	out := make([]subTri, 0, len(tris))
 	for i := range tris {
 		if e.ctx.Err() != nil {
 			return nil
@@ -597,11 +622,36 @@ func (e *corefineEngine) subdivideMesh(tris []triData, edgePts map[edgeKey][]int
 	return out
 }
 
+// registerPointOnTri keeps one copy of each split. Adjacent triangles
+// can visit this edge in opposite directions, so sort only private lists.
+func (e *corefineEngine) orderedEdgeSplits(points map[edgeKey][]int, u, v int) []int {
+	splits := points[makeEdgeKey(u, v)]
+	if len(splits) == 0 {
+		return nil
+	}
+	pu := e.pool.verts[u]
+	uv := e.pool.verts[v].Sub(pu)
+	l2 := uv.Dot(uv)
+	if !(l2 >= 1e-16) {
+		return nil
+	}
+	if len(splits) == 1 {
+		return splits
+	}
+	splits = slices.Clone(splits)
+	sort.Slice(splits, func(i, j int) bool {
+		ti := e.pool.verts[splits[i]].Sub(pu).Dot(uv) / l2
+		tj := e.pool.verts[splits[j]].Sub(pu).Dot(uv) / l2
+		return ti < tj
+	})
+	return splits
+}
+
 // subdivideTri performs exact 2D planar arrangement subdivision of a single triangle
 // along its shared boundary edge splits, interior vertices, and constrained segments.
 func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) [][3]int {
 	pl := PlaneFromNormal(e.pool.verts[td.v[0]], td.normal)
-	pts2 := make(map[int]Vec2, 32)
+	pts2 := make(map[int]Vec2)
 	p2 := func(id int) Vec2 {
 		if v, ok := pts2[id]; ok {
 			return v
@@ -625,39 +675,24 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 	}
 	triArea := triArea2 * 0.5
 
-	// 1. Build boundary edges (preserving shared edge split vertices in sorted order).
-	var boundarySegs []triSeg
-	boundSet := make(map[edgeKey]bool)
-	for k := 0; k < 3; k++ {
-		u, v := vOrder[k], vOrder[(k+1)%3]
-		ek := makeEdgeKey(u, v)
-		splits := edgePts[ek]
-		pu, pv := e.pool.verts[u], e.pool.verts[v]
-		uv := pv.Sub(pu)
-		l2 := uv.Dot(uv)
-		chain := []int{u}
-		if len(splits) > 0 && l2 >= 1e-16 {
-			sorted := append([]int{}, splits...)
-			sort.Slice(sorted, func(i, j int) bool {
-				ti := e.pool.verts[sorted[i]].Sub(pu).Dot(uv) / l2
-				tj := e.pool.verts[sorted[j]].Sub(pu).Dot(uv) / l2
-				return ti < tj
-			})
-			for _, sv := range sorted {
-				if sv != u && sv != v {
-					_ = p2(sv)
-					chain = appendUniqueInt(chain, sv)
-				}
+	// 1. Boundary segments take precedence over coincident cuts.
+	allEdges := make(map[edgeKey]triSeg)
+	boundary := func(a, b int) {
+		if a != b {
+			allEdges[makeEdgeKey(a, b)] = triSeg{a, b}
+		}
+	}
+	for k, u := range vOrder {
+		v := vOrder[(k+1)%3]
+		prev := u
+		for _, sv := range e.orderedEdgeSplits(edgePts, u, v) {
+			if sv != u && sv != v {
+				_ = p2(sv)
+				boundary(prev, sv)
+				prev = sv
 			}
 		}
-		chain = append(chain, v)
-		for i := 0; i+1 < len(chain); i++ {
-			a, b := chain[i], chain[i+1]
-			if a != b {
-				boundarySegs = append(boundarySegs, triSeg{a, b})
-				boundSet[makeEdgeKey(a, b)] = true
-			}
-		}
+		boundary(prev, v)
 	}
 
 	// 2. Deduplicate interior segments and skip any that coincide with boundary edges.
@@ -668,7 +703,7 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 			continue
 		}
 		ek := makeEdgeKey(s.a, s.b)
-		if boundSet[ek] || seenSeg[ek] {
+		if _, onBoundary := allEdges[ek]; onBoundary || seenSeg[ek] {
 			continue
 		}
 		seenSeg[ek] = true
@@ -731,85 +766,92 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 		}
 	}
 
-	allEdgeMap := make(map[edgeKey]triSeg)
-	for _, bs := range boundarySegs {
-		allEdgeMap[makeEdgeKey(bs.a, bs.b)] = bs
+	interior := func(a, b int) {
+		if a == b {
+			return
+		}
+		key := makeEdgeKey(a, b)
+		if _, exists := allEdges[key]; !exists {
+			allEdges[key] = triSeg{a, b}
+		}
 	}
 	for i, s := range rawInt {
-		a0, a1 := p2(s.a), p2(s.b)
-		da := a1.Sub(a0)
-		ts := []float64{0, 1}
-		ts = append(ts, intSplits[i]...)
-		ts = sortFloatsUnique(ts, 1e-6)
-		chain := make([]int, len(ts))
-		chain[0] = s.a
-		chain[len(ts)-1] = s.b
-		for k := 1; k+1 < len(ts); k++ {
-			vid := e.pool.intern(pl.ToWorld(a0.Add(da.Scale(ts[k]))))
-			_ = p2(vid)
-			chain[k] = vid
-		}
-		for k := 0; k+1 < len(chain); k++ {
-			u, v := chain[k], chain[k+1]
-			if u == v {
-				continue
-			}
-			ek := makeEdgeKey(u, v)
-			if _, exists := allEdgeMap[ek]; !exists {
-				allEdgeMap[ek] = triSeg{u, v}
+		prev := s.a
+		if len(intSplits[i]) != 0 {
+			a := p2(s.a)
+			da := p2(s.b).Sub(a)
+			ts := sortFloatsUnique(append([]float64{0, 1}, intSplits[i]...), 1e-6)
+			for _, t := range ts[1 : len(ts)-1] {
+				vid := e.pool.intern(pl.ToWorld(a.Add(da.Scale(t))))
+				_ = p2(vid)
+				interior(prev, vid)
+				prev = vid
 			}
 		}
+		interior(prev, s.b)
 	}
 
 	// 4. Build 2D DCEL over all edges inside T and extract all minimal planar faces!
-	var edges []triSeg
-	for _, s := range allEdgeMap {
+	edges := make([]triSeg, 0, len(allEdges))
+	for _, s := range allEdges {
 		edges = append(edges, s)
 	}
 	// Deterministic ordering for reproducible meshes.
-	sort.Slice(edges, func(i, j int) bool {
-		if edges[i].a != edges[j].a {
-			return edges[i].a < edges[j].a
+	slices.SortFunc(edges, func(a, b triSeg) int {
+		if a.a != b.a {
+			return cmp.Compare(a.a, b.a)
 		}
-		return edges[i].b < edges[j].b
+		return cmp.Compare(a.b, b.b)
 	})
 
 	type dcelHE struct {
-		from, to int
-		ang      float64
-		visited  bool
+		from, next int
+		ang        float64
+		visited    bool
 	}
 	hes := make([]dcelHE, 0, len(edges)*2)
-	outHE := make(map[int][]int)
+	outHE := make(map[int][]int, len(pts2))
+	// Boundary vertices usually have degree two or three. Share storage
+	// for their outgoing edges and let higher-degree vertices grow.
+	links := make([]int, 3*len(pts2))
+	addOutgoing := func(v, h int) {
+		list := outHE[v]
+		if list == nil && len(links) >= 3 {
+			list, links = links[:0:3], links[3:]
+		}
+		outHE[v] = append(list, h)
+	}
 	for _, seg := range edges {
 		pa, pb := p2(seg.a), p2(seg.b)
 		if pa.Dist(pb) < 1e-10 {
 			continue
 		}
 		h0 := len(hes)
-		hes = append(hes, dcelHE{from: seg.a, to: seg.b, ang: pb.Sub(pa).Angle()})
+		hes = append(hes, dcelHE{from: seg.a, ang: pb.Sub(pa).Angle()})
 		h1 := len(hes)
-		hes = append(hes, dcelHE{from: seg.b, to: seg.a, ang: pa.Sub(pb).Angle()})
-		outHE[seg.a] = append(outHE[seg.a], h0)
-		outHE[seg.b] = append(outHE[seg.b], h1)
+		hes = append(hes, dcelHE{from: seg.b, ang: pa.Sub(pb).Angle()})
+		addOutgoing(seg.a, h0)
+		addOutgoing(seg.b, h1)
 	}
 
-	posInOut := make([]int, len(hes))
 	for _, list := range outHE {
-		sort.Slice(list, func(i, j int) bool {
-			return hes[list[i]].ang < hes[list[j]].ang
+		slices.SortFunc(list, func(i, j int) int {
+			a, b := hes[i].ang, hes[j].ang
+			if a < b {
+				return -1
+			}
+			if a > b {
+				return 1
+			}
+			return 0
 		})
-		for idx, hid := range list {
-			posInOut[hid] = idx
+		// The incoming twin continues along the preceding outgoing
+		// edge in angular order. Resolve that link once per half-edge.
+		prev := list[len(list)-1]
+		for _, hid := range list {
+			hes[hid^1].next = prev
+			prev = hid
 		}
-	}
-	nextHE := func(h int) int {
-		twin := h ^ 1
-		v := hes[h].to
-		list := outHE[v]
-		idx := posInOut[twin]
-		prev := (idx - 1 + len(list)) % len(list)
-		return list[prev]
 	}
 
 	type dcelFace struct {
@@ -820,12 +862,15 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 	var posFaces []dcelFace
 	var holeFaces []dcelFace
 
+	// A half-edge is visited at most once, so all loop coordinates and
+	// their original vertex IDs fit in one pair of arrays.
+	ids := make([]int, 0, len(hes))
+	pts := make([]Vec2, 0, len(hes))
 	for start := range hes {
 		if hes[start].visited {
 			continue
 		}
-		var ids []int
-		var pts []Vec2
+		begin := len(ids)
 		cur := start
 		guard := 0
 		closed := false
@@ -838,29 +883,33 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 			hes[cur].visited = true
 			ids = append(ids, hes[cur].from)
 			pts = append(pts, p2(hes[cur].from))
-			cur = nextHE(cur)
+			cur = hes[cur].next
 		}
-		if !closed || len(ids) < 3 {
+		if !closed || len(ids)-begin < 3 {
 			continue
 		}
-		sa := SignedArea(pts)
+		sa := SignedArea(pts[begin:])
+		face := dcelFace{ids: slices.Clip(ids[begin:]), pts: slices.Clip(pts[begin:]), area: sa}
 		if math.Abs(sa) < 1e-10 {
 			continue // degenerate zero-area spike/whisker loop
 		}
 		if sa > 0 {
-			posFaces = append(posFaces, dcelFace{ids: ids, pts: pts, area: sa})
+			posFaces = append(posFaces, face)
 		} else {
 			// Skip the unique outer infinite face (which encloses the entire triangle T,
 			// area ~= -triArea and shares all boundary edges of T); keep interior CW holes!
 			isInfiniteOuter := math.Abs(math.Abs(sa)-triArea) < 1e-4*math.Max(triArea, 1)
 			if !isInfiniteOuter {
-				holeFaces = append(holeFaces, dcelFace{ids: ids, pts: pts, area: sa})
+				holeFaces = append(holeFaces, face)
 			}
 		}
 	}
 
 	// Nest any CW interior holes inside their smallest enclosing CCW face.
-	faceHoles := make([][]dcelFace, len(posFaces))
+	var faceHoles [][]dcelFace
+	if len(holeFaces) > 0 {
+		faceHoles = make([][]dcelFace, len(posFaces))
+	}
 	for _, hf := range holeFaces {
 		probe := loopInteriorProbe(hf.pts)
 		bestIdx := -1
@@ -879,42 +928,45 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 	// Triangulate each (outer CCW face + its enclosed CW holes), mapping 2D coords back to global vertex IDs!
 	var out [][3]int
 	for fi, pf := range posFaces {
-		// Build exact coord -> global vertex ID lookup for this face's vertices.
-		idByCoord := make([]struct {
-			p  Vec2
-			id int
-		}, 0, len(pf.ids)+16)
-		for k, id := range pf.ids {
-			idByCoord = append(idByCoord, struct {
-				p  Vec2
-				id int
-			}{pf.pts[k], id})
-		}
-		loops := [][]Vec2{pf.pts}
-		for _, hf := range faceHoles[fi] {
-			loops = append(loops, hf.pts)
-			for k, id := range hf.ids {
-				idByCoord = append(idByCoord, struct {
-					p  Vec2
-					id int
-				}{hf.pts[k], id})
+		// Loop orientation was already established by the DCEL. With
+		// no holes the original outer polygon is ready for ear clipping.
+		poly := pf.pts
+		var holes []dcelFace
+		if faceHoles != nil {
+			holes = faceHoles[fi]
+			if len(holes) > 0 {
+				rings := make([][]Vec2, len(holes))
+				for i, h := range holes {
+					rings[i] = h.pts
+				}
+				poly = bridgeHoles(poly, rings)
 			}
 		}
+		// Preserve the nearest-vertex tie break, outer loop before holes.
 		lookupID := func(q Vec2) int {
-			bestID := -1
-			bestD2 := math.Inf(1)
-			for _, item := range idByCoord {
-				d := item.p.Sub(q)
-				if d2 := d.Dot(d); d2 < bestD2 {
-					bestD2 = d2
-					bestID = item.id
+			bestID, bestD2 := -1, math.Inf(1)
+			scan := func(face dcelFace) {
+				for i, p := range face.pts {
+					d := p.Sub(q)
+					if d2 := d.Dot(d); d2 < bestD2 {
+						bestID, bestD2 = face.ids[i], d2
+						if d2 == 0 {
+							return
+						}
+					}
 				}
+			}
+			scan(pf)
+			for _, hf := range holes {
+				if bestD2 == 0 {
+					break
+				}
+				scan(hf)
 			}
 			return bestID
 		}
-		tris2 := triangulateLoops(loops)
-		for _, t2 := range tris2 {
-			i0, i1, i2 := lookupID(t2[0]), lookupID(t2[1]), lookupID(t2[2])
+		for _, t2 := range earClip(poly) {
+			i0, i1, i2 := lookupID(poly[t2[0]]), lookupID(poly[t2[1]]), lookupID(poly[t2[2]])
 			if i0 >= 0 && i1 >= 0 && i2 >= 0 && i0 != i1 && i1 != i2 && i0 != i2 {
 				out = append(out, [3]int{i0, i1, i2})
 			}
@@ -1025,16 +1077,20 @@ func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) (*M
 		return nil, false
 	}
 	// Mark edges shared across subA and subB as boundary seams.
-	edgesA := make(map[edgeKey]bool, len(subA)*2)
-	for _, t := range subA {
-		for k := 0; k < 3; k++ {
-			edgesA[makeEdgeKey(t.v[k], t.v[(k+1)%3])] = true
+	small, large := subA, subB
+	if len(small) > len(large) {
+		small, large = large, small
+	}
+	edges := make(map[edgeKey]bool, len(small)*2)
+	for _, t := range small {
+		for k, a := range t.v {
+			edges[makeEdgeKey(a, t.v[(k+1)%3])] = true
 		}
 	}
-	for _, t := range subB {
+	for _, t := range large {
 		for k := 0; k < 3; k++ {
 			ek := makeEdgeKey(t.v[k], t.v[(k+1)%3])
-			if edgesA[ek] {
+			if edges[ek] {
 				e.seamEdges[ek] = true
 			}
 		}
@@ -1046,9 +1102,13 @@ func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) (*M
 		return nil, false
 	}
 
+	// compactMesh copies only the retained vertices from the pool.
+	n := len(subA) + len(subB)
 	out := &Mesh{
-		Verts: append([]Vec3{}, e.pool.verts...),
-		Faces: make(map[TopoID]FaceSurface),
+		Verts:   e.pool.verts,
+		Tris:    make([]Tri, 0, n),
+		FaceIDs: make([]TopoID, 0, n),
+		Faces:   make(map[TopoID]FaceSurface, len(e.ma.Faces)+len(e.mb.Faces)),
 	}
 	copyFaces := func(src *Mesh, invert bool) {
 		for id, sf := range src.Faces {
@@ -1269,27 +1329,16 @@ func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri) []patchC
 		}
 	}
 
-	// Build non-seam adjacency among non-coplanar triangles to classify connected patches in O(1) winding calls!
-	edgeTris := make(map[edgeKey][]int, len(tris)*2)
-	for i, t := range tris {
-		if isCoplanar[i] {
-			continue
-		}
-		for k := 0; k < 3; k++ {
-			ek := makeEdgeKey(t.v[k], t.v[(k+1)%3])
-			if !e.seamEdges[ek] {
-				edgeTris[ek] = append(edgeTris[ek], i)
-			}
-		}
-	}
-
+	// Coplanar faces and seams separate the winding-number patches.
+	fans := indexTriangleFans(len(tris), func(i int) Tri { return tris[i].v }, isCoplanar, e.seamEdges)
 	visited := make([]bool, len(tris))
+	queue := make([]int, 0, len(tris))
 	for seed := range tris {
 		if isCoplanar[seed] || visited[seed] {
 			continue
 		}
 		// Flood-fill patch.
-		queue := []int{seed}
+		queue = append(queue[:0], seed)
 		visited[seed] = true
 		bestTri := seed
 		bestArea := -1.0
@@ -1306,11 +1355,7 @@ func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri) []patchC
 				bestTri = cur
 			}
 			for k := 0; k < 3; k++ {
-				ek := makeEdgeKey(t.v[k], t.v[(k+1)%3])
-				if e.seamEdges[ek] {
-					continue
-				}
-				for _, nb := range edgeTris[ek] {
+				for nb := range fans.triangles(cur, k) {
 					if !visited[nb] {
 						visited[nb] = true
 						queue = append(queue, nb)
@@ -1375,12 +1420,17 @@ func compactMesh(m *Mesh) *Mesh {
 	for i := range used {
 		used[i] = -1
 	}
-	out := &Mesh{
-		Faces: m.Faces,
-	}
+	out := &Mesh{Faces: m.Faces}
 	for ti, t := range m.Tris {
 		if t[0] == t[1] || t[1] == t[2] || t[0] == t[2] {
 			continue
+		}
+		if out.Tris == nil {
+			out.Verts = make([]Vec3, 0, min(len(m.Verts), len(m.Tris)*3))
+			out.Tris = make([]Tri, 0, len(m.Tris))
+			if ti < len(m.FaceIDs) {
+				out.FaceIDs = make([]TopoID, 0, min(len(m.Tris), len(m.FaceIDs)))
+			}
 		}
 		var nt Tri
 		for k := 0; k < 3; k++ {
