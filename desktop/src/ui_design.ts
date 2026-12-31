@@ -24,6 +24,12 @@ export function configurationLocked(snap: Snapshot, editing: boolean) {
   return snap.docType !== "part" || !snap.design || !!snap.sketch || !!snap.sketch3d || !!snap.rollbackAfter || editing;
 }
 
+// Other dialogs share the design-dialog styles. Only this editor owns a
+// configuration trial and needs to block native input until it closes.
+export function activeConfigEditor() {
+  return document.querySelector<HTMLDialogElement>("dialog[data-config-editor][open]");
+}
+
 export function renderConfigPanel(host: HTMLElement, snap: Snapshot, actions: DesignActions, editing: boolean) {
   const state = snap.design;
   if (snap.docType !== "part" || !state) {
@@ -86,9 +92,10 @@ export async function openConfigEditor(mode: EditorMode, snap: Snapshot, state: 
   const title = { create: "添加配置", set: "编辑配置与方程", delete: "删除活动配置", import_csv: "编辑设计表" }[mode];
   const dialog = document.createElement("dialog");
   dialog.className = "design-dialog";
+  dialog.dataset.configEditor = mode;
   dialog.setAttribute("aria-labelledby", "design-title");
   const csv = mode === "import_csv" ? await actions.currentCSV() : "";
-  if (document.querySelector(".design-dialog[open]")) return;
+  if (document.querySelector("dialog[open]")) return;
   const content = mode === "delete"
     ? `<p>${namedMessage("删除「{name}」并切换到首个剩余配置？此操作可以撤销。", name)}</p>`
     : mode === "import_csv"

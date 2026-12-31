@@ -32,7 +32,7 @@ import { newAxisDraft, axisPick, axisFields, axisHint, axisInput, axisFieldPatch
 import { renderRefAxisPanel } from "./ui_ref_axis";
 import { datumItem } from "./datum_overlay";
 import { showHistory } from "./ui_history";
-import { configurationLocked, openConfigEditor, renderConfigPanel, type DesignActions } from "./ui_design";
+import { activeConfigEditor, configurationLocked, openConfigEditor, renderConfigPanel, type DesignActions } from "./ui_design";
 import { applyAppSettings, getAppSettings, sketchPreferences, gbViewsEnabled, onAppSettingsChange, openSettingsModal } from "./settings";
 import { isStandardPlane, sideLabel, sidePlane, sideView, standardPlane } from "./standard_planes";
 import { Sketch3DController, relationChoices3D, renderSketch3DPanel, renderSketchAdvPM, type SketchAdvPMKind } from "./sketch3d"; // port-sketch3d
@@ -2607,7 +2607,7 @@ function apply(nextRaw: Snapshot) {
     flatViewSequence++;
     closeFlatView?.();
   }
-  if (snap?.docId !== next.docId) document.querySelector<HTMLDialogElement>(".design-dialog[open]")?.close();
+  if (snap?.docId !== next.docId) activeConfigEditor()?.close();
   if (revised) document.querySelector<HTMLDialogElement>(".travel-dialog[open]")?.close();
   if (revised) document.querySelector<HTMLDialogElement>(".cam-dialog[open]")?.close();
   if (revised && (asmPanel === "asmMass" || evalPanel === "mass")) {
@@ -10987,7 +10987,7 @@ async function sendNativeState(){
     confirmAt:confirmationMode() !== "none" ? confirmAtCursor : null,
     renderItems, rollbackAfter:snap.rollbackAfter,
     filters:filterBarOpen?filters?.kinds.map(id=>({id,label:filterLabels[id],selected:filters.has(id)})):[],
-    configLocked: configurationLocked(snap, !!draft || !!evalPanel) || !!document.querySelector(".design-dialog[open]"),
+    configLocked: configurationLocked(snap, !!draft || !!evalPanel) || !!activeConfigEditor(),
     configs:snap.design?.configurations?.map(a=>({id:a.id,label:a.name,selected:a.id===snap?.design?.activeId})),
     dimensions:[...dimensions,...(snap.modelDimensions??[]).map(a=>({id:a.spec.id,kind:"model",label:a.label}))],
     materials:evalPanel==="material"?materialsCache?.map(m=>({id:m.id,label:m.nameZh})):[],
@@ -11013,7 +11013,7 @@ function visibleRenderItems(doc:SnapshotEx) {
 async function nativeAction({kind,id,value}:NativeAction){
   if (kind === "workspaceTheme" && typeof value === "boolean") { setWindowsWorkspaceTheme(value); return; }
   if(kind === "settings") { applySettingsEdits(value); return; }
-  if(!snap||openingDocument||externalOpens||document.querySelector(".design-dialog[open]"))return;
+  if(!snap||openingDocument||externalOpens||activeConfigEditor())return;
   if (kind === "command" && id === "view:orient") {
     openViewOrientation(value ? () => ({ x: innerWidth - value.fromRight, y: value.top }) : undefined);
     return;
@@ -11035,7 +11035,7 @@ async function nativeAction({kind,id,value}:NativeAction){
     case "filter":{const f=activeFilterSet();const k=f?.kinds.find(k=>k===id);if(k)f?.toggle(k);else f?.clear();refreshFilters();break}
     case "config":
     case "design": {
-      if (!snap.design || value?.docID !== snap.docId || value?.revision !== snap.revision ||
+      if (!snap.design || document.querySelector("dialog[open]") || value?.docID !== snap.docId || value?.revision !== snap.revision ||
           configurationLocked(snap, !!draft || !!evalPanel)) break;
       const actions = designActions(snap);
       if (kind === "config") {

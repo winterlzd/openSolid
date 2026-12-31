@@ -478,7 +478,11 @@ async function canvasReferences() {
 
   await send("manager","config");
   await send("design","set",guard);
-  const editor = page.locator("dialog.design-dialog");
+  const editor = page.locator('dialog[data-config-editor="set"]');
+  // Native unit changes normally invalidate an open travel check. A configuration
+  // editor instead owns uncommitted inputs and must block the same event.
+  await page.waitForFunction(()=>window.workspace.configLocked);
+  await send("units","IPS");
   await editor.locator("[data-search]").fill(point.id+".X");
   await editor.locator(".design-params label:visible input").fill("25");
   await editor.locator("[data-preview]").click();
@@ -524,6 +528,9 @@ async function canvasReferences() {
   assert.equal(created.refPlanes[0].input.pointIds[0],point.id);
   assert.equal(created.refPlanes[0].origin.z,6);
   assert.equal(created.refAxes[0].input.kind,"pointNormal");
+  await send("units","IPS");
+  await page.waitForFunction(rev=>window.workspace.revision===rev,created.revision+1);
+  assert.equal((await rpc("State")).units,"in");
   console.log("desktop canvas",axis.id,created.refPlanes[0].id);
 }
 
