@@ -412,7 +412,7 @@ func rimCorner(p Vec3, faces [3]*FaceGroup, opposite [3]*EdgeGroup) TopoID {
 	}
 	cap := faces[capIndex]
 	joint := opposite[capIndex]
-	if cap.FeatureID == "" || joint.CurveKind != "line" && joint.CurveKind != "polyline" {
+	if cap.FeatureID == "" || !isProfileJoint(joint) {
 		return ""
 	}
 	i, j := (capIndex+1)%3, (capIndex+2)%3

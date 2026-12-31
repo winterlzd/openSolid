@@ -757,6 +757,12 @@ func extractLogicalEdges(out *Tessellation, m *Mesh, order []int, normals []Vec3
 			exactArc := false
 			if branches != nil && !generators || first.splineWall && second.profileCap || second.splineWall && first.profileCap {
 				kind, center, norm, radius = "polyline", Vec3{}, Vec3{}, 0
+				if len(branches) == 2 && !ambiguous && (branches[ci] == "@j+" || branches[ci] == "@j-") {
+					if rim := crescentRim(pts, first, second); rim != nil {
+						kind, ellipse, length = "ellipseArc", rim, rim.length
+						center, norm = rim.center, rim.u.Cross(rim.v).Unit()
+					}
+				}
 			} else if rim, inclined := inclinedProfileRim(pts, first, second); inclined {
 				kind, center, norm, radius = "polyline", Vec3{}, Vec3{}, 0
 				if rim != nil {
