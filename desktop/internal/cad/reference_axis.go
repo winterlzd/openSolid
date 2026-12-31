@@ -233,6 +233,11 @@ func (b *BuildResult) updateDatumAxis(axis *EdgeRef, owner string, saved **Datum
 }
 
 func (d *Document) refreshFeatureReferences(f *Feature, res *BuildResult) error {
+	if f.TargetDatumID != "" {
+		if err := d.refreshDatumStop(f, res); err != nil {
+			return err
+		}
+	}
 	if err := d.refreshWeldmentReferences(f, res); err != nil {
 		return err
 	}

@@ -268,6 +268,7 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 			}
 		}
 		link(f.ID, f.TrimPlane)
+		link(f.ID, f.TargetDatumID)
 		if f.Kind == FeatCircular {
 			link(f.ID, f.Axis)
 		}

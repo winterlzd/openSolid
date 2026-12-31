@@ -10,7 +10,7 @@ import { connectedItems, mergeModelSelection, type ConnectedKind } from "./model
 import "./macos.css";
 import { filterKeys, filterLabels, renderFilterBar } from "./selection_filters";
 import { defaultCut, pickableProfiles, regionPatch, selectedCells, sketchPlane } from "./extrude_regions";
-import { extrusionInput, extrusionTarget, extrusionVertexMarker, missingLimit, pickingLimit } from "./extrusion_limits";
+import { chooseDatumStop, extrusionInput, extrusionTarget, extrusionVertexMarker, missingLimit, pickingLimit } from "./extrusion_limits";
 import "./windows.css";
 import "./cad-popups.css";
 import { dismissLaunchSplash, initMacOSUI, markUserScenePresetOverride } from "./macos_ui";
@@ -849,14 +849,14 @@ const vp = new Viewport(canvas, overlay, {
           showToast(t("在视口单击实体边线的端点"), true);
           return;
         }
-        draft = { ...draft, targetVertex: item.edgeRef, targetFaces: undefined };
+        draft = { ...draft, targetVertex: item.edgeRef, targetFaces: undefined, targetDatumId: undefined };
       } else {
         const face = snap.bodies.find(b => b.id === item?.bodyId)?.faceGroups?.find(f => f.topoId === item?.topoId);
         if (item?.kind !== "face" || !item.faceRef || !item.topoId || !face?.planar) {
           showToast(t("在视口单击实体上的平面"), true);
           return;
         }
-        draft = { ...draft, targetFaces: [{ ...item.faceRef, topoId: item.topoId }], targetVertex: undefined };
+        draft = { ...draft, targetFaces: [{ ...item.faceRef, topoId: item.topoId }], targetVertex: undefined, targetDatumId: undefined };
       }
       applyViewportSelection([item], true);
       schedulePreview();
@@ -1842,6 +1842,14 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
   }
 
   if (!draft) return;
+  const stop = pickingLimit(draft);
+  if (pick && (stop === "vertex" && pick.kind === "refPoint" ||
+      stop === "face" && (pick.kind === "refFrame" || pick.kind === "plane"))) {
+    draft = { ...draft, ...chooseDatumStop(pick.planeKey ?? pick.id) };
+    schedulePreview();
+    renderProps();
+    return;
+  }
   if (["surfaceTrim","surfaceExtend","surfaceOffset","surfaceUntrim","thicken"].includes(draft.kind)) {
     if (pick?.kind === "surface" && pick.id !== draft.editingFeatureId) {
       if (draft.kind === "thicken" && (!snap || !canThicken(snap,pick.id))) return;
@@ -3488,6 +3496,7 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
       if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
         void selectSketchPlane(planeSupport(id));
       }
+      if (draft && pickingLimit(draft) === "face") routeSelectionToActivePanel(vpSelection);
       if (evalPanel === "refPlane") {
         refPlaneDraft = { ...refPlaneDraft, base: id, baseFace: undefined };
         renderProps();
@@ -3861,8 +3870,8 @@ async function inspectExact(density: number, frame: string, indices?: number[]) 
 
 function renderProps() {
   if (!snap) return;
-  const stop = snap.docType === "part" && !snap.sketch && !snap.sketch3d ? extrusionVertexMarker(draft, snap.features) : null;
-  vp.setExtrusionStop(stop, stop ? t("终止顶点") : "");
+  const stop = snap.docType === "part" && !snap.sketch && !snap.sketch3d ? extrusionVertexMarker(draft, snap.features, snap) : null;
+  vp.setExtrusionStop(stop, stop ? (draft?.targetDatumId ? t("终止参考点") : t("终止顶点")) : "");
   if(nativeCanvas){nativeHandlers={};scheduleNative()}
   const panel = nativeCanvas ? null! : $("#panel-props");
   const units = currentUnits();
@@ -4252,7 +4261,7 @@ function renderProps() {
           selectedFace = null;
           vp.setSelection([]);
         }
-        if (draft?.kind === "extrude" && ("endCondition" in patch || "targetFaces" in patch || "targetVertex" in patch)) {
+        if (draft?.kind === "extrude" && ("endCondition" in patch || "targetFaces" in patch || "targetDatumId" in patch || "targetVertex" in patch)) {
           vpSelection = [];
           selectedFace = null;
           selectedEdges = [];
@@ -5092,7 +5101,7 @@ function showPlasticReport(message:string,warn=false) {
 }
 
 function parameterPreviewReady(d:FeatureDraft) {
-  if (missingLimit(d)) return false;
+  if (missingLimit(d, snap ?? undefined)) return false;
   if (d.plastic || d.wall) {
     if (!validMechanicalFields()) return false;
     if (d.wall) return !!d.wall.faceTopoId || !!d.wall.wholeBody;
@@ -5371,8 +5380,8 @@ async function commitFeature() {
   if (pendingProfilePick?.target === draft) {pendingProfilePick.accept = true;return}
   if (draft.plastic && !validMechanicalFields(true)) return;
   if (missingRegion(draft)) { showToast("请至少选择一个封闭区域", true); return; }
-  if (missingLimit(draft)) {
-    showToast(t(extrusionTarget(draft) === "vertex" ? "在视口单击实体边线的端点" : "在视口单击实体上的平面"), true);
+  if (missingLimit(draft, snap ?? undefined)) {
+    showToast(t(draft.targetDatumId ? "引用失效，请重新选择终止目标" : extrusionTarget(draft) === "vertex" ? "在视口单击实体边线的端点" : "在视口单击实体上的平面"), true);
     return;
   }
   const current = draft;

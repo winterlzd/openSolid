@@ -1173,6 +1173,27 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 `targetVertexId` 隐含 `endCondition:"upToVertex"`，不能同时指定终止面、贯穿、中面或方向 2。`inspect what="features"` 保留原始 `targetVertexId`。只有当前重建能解析终止位置时才返回 `targetPoint` 和 `stopDepth`。压缩特征时不返回上一次的坐标。`manage_feature action="update"` 可以在 `params` 中改选顶点，或用 `{"endCondition":"blind","depth":3}` 改回固定深度。保存的特征只依赖顶点名称和历史，不依赖视口边线编号。
 
+### 用参考几何终止拉伸
+
+在空零件上调用 `build_part`，让第一个凸台到达参考点所在的高度。以下矩形在前视基准面绘制，沿 +Z 拉伸 9 mm，体积为 540 mm³。
+
+```json
+{
+  "ops": [
+    {"type":"ref_geom","params":{"action":"point","kind":"xyz","origin":[2,3,9]}},
+    {"type":"feature","params":{"kind":"extrude","plane":"front","profile":{"kind":"rect","width":10,"height":6},"targetDatumId":"$op1"}}
+  ]
+}
+```
+
+`targetDatumId` 可用于 `create_feature` 和 `manage_feature` 的 `update`。可填 `inspect what="references"` 中的 ID、标准基准面名，或文档中的 `$pt1`、`$rp1`、`$cs1`。省略数字时取该类最后一项。批量命令还可用 `$op1` 这一类先前操作的结果。零件中只保存实际 ID。
+
+- 参考点使用 `upToVertex`，位置按拉伸轴投影。基准面和坐标系的 XY 平面默认使用 `upToSurface`。两种情况都可省略 `endCondition`。
+- 平面也支持 `offsetFromSurface`。以毫米为单位填写 `depth`，沿目标面法向计算偏移。正值在目标面前停止，负值越过目标面。仅支持单向凸台或切除，同次选择只能指定一个终止目标。
+- `inspect what="features"` 返回 `targetDatumId` 和实际终止方式。可解析时还有 `targetPoint` 或未偏移的 `targetPlane`，以及含偏移的 `stopDepth`。修改、撤销、重开和回退时按特征顺序重新计算，来源丢失时停止重建该特征。
+
+### 参考点与边线方向
+
 查看 `inspect what="schema" kind="edge_point"` 获取参考点参数。比例 0、1 对应端点，其他比例按长度计算。直边在两端可命名时保留起点，圆弧和斜截椭圆弧要求两端均可命名。旧文件的直边中点可省略 `startVertexId`。改成非对称内部比例时，若能确认方向和两个端点，则记录起点。两侧壁之间的非圆弧分支交线只接受端点。用 `inspect what="references"` 核对 `vertexId` 或 `startVertexId`。丢失起点时可从原边的两个端点中重选，用 `manage_feature action="repair"` 单独修复，比例不变。
 
 `resolution.status` 可为 `unchanged`、`remapped`、`support_split`、`merged` 或 `support_missing`。一对一替换时可读 `newTopoId`。分裂后仅剩一个子项，或在连续两次重建中确认分裂子面合回原平面时，都需要人工核对 `candidates`，候选过多时另给 `candidateCount`。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。

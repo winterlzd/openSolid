@@ -1,5 +1,8 @@
 import type { FeatureDraft } from "./ui";
-import type { FeatureInput, FeatureSummary, Vec3 } from "./mygo";
+import type { FeatureInput, FeatureSummary, Snapshot, Vec3 } from "./mygo";
+import { isStandardPlane, standardPlane } from "./standard_planes";
+
+type References = Pick<Snapshot, "datums" | "refPlanes">;
 
 // Stored files may use "both" or "twoDir". Direction 2 is a separate
 // checkbox on the blind extrusion panel, never a second termination.
@@ -18,18 +21,35 @@ export function extrusionTarget(d: FeatureDraft): "vertex" | "face" | null {
   return d.endCondition === "upToSurface" || d.endCondition === "offsetFromSurface" ? "face" : null;
 }
 
+// A datum's pose belongs to the active snapshot. Keep only its ID in the
+// draft, including while a failed reference is being replaced.
+function datumPosition(id: string, point: boolean, refs?: References) {
+  if (!point) {
+    if (isStandardPlane(id)) return standardPlane(id).origin;
+    const plane = refs?.refPlanes?.find(p => p.id === id && !p.error);
+    if (plane) return plane.origin;
+  }
+  const kind = point ? "refPoint" : "refFrame";
+  return refs?.datums?.find(d => d.id === id && d.kind === kind && !d.error)?.pos;
+}
+
+export function chooseDatumStop(id: string): Partial<FeatureDraft> {
+  return { activeSlot: "limit", targetDatumId: id || undefined, targetVertex: undefined, targetFaces: undefined };
+}
+
 // The property panel and the screen marker must agree on the current
 // endpoint. A pick replaces the saved point until it has been committed.
-export function extrusionLimitPoint(d: FeatureDraft): Vec3 | null {
+export function extrusionLimitPoint(d: FeatureDraft, refs?: References): Vec3 | null {
   const target = extrusionTarget(d);
   if (!target) return null;
   const pick = target === "vertex" ? d.targetVertex : undefined;
-  const p = pick ? (pick.endpoint === "end" ? pick.b : pick.endpoint === "start" ? pick.a : null)
+  const p = d.targetDatumId ? datumPosition(d.targetDatumId, target === "vertex", refs)
+    : pick ? (pick.endpoint === "end" ? pick.b : pick.endpoint === "start" ? pick.a : null)
     : d.targetFaces?.length === 1 ? d.targetFaces[0]?.point : null;
   return p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) ? p : null;
 }
 
-export function extrusionVertexMarker(d: FeatureDraft | null, features: readonly FeatureSummary[]): Vec3 | null {
+export function extrusionVertexMarker(d: FeatureDraft | null, features: readonly FeatureSummary[], refs?: References): Vec3 | null {
   if (!d || extrusionTarget(d) !== "vertex") return null;
   // Do not turn the last known position of a broken reference into a
   // visual confirmation. A fresh pick can still repair that reference.
@@ -37,15 +57,16 @@ export function extrusionVertexMarker(d: FeatureDraft | null, features: readonly
     const feature = features.find(f => f.id === d.editingFeatureId);
     if (!feature || feature.error || feature.suppressed || feature.rolledBack) return null;
   }
-  return extrusionLimitPoint(d);
+  return extrusionLimitPoint(d, refs);
 }
 
 export function pickingLimit(d: FeatureDraft) {
   return d.activeSlot === "profiles" && !d.thin ? null : extrusionTarget(d);
 }
 
-export function missingLimit(d: FeatureDraft): boolean {
+export function missingLimit(d: FeatureDraft, refs?: References): boolean {
   const kind = extrusionTarget(d);
+  if (kind && d.targetDatumId) return !extrusionLimitPoint(d, refs);
   if (!kind || d.targetFaces?.length === 1) return false;
   return kind !== "vertex" || !d.targetVertex;
 }
@@ -59,6 +80,7 @@ export function changeExtrusionEnd(d: FeatureDraft, endCondition: string): Parti
     endCondition, midplane: endCondition === "midplane", through: endCondition === "through",
     both: false, depth2: undefined, draft2: 0,
     activeSlot: next ? "limit" : "sketch",
+    targetDatumId: keep ? d.targetDatumId : undefined,
     targetFaces: keep ? d.targetFaces : undefined,
     targetVertex: keep && next === "vertex" ? d.targetVertex : undefined,
     // An offset is a signed distance along the end plane's normal.
@@ -85,12 +107,14 @@ export function extrusionInput(d: FeatureDraft): Partial<FeatureInput> {
   const both = twoDirections(d);
   const target = extrusionTarget(d);
   const endCondition = both ? "twoDir" : extrusionMode(d);
-  const targetVertex = target === "vertex" ? d.targetVertex : undefined;
+  const targetDatumId = target ? d.targetDatumId : undefined;
+  const targetVertex = target === "vertex" && !targetDatumId ? d.targetVertex : undefined;
   return {
     both, endCondition, through: endCondition === "through", midplane: endCondition === "midplane",
     depth2: both ? d.depth2 : undefined,
     draft2: both ? d.draft2 : undefined,
-    targetFaces: target && !targetVertex ? d.targetFaces : undefined,
+    targetDatumId,
+    targetFaces: target && !targetVertex && !targetDatumId ? d.targetFaces : undefined,
     targetVertex,
   };
 }

@@ -14006,3 +14006,108 @@ func TestMCPFeatureRevisionGuards(t *testing.T) {
 		t.Fatal("guarded undo failed")
 	}
 }
+
+func TestMCPDatumExtrusionLimits(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	op := func(kind string, args obj) obj { return obj{"type": kind, "params": args} }
+	base := obj{"kind": "extrude", "plane": "front", "profile": obj{"kind": "rect", "width": 10, "height": 6}, "targetDatumId": "$op1"}
+	ops := []obj{
+		op("ref_geom", obj{"action": "point", "kind": "xyz", "origin": []int{2, 3, 9}}),
+		op("ref_geom", obj{"action": "frame", "datum": obj{"originId": "$pt"}}),
+		op("ref_geom", obj{"action": "add_plane", "kind": "offset", "base": "Front", "offset": 15}),
+		op("feature", base),
+	}
+	unchangedSketch(t, s, func() {
+		for _, bad := range []obj{
+			{"targetDatumId": "$op5"}, {"targetDatumId": "$pt99"}, {"targetDatumId": "$ra"},
+			{"targetDatumId": "", "depth": 4}, {"targetDatumId": nil, "depth": 4}, {"targetFaces": []obj{{"topoId": "x"}}},
+			{"endCondition": "blind", "depth": 5}, {"endCondition": "upToSurface"},
+			{"targetFaceTopoId": "stale"}, {"targetVertexId": "vertex:x|y|z"}, {"faceFilter": "top"},
+			{"both": true}, {"midplane": true}, {"through": true}, {"depth2": 4},
+		} {
+			in := maps.Clone(base)
+			maps.Copy(in, bad)
+			trial := append(slices.Clone(ops[:3]), op("feature", in))
+			if _, fail, _ := c.callTool("build_part", obj{"ops": trial}); !fail {
+				t.Fatal("accepted conflicting limit", bad)
+			}
+		}
+	})
+	c.mustTool("build_part", obj{"ops": ops, "requireExact": exchange.Available()})
+	state := s.State()
+	pt, cs, plane := state.Datums[0].ID, state.Datums[1].ID, state.RefPlanes[0].ID
+	id := state.Features[0].ID
+	feature := func() obj {
+		return c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[0].(obj)
+	}
+	check := func(want, mode string, height float64) {
+		t.Helper()
+		item := feature()
+		if item["targetDatumId"] != want || item["endCondition"] != mode || item["targetFaceTopoId"] != nil || item["targetVertexId"] != nil {
+			t.Fatal("wrong limit", item)
+		}
+		if (item["targetPoint"] != nil) != (mode == "upToVertex") || (item["targetPlane"] != nil) != (mode != "upToVertex") {
+			t.Fatal("wrong resolved target", item)
+		}
+		if stop, ok := item["stopDepth"].(obj); !ok || math.Abs(num(stop, "atOrigin")-height) > 1e-8 || num(stop, "du") != 0 || num(stop, "dv") != 0 {
+			t.Fatal("stale stop", item)
+		}
+		if v := num(c.mustTool("inspect", obj{"what": "mass"}), "volume"); math.Abs(v-height*60) > .001 {
+			t.Fatal("volume", v, height)
+		}
+		in, err := s.GetFeature(id)
+		if err != nil || in.TargetDatumID != want || len(in.TargetFaces) != 0 || in.TargetVertex != nil {
+			t.Fatal("selection leaked derived coordinates", err, in)
+		}
+	}
+	update := func(p obj) obj { return obj{"action": "update", "featureId": id, "params": p} }
+	check(pt, "upToVertex", 9)
+	c.mustTool("ref_geom", obj{"action": "point", "kind": "xyz", "id": pt, "origin": []int{8, -1, 12}})
+	check(pt, "upToVertex", 12)
+	c.mustTool("manage_feature", update(obj{"targetDatumId": "$cs1"}))
+	check(cs, "upToSurface", 12)
+	c.mustTool("manage_feature", update(obj{"endCondition": "offsetFromSurface", "depth": -1.5}))
+	check(cs, "offsetFromSurface", 13.5)
+	c.mustTool("manage_feature", update(obj{"targetDatumId": "$rp"}))
+	check(plane, "offsetFromSurface", 16.5)
+	s.Undo()
+	check(cs, "offsetFromSurface", 13.5)
+	s.Redo()
+	check(plane, "offsetFromSurface", 16.5)
+	toggle := obj{"action": "suppress", "featureId": id}
+	c.mustTool("manage_feature", toggle)
+	if item := feature(); item["targetDatumId"] != plane || item["targetPlane"] != nil || item["stopDepth"] != nil {
+		t.Fatal("suppressed stop", item)
+	}
+	c.mustTool("manage_feature", toggle)
+	check(plane, "offsetFromSurface", 16.5)
+	unchangedSketch(t, s, func() {
+		for _, bad := range []obj{
+			{"targetDatumId": "$pt", "targetVertexId": "vertex:x|y|z"},
+			{"targetDatumId": "$cs", "targetFaces": []obj{{"topoId": "x"}}},
+			{"targetDatumId": "$rp9"}, {"targetDatumId": "$pt1", "endCondition": "upToSurface"},
+			{"targetDatumId": nil}, {"targetDatumId": ""}, {"targetDatumId": "top"},
+		} {
+			if _, fail, _ := c.callTool("build_part", obj{"ops": []obj{op("manage_feature", update(bad))}}); !fail {
+				t.Fatal("accepted conflicting edit", bad)
+			}
+		}
+	})
+	c.mustTool("manage_feature", update(obj{"endCondition": "twoDir", "depth": 4, "depth2": 6}))
+	if item := feature(); item["targetDatumId"] != nil || item["targetPlane"] != nil || item["both"] != true {
+		t.Fatal("stale target", item)
+	}
+	c.mustTool("build_part", obj{"ops": []obj{
+		op("ref_geom", obj{"action": "point", "kind": "xyz", "origin": []int{0, 0, 8}}),
+		op("manage_feature", update(obj{"targetDatumId": "$op1"})),
+	}})
+	check(s.State().Datums[1].ID, "upToVertex", 8)
+	// Direct sketchless command and a referenced profile stay independent.
+	c.mustTool("create_feature", obj{"kind": "extrude", "plane": "front", "merge": false,
+		"profile": obj{"kind": "circle", "radius": 1, "center": []int{25, 0}}, "targetDatumId": "$rp1"})
+	if v := num(c.mustTool("inspect", obj{"what": "mass"}), "volume"); math.Abs(v-480-15*math.Pi) > .1 {
+		t.Fatal("second body", v)
+	}
+}

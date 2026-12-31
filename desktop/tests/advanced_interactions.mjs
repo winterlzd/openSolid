@@ -243,7 +243,55 @@ async function extrusionLimits() {
   console.log("split draft, rim point, planar and vertex limits, linked vertex and projection rebind");
 }
 
+async function datumLimits() {
+  await reset();
+  const point = (await rpc("ApplyDatum",{kind:"xyz",pos:{x:0,y:0,z:8}},"",0)).datums[0];
+  const frame = (await rpc("ApplyDatum",{kind:"frame",originId:point.id,xRef:"X",yRef:"Y"},"",0)).datums[1];
+  const plane = (await rpc("AddRefPlane",{kind:"offset",base:"Front",offset:14})).refPlanes[0];
+  await rectangle(-5,5);
+  await open();
+  await command("feature:extrude");
+  await page.selectOption("#f-endcond","upToVertex");
+  await page.selectOption("#f-limit-datum",point.id);
+  const marker = page.locator('[data-extrusion-stop="vertex"]');
+  await marker.waitFor();
+  await page.selectOption("#f-endcond","upToSurface");
+  await marker.waitFor({state:"detached"});
+  assert.equal(await page.inputValue("#f-limit-datum"),"");
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  await page.selectOption("#f-limit-datum",frame.id);
+  await page.selectOption("#f-endcond","offsetFromSurface");
+  assert.equal(await page.inputValue("#f-limit-datum"),frame.id);
+  await page.selectOption("#f-limit-datum",plane.id);
+  await page.fill("#f-depth","2");
+  await page.locator("#f-depth").blur();
+  const first = await commit("extrude");
+  assert.equal(first.params.targetDatumId,plane.id);
+  assert.equal(first.params.targetFaces?.length || 0,0);
+  const before = await rpc("State");
+  assert.ok(Math.abs(before.volume-480)<1e-5);
+  await page.locator('[data-key="feature:'+before.features[0].id+'"]').first().dispatchEvent("dblclick");
+  await page.locator("#f-limit-datum").waitFor();
+  assert.equal(await page.inputValue("#f-limit-datum"),plane.id);
+  await page.selectOption("#f-endcond","upToVertex");
+  await page.selectOption("#f-limit-datum",point.id);
+  await page.click("#f-clear-limit");
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  await page.selectOption("#f-limit-datum",point.id);
+  const after = await commit("extrude");
+  assert.equal(after.params.targetDatumId,point.id);
+  const linked = await rpc("State");
+  assert.ok(Math.abs(linked.volume-320)<1e-5);
+  const updated = await rpc("ApplyDatum",{kind:"xyz",id:point.id,pos:{x:17,y:2,z:11}},linked.docId,linked.revision);
+  assert.ok(Math.abs(updated.volume-440)<1e-5);
+  assert.equal(updated.kernel.source,"occt");
+  const undone = await rpc("Undo");
+  assert.ok(Math.abs(undone.volume-320)<1e-5);
+  console.log("first boss on a datum plane, signed offset, frame and linked point edits");
+}
+
 try {
+  await datumLimits();
   await extrusionLimits();
   // The same non-construction line can split a disk and define the
   // revolution axis. Commit must keep the original axis and the picked half.

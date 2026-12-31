@@ -2060,6 +2060,7 @@ export interface Feature {
   thickness?: number;
   faces?: FaceRef[];
   targetFaces?: FaceRef[];
+  targetDatumId?: string;
   bendRadius?: number;
   pathSketchId?: string;
   secondSketchId?: string;
@@ -2188,6 +2189,7 @@ export interface FeatureInput {
   thickness: number;
   faces: FaceRef[];
   targetFaces?: FaceRef[];
+  targetDatumId?: string;
   targetVertex?: EdgeRef;
   bendRadius?: number;
   pathSketchId: string;

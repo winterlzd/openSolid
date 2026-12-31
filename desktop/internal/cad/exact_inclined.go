@@ -14,10 +14,10 @@ type extrusionLimit struct {
 
 func (f *Feature) extrusionLimit(axis Vec3) (extrusionLimit, error) {
 	var limit extrusionLimit
-	if len(f.TargetFaces) != 1 {
+	face := f.extrusionTarget()
+	if face == nil {
 		return limit, fmt.Errorf("到指定面终止需要选择一个目标面")
 	}
-	face := f.TargetFaces[0]
 	if face.SurfaceKind != "" && face.SurfaceKind != SurfacePlane || !isFiniteVec3(face.Point) || !isFiniteVec3(face.Normal) || face.Normal.Len() < 1e-9 {
 		return limit, fmt.Errorf("拉伸终止面须为有效平面")
 	}
@@ -44,8 +44,8 @@ func (f *Feature) extrusionLimit(axis Vec3) (extrusionLimit, error) {
 // This is the stop plane, not the trajectory length of a draft generator.
 // In particular the sketch origin need not be inside the swept profile.
 func (b *BuildResult) ExtrusionStopDepth(f *Feature, pl Plane) (float64, Vec2, bool) {
-	if b == nil || b.Retained || f == nil || f.Kind != FeatExtrude || f.Suppressed || f.Error != "" ||
-		b.RolledBack[f.ID] || f.Both || f.Through || f.Midplane || f.Draft2 != 0 {
+	target, ok := b.ExtrusionTarget(f)
+	if !ok {
 		return 0, Vec2{}, false
 	}
 	axis := pl.Normal()
@@ -57,20 +57,10 @@ func (b *BuildResult) ExtrusionStopDepth(f *Feature, pl Plane) (float64, Vec2, b
 	}
 	switch f.EndCondition {
 	case "upToVertex":
-		if len(f.TargetFaces) != 1 {
-			return 0, Vec2{}, false
-		}
-		d := f.TargetFaces[0].Point.Sub(pl.Origin).Dot(axis)
+		d := target.Point.Sub(pl.Origin).Dot(axis)
 		return d, Vec2{}, isFinite(d) && d >= 1e-4
 	case "upToNext":
-		ref, ok := b.NextLimit(f.ID)
-		if !ok {
-			return 0, Vec2{}, false
-		}
-		f = &Feature{EndCondition: "upToSurface", TargetFaces: []FaceRef{ref}}
-	case "upToSurface", "offsetFromSurface":
-	default:
-		return 0, Vec2{}, false
+		f = &Feature{EndCondition: "upToSurface", TargetFaces: []FaceRef{target}}
 	}
 	stop, err := f.extrusionLimit(axis)
 	if err != nil {

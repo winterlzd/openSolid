@@ -191,7 +191,7 @@ func ResolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh) (*Mesh, erro
 }
 
 func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []LoopSet, result *BuildResult) (*Mesh, error) {
-	if s == nil || f == nil || len(bodies) == 0 {
+	if s == nil || f == nil || len(bodies) == 0 && f.datumStop == nil {
 		return nil, fmt.Errorf("终止条件需要草图、特征和已有目标实体")
 	}
 	if f.Both || f.Midplane || f.Through || f.Draft2 != 0 {
@@ -204,10 +204,10 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 	}
 	switch f.EndCondition {
 	case "upToSurface", "offsetFromSurface":
-		if len(f.TargetFaces) != 1 {
+		tf := f.extrusionTarget()
+		if tf == nil {
 			return nil, fmt.Errorf("到指定面终止需要选择一个目标面")
 		}
-		tf := f.TargetFaces[0]
 		if tf.SurfaceKind != "" && tf.SurfaceKind != SurfacePlane {
 			return nil, fmt.Errorf("拉伸终止面须为平面")
 		}
@@ -218,7 +218,6 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 				return nil, err
 			}
 			tf.Point, tf.Normal, tf.SurfaceKind = sf.Origin, sf.Normal, SurfacePlane
-			f.TargetFaces[0] = tf
 		}
 		limit, err := f.extrusionLimit(sn)
 		if err != nil {
@@ -236,10 +235,10 @@ func resolveExtrudeToSurface(s *Sketch, f *Feature, bodies []*Mesh, selected []L
 			return extrudeToInclinedPlane(s, opts, f.ID, sn, limit.normal, limit.point)
 		}
 	case "upToVertex":
-		if len(f.TargetFaces) != 1 {
+		target := f.extrusionTarget()
+		if target == nil {
 			return nil, fmt.Errorf("到顶点终止需要选择一个顶点")
 		}
-		target := &f.TargetFaces[0]
 		if target.TopoID != "" {
 			point, _, err := result.resolveVertex(sourceTopology(bodies), target.TopoID)
 			if err != nil {

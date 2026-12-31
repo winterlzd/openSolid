@@ -344,6 +344,18 @@ func decodeFeatureArgs(raw json.RawMessage) (mcpFeatureArgs, mcp.DecodeReport, e
 	if err != nil {
 		return args, rep, enrichDecodeError("create_feature", kind, err)
 	}
+	// A null/blank datum may never turn the command into a blind extrusion.
+	if args.TargetDatumID != "" || bytes.Contains(flat, []byte(`"targetDatumId"`)) {
+		var extra map[string]json.RawMessage
+		if json.Unmarshal(flat, &extra) == nil {
+			if extra["targetDatumId"] != nil && strings.TrimSpace(args.TargetDatumID) == "" {
+				return args, rep, fmt.Errorf("请指定有效的 targetDatumId")
+			}
+			if extra["targetFaces"] != nil || extra["targetVertex"] != nil {
+				return args, rep, fmt.Errorf("targetDatumId 不能与其他拉伸终止选择混用")
+			}
+		}
+	}
 	return args, rep, nil
 }
 
@@ -716,6 +728,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"contourPoints": "local [[x,y],...] inside straight/circular cells or an ellipse split by a line, stored as IDs. One non-thin sketch, omit contourIds and regions",
 			"contourIds":    "region IDs from inspect sketches, or inner/outer (depth 1/0)", "profileSketchIds": "additional coplanar sketch IDs",
 			"offset": "number", "midplane": "bool", "both": "bool", "depth2": "number", "through": "bool",
+			"targetDatumId":    "Reference point (upToVertex), plane or frame XY (upToSurface). Works on the first boss. For signed normal clearance set endCondition=offsetFromSurface and depth. Accepts a references ID, standard plane, $pt1, $rp1, $cs1 or an earlier $op1 in build_part. Omit other limits.",
 			"targetVertexId":   "Use startVertexId or endVertexId from inspect edges, including neutralSection edges on a split draft. Implies upToVertex (one direction). Inspect features for the resolved targetPoint and stopDepth.",
 			"targetFaceTopoId": "upToSurface or offsetFromSurface end plane. Inclined planes also support a single tapered convex circular profile with optional circular holes. Omit thin walls and direction 2. Offset along plane normal. Alternatively use faceFilter",
 			"endCondition":     "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption. Inspect features stopDepth to evaluate atOrigin + du*u + dv*v in mm along the extrusion axis at sketch (u,v)",

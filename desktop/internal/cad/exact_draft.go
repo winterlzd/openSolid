@@ -19,7 +19,7 @@ func (f *Feature) needsRuledExtrusion(sk *Sketch) bool {
 	if f.Draft != 0 || f.Draft2 != 0 {
 		return true
 	}
-	return sk != nil && f.Kind == FeatExtrude && (f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface") && len(f.TargetFaces) == 1 && f.TargetFaces[0].Normal.Unit().Cross(sk.Plane.Normal()).Len() >= 1e-12
+	return sk != nil && f.Kind == FeatExtrude && f.inclinedStop(sk.Plane)
 }
 
 func profileRight(e exactSeg, p Vec2) Vec2 {
@@ -208,7 +208,7 @@ func exactDraftRings(f *Feature, s *Sketch, rings [][]exactSeg) (ExactStep, erro
 	case "upToVertex", "upToSurface", "offsetFromSurface":
 		opts.Depth, err = targetDepth(s, f)
 		if err != nil {
-			if f.EndCondition == "upToVertex" || f.Both || f.Midplane || len(f.TargetFaces) != 1 {
+			if f.EndCondition == "upToVertex" || f.Both || f.Midplane || f.extrusionTarget() == nil {
 				return empty, err
 			}
 			axis := s.Plane.Normal()

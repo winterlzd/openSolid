@@ -180,7 +180,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "workspace",
-		Description: "Files/tabs.",
+		Description: "Files/tabs",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -202,7 +202,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Geometry/schema.",
+		Description: "Geometry/schema",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -230,7 +230,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_primitive",
-		Description: "Solid or cut.",
+		Description: "Solid/cut",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -259,7 +259,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "create_feature",
-		Description: "Add feature.",
+		Description: "Feature",
 		Annotations: mut,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -281,6 +281,7 @@ func (a *mcpAdapter) registerTools() {
 				// by inspect schema so the default handshake stays compact.
 				"profile":        objT,
 				"targetVertexId": strT,
+				"targetDatumId":  strT,
 				"depth":          numT,
 				"radius":         numT,
 				"distance":       numT,
@@ -299,7 +300,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "build_part",
-		Description: "Batch/preview.",
+		Description: "Batch/preview",
 		Annotations: dest, // A batch may delete an existing feature or datum.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -320,7 +321,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "manage_feature",
-		Description: "Edit/repair.",
+		Description: "Edit/repair",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -342,7 +343,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "ref_geom",
-		Description: "Datums/curves/materials",
+		Description: "Datums/curves/material",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -387,7 +388,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "export",
-		Description: "Export.",
+		Description: "Export",
 		Annotations: dest, // Exports can replace an existing destination file.
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -404,7 +405,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "assembly",
-		Description: "Mate/BOM. params.excludeFromBom. inspect: dragAxis.",
+		Description: "Mate/BOM params.excludeFromBom dragAxis",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -427,7 +428,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "drawing",
-		Description: "Views/BOM. backgroundMode, includeAnnotations.",
+		Description: "Views/BOM backgroundMode includeAnnotations",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -507,7 +508,7 @@ func (a *mcpAdapter) registerPrompts() {
 		text := "Model step-by-step in openSolid (mm units, Y-up right-handed planes):\n" +
 			"- Plane 2D axes (u,v)->world & extrude normal: Front=(+X,+Y)/+Z, Top=(+X,-Z)/+Y, Right=(-Z,+Y)/+X, Left=(+Z,+Y)/-X.\n" +
 			"- Prefer semantic attach:\"top\"|\"front\"|{\"face\":\"top\",\"featureId\":\"$last\"} (auto-flips cuts inward) or world coordinates (box: worldCenter+size3 or min+max; cylinder/tube/cone: from+to) instead of manual plane offset math.\n" +
-			"- For tapered lenses see inspect schema lens. Inspect features for axial depth at sketch (u,v) = stopDepth.atOrigin + du*u + dv*v. Only resolved upToVertex stops include targetPoint. Use inspect edges for ellipseArc lengths and named corners, including neutralSection edges between draft bands. Measure center or section normal with mode=center or axis. Use kind=vertex with id to measure a named corner, or ref_geom action=point kind=vertex with datum.refs containing its name. See schema edge_point for length fractions. Read stored links with inspect what=sketches kind=projections. Use sketch rebind with edgeTopoId and edgeEndpoint.\n" +
+			"- Extrude to a reference point, plane or frame XY with targetDatumId, including the first boss. For tapered lenses see inspect schema lens. Inspect features for axial depth at sketch (u,v) = stopDepth.atOrigin + du*u + dv*v. Only resolved upToVertex stops include targetPoint. Use inspect edges for ellipseArc lengths and named corners, including neutralSection edges between draft bands. Measure center or section normal with mode=center or axis. Use kind=vertex with id to measure a named corner, or ref_geom action=point kind=vertex with datum.refs containing its name. See schema edge_point for length fractions. Read stored links with inspect what=sketches kind=projections. Use sketch rebind with edgeTopoId and edgeEndpoint.\n" +
 			"- Use box.cornerRadius for rounded plates, and hole.boltCircle / hole.rectGrid for hole patterns.\n" +
 			"- Check deltaVolume, size, and warnings after each call; if unsure of parameters, call inspect(what=\"schema\", kind=\"...\").\n" +
 			"- For complex parts, split into 2-3 small stages (base -> cuts/holes -> fillets/chamfers) instead of one huge build_part.\n" +

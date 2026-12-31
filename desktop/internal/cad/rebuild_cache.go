@@ -102,13 +102,18 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 	feature.Name, feature.Error, feature.Hidden = "", "", false
 	input := struct {
 		Feature        Feature
-		SolidKnitExact bool `json:",omitempty"`
+		DatumStop      *FaceRef `json:",omitempty"`
+		SolidKnitExact bool     `json:",omitempty"`
 		Sketches       []Sketch
 		Sketches3D     []Sketch3D // port-sketch3d
 		Planes         []*RefPlane
 		Axes           []*RefAxis
 		Curves3D       []*Curve3D // port-part-adv
-	}{Feature: feature, SolidKnitExact: (f.KnitSolid() || d.ExactNormalWall(f) || f.Kind == FeatReplaceFace && f.SourceFeature != "") && d.RequireExact, Planes: d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D}
+	}{
+		Feature: feature, DatumStop: f.datumStop,
+		SolidKnitExact: (f.KnitSolid() || d.ExactNormalWall(f) || f.Kind == FeatReplaceFace && f.SourceFeature != "") && d.RequireExact,
+		Planes:         d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D,
+	}
 	for _, id := range f.sketchIDs() {
 		if id == "" {
 			continue

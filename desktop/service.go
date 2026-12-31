@@ -156,6 +156,7 @@ type FeatureInput struct {
 	Thickness        float64               `json:"thickness"`
 	Faces            []cad.FaceRef         `json:"faces"`
 	TargetFaces      []cad.FaceRef         `json:"targetFaces,omitempty"`
+	TargetDatumID    string                `json:"targetDatumId,omitempty"`
 	TargetVertex     *cad.EdgeRef          `json:"targetVertex,omitempty"`
 	BendRadius       float64               `json:"bendRadius,omitempty"`
 	PathSketchID     string                `json:"pathSketchId"`
@@ -3485,6 +3486,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		Thickness:        in.Thickness,
 		Faces:            append([]cad.FaceRef{}, in.Faces...),
 		TargetFaces:      append([]cad.FaceRef{}, in.TargetFaces...),
+		TargetDatumID:    in.TargetDatumID,
 		BendRadius:       in.BendRadius,
 		PathSketchID:     in.PathSketchID,
 		SecondSketchID:   in.SecondSketchID,
@@ -3533,6 +3535,20 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 	if in.MirrorPlaneFace != nil {
 		ref := *in.MirrorPlaneFace
 		f.MirrorPlaneFace = &ref
+	}
+	if in.TargetDatumID != "" {
+		if f.Kind != cad.FeatExtrude || in.TargetVertex != nil || len(in.TargetFaces) > 0 {
+			return nil, fmt.Errorf("参考几何只能作为拉伸的唯一终止目标")
+		}
+		if f.EndCondition == "" {
+			f.EndCondition = "upToSurface"
+			if t.partDoc.RefPointByID(f.TargetDatumID) != nil {
+				f.EndCondition = "upToVertex"
+			}
+		}
+		if f.EndCondition != "offsetFromSurface" {
+			f.Depth = 0 // discard a hidden blind length when switching modes
+		}
 	}
 	// Only the pick crosses the viewport boundary. Persist the verified
 	// vertex name so edits rebuild against the feature's actual inputs.
@@ -3618,7 +3634,7 @@ func (s *Solid) featureFromInput(t *docTab, existingID string, in FeatureInput) 
 		if in.SketchID == "" {
 			return nil, fmt.Errorf("请选择草图")
 		}
-		if f.EndCondition == "upToVertex" {
+		if f.EndCondition == "upToVertex" && f.TargetDatumID == "" {
 			if f.Both || f.Through || f.Midplane || f.Draft2 != 0 || len(f.TargetFaces) != 1 {
 				return nil, fmt.Errorf("到顶点需要单向拉伸和一个终止顶点")
 			}
@@ -4966,6 +4982,7 @@ func featureToInput(f *cad.Feature) FeatureInput {
 		Thickness:        f.Thickness,
 		Faces:            append([]cad.FaceRef{}, f.Faces...),
 		TargetFaces:      append([]cad.FaceRef{}, f.TargetFaces...),
+		TargetDatumID:    f.TargetDatumID,
 		BendRadius:       f.BendRadius,
 		PathSketchID:     f.PathSketchID,
 		SecondSketchID:   f.SecondSketchID,

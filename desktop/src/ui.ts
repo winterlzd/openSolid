@@ -11,7 +11,7 @@ import { planeName, sideLabel, sidePlane, sideView, standardPlanes, type Standar
 import { orientationCube, orientationFaceIcon } from "./view_orientation";
 import type { Quaternion, Vector3 } from "three";
 import { coplanar, regionPatch, selectedCells } from "./extrude_regions";
-import { changeExtrusionEnd, changeSecondDirection, extrusionLimitPoint, extrusionMode, extrusionTarget, missingLimit, pickingLimit, twoDirections } from "./extrusion_limits";
+import { changeExtrusionEnd, changeSecondDirection, chooseDatumStop, extrusionLimitPoint, extrusionMode, extrusionTarget, missingLimit, pickingLimit, twoDirections } from "./extrusion_limits";
 import { renderPipeFields } from "./ui_pipe";
 import { isSurfaceTool, renderSurfaceFields, surfaceUnavailable } from "./ui_surface";
 import { renderSheetFields } from "./ui_sheet";
@@ -3975,6 +3975,7 @@ export interface FeatureDraft extends PartAdvDraftFields { // port-part-adv
   spacing2?: { x: number; y: number; z: number };
   targetFaces?: FaceRef[];
   targetVertex?: EdgeRef;
+  targetDatumId?: string;
   blindDepth?: number;
   profileSketchIds?: string[];
   bendRadius?: number;
@@ -4143,6 +4144,33 @@ function normalizeHoleLookupType(holeType?: string): string {
   return holeType;
 }
 
+function datumLimitOptions(snap: Snapshot, point: boolean, selected?: string): string {
+  const rows: { id: string; label: string; disabled?: boolean }[] = [];
+  const kind = point ? "refPoint" : "refFrame";
+  if (!point) {
+    for (const p of snap.refPlanes ?? []) rows.push({ id: p.id, label: p.name, disabled: !!p.error });
+  }
+  for (const d of snap.datums ?? []) {
+    if (d.kind === kind) rows.push({ id: d.id, label: point ? d.name : d.name + " · XY", disabled: !!d.error });
+  }
+  if (!point) {
+    const ids = standardPlanes();
+    // The saved support uses the part's original handedness.
+    if ((selected === "Left" || selected === "Right") && !ids.includes(selected)) ids.push(selected);
+    for (const id of ids) rows.push({ id, label: t(planeName(id)) });
+  }
+  if (selected && !rows.some(r => r.id === selected)) rows.push({ id: selected, label: selected, disabled: true });
+  if (!rows.length) return "";
+  const label = point ? t("参考点") : t("参考平面");
+  const pick = point ? t("拾取实体顶点") : t("拾取实体平面");
+  return `<div class="pm-row"><label for="f-limit-datum">${label}</label>
+    <select id="f-limit-datum">
+      <option value="" ${!selected ? "selected" : ""}>${pick}</option>
+      ${rows.map(r => `<option value="${escapeHTML(r.id)}" ${r.id === selected ? "selected" : ""} ${r.disabled ? "disabled" : ""}>${escapeHTML(r.label)}${r.disabled ? " · " + t("引用失效") : ""}</option>`).join("")}
+    </select>
+  </div>`;
+}
+
 export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: FeatureDraft, handlers: FeaturePanelHandlers) {
   host.replaceChildren();
   const units = handlers.units ?? normalizeUnitSystem((snap as SnapshotEx).units);
@@ -4308,15 +4336,16 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
     const endCond = extrusionMode(draft);
     const both = twoDirections(draft);
     const limit = extrusionTarget(draft);
-    const point = extrusionLimitPoint(draft);
-    const label = limit === "vertex" ? t("终止顶点") : t("终止平面");
-    const prompt = limit === "vertex" ? t("在视口单击实体边线的端点") : t("在视口单击实体上的平面");
+    const point = extrusionLimitPoint(draft, snap);
+    const label = limit === "vertex" ? (draft.targetDatumId ? t("终止参考点") : t("终止顶点")) : t("终止平面");
+    const prompt = draft.targetDatumId ? t("引用失效，请重新选择终止目标") :
+      limit === "vertex" ? t("在视口单击实体边线的端点") : t("在视口单击实体上的平面");
     const hint = point ? [point.x, point.y, point.z].map(v => toUserUnit(v, units)).join(", ") + " " + u : prompt;
     const pickActive = !!pickingLimit(draft);
     const offset = endCond === "offsetFromSurface";
     const depthDisabled = !offset && endCond !== "blind" && endCond !== "midplane";
     const dVal = toUserUnit(draft.depth, units);
-    if (missingLimit(draft)) wrap.querySelector<HTMLButtonElement>("#pm-ok")!.disabled = true;
+    if (missingLimit(draft, snap)) wrap.querySelector<HTMLButtonElement>("#pm-ok")!.disabled = true;
     body.appendChild(makeGroupBox("f-dir1", "方向 1", `
       <div class="pm-row"><label>${t("草图轮廓")}</label><select id="f-sketch">${sketchOptions || `<option value="">${t("（无草图）")}</option>`}</select></div>
       <div class="pm-row"><label>${t("终止条件")}</label>
@@ -4325,14 +4354,15 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
           <option value="through" ${endCond === "through" ? "selected" : ""}>${t("完全贯穿")}</option>
           <option value="midplane" ${endCond === "midplane" ? "selected" : ""}>${t("两侧对称")}</option>
           <option value="upToNext" ${endCond === "upToNext" ? "selected" : ""}>${t("成形到下一面")}</option>
-          <option value="upToSurface" ${endCond === "upToSurface" ? "selected" : ""}>${t("成形到一面")}</option>
+          <option value="upToSurface" ${endCond === "upToSurface" ? "selected" : ""}>${t("成形到面或基准面")}</option>
           <option value="offsetFromSurface" ${offset ? "selected" : ""}>${t("距指定面指定的距离")}</option>
-          <option value="upToVertex" ${limit === "vertex" ? "selected" : ""}>${t("成形到顶点")}</option>
+          <option value="upToVertex" ${limit === "vertex" ? "selected" : ""}>${t("成形到顶点或参考点")}</option>
         </select>
       </div>
+      ${limit ? datumLimitOptions(snap, limit === "vertex", draft.targetDatumId) : ""}
       ${limit ? `<div id="f-limit" class="pm-selbox ${pickActive ? "active" : ""} ${point ? "populated" : ""}">
         <div class="pm-selbox-hd"><span>${label}</span>
-          ${point ? `<button type="button" class="pm-selbox-clear" id="f-clear-limit">${t("清除")}</button>` : ""}
+          ${point || draft.targetDatumId ? `<button type="button" class="pm-selbox-clear" id="f-clear-limit">${t("清除")}</button>` : ""}
         </div>
         <div class="pm-chips" aria-live="polite"><span class="${point ? "pm-chip" : "pm-note"}">${escapeHTML(hint)}</span></div>
         ${!draft.thin ? `<button type="button" class="pm-selbox-clear" id="f-toggle-limit">${pickActive ? t("改选轮廓") : t("选择终止目标")}</button>` : ""}
@@ -4355,8 +4385,9 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
 
     const primary = renderRegions();
 
-    body.querySelector("#f-clear-limit")?.addEventListener("click", () =>
-      handlers.update({ activeSlot: "limit", targetVertex: undefined, targetFaces: undefined }));
+    body.querySelector<HTMLSelectElement>("#f-limit-datum")?.addEventListener("change", e =>
+      handlers.update(chooseDatumStop((e.currentTarget as HTMLSelectElement).value)));
+    body.querySelector("#f-clear-limit")?.addEventListener("click", () => handlers.update(chooseDatumStop("")));
     body.querySelector("#f-toggle-limit")?.addEventListener("click", () =>
       handlers.update({ activeSlot: pickActive ? "profiles" : "limit" }));
     const d2Val = toUserUnit(draft.depth2 || draft.depth || 10, units);

@@ -188,5 +188,6 @@ func (d *inclinedDraft) boundBores(holes []arcDraftBore) error {
 }
 
 func (f *Feature) inclinedStop(pl Plane) bool {
-	return (f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface") && len(f.TargetFaces) == 1 && f.TargetFaces[0].Normal.Unit().Cross(pl.Normal()).Len() >= 1e-12
+	target := f.extrusionTarget()
+	return (f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface") && target != nil && target.Normal.Unit().Cross(pl.Normal()).Len() >= 1e-12
 }

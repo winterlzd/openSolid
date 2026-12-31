@@ -11,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 54
+const DocumentVersion = 55
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -188,6 +188,8 @@ type Feature struct {
 	Thickness        float64      `json:"thickness,omitempty"`
 	Faces            []FaceRef    `json:"faces,omitempty"`
 	TargetFaces      []FaceRef    `json:"targetFaces,omitempty"`
+	TargetDatumID    string       `json:"targetDatumId,omitempty"`
+	datumStop        *FaceRef     // resolved at this feature's input, never serialized
 	BendRadius       float64      `json:"bendRadius,omitempty"`
 	PathSketchID     string       `json:"pathSketchId,omitempty"`
 	SecondSketchID   string       `json:"secondSketchId,omitempty"`
@@ -547,6 +549,7 @@ func (d *Document) rebuildWithScale(previous *rebuildCache, keepCache bool, init
 			return nil
 		}
 		f.Error = ""
+		f.datumStop = nil
 		if rolled {
 			res.RolledBack[f.ID] = true
 			continue
@@ -1285,6 +1288,9 @@ func (d *Document) forStorage() *Document {
 		// Prior readers reconstructed dependent sketches and selectors
 		// about a tessellated centre even when the scale itself was exact.
 		cp.Version = max(cp.Version, d.limitVersion(f))
+		if f.TargetDatumID != "" {
+			cp.Version = max(cp.Version, 55)
+		}
 		if f.EndCondition == "upToVertex" && len(f.TargetFaces) == 1 {
 			cp.Version = max(cp.Version, f.TargetFaces[0].TopoID.vertexVersion())
 		}
@@ -1637,6 +1643,9 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		return err
 	}
 	for i, f := range d.Features {
+		if f.TargetDatumID != "" && d.Version < 55 {
+			return fmt.Errorf("参考几何终止拉伸需要文档版本 55 或更高")
+		}
 		if d.Version < 43 && len(f.LoftContours) > 0 {
 			return fmt.Errorf("多环放样需要版本 43 或更高的文档")
 		}

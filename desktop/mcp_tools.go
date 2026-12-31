@@ -1528,6 +1528,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		item["reverse"], item["elliptical"], item["faceCount"] = f.Reverse, f.Elliptical, len(f.TargetFaces)
 	case cad.FeatExtrude, cad.FeatRib:
 		if f.Kind == cad.FeatExtrude {
+			if f.TargetDatumID != "" {
+				item["targetDatumId"], item["endCondition"] = f.TargetDatumID, f.EndCondition
+			}
 			describeStopDepth(t, f, item)
 		}
 		if f.Kind == cad.FeatExtrude && (f.Both || f.EndCondition == "twoDir") {
@@ -1549,7 +1552,9 @@ func describeFeature(t *docTab, f *cad.Feature) map[string]any {
 		}
 		if len(f.TargetFaces) == 1 && (f.EndCondition == "upToSurface" || f.EndCondition == "offsetFromSurface") {
 			item["targetFaceTopoId"], item["endCondition"] = f.TargetFaces[0].TopoID, f.EndCondition
-			item["targetPlane"] = map[string]any{"point": measurementXYZ(f.TargetFaces[0].Point), "normal": measurementXYZ(f.TargetFaces[0].Normal)}
+			if f.Kind == cad.FeatRib {
+				item["targetPlane"] = map[string]any{"point": measurementXYZ(f.TargetFaces[0].Point), "normal": measurementXYZ(f.TargetFaces[0].Normal)}
+			}
 		}
 		// The name persists through suppression. describeStopDepth adds
 		// the point only when this rebuild resolved the termination.
@@ -2076,6 +2081,12 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 	switch action {
 	case "get", "update":
 		in, err = a.svc.getFeatureLocked(args.FeatureID)
+		if err == nil && action == "update" && len(args.Params) > 0 {
+			if patchErr := patchFeatureParams(args.Params, &in, t.partDoc, nil); patchErr != nil {
+				a.svc.mu.Unlock()
+				return nil, mcp.InvalidParamsError("invalid params patch: %v", patchErr)
+			}
+		}
 	case "rollback":
 		if _, err := a.svc.checkedRollbackLocked(args.FeatureID); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
@@ -2214,11 +2225,6 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		return mcp.JSONResult(map[string]any{"featureId": args.FeatureID, "params": in}), nil
 
 	case "update":
-		if len(args.Params) > 0 {
-			if err := patchFeatureParams(args.Params, &in); err != nil {
-				return nil, mcp.InvalidParamsError("invalid params patch: %v", err)
-			}
-		}
 		if _, err := a.svc.applyFeature(ctx, args.FeatureID, in, true, docID, revision); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -2265,7 +2271,7 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 	}
 }
 
-func (a *mcpAdapter) execManageFeatureLocked(ctx context.Context, t *docTab, args mcpManageFeatureArgs) (string, error) {
+func (a *mcpAdapter) execManageFeatureLocked(ctx context.Context, t *docTab, args mcpManageFeatureArgs, previous []string) (string, error) {
 	action := strings.ToLower(strings.TrimSpace(args.Action))
 	switch action {
 	case "repair":
@@ -2306,7 +2312,7 @@ func (a *mcpAdapter) execManageFeatureLocked(ctx context.Context, t *docTab, arg
 		}
 		cur := featureToInput(existing)
 		if len(args.Params) > 0 {
-			if err := patchFeatureParams(args.Params, &cur); err != nil {
+			if err := patchFeatureParams(args.Params, &cur, t.partDoc, previous); err != nil {
 				return "", err
 			}
 		}

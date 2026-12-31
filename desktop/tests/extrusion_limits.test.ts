@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { FeatureDraft } from "../src/ui";
-import type { FeatureSummary } from "../src/mygo";
-import { changeExtrusionEnd, changeSecondDirection, extrusionInput, extrusionLimitPoint, extrusionMode, extrusionTarget, extrusionVertexMarker, missingLimit, pickingLimit, twoDirections } from "../src/extrusion_limits";
+import type { FeatureSummary, Snapshot } from "../src/mygo";
+import { changeExtrusionEnd, changeSecondDirection, chooseDatumStop, extrusionInput, extrusionLimitPoint, extrusionMode, extrusionTarget, extrusionVertexMarker, missingLimit, pickingLimit, twoDirections } from "../src/extrusion_limits";
 
 const face = { topoId: "f:top", point: { x: 0, y: 0, z: 10 }, normal: { x: 0, y: 0, z: 1 } };
 const edge = { topoId: "edge:f:a|f:b#0", endpoint: "end", a: { x: 0, y: 3, z: 1 }, b: { x: 0, y: 3, z: 10 } };
@@ -83,4 +83,36 @@ test("the stop marker follows a current pick or a resolved vertex, never a stale
   expect(extrusionVertexMarker({ ...live, endCondition: "upToSurface" }, [feature])).toBeNull();
   expect(extrusionLimitPoint({ ...live, endCondition: "upToSurface" })).toEqual(face.point);
   expect(extrusionVertexMarker(null, [])).toBeNull();
+});
+
+test("datum stops retain only the reference ID and track the current pose", () => {
+  const pos = { x: 4, y: 3, z: 8 };
+  const refs = { datums: [{ kind: "refPoint", id: "p", pos }, { kind: "refFrame", id: "cs", pos }],
+    refPlanes: [{ id: "rp", origin: pos }] } as Snapshot;
+  const linked = { ...blind, ...changeExtrusionEnd(blind, "upToVertex"), ...chooseDatumStop("p") };
+  expect(extrusionVertexMarker(linked, [], refs)).toEqual(pos);
+  expect(missingLimit(linked, refs)).toBe(false);
+  expect(extrusionInput({ ...linked, targetFaces: [face], targetVertex: edge }))
+    .toMatchObject({targetDatumId:"p", targetFaces:undefined, targetVertex:undefined});
+  const next = { datums: [{ kind:"refPoint", id:"p", pos:edge.b }] } as Snapshot;
+  expect(extrusionVertexMarker(linked, [], next)).toEqual(edge.b);
+  for (const invalid of ["cs", "rp", "Front", "lost"]) {
+    expect(missingLimit({ ...linked, targetDatumId:invalid },refs)).toBe(true);
+  }
+  next.datums![0]!.error = "lost";
+  expect(extrusionVertexMarker(linked, [], next)).toBeNull();
+  expect(missingLimit(linked, next)).toBe(true);
+  const plane = { ...linked, ...changeExtrusionEnd(linked,"upToSurface") };
+  expect(plane.targetDatumId).toBeUndefined();
+  expect(missingLimit(plane,refs)).toBe(true);
+  for (const id of ["cs", "rp", "Left", "Right", "Top", "Front"]) {
+    const selected = { ...plane, ...chooseDatumStop(id) };
+    const offset = { ...selected, ...changeExtrusionEnd(selected,"offsetFromSurface") };
+    expect(missingLimit(offset, refs)).toBe(false);
+    expect(extrusionInput(offset).targetDatumId).toBe(id);
+    expect(extrusionVertexMarker(offset, [], refs)).toBeNull();
+    expect(changeSecondDirection(offset,true).targetDatumId).toBeUndefined();
+    expect(changeExtrusionEnd(offset,"upToVertex").targetDatumId).toBeUndefined();
+    expect(missingLimit({ ...offset, ...chooseDatumStop("") },refs)).toBe(true);
+  }
 });

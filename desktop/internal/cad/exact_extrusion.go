@@ -28,14 +28,14 @@ func (f *Feature) exactExtrusionEnd() string {
 // targetDepth consumes the same resolved target as the preview. A ray cast
 // into the preview mesh must never be used as an exact termination plane.
 func targetDepth(sk *Sketch, f *Feature) (float64, error) {
-	if sk == nil || len(f.TargetFaces) != 1 || f.Midplane || f.Both || f.Through {
+	target := f.extrusionTarget()
+	if sk == nil || target == nil || f.Midplane || f.Both || f.Through {
 		return 0, fmt.Errorf("精确终止需要独立的单向拉伸和有效目标")
 	}
 	n := sk.Plane.Normal()
 	if f.Reverse {
 		n = n.Scale(-1)
 	}
-	target := f.TargetFaces[0]
 	if f.EndCondition != "upToVertex" {
 		if target.SurfaceKind != "" && target.SurfaceKind != SurfacePlane || !isFiniteVec3(target.Normal) || target.Normal.Len() < 1e-9 || target.Normal.Unit().Cross(n).Len() >= 1e-12 {
 			return 0, fmt.Errorf("倾斜或无效终止面暂不支持精确重建")

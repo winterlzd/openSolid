@@ -16,6 +16,11 @@ func (f *Feature) thicknessFaceIDs() []string {
 }
 
 func (f *Feature) validateAdvancedSolidOptions() error {
+	if f.TargetDatumID != "" {
+		if err := f.validateDatumStop(); err != nil {
+			return err
+		}
+	}
 	if len(f.LoftContours) > 0 {
 		if err := f.validateLoftContours(); err != nil {
 			return err

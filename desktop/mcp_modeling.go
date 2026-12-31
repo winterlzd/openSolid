@@ -196,6 +196,7 @@ type mcpPrimitiveArgs struct {
 
 type mcpFeatureArgs struct {
 	TargetVertexID    string `json:"targetVertexId,omitempty"`
+	TargetDatumID     string `json:"targetDatumId,omitempty"`
 	NeutralFaceTopoID string `json:"neutralFaceTopoId,omitempty"`
 
 	Network      *cad.SurfaceNetwork `json:"network,omitempty"`
@@ -1157,7 +1158,7 @@ func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType st
 				return "", rep.Warnings, fmt.Errorf("profiles[%d]: %w", i, err)
 			}
 		}
-		if err := resolveBatchRefs(previous, &f.SourceFeature, &f.SketchID, &f.SecondSketchID, &f.PathSketchID, &f.PathCurveID, &f.NeutralPlane, &f.MirrorPlane); err != nil {
+		if err := resolveBatchRefs(previous, &f.SourceFeature, &f.SketchID, &f.SecondSketchID, &f.PathSketchID, &f.PathCurveID, &f.NeutralPlane, &f.MirrorPlane, &f.TargetDatumID); err != nil {
 			return "", rep.Warnings, err
 		}
 		for _, group := range [][]string{f.SurfaceIDs, f.ProfileSketchIDs, f.GuideSketchIDs} {
@@ -1266,7 +1267,7 @@ func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType st
 		}
 		return doc.Design.ActiveID, nil, nil
 	case "pmi":
-		id, err := a.execManageFeatureLocked(ctx, t, mcpManageFeatureArgs{Action: "pmi", Params: payload})
+		id, err := a.execManageFeatureLocked(ctx, t, mcpManageFeatureArgs{Action: "pmi", Params: payload}, previous)
 		return id, nil, err
 	case "manage_feature":
 		var m mcpManageFeatureArgs
@@ -1282,7 +1283,7 @@ func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType st
 		if m.FeatureID == "$last" && len(t.partDoc.Features) > 0 {
 			m.FeatureID = t.partDoc.Features[len(t.partDoc.Features)-1].ID
 		}
-		id, err := a.execManageFeatureLocked(ctx, t, m)
+		id, err := a.execManageFeatureLocked(ctx, t, m, previous)
 		return id, nil, err
 	case "sketch":
 		sk, rep, err := decodeSketchArgs(payload)
@@ -2462,7 +2463,7 @@ func (a *mcpAdapter) execPrimitiveLocked(t *docTab, args mcpPrimitiveArgs) (stri
 
 // --- Sketchless / Parametric Feature Execution ---
 
-func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
+func patchFeatureParams(raw json.RawMessage, cur *FeatureInput, doc *cad.Document, previous []string) error {
 	// The table is an alternative to a field patch, never a server-side
 	// filename. The same validation applies inside an atomic build_part.
 	var fields map[string]json.RawMessage
@@ -2722,22 +2723,27 @@ func patchFeatureParams(raw json.RawMessage, cur *FeatureInput) error {
 		}
 	}
 	if cur.Kind == string(cad.FeatExtrude) {
-		return patchExtrusionParams(raw, fields, cur)
+		return patchExtrusionParams(raw, fields, cur, doc, previous)
 	}
-	if fields["targetVertexId"] != nil {
-		return fmt.Errorf("targetVertexId 仅适用于拉伸")
+	if fields["targetVertexId"] != nil || fields["targetDatumId"] != nil {
+		return fmt.Errorf("targetVertexId 和 targetDatumId 仅适用于拉伸")
 	}
 	return json.Unmarshal(raw, cur)
 }
 
 // The property editor persists both an end condition and its flags. A
 // sparse MCP edit must not leave a previous mode active behind the new one.
-func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage, cur *FeatureInput) error {
+func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage, cur *FeatureInput, doc *cad.Document, batch []string) error {
 	mode := fields["endCondition"] != nil
 	vertex := fields["targetVertexId"] != nil
 	face := fields["targetFaceTopoId"] != nil
-	if vertex && face || (vertex || face) && fields["targetFaces"] != nil {
+	datum := fields["targetDatumId"] != nil
+	if vertex && face || datum && (vertex || face || fields["faceFilter"] != nil || fields["faceTopoIds"] != nil) ||
+		(vertex || face || datum) && (fields["targetFaces"] != nil || fields["targetVertex"] != nil) {
 		return fmt.Errorf("请只指定一个拉伸终止目标")
+	}
+	if vertex || face || fields["targetFaces"] != nil || fields["targetVertex"] != nil {
+		cur.TargetDatumID = ""
 	}
 	// A false flag disables only its own active mode. Sending a form's
 	// inactive checkboxes must not drop a face or vertex termination.
@@ -2745,8 +2751,11 @@ func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage
 		val := fields[field]
 		return val != nil && (active || string(val) == "true")
 	}
-	if mode || vertex || face || changesFlag("both", cur.Both) || changesFlag("through", cur.Through) || changesFlag("midplane", cur.Midplane) {
+	if mode || vertex || face || datum || changesFlag("both", cur.Both) || changesFlag("through", cur.Through) || changesFlag("midplane", cur.Midplane) {
 		previous := cur.EndCondition
+		if datum {
+			cur.TargetDatumID = ""
+		}
 		cur.Both, cur.Midplane, cur.Through = false, false, false
 		cur.EndCondition = ""
 		if vertex {
@@ -2760,6 +2769,15 @@ func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage
 		}
 		if err := json.Unmarshal(raw, cur); err != nil {
 			return err
+		}
+		if datum {
+			if err := resolveDatumTarget(doc, cur, batch); err != nil {
+				return err
+			}
+			cur.TargetFaces, cur.TargetVertex = nil, nil
+			if !mode && cur.EndCondition == "upToSurface" && previous == "offsetFromSurface" {
+				cur.EndCondition = previous
+			}
 		}
 		switch cur.EndCondition {
 		case "midplane":
@@ -2787,7 +2805,7 @@ func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage
 			cur.Depth = 0 // a previous blind length is not a signed clearance
 		}
 		if cur.EndCondition != "upToVertex" && cur.EndCondition != "upToSurface" && cur.EndCondition != "offsetFromSurface" {
-			cur.TargetFaces = nil
+			cur.TargetFaces, cur.TargetVertex, cur.TargetDatumID = nil, nil, ""
 		}
 	} else if err := json.Unmarshal(raw, cur); err != nil {
 		return err
@@ -2812,7 +2830,7 @@ func patchExtrusionParams(raw json.RawMessage, fields map[string]json.RawMessage
 		}
 		cur.TargetFaces = []cad.FaceRef{{TopoID: cad.TopoID(id)}}
 	}
-	if cur.EndCondition == "upToVertex" && (mode || vertex || fields["targetFaces"] != nil) {
+	if cur.EndCondition == "upToVertex" && cur.TargetDatumID == "" && (mode || vertex || fields["targetFaces"] != nil) {
 		return checkMCPVertexTarget(cur)
 	}
 	return nil
@@ -2827,11 +2845,44 @@ func describeStopDepth(t *docTab, f *cad.Feature, item map[string]any) {
 	if sk := t.partDoc.Sketch(f.SketchID); sk != nil {
 		if d, g, ok := t.partBuild.ExtrusionStopDepth(f, sk.Plane); ok {
 			item["stopDepth"] = map[string]float64{"atOrigin": d, "du": g.X, "dv": g.Y}
-			if f.EndCondition == "upToVertex" {
-				item["targetPoint"] = measurementXYZ(f.TargetFaces[0].Point)
+			if target, live := t.partBuild.ExtrusionTarget(f); live {
+				switch f.EndCondition {
+				case "upToVertex":
+					item["targetPoint"] = measurementXYZ(target.Point)
+				case "upToSurface", "offsetFromSurface":
+					item["targetPlane"] = map[string]any{"point": measurementXYZ(target.Point), "normal": measurementXYZ(target.Normal)}
+				}
 			}
 		}
 	}
+}
+
+// Resolve aliases while the document revision is locked. Store only the
+// canonical ID, so a later edit or another datum cannot change the target.
+func resolveDatumTarget(doc *cad.Document, in *FeatureInput, batch []string) error {
+	id := strings.TrimSpace(in.TargetDatumID)
+	if id == "" {
+		return fmt.Errorf("请指定有效的 targetDatumId")
+	}
+	if err := resolveBatchRefs(batch, &id); err != nil {
+		return err
+	}
+	id = datumAlias(doc, normalizePlaneArg(id))
+	point := doc.RefPointByID(id) != nil
+	if !point && !cad.IsStandardPlaneID(id) && doc.RefPlaneByID(id) == nil && doc.RefFrameByID(id) == nil {
+		return fmt.Errorf("找不到终止参考点、基准面或坐标系 %q", id)
+	}
+	if in.EndCondition == "" {
+		in.EndCondition = "upToSurface"
+		if point {
+			in.EndCondition = "upToVertex"
+		}
+	}
+	if point && in.EndCondition != "upToVertex" || !point && in.EndCondition != "upToSurface" && in.EndCondition != "offsetFromSurface" {
+		return fmt.Errorf("参考点使用 upToVertex，基准面或坐标系使用 upToSurface 或 offsetFromSurface")
+	}
+	in.TargetDatumID = id
+	return nil
 }
 
 func checkMCPVertexTarget(in *FeatureInput) error {
@@ -3183,7 +3234,15 @@ func (a *mcpAdapter) execFeatureLocked(ctx context.Context, t *docTab, args mcpF
 	if args.RibMode != "" && kind != cad.FeatRib {
 		return "", fmt.Errorf("ribMode 仅适用于筋特征")
 	}
-	if args.TargetVertexID != "" || in.EndCondition == "upToVertex" {
+	if args.TargetDatumID != "" {
+		if kind != cad.FeatExtrude || args.TargetVertexID != "" || args.TargetFaceTopoID != "" || len(args.FaceTopoIDs) > 0 || args.FaceFilter != "" {
+			return "", fmt.Errorf("targetDatumId 只能作为拉伸的唯一终止目标")
+		}
+		in.TargetDatumID = args.TargetDatumID
+		if err := resolveDatumTarget(doc, &in, nil); err != nil {
+			return "", err
+		}
+	} else if args.TargetVertexID != "" || in.EndCondition == "upToVertex" {
 		if kind != cad.FeatExtrude || in.EndCondition != "" && in.EndCondition != "upToVertex" {
 			return "", fmt.Errorf("targetVertexId 只适用于到顶点拉伸")
 		}
@@ -3202,7 +3261,7 @@ func (a *mcpAdapter) execFeatureLocked(ctx context.Context, t *docTab, args mcpF
 		if hasTarget && in.EndCondition == "" {
 			in.EndCondition = "upToSurface"
 		}
-		if in.EndCondition == "upToSurface" || in.EndCondition == "offsetFromSurface" {
+		if in.TargetDatumID == "" && (in.EndCondition == "upToSurface" || in.EndCondition == "offsetFromSurface") {
 			faces, err := resolveFacesLocked(t.partBuild, ids, args.FaceFilter, bodyIdx)
 			if err != nil {
 				return "", err
