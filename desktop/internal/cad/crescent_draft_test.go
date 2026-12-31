@@ -325,6 +325,8 @@ func TestCrescentDraftLimits(t *testing.T) {
 		{"closedHole", 12, 6.1, false},
 		{"collapsedRadius", 12, 11, false},
 		{"thinSliver", .000001, .2, false},
+		{"unresolvedRoots", .001, .0001, false},
+		{"narrowRoots", .02, .002, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := []extrusionStation{{}, {z: 12, offset: tc.offset}}
@@ -334,8 +336,8 @@ func TestCrescentDraftLimits(t *testing.T) {
 			}
 		})
 	}
-	if _, err := newInclinedDraft(PlaneXY(), ring(12), ExtrudeOptions{Depth: 5, Draft: 10}, extrusionLimit{}); err == nil || !strings.Contains(err.Error(), "月牙") {
-		t.Fatalf("unverified inclined crescent: %v", err)
+	if _, err := newInclinedDraft(PlaneXY(), ring(12), ExtrudeOptions{Depth: 5, Draft: 10}, extrusionLimit{}); err == nil || !strings.Contains(err.Error(), "倾斜终止面") {
+		t.Fatalf("accepted a missing terminal plane: %v", err)
 	}
 	// A lower band ending at t=-.5 expands the pilot and the subtracted
 	// disk together while the material disk shrinks. Check both contacts.

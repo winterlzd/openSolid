@@ -6,9 +6,13 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepLib_CheckCurveOnSurface.hxx>
+#include <BRep_Tool.hxx>
 #include <BRepPrimAPI_MakeCone.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeHalfSpace.hxx>
+#include <Precision.hxx>
+#include <TColStd_Array1OfReal.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
@@ -102,7 +106,7 @@ TopoDS_Shape diskIntersection(std::vector<TopoDS_Shape> &disks) {
 // Their radii R+t, r-t have constant sum and affine difference. The
 // smallest intersection chord occurs at one of the extreme offsets.
 // The normal cross product can also have a minimum at equal radii.
-void checkCrescent(const Boundary &outer, const Boundary &notch) {
+void checkCrescent(const Boundary &outer, const Boundary &notch, double projectedTaper) {
     const gp_Vec separation(outer.point, notch.point);
     const double d = separation.Magnitude();
     check(d > 1.e-5 && outer.radius > 0 && notch.radius > 0,
@@ -119,9 +123,74 @@ void checkCrescent(const Boundary &outer, const Boundary &notch) {
         check(a > 1.e-5 && b > 1.e-5 && sum - d > 1.e-5 && d - diff > 1.e-5,
               "月牙拔模两圆退化、相切、分离或相互包含");
         const double chord = std::sqrt((sum-d)*(sum+d)) * (std::sqrt((d-diff)*(d+diff))/d);
-        check(chord > 1.e-4 && chord*d/(2*a*b) > 1.e-7,
+        // Root uncertainty grows as confusion/sin(turn). Match the Go
+        // section's 1e-4 mm endpoint budget, including thin crescents.
+        check(chord > 1.e-4 && chord*d/(2*a*b) > Precision::Confusion()/1.e-4,
               "月牙拔模两交点或交角过近");
+        // Along both signed junctions the distance to the stopping
+        // plane must increase strictly. The denominator of the corner
+        // speed is cos(turn/2), minimized at an extreme offset.
+        if (projectedTaper > 0)
+            check(std::sqrt((d-diff)*(d+diff)/(4*a*b)) > projectedTaper + 1.e-8,
+                  "倾斜终止面与月牙拔模转角过近或无法确认唯一交点");
     }
+}
+
+// The two intersections of the signed cones are analytic even when
+// OCCT represents a shallow trim as a B-spline. Check both branches
+// against their closed form and the stored pcurves, without trusting a
+// potentially enlarged edge tolerance to survive a STEP transfer.
+void checkCrescentJoints(const TopoDS_Face &first, const TopoDS_Face &second,
+                         const Boundary &outer, const Boundary &notch, const gp_Dir &axis) {
+    const double d = outer.point.Distance(notch.point);
+    const double sum = outer.radius + notch.radius;
+    const double minor = .5 * std::sqrt((sum-d)*(sum+d));
+    const gp_Vec z(axis), x(outer.direction), y = z.Crossed(x);
+    int found = 0;
+    for (TopExp_Explorer a(first, TopAbs_EDGE); a.More(); a.Next()) {
+        for (TopExp_Explorer b(second, TopAbs_EDGE); b.More(); b.Next()) {
+            if (!a.Current().IsSame(b.Current())) continue;
+            const auto &edge = TopoDS::Edge(a.Current());
+            check(BRep_Tool::SameParameter(edge) && BRep_Tool::SameRange(edge) &&
+                  !BRep_Tool::Degenerated(edge), "月牙拔模的交线参数不一致");
+            const BRepAdaptor_Curve curve(edge);
+            const bool spline = curve.GetType() == GeomAbs_BSplineCurve;
+            check(outer.slope == 0 ? curve.GetType() == GeomAbs_Line :
+                  (curve.GetType() == GeomAbs_Ellipse || spline), "月牙拔模的交线类型无效");
+            if (spline) {
+                // Analytic ellipses get independently refined pcurves in
+                // prepareSTEPShape. A spline must meet the transfer budget
+                // as built, including on its second supporting cone.
+                for (const auto *face : {&first, &second}) {
+                    BRepLib_CheckCurveOnSurface gap(edge, *face);
+                    gap.Perform();
+                    check(gap.IsDone() && gap.MaxDistance() <= .5 * Precision::Confusion(),
+                          "月牙拔模的交线超出两侧曲面参数精度");
+                }
+            }
+            const int spans = curve.NbIntervals(GeomAbs_CN);
+            check(spans > 0 && spans <= 4096, "月牙拔模的交线分段无效");
+            TColStd_Array1OfReal limits(1, spans+1);
+            curve.Intervals(limits, GeomAbs_CN);
+            int sign = 0;
+            for (int j = 1; j <= spans; ++j) {
+                for (int i = 0; i <= 32; ++i) {
+                    const double t = limits(j) + (limits(j+1)-limits(j)) * i / 32.;
+                    const gp_Vec p(outer.point, curve.Value(t));
+                    const double w = (outer.radius-notch.radius+2*outer.slope*p.Dot(z))/d;
+                    if (!sign) sign = p.Dot(y) > 0 ? 1 : -1;
+                    check(std::abs(w) < 1 && p.Dot(y)*sign > 1.e-6 &&
+                          std::hypot(p.Dot(x)-.5*(d+sum*w),
+                                     p.Dot(y)-sign*minor*std::sqrt((1-w)*(1+w))) <= Precision::Confusion(),
+                          "月牙拔模的交线偏离解析交点分支");
+                }
+            }
+            const int bit = sign > 0 ? 1 : 2;
+            check(!(found & bit), "月牙拔模的交点分支不唯一");
+            found |= bit;
+        }
+    }
+    check(found == 3, "月牙拔模未保留两个交点分支");
 }
 
 // Each outward offset decreases a bore's radius by the same amount.
@@ -252,10 +321,11 @@ bool sharesInclinedTrim(const TopoDS_Face &side, const TopoDS_Face &cap,
 // OSG1 14/18 uses the 19-value split header for either one band
 // (both lower fields zero) or two. Its first two wall records are
 // the outer and subtracted arcs, followed by optional circular bores.
+// OSG1 14/19 uses these two arcs with the inclined header of 14/17.
 TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
-    const bool crescent = !p.empty() && p[0] == 18;
-    const bool split = (!p.empty() && p[0] == 16) || (crescent && p.size() > 17 && p[17] > 0);
-    const bool inclined = !p.empty() && p[0] == 17;
+    const bool crescent = !p.empty() && (p[0] == 18 || p[0] == 19);
+    const bool split = (!p.empty() && p[0] == 16) || (p.size() > 17 && p[0] == 18 && p[17] > 0);
+    const bool inclined = !p.empty() && (p[0] == 17 || p[0] == 19);
     const size_t header = inclined ? 23 : (split || crescent) ? 19 : 17;
     check(p.size() >= header && p[1] >= 2 && p[1] <= (split || inclined ? 33 : 32) && p[1] == std::trunc(p[1]) &&
           p[2] >= .5 && p[2] < 1 && (p[3] == 0 || p[3] == 1 || p[3] == 2) &&
@@ -263,7 +333,7 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
           p[5] >= 0 && p[5] <= 256 && p[5] == std::trunc(p[5]),
           "圆弧拔模截面数、模式或期望体积无效");
     const size_t walls = static_cast<size_t>(p[1]), count = walls + static_cast<size_t>(p[5]);
-    check(!crescent || (walls == 2 && (split || (p[17] == 0 && p[18] == 0))),
+    check(!crescent || (walls == 2 && (inclined || split || (p[17] == 0 && p[18] == 0))),
           "月牙拔模的外壁数或第二段无效");
     const size_t positive = crescent ? 1 : walls;
     const gp_Pnt origin(p[8],p[9],p[10]);
@@ -325,7 +395,7 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
         }
         check((arcs >= 2 && walls <= 32) || ((split || inclined) && arcs == 1),
               "圆弧拔模的弧面数或直边数无效");
-        if (crescent) checkCrescent(bounds[0], bounds[1]);
+        if (crescent) checkCrescent(bounds[0], bounds[1], inclined ? std::abs(taper)*radial/axial : 0);
         checkDraftBores(bounds, walls, crescent);
         return bounds;
     };
@@ -376,7 +446,7 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
                   "倾斜圆弧拔模未保留完整的两端解析边界");
         }
     }
-    if (crescent) {
+    if (crescent && !inclined) {
         // Each cap must have exactly one open arc per support. Neither
         // seam may split a wall or turn the notch into a closed hole.
         const size_t lowerStart = split ? count : 0, bottom = sides.size() - 2;
@@ -391,6 +461,18 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
                   sharesRim(foundFaces[i], foundFaces[bottom+1],
                             end(sides[i], height), axis, i >= walls),
                   "月牙拔模未保留完整的两端圆弧和圆孔");
+        }
+    }
+    if (crescent) {
+        checkCrescentJoints(foundFaces[0], foundFaces[1], sides[0], sides[1], axis);
+        if (split)
+            checkCrescentJoints(foundFaces[count], foundFaces[count+1], sides[count], sides[count+1], axis);
+        // A stopping plane crossing the sketch or leaving an auxiliary
+        // stock rim would add an edge to an otherwise complete cap.
+        for (size_t i = foundFaces.size() - 2; i < foundFaces.size(); ++i) {
+            size_t rims = 0;
+            for (TopExp_Explorer e(foundFaces[i], TopAbs_EDGE); e.More(); e.Next()) ++rims;
+            check(rims == count, "月牙拔模存在多余的端面边界");
         }
     }
     return tool;

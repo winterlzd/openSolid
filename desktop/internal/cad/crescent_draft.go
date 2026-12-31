@@ -8,7 +8,10 @@ import (
 // OSG1 14/18 describes one disk minus a second, intersecting disk.
 // The wire must carry exactly one convex and one concave authored arc.
 // General non-convex outlines cannot use this two-support certificate.
-const ruledCrescentDraft = 18
+const (
+	ruledCrescentDraft    = 18
+	ruledInclinedCrescent = 19 // same two signed supports and the 14/17 plane header
+)
 
 func crescentProfile(ring []exactSeg) bool {
 	return len(ring) == 2 && ring[0].kind == 1 && ring[1].kind == 1 &&
@@ -60,7 +63,9 @@ func (d convexDraft) checkCrescent() error {
 			return fmt.Errorf("月牙拔模使两圆退化、相切或相互包含")
 		}
 		_, half, ok := circleCircleRoots(a.center, ra, b.center, rb)
-		if !ok || !(2*half > exactEndpointTol && half*dist/(ra*rb) > 1e-7) {
+		// A support error of 1e-7 mm (OCCT confusion) is amplified
+		// by 1/sin(turn) at a root. Keep it below the endpoint budget.
+		if !ok || !(2*half > exactEndpointTol && half*dist/(ra*rb) > 1e-7/exactEndpointTol) {
 			return fmt.Errorf("月牙拔模两交点或交角过近")
 		}
 	}
@@ -71,9 +76,13 @@ func (d convexDraft) checkCrescent() error {
 // station that generator lies inside the cut on the first disk and
 // outside the stock on the second. No analytical wall is split.
 func (d convexDraft) encodeCrescent(values []float64, base extrusionStation) []float64 {
-	values[0] = ruledCrescentDraft
-	if len(d.slopes) == 1 {
-		values = append(values, 0, 0)
+	if values[0] == ruledInclinedDraft {
+		values[0] = ruledInclinedCrescent
+	} else {
+		values[0] = ruledCrescentDraft
+		if len(d.slopes) == 1 {
+			values = append(values, 0, 0)
+		}
 	}
 	a, b := d.edges[0], d.edges[1]
 	if a.sweep < 0 {
