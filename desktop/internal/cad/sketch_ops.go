@@ -151,14 +151,29 @@ func BuildStraightSlot(newID func(string) string, a, b Vec2, width float64, cons
 // arc runs counter-clockwise on its own support, including the major
 // arc when one disk is nearly inside the other.
 func BuildLens(newID func(string) string, a, b Vec2, ra, rb float64, construction bool) ([]*Entity, []*Constraint, error) {
+	return buildDiskPair(newID, a, b, ra, rb, construction, false)
+}
+
+// BuildCrescent keeps disk A outside disk B. Both contacts are ordinary
+// coincident points, so a solve or a radius edit preserves the closed wire.
+func BuildCrescent(newID func(string) string, a, b Vec2, ra, rb float64, construction bool) ([]*Entity, []*Constraint, error) {
+	return buildDiskPair(newID, a, b, ra, rb, construction, true)
+}
+
+func buildDiskPair(newID func(string) string, a, b Vec2, ra, rb float64, construction, subtract bool) ([]*Entity, []*Constraint, error) {
 	mid, h, ok := circleCircleRoots(a, ra, b, rb)
 	if !ok || h <= exactEndpointTol || ra+rb-a.Dist(b) <= exactEndpointTol || a.Dist(b)-math.Abs(ra-rb) <= exactEndpointTol {
-		return nil, nil, fmt.Errorf("透镜轮廓需要两个有不同圆心、半径为正且有两个独立交点的圆")
+		return nil, nil, fmt.Errorf("双圆轮廓需要两个有不同圆心、半径为正且有两个独立交点的圆")
 	}
 	v := b.Sub(a).Unit().Perp().Scale(h)
 	lo, hi := mid.Sub(v), mid.Add(v)
+	// A minus B follows A's complementary arc in the positive
+	// direction, then B's original arc in the opposite direction.
+	if subtract {
+		lo, hi = hi, lo
+	}
 	left := &Entity{ID: newID("e"), Kind: EntityArc, Pts: []Vec2{a, lo, hi}, Radius: ra, Construction: construction}
-	right := &Entity{ID: newID("e"), Kind: EntityArc, Pts: []Vec2{b, hi, lo}, Radius: rb, Construction: construction}
+	right := &Entity{ID: newID("e"), Kind: EntityArc, Pts: []Vec2{b, hi, lo}, Radius: rb, CW: subtract, Construction: construction}
 	return []*Entity{left, right}, []*Constraint{
 		{ID: newID("k"), Kind: Coincident, A: PointRef{left.ID, 1}, B: PointRef{right.ID, 2}, Driving: true},
 		{ID: newID("k"), Kind: Coincident, A: PointRef{left.ID, 2}, B: PointRef{right.ID, 1}, Driving: true},

@@ -5097,7 +5097,7 @@ func tessellationsToBodyViews(tess []*cad.Tessellation) []BodyView {
 				Center:    eg.Center,
 				Normal:    eg.Normal,
 				Radius:    eg.Radius,
-				Length:    eg.Length,
+				Length:    eg.DisplayLength(),
 				Convex:    eg.Convex,
 				Closed:    len(eg.Points) > 2 && eg.Start.Dist(eg.End) < 1e-4,
 			}

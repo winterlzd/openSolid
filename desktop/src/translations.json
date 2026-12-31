@@ -1,4 +1,13 @@
 {
+  "透镜轮廓": ["Lens profile", "レンズ輪郭"],
+  "月牙轮廓": ["Crescent profile", "三日月輪郭"],
+  "透镜": ["Lens", "レンズ"],
+  "月牙": ["Crescent", "三日月"],
+  "周边": ["Perimeter", "円周"],
+  "第一圆心 → 第二圆心 → 交点。保留两圆的重叠部分。": ["First center → second center → intersection. Keep the overlap of the two disks.", "第1円の中心 → 第2円の中心 → 交点。両方の円が重なる領域を残します。"],
+  "第一圆心 → 第二圆心 → 交点。从第一圆中减去第二圆。": ["First center → second center → intersection. Subtract the second disk from the first.", "第1円の中心 → 第2円の中心 → 交点。第1円から第2円を差し引きます。"],
+  "请指定两个不同的圆心": ["Pick two distinct centers.", "異なる2つの中心を指定してください。"],
+  "请移离圆心连线指定交点": ["Pick an intersection away from the line through the centers.", "両方の中心を結ぶ直線から離れた交点を指定してください。"],
   "参数和驱动尺寸": ["Parameters and driving dimensions", "パラメータと駆動寸法"],
   "筛选参数": ["Filter parameters", "パラメータを絞り込む"],
   "按名称、参数键或表达式筛选": ["Filter by name, key or expression", "名前、キー、式で絞り込む"],

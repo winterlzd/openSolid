@@ -145,8 +145,11 @@ export const DEFAULT_PART_MCP_TOOLS: readonly MCPToolDefinition[] = [
         profile: {
           type: "object",
           properties: {
-            kind: { type: "string", enum: ["rect", "circle", "slot", "polygon", "ellipse", "polyline", "spline", "chain"] },
+            kind: { type: "string", enum: ["rect", "circle", "lens", "crescent", "slot", "polygon", "ellipse", "polyline", "spline", "chain"] },
             center: { type: "array", items: { type: "number" } },
+            a: { type: "array", items: { type: "number" }, description: "First disk centre for lens or crescent" },
+            b: { type: "array", items: { type: "number" }, description: "Second disk centre. A crescent subtracts this disk." },
+            radius2: { type: "number", description: "Radius at b, defaults to radius" },
             width: { type: "number" },
             height: { type: "number" },
             length: { type: "number" },
@@ -159,6 +162,9 @@ export const DEFAULT_PART_MCP_TOOLS: readonly MCPToolDefinition[] = [
           },
         },
         depth: { type: "number" },
+        draft: { type: "number", description: "Signed taper in degrees, strictly between -45 and 45" },
+        targetDatumId: { type: "string", description: "Persistent point, plane or frame ID for a single-direction stop" },
+        endCondition: { type: "string" },
         through: { type: "boolean" },
         diameter: { type: "number" },
         standard: { type: "string" },

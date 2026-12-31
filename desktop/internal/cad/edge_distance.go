@@ -26,9 +26,9 @@ func (p *RefPoint) followsWallTaper(edge *EdgeGroup) bool {
 	return p.EdgeKind == "line" && edge.CurveKind == "ellipseArc" || p.EdgeKind == "ellipseArc" && edge.CurveKind == "line"
 }
 
-// An absolute offset is measured on the analytic trim. Display chord sums
-// depend on tessellation quality and are not a length constraint.
-func edgeDistanceFraction(e EdgeGroup, distance float64) (float64, error) {
+// A point's absolute offset is measured on the analytic trim. Display
+// chord sums depend on tessellation quality and are not a length constraint.
+func (e EdgeGroup) referenceLength() (float64, bool) {
 	var length float64
 	switch e.CurveKind {
 	case "line":
@@ -42,7 +42,23 @@ func edgeDistanceFraction(e EdgeGroup, distance float64) (float64, error) {
 			length = r.length
 		}
 	}
-	if !isFinite(length) || !(length > surfaceJoinTol) {
+	return length, isFinite(length) && length > surfaceJoinTol
+}
+
+// DisplayLength reports the same length as the datum editor on an open
+// analytic trim. Unverified curves retain their existing display estimate.
+func (e EdgeGroup) DisplayLength() float64 {
+	if e.CurveKind == "arc" || e.CurveKind == "ellipseArc" {
+		if length, ok := e.referenceLength(); ok {
+			return length
+		}
+	}
+	return e.Length
+}
+
+func edgeDistanceFraction(e EdgeGroup, distance float64) (float64, error) {
+	length, ok := e.referenceLength()
+	if !ok {
 		return 0, fmt.Errorf("无法确认边线 %s 的解析长度", e.ID)
 	}
 	ratio := distance / length

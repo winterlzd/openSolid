@@ -13897,6 +13897,9 @@ func TestMCPDraftReferenceParts(t *testing.T) {
 		{"lens-inclined-pilots", 1, 3155.195679050715},
 		{"short-slot-inclined-draft", 2, 866.310268221296},
 		{"draft-gauges", 3, 905.164705279635},
+		{"crescent-split-draft", 1, 1920.926115574955},
+		{"crescent-inclined-draft", 1, 1267.582556343901},
+		{"crescent-stop", 2, 1303.394958222855},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newSolid()
@@ -14369,5 +14372,158 @@ func TestMCPDatumDesign(t *testing.T) {
 	}
 	if math.Abs(s.Undo().Volume-480) > 1e-5 {
 		t.Fatal("configuration undo lost original dimensions")
+	}
+}
+
+func TestMCPCrescentDraft(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	if schema := c.mustTool("inspect", obj{"what": "schema", "kind": "crescent"}); schema["kind"] != "crescent" || schema["tool"] != "profile" {
+		t.Fatal(schema)
+	}
+	// Integrate A minus A∩B at each Z, clipping all three disks (including
+	// the bore) by y <= (5-z)/.2 for the oblique example.
+	for _, part := range []struct {
+		name     string
+		volume   float64
+		branches int
+	}{
+		{"crescent-split-draft", 1920.926115574955, 4},
+		{"crescent-inclined-draft", 1267.582556343901, 2},
+	} {
+		c.mustTool("build_part", exactRebuildExample(t, part.name))
+		snap := s.State()
+		diff := math.Abs(snap.reportedVolume() - part.volume)
+		if diff > 4 || exchange.Available() && (diff > 2e-5 || snap.Kernel.Source != "occt") {
+			t.Fatal(part.name, snap.reportedVolume(), snap.Kernel)
+		}
+		joints := 0
+		for _, raw := range c.mustTool("inspect", obj{"what": "edges", "limit": 64})["edges"].([]any) {
+			e := raw.(obj)
+			if strings.Contains(str(e, "topoId"), "@j") {
+				if e["kind"] != "ellipseArc" || e["problem"] != nil || e["startVertexId"] == nil || e["endVertexId"] == nil {
+					t.Fatal("unproved joint", e)
+				}
+				joints++
+			}
+			if e["kind"] == "arc" && num(e, "radius") == 10 && e["center"].([]any)[0].(float64) == -6 {
+				if math.Abs(num(e, "length")-20*(math.Pi-math.Acos(.6))) > .0001 {
+					t.Fatal("major arc length", e)
+				}
+			}
+		}
+		if joints != part.branches {
+			t.Fatal(part.name, joints)
+		}
+	}
+	state := s.State()
+	if len(state.Datums) != 3 || state.RefPlanes[0].ID != state.FeatureDetails[0].Params.TargetDatumID {
+		t.Fatal("lost inclined limit")
+	}
+	unchangedSketch(t, s, func() {
+		for _, profile := range []obj{
+			{"kind": "crescent", "a": []int{0, 0}, "b": []int{12, 0}, "radius": 6},
+			{"kind": "crescent", "a": []int{0, 0}, "b": []int{1, 0}, "radius": 9, "radius2": 7},
+			{"kind": "crescent", "a": []int{0, 0}, "b": []int{12, 0}, "radius": 10, "holes": []obj{{"kind": "circle", "center": []int{6, 0}, "radius": 1}}},
+			{"kind": "crescent", "a": []int{0, 0}, "b": []int{12, 0}, "radius": 10, "radius2": 0},
+		} {
+			if _, failed, _ := c.callTool("create_feature", obj{"kind": "extrude", "profile": profile, "depth": 3}); !failed {
+				t.Fatal("accepted", profile)
+			}
+		}
+	})
+}
+
+func TestMCPCrescentConfigurationHistory(t *testing.T) {
+	requireOCCT(t)
+	s := newSolid()
+	st, err := s.OpenPath(filepath.Join("testdata", "advanced", "crescent-stop.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Datums) != 4 || len(st.RefPlanes) != 2 || len(st.Features) != 2 || len(st.Design.Configurations) != 3 {
+		t.Fatal("missing history")
+	}
+	c := referenceClient(t, s)
+	type obj = map[string]any
+	mark := st.Datums[3]
+	if mark.StartVertexID == "" || !strings.Contains(string(mark.Input.EdgeID), "@j") || mark.AfterID != st.Features[0].ID {
+		t.Fatal(mark)
+	}
+	// For each variant the gauge volume is 4π times its height, including
+	// the positive shift of half the distance from the measured point.
+	cases := []struct{ length, height, base float64 }{
+		{1.25, 2.849860609548, 1267.582556343901},
+		{2, 1.629484391969, 954.5680397158396},
+		{1, 2.9, 1060.6692557214885},
+	}
+	check := func(i int) {
+		t.Helper()
+		snap := s.State()
+		tc := cases[i]
+		want := tc.base + 4*math.Pi*tc.height
+		if len(snap.Bodies) != 2 || snap.Kernel.Source != "occt" || math.Abs(snap.reportedVolume()-want) > 2e-5 || snap.BodyMaterials[snap.Bodies[1].ID] != "brass" {
+			t.Fatal(i, snap.reportedVolume(), want, snap.BodyMaterials)
+		}
+		pt := snap.Datums[3]
+		if pt.ID != mark.ID || pt.StartVertexID != mark.StartVertexID || pt.Input.EdgeID != mark.Input.EdgeID ||
+			pt.Error != "" || pt.Input.Distance == nil || *pt.Input.Distance != tc.length || pt.Pos.Y < 7 ||
+			math.Abs(pt.Pos.Z+tc.length/2-tc.height) > 1e-8 || math.Abs(snap.RefPlanes[1].Origin.Z-tc.height) > 1e-8 {
+			t.Fatal(i, pt, snap.RefPlanes[1])
+		}
+		feature := c.mustTool("inspect", obj{"what": "features"})["features"].([]any)[1].(obj)
+		if feature["targetDatumId"] != st.RefPlanes[1].ID || math.Abs(num(feature["stopDepth"].(obj), "atOrigin")-tc.height) > 1e-8 {
+			t.Fatal(i, feature)
+		}
+	}
+	check(0)
+	for _, i := range []int{1, 2, 0, 2} {
+		c.mustTool("workspace", obj{"action": "configure", "params": obj{"action": "activate", "id": st.Design.Configurations[i].ID}})
+		check(i)
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	check(0)
+	c.mustTool("workspace", obj{"action": "redo"})
+	check(2)
+	saved := filepath.Join(t.TempDir(), "saved.osd")
+	if err := s.SavePath(saved); err != nil {
+		t.Fatal(err)
+	}
+	s = newSolid()
+	if _, err := s.OpenPath(saved); err != nil {
+		t.Fatal(err)
+	}
+	c = referenceClient(t, s)
+	check(2)
+	c.mustTool("workspace", obj{"action": "configure", "params": obj{"action": "activate", "id": "default"}})
+	check(0)
+}
+
+func TestMCPSketchDiskPair(t *testing.T) {
+	type obj = map[string]any
+	for _, kind := range []string{"lens", "crescent"} {
+		s := newSolid()
+		c := referenceClient(t, s)
+		c.mustTool("sketch", obj{"action": "begin", "plane": "front"})
+		add := func(p obj) obj { return obj{"action": "add_entities", "entities": []obj{p}} }
+		contact := []obj{{"x": -6, "y": 0}, {"x": 6, "y": 0}, {"x": 0, "y": -8}}
+		if _, failed, _ := c.callTool("sketch", add(obj{"kind": kind, "pts": contact[:2]})); !failed {
+			t.Fatal("missing crossing")
+		}
+		c.mustTool("sketch", add(obj{"kind": kind, "pts": contact, "dimensions": []string{"radius", "radius2"}}))
+		sk := s.State().Sketch
+		if !sk.Solved || len(sk.Entities) != 2 || len(sk.Constraints) != 4 || sk.Entities[1].CW != (kind == "crescent") {
+			t.Fatal(sk)
+		}
+		c.mustTool("sketch", obj{"action": "finish"})
+		c.mustTool("create_feature", obj{"kind": "extrude", "sketchId": sk.ID, "depth": 5})
+		want := 5 * (200*math.Acos(.6) - 96)
+		if kind == "crescent" {
+			want = 500*math.Pi - want
+		}
+		if got := s.State().reportedVolume(); math.Abs(got-want) > 2 || exchange.Available() && math.Abs(got-want) > 1e-5 {
+			t.Fatal(got, want)
+		}
 	}
 }

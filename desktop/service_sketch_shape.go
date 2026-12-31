@@ -31,7 +31,7 @@ func (in *EntityInput) anchorOrigin(indices ...int) {
 }
 
 func isCompoundSketchEntity(kind string) bool {
-	return kind == "rect" || kind == "slot" || kind == "polygon" || kind == "midpointline"
+	return kind == "rect" || kind == "slot" || kind == "polygon" || kind == "midpointline" || kind == "lens" || kind == "crescent"
 }
 
 // Adding entities only changes the active sketch and the ID sequence.
@@ -162,6 +162,21 @@ func buildSketchShape(doc *cad.Document, in EntityInput) (ents []*cad.Entity, co
 				return nil, nil, fmt.Errorf("正方形需使用相等的宽和高")
 			}
 			cons = append(cons, &cad.Constraint{ID: doc.NewID("k"), Kind: cad.Equal, Refs: []string{ents[0].ID, ents[1].ID}, Driving: true})
+		}
+	case "lens", "crescent":
+		if len(p) != 3 || in.Radius != 0 {
+			return nil, nil, fmt.Errorf("双圆轮廓需要两个圆心和一个交点，交点确定两个半径")
+		}
+		build := cad.BuildLens
+		if in.Kind == "crescent" {
+			build = cad.BuildCrescent
+		}
+		ents, cons, err = build(doc.NewID, p[0], p[1], p[0].Dist(p[2]), p[1].Dist(p[2]), c)
+		if err != nil {
+			return nil, nil, err
+		}
+		if min(ents[0].Pts[1].Dist(p[2]), ents[0].Pts[2].Dist(p[2])) > 1e-6 {
+			return nil, nil, fmt.Errorf("两圆交点不稳定，请移离圆心连线")
 		}
 	case "polygon":
 		if len(p) != 1 || in.Sides < 3 || in.Sides > 40 || !(in.Radius > 0) {
@@ -393,7 +408,7 @@ func addInputSizes(doc *cad.Document, sk *cad.Sketch, ents []*cad.Entity, in Ent
 	if len(ents) == 0 || len(in.Dimensions) > 2 {
 		return fmt.Errorf("请指定图元的有效尺寸")
 	}
-	var width, height, length, angle bool
+	var width, height, length, angle, radius, radius2 bool
 	for _, name := range in.Dimensions {
 		e := ents[0]
 		c := &cad.Constraint{ID: doc.NewID("d"), Driving: true}
@@ -401,6 +416,27 @@ func addInputSizes(doc *cad.Document, sk *cad.Sketch, ents []*cad.Entity, in Ent
 			return fmt.Errorf("图元 %s 不支持尺寸 %q，请使用 length/angle、width/height 或 diameter/radius", in.Kind, name)
 		}
 		switch in.Kind {
+		case "lens", "crescent":
+			if len(ents) < 2 || ents[0].Kind != cad.EntityArc || ents[1].Kind != cad.EntityArc {
+				return bad()
+			}
+			switch name {
+			case "radius":
+				if radius {
+					return bad()
+				}
+				radius = true
+			case "radius2":
+				if radius2 {
+					return bad()
+				}
+				radius2, e = true, ents[1]
+			default:
+				return fmt.Errorf("双圆轮廓可标注 radius 和 radius2")
+			}
+			c.Kind, c.Value, c.Refs = cad.Radius, e.RadiusAt(), []string{e.ID}
+			dir := e.Pts[0].Sub(ents[0].Pts[0].Add(ents[1].Pts[0]).Scale(.5)).Unit()
+			c.Pos = e.Pts[0].Add(dir.Scale(c.Value + 5))
 		case "circle", "arc":
 			if len(in.Dimensions) != 1 || (name != "diameter" && name != "radius") ||
 				(e.Kind != cad.EntityCircle && e.Kind != cad.EntityArc) || len(e.Pts) < 1 {

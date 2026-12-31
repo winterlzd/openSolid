@@ -1,0 +1,245 @@
+{
+  "requireExact": true,
+  "version": 55,
+  "title": "月牙与三点终止面",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk6",
+      "name": "月牙与偏心孔",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e7",
+          "kind": "arc",
+          "pts": [
+            {
+              "x": -6,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": 8
+            },
+            {
+              "x": 0,
+              "y": -8
+            }
+          ],
+          "radius": 10
+        },
+        {
+          "id": "e8",
+          "kind": "arc",
+          "pts": [
+            {
+              "x": 6,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": -8
+            },
+            {
+              "x": 0,
+              "y": 8
+            }
+          ],
+          "radius": 10,
+          "cw": true
+        },
+        {
+          "id": "e11",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": -10,
+              "y": 0
+            }
+          ],
+          "radius": 2
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k9",
+          "kind": "coincident",
+          "a": {
+            "entity": "e7",
+            "point": 1
+          },
+          "b": {
+            "entity": "e8",
+            "point": 2
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k10",
+          "kind": "coincident",
+          "a": {
+            "entity": "e7",
+            "point": 2
+          },
+          "b": {
+            "entity": "e8",
+            "point": 1
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ],
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "profileNames": {
+        "3:sk6:arc:e7": "f12:side:0:0:0",
+        "3:sk6:arc:e8": "f12:side:0:0:1",
+        "3:sk6:circle:e11": "f12:side:0:1:0"
+      },
+      "id": "f12",
+      "name": "带孔月牙拔模至三点面",
+      "kind": "extrude",
+      "sketchId": "sk6",
+      "op": "boss",
+      "depth": 0,
+      "endCondition": "upToSurface",
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "draft": 11.309932474020215,
+      "targetDatumId": "rp5",
+      "merge": true,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "refPlanes": [
+    {
+      "id": "rp5",
+      "name": "三点终止面",
+      "kind": "threePoint",
+      "pointIds": [
+        "pt2",
+        "pt3",
+        "pt4"
+      ],
+      "plane": {
+        "origin": {
+          "x": -6,
+          "y": 0,
+          "z": 5
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 0.9805806756909201,
+          "z": -0.19611613513818402
+        }
+      },
+      "hidden": true
+    }
+  ],
+  "refPoints": [
+    {
+      "kind": "xyz",
+      "id": "pt2",
+      "name": "左基点",
+      "pos": {
+        "x": -6,
+        "y": 0,
+        "z": 5
+      },
+      "hidden": true
+    },
+    {
+      "kind": "xyz",
+      "id": "pt3",
+      "name": "右基点",
+      "pos": {
+        "x": 6,
+        "y": 0,
+        "z": 5
+      },
+      "hidden": true
+    },
+    {
+      "kind": "xyz",
+      "id": "pt4",
+      "name": "斜度控制点",
+      "pos": {
+        "x": -6,
+        "y": 10,
+        "z": 3
+      },
+      "hidden": true
+    }
+  ],
+  "nextId": 12,
+  "created": "2026-12-31T17:54:47.400412187Z"
+}

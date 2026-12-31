@@ -1,0 +1,27 @@
+{
+  "newPart": true,
+  "requireExact": true,
+  "ops": [
+    {"type": "ref_geom", "params": {"action": "point", "kind": "xyz", "name": "左基点", "origin": [-6, 0, 5]}},
+    {"type": "ref_geom", "params": {"action": "point", "kind": "xyz", "name": "右基点", "origin": [6, 0, 5]}},
+    {"type": "ref_geom", "params": {"action": "point", "kind": "xyz", "name": "斜度控制点", "origin": [-6, 10, 3]}},
+    {"type": "ref_geom", "params": {"action": "add_plane", "kind": "threePoint", "name": "三点终止面", "pointIds": ["$op1", "$op2", "$op3"]}},
+    {
+      "type": "feature",
+      "params": {
+        "name": "带孔月牙拔模至三点面",
+        "kind": "extrude",
+        "plane": "front",
+        "profile": {
+          "kind": "crescent",
+          "a": [-6, 0],
+          "b": [6, 0],
+          "radius": 10,
+          "holes": [{"kind": "circle", "center": [-10, 0], "radius": 2}]
+        },
+        "draft": 11.309932474020215,
+        "targetDatumId": "$op4"
+      }
+    }
+  ]
+}

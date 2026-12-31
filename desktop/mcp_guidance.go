@@ -746,7 +746,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"endCondition":     "blind|midplane|twoDir|through|upToSurface|offsetFromSurface|upToVertex|upToNext. Exact upToNext requires a full planar stop with no interruption. Inspect features stopDepth to evaluate atOrigin + du*u + dv*v in mm along the extrusion axis at sketch (u,v)",
 			"reverse":          "bool", "draft": "deg (-45,45)", "draft2": "independent second angle for both:true", "draftOutward": "bool", "thin": "bool", "thinThickness": "number", "thinType": "one|reverse|midplane|two. For circles one offsets outward, reverse inward. Line/arc corners use exact miters", "holes": "profile[]", "merge": "bool", "strict": "bool",
 		},
-		Notes:   "Profiles include rect, circle, lens, polygon, slot, ellipse, polyline, spline, chain. For untapered solids also conic, parabola, partial_ellipse, centerpoint_arc_slot. Use contourPoints for intersecting straight or circular supports. A circular segment, lens or strictly convex multi-arc chain (up to 32 walls) supports round bores and either independent drafts on two finite sides or a single draft ending on an inclined plane. Zero draft2 continues the first slope. Without picks holes must be inside the outer wire. attach auto-flips op=cut inward.",
+		Notes:   "Profiles include rect, circle, lens, crescent, polygon, slot, ellipse, polyline, spline, chain. For untapered solids also conic, parabola, partial_ellipse, centerpoint_arc_slot. Use contourPoints for intersecting straight or circular supports. A circular segment, lens or strictly convex multi-arc chain (up to 32 walls) supports round bores and either independent drafts on two finite sides or a single draft ending on an inclined plane. Zero draft2 continues the first slope. Without picks holes must be inside the outer wire. attach auto-flips op=cut inward.",
 		Example: `{"kind":"extrude","op":"cut","attach":"top","profile":{"kind":"slot","width":12,"length":36},"through":true}`,
 	},
 	"revolve": {
@@ -1345,6 +1345,14 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Optional: map[string]any{"closed": "bool"},
 		Example:  `{"kind":"spline","points":[[0,0],[15,10],[30,0],[15,-10]],"closed":true}`,
 	},
+	"crescent": {
+		Tool: "profile", Kind: "crescent",
+		Summary:  "Disk a minus disk b, bounded by one convex and one concave arc.",
+		Required: []string{"kind", "a", "b", "radius"},
+		Optional: map[string]any{"radius2": "radius at b, defaults to radius", "holes": "enclosed profiles, circles only for exact draft"},
+		Notes:    "a and b are [x,y] centres. Swap a/b and their radii to keep the opposite side. Need two distinct crossings throughout the taper. Use one or two finite directions, or one planar stop. The bore and notch must remain clear. For sketch action add_entities with pts, use [centreA,centreB,crossing] as {x,y} objects, with optional dimensions radius and radius2.",
+		Example:  `{"kind":"crescent","a":[-6,0],"b":[6,0],"radius":10,"holes":[{"kind":"circle","center":[-10,0],"radius":2}]}`,
+	},
 	"lens": {
 		Tool:     "profile",
 		Kind:     "lens",
@@ -1396,7 +1404,7 @@ func lookupKindSchema(kind string) (mcpKindSchema, bool) {
 
 func schemaIndexPayload() map[string]any {
 	prims := []string{"box", "cylinder", "cone", "sphere", "torus", "prism", "tube"}
-	profs := []string{"rect", "circle", "lens", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
+	profs := []string{"rect", "circle", "lens", "crescent", "slot", "polygon", "ellipse", "polyline", "spline", "chain"}
 	return map[string]any{
 		"usage":      "Call inspect(what=\"schema\", kind=\"<name>\") or read resource opensolid://schema/<name>.",
 		"primitives": prims,

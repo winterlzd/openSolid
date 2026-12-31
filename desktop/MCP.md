@@ -2376,6 +2376,18 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 [圆弓拔模示例](testdata/advanced/arc-draft.json)可直接作为 `build_part` 参数。半径 10 mm 的半圆截面内有一个半径 2 mm 的圆孔，拉伸 5 mm，拔模角为 8°，预期体积约 835.30741 mm³。也可对圆和割线使用 `contourPoints` 选单侧后设置 `draft`。单条圆弧可与 1 至 32 条直边围成凸轮廓，允许平行端面和完整圆孔。不要把圆弓当作内孔。
 
+用 `inspect {"what":"schema","kind":"crescent"}` 查看月牙轮廓参数。给 `create_feature` 或 `build_part` 的 `feature` 操作传 `"profile":{"kind":"crescent","a":[-6,0],"b":[6,0],"radius":10}`，即可从圆盘 A 中减去圆盘 B。可另给 `radius2` 指定 B 的半径。交换两圆及其半径保留另一侧。需要两个相交且交点可区分的圆，过近、内含、相切、孔尖封闭或圆孔穿壁均会被精确拔模拒绝。
+
+- [双向月牙](testdata/advanced/crescent-split-draft.json)向两侧分别拉伸 5 mm 和 3 mm，两段斜率分别为 0.2 和 0.1，含半径 2 mm 的偏心孔，体积约 1920.926116 mm³。
+- [斜截月牙](testdata/advanced/crescent-inclined-draft.json)用三个参考点建立平面 `z + 0.2y = 5`，首个凸台以 `targetDatumId` 终止于该面，体积约 1267.582554 mm³。可用 `upToSurface`、`offsetFromSurface`，或让 `upToNext` 对已有实体寻找可覆盖完整截面的平面。
+- [月牙与随动量柱](testdata/advanced/crescent-stop.osd)带三行配置。查 `inspect what=references` 获取弧上点的 `startVertexId` 和 `distance`，查 `inspect what=design` 获取各配置 ID。在 `workspace` 中用 `configure` 切换，检查量柱特征的 `stopDepth.atOrigin`。经过验证的两锥交线会提供 `ellipseArc`。沿边定位时用命名端点及弧长，`inspect what=edges` 的 `length` 保留四位小数。精确测量请用 `inspect what=measure`。
+
+使用 `sketch` 的 `add_entities` 也可以直接绘制普通弧，`pts` 顺序为第一圆心、第二圆心、公共交点。可选的 `dimensions` 把两个半径作为驱动尺寸加入草图。下例需已进入草图。
+
+```json
+{"action":"add_entities","entities":[{"kind":"crescent","pts":[{"x":-6,"y":0},{"x":6,"y":0},{"x":0,"y":-8}],"dimensions":["radius","radius2"]}]}
+```
+
 [带偏心孔的透镜拔模](testdata/advanced/lens-draft.json)可直接交给 `build_part`。在 `profile` 中用 `{"kind":"lens","a":[-6,0],"b":[6,0],"radius":10}` 取两圆盘的相交部分。`a`、`b` 是两个圆心，`radius` 是第一半径，第二半径 `radius2` 默认与第一半径相同。两圆必须有两个独立的交点。示例另带半径 1.4 mm 的圆孔，拉伸 5 mm，拔模 8°，精确体积约 497.28630 mm³。
 
 可改用 `profile.kind="chain"` 或在现有草图上用 `contourPoints`，选择含至少两段凸圆弧的闭合截面。多弧拔模允许最多 32 条直边与圆弧，角点须严格凸且不相切。可带完整圆孔，支持平行端面和单向倾斜终止。薄壁、通孔式无限拔模、角点消失或孔穿出外壁会被拒绝。`inspect what="edges"` 返回的两条相对交线带有不同的 `@j+`、`@j-` 后缀，测量和曲面混接应使用完整的 `topoId` 与 `supportFaces`。用 `inspect what="features"` 可核对 `draft` 和 `midplane`。

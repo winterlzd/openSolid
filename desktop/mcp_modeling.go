@@ -1763,15 +1763,19 @@ func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, 
 	}
 
 	switch kind {
-	case "lens":
+	case "lens", "crescent":
 		if !pair(p.A) || !pair(p.B) || p.Closed != nil && !*p.Closed || p.Diameter != 0 {
-			return fmt.Errorf("lens 需要两个二维圆心 a、b 和正半径 radius，第二半径可用 radius2")
+			return fmt.Errorf("%s 需要两个二维圆心 a、b 和正半径 radius，第二半径可用 radius2", kind)
 		}
 		r := p.Radius
 		if p.Radius2 != nil {
 			r = *p.Radius2
 		}
-		entities, constraints, err := cad.BuildLens(doc.NewID, parseVec2(p.A), parseVec2(p.B), p.Radius, r, false)
+		build := cad.BuildLens
+		if kind == "crescent" {
+			build = cad.BuildCrescent
+		}
+		entities, constraints, err := build(doc.NewID, parseVec2(p.A), parseVec2(p.B), p.Radius, r, false)
 		if err != nil {
 			return err
 		}
@@ -2007,15 +2011,15 @@ func populateSketchProfile(doc *cad.Document, sk *cad.Sketch, p mcpProfileSpec, 
 		})
 
 	default:
-		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|lens|polygon|slot|ellipse|polyline|line|arc|spline|chain)", p.Kind)
+		return fmt.Errorf("unsupported profile kind %q (expected rect|circle|lens|crescent|polygon|slot|ellipse|polyline|line|arc|spline|chain)", p.Kind)
 	}
 
-	checkLoop := (mode != sketchWires || kind == "ellipse") && len(p.Holes) > 0 || kind == "chain" || kind == "lens" || (kind == "spline" && p.Closed != nil && *p.Closed)
+	checkLoop := (mode != sketchWires || kind == "ellipse") && len(p.Holes) > 0 || kind == "chain" || kind == "lens" || kind == "crescent" || (kind == "spline" && p.Closed != nil && *p.Closed)
 	// Inline holes have declared ownership. A surrounding "hole" must
 	// never silently swap places with the intended outside contour.
 	for _, h := range p.Holes {
 		switch strings.ToLower(strings.TrimSpace(h.Kind)) {
-		case "spline", "chain", "ellipse", "lens":
+		case "spline", "chain", "ellipse", "lens", "crescent":
 			checkLoop = true
 		}
 	}

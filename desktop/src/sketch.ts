@@ -1,5 +1,6 @@
 import { Vector3 } from "three";
 import { t } from "./i18n";
+import { diskPairPreview } from "./sketch_disks";
 import { arcAngles, closestArcAngle, curveIntersections, isSnapLine, onSweep, quickSnapNames, radialPoint,
   sketchArc, tangentContacts, type QuickSnap } from "./sketch_snaps";
 import { ArcTransition, ArcSweep, ArcIntent, squareCorner, squareThird, type SketchPointer } from "./sketch_input";
@@ -29,6 +30,8 @@ export type Tool =
   | "midpointLine"
   | "circle"
   | "perimeterCircle"
+  | "lens"
+  | "crescent"
   | "arc"
   | "tangentArc"
   | "threePtArc"
@@ -1265,6 +1268,10 @@ export class SketchController {
           readout += "  R" + Math.sqrt(dist2(arc.center,a)).toFixed(2) + "  " +
             (Math.abs(end-start)*180/Math.PI).toFixed(1) + "°";
         }
+      } else if ((this.tool === "lens" || this.tool === "crescent") && this.pending[1]) {
+        const ra = Math.sqrt(dist2(this.pending[0]!, this.cursor));
+        const rb = Math.sqrt(dist2(this.pending[1], this.cursor));
+        readout = `R₁ ${ra.toFixed(2)}   R₂ ${rb.toFixed(2)} mm`;
       } else if (this.tool === "circle" || this.tool === "perimeterCircle") {
         readout = `R${dist.toFixed(2)}`;
       } else if (this.tool === "rect" || this.tool === "centerRect") {
@@ -1775,6 +1782,30 @@ export class SketchController {
           return;
         }
         break;
+
+      case "lens":
+      case "crescent": {
+        const [a,b] = this.pending;
+        if (!a || !b) {
+          if (a && dist2(a,p) <= 1e-8) {
+            this.host.reportError(t("请指定两个不同的圆心"));
+            break;
+          }
+          this.pending.push(p);
+          this.pendingSnaps.push(snapped.inferred);
+          break;
+        }
+        if (!diskPairPreview(this.tool,a,b,p)) {
+          this.host.reportError(t("请移离圆心连线指定交点"));
+          break;
+        }
+        this.commitEntity(this.tool, [a,b,p], {
+          construction: this.construction,
+          anchors: shapeAnchors([...this.pendingSnaps,snapped.inferred]),
+        }, []);
+        this.clearPending();
+        return;
+      }
 
       case "perimeterCircle": {
         const [a,b] = this.pending;
@@ -2627,6 +2658,23 @@ export class SketchController {
           const r = Math.hypot(cur.x - p0.x, cur.y - p0.y);
           addPolyline(sampleCirclePts(p0, r), color, this.construction, 2.2);
           addPolyline([p0, cur], "#8a9bb0", true, 1.2);
+          break;
+        }
+
+        case "lens":
+        case "crescent": {
+          const b = this.pending[1];
+          addPolyline([p0, b ?? cur], "#8a9bb0", true, 1.2);
+          if (!b) break;
+          const pair = diskPairPreview(this.tool, p0, b, cur);
+          if (!pair) {
+            addPolyline([p0, cur, b], "#cc6a43", true, 1.2);
+            break;
+          }
+          addPolyline(sampleCirclePts(p0, pair.ra), "#8a9bb0", true, 1.0);
+          addPolyline(sampleCirclePts(b, pair.rb), "#8a9bb0", true, 1.0);
+          addPolyline(sampleArcPts(p0, pair.start, pair.end), color, this.construction, 2.2);
+          addPolyline(sampleArcPts(b, pair.end, pair.start, pair.innerCCW), color, this.construction, 2.2);
           break;
         }
 

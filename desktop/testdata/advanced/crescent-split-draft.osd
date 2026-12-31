@@ -1,0 +1,184 @@
+{
+  "requireExact": true,
+  "version": 55,
+  "title": "双向月牙与偏心孔",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk2",
+      "name": "月牙与偏心孔",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e3",
+          "kind": "arc",
+          "pts": [
+            {
+              "x": -6,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": 8
+            },
+            {
+              "x": 0,
+              "y": -8
+            }
+          ],
+          "radius": 10
+        },
+        {
+          "id": "e4",
+          "kind": "arc",
+          "pts": [
+            {
+              "x": 6,
+              "y": 0
+            },
+            {
+              "x": 0,
+              "y": -8
+            },
+            {
+              "x": 0,
+              "y": 8
+            }
+          ],
+          "radius": 10,
+          "cw": true
+        },
+        {
+          "id": "e7",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": -10,
+              "y": 0
+            }
+          ],
+          "radius": 2
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k5",
+          "kind": "coincident",
+          "a": {
+            "entity": "e3",
+            "point": 1
+          },
+          "b": {
+            "entity": "e4",
+            "point": 2
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k6",
+          "kind": "coincident",
+          "a": {
+            "entity": "e3",
+            "point": 2
+          },
+          "b": {
+            "entity": "e4",
+            "point": 1
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ],
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "profileNames": {
+        "draft+:3:sk2:arc:e3": "f8:side:draft+:0:0:0",
+        "draft+:3:sk2:arc:e4": "f8:side:draft+:0:0:1",
+        "draft+:3:sk2:circle:e7": "f8:side:draft+:0:1:0",
+        "draft-:3:sk2:arc:e3": "f8:side:draft-:0:0:0",
+        "draft-:3:sk2:arc:e4": "f8:side:draft-:0:0:1",
+        "draft-:3:sk2:circle:e7": "f8:side:draft-:0:1:0"
+      },
+      "id": "f8",
+      "name": "双向月牙与偏心孔",
+      "kind": "extrude",
+      "sketchId": "sk2",
+      "op": "boss",
+      "depth": 5,
+      "depth2": 3,
+      "endCondition": "both",
+      "reverse": false,
+      "midplane": false,
+      "both": true,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "draft": 11.309932474020215,
+      "draft2": 5.710593137499643,
+      "merge": true,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    }
+  ],
+  "nextId": 8,
+  "created": "2026-12-31T17:54:45.803792632Z"
+}

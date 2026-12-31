@@ -1993,7 +1993,7 @@ func compactEdgesPage(tess []*cad.Tessellation, bodyIdx int, featureID string, s
 				"kind":      eg.CurveKind,
 				"start":     vec3Arr(eg.Start),
 				"end":       vec3Arr(eg.End),
-				"length":    round4(eg.Length),
+				"length":    round4(eg.DisplayLength()),
 				"convex":    eg.Convex,
 			}
 			if eg.FaceIDs[0] != "" && eg.FaceIDs[1] != "" && eg.FaceIDs[0] != eg.FaceIDs[1] {

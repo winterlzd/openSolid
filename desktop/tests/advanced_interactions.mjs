@@ -260,6 +260,41 @@ async function extrusionLimits() {
   console.log("split draft, rim point, planar and vertex limits, linked vertex and projection rebind");
 }
 
+async function diskProfiles() {
+  for (const mode of ["circleLens", "circleCrescent"]) {
+    await reset();
+    await rpc("BeginSketch", "Front");
+    await open();
+    await page.evaluate(() => window.trigger("sketch:circle"));
+    await page.click('[data-sketch-mode="'+mode+'"]');
+    await page.locator('[data-sketch-mode="'+mode+'"][aria-pressed="true"]').waitFor();
+    const box = await page.locator("#canvas").boundingBox();
+    const x = box.x+box.width/2, y = box.y+box.height/2;
+    await page.keyboard.down("Control");
+    await page.mouse.click(x-72, y);
+    await page.mouse.click(x+72, y);
+    await page.mouse.move(x, y-96, {steps:3});
+    await page.mouse.click(x, y-96);
+    await page.keyboard.up("Control");
+    await page.waitForFunction(async () => {
+      const state = await window.mygo.call("Solid.State");
+      return state.sketch?.entities?.length === 2;
+    }, null, {polling:250});
+    const sketch = (await rpc("State")).sketch;
+    const [a,b] = sketch.entities;
+    assert.equal(a.kind,"arc");
+    assert.equal(b.kind,"arc");
+    assert.ok(!a.cw);
+    assert.equal(!!b.cw,mode==="circleCrescent");
+    assert.equal(sketch.constraints.filter(c=>c.kind==="coincident").length,2);
+    assert.equal(sketch.solved,true);
+    assert.deepEqual(a.pts[1],b.pts[2]);
+    assert.deepEqual(a.pts[2],b.pts[1]);
+    assert.equal((await rpc("Undo")).sketch.entities?.length ?? 0,0);
+  }
+  console.log("two centres and a contact, lens and crescent sketch tools");
+}
+
 async function datumLimits() {
   await reset();
   await rpc("SetUnits","in");
@@ -397,6 +432,7 @@ async function datumLimits() {
 }
 
 try {
+  await diskProfiles();
   await datumLimits();
   await extrusionLimits();
   // The same non-construction line can split a disk and define the

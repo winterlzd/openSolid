@@ -374,3 +374,56 @@ func TestContinueArcUsesEndpointTangentsAndSurvivesDrag(t *testing.T) {
 		}
 	}
 }
+
+func TestDiskPairSketch(t *testing.T) {
+	for _, kind := range []string{"lens", "crescent"} {
+		t.Run(kind, func(t *testing.T) {
+			s := newSolid()
+			if _, err := s.BeginSketch("Front"); err != nil {
+				t.Fatal(err)
+			}
+			points := []cad.Vec2{{}, {X: 12}, {X: 6, Y: 8}}
+			var original Snapshot
+			for _, bad := range []EntityInput{
+				{Kind: kind, Pts: points[:2]},
+				{Kind: kind, Pts: []cad.Vec2{{}, {X: 12}, {X: 7}}},
+				{Kind: kind, Pts: []cad.Vec2{{}, {}, {X: 4, Y: 5}}},
+				{Kind: kind, Pts: points, Dimensions: []string{"radius", "radius"}},
+				{Kind: kind, Pts: points, Radius: 2},
+			} {
+				original = s.State()
+				if _, err := s.AddEntity(bad); err == nil || s.State().Revision != original.Revision {
+					t.Fatal("invalid compound edit", bad, err)
+				}
+			}
+			spec := EntityInput{Kind: kind, Pts: points, Dimensions: []string{"radius", "radius2"}, Anchors: []SketchAnchor{{Point: 0, Kind: "fixed"}, {Point: 1, Kind: "fixed"}}}
+			snap, err := s.AddEntity(spec)
+			if err != nil || !snap.Sketch.Solved || len(snap.Sketch.Entities) != 2 || len(snap.Sketch.Constraints) != 6 {
+				t.Fatal(err, snap.Sketch)
+			}
+			entities := snap.Sketch.Entities
+			if entities[0].CW || entities[1].CW != (kind == "crescent") || entities[0].Pts[1] != entities[1].Pts[2] || entities[0].Pts[2] != entities[1].Pts[1] {
+				t.Fatal(entities)
+			}
+			check := func(want float64) {
+				t.Helper()
+				sk := s.ws.activeTab().partDoc.Sketch(snap.Sketch.ID)
+				info := sk.ExactProfile()
+				if !info.Eligible || info.Loops != 1 || math.Abs(info.Area-want) > 1e-7 {
+					t.Fatal(info, want)
+				}
+			}
+			overlap := 200*math.Acos(.6) - 96
+			want := overlap
+			if kind == "crescent" {
+				want = math.Pi*100 - overlap
+			}
+			check(want)
+			if got := s.Undo(); len(got.Sketch.Entities) != 0 || len(got.Sketch.Constraints) != 0 {
+				t.Fatal("did not undo whole shape")
+			}
+			s.Redo()
+			check(want)
+		})
+	}
+}

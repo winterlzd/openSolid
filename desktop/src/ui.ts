@@ -216,6 +216,8 @@ export const ICON_SVG: Record<string, string> = {
   centerline: `<line x1="4" y1="20" x2="20" y2="4" stroke="#7cbcf2" stroke-width="1.6" stroke-dasharray="4 2 1.5 2"/><circle cx="12" cy="12" r="1.6" fill="#f3c752"/>`,
   midpointLine: `<line x1="4" y1="18" x2="20" y2="6" stroke="#5cb2f7" stroke-width="2"/><circle cx="12" cy="12" r="2.3" fill="#47c976" stroke="#185e31" stroke-width="1"/>`,
   circle: `<circle cx="12" cy="12" r="7.5" fill="none" stroke="#5cb2f7" stroke-width="1.8"/><circle cx="12" cy="12" r="2" fill="#f3c752" stroke="#315985" stroke-width="1"/>`,
+  circleLens: `<g stroke="#5cb2f7" fill="none" stroke-width="1.2" stroke-dasharray="2 2"><circle cx="9" cy="12" r="7"/><circle cx="15" cy="12" r="7"/></g><path d="M12 5.68A7 7 0 0 1 12 18.32A7 7 0 0 1 12 5.68Z" stroke="#5cb2f7" fill="#5cb2f7" fill-opacity=".3" stroke-width="1.7"/>`,
+  circleCrescent: `<circle cx="15" cy="12" r="7" stroke="#5cb2f7" fill="none" stroke-width="1.2" stroke-dasharray="2 2"/><path d="M12 5.68A7 7 0 1 0 12 18.32A7 7 0 0 1 12 5.68Z" stroke="#5cb2f7" fill="#5cb2f7" fill-opacity=".3" stroke-width="1.7"/>`,
   circle3pt: `<circle cx="12" cy="12" r="7.2" fill="none" stroke="#5cb2f7" stroke-width="1.7"/><circle cx="5" cy="12" r="1.9" fill="#f3c752"/><circle cx="16" cy="6" r="1.9" fill="#f3c752"/><circle cx="16" cy="18" r="1.9" fill="#f3c752"/>`,
   arc: `<path d="M5 17A9 9 0 0 1 19 8" fill="none" stroke="#5cb2f7" stroke-width="2"/><circle cx="12" cy="14" r="1.8" fill="#47c976"/><circle cx="5" cy="17" r="1.9" fill="#f3c752"/><circle cx="19" cy="8" r="1.9" fill="#f3c752"/>`,
   arcTangent: `<line x1="4" y1="18" x2="10" y2="18" stroke="#9fb6cc" stroke-width="1.6"/><path d="M10 18a7 7 0 0 0 7-7" fill="none" stroke="#5cb2f7" stroke-width="2"/><circle cx="10" cy="18" r="2" fill="#47c976"/>`,
@@ -555,10 +557,12 @@ export const COMMAND_GROUPS: Record<Tab, CommandGroupSpec[]> = {
           label: "圆",
           icon: "circle",
           hint: "C",
-          keywords: "circle perimeter",
+          keywords: "circle perimeter lens crescent 透镜 月牙 两圆相交 两圆相减",
           flyout: [
             { id: "sketch:circle", label: "圆", icon: "circle", hint: "C" },
             { id: "sketch:circle3pt", label: "周边圆 (3点)", icon: "circle3pt" },
+            { id: "sketch:circleLens", label: "透镜轮廓", icon: "circleLens" },
+            { id: "sketch:circleCrescent", label: "月牙轮廓", icon: "circleCrescent" },
           ],
         },
         {
@@ -3619,7 +3623,7 @@ export function renderSketchPanel(
 function toolDisplayName(tool: string): string {
   const names: Record<string, string> = {
     rect: "矩形", rectCenter: "中心矩形", rect3pt: "3点边角矩形", threePtCenterRect: "3点中心矩形", parallelogram: "平行四边形",
-    circle: "圆", circle3pt: "周边圆", arc: "圆弧", arcTangent: "切线弧", arc3pt: "3点圆弧",
+    circle: "圆", circle3pt: "周边圆", circleLens: "透镜轮廓", circleCrescent: "月牙轮廓", arc: "圆弧", arcTangent: "切线弧", arc3pt: "3点圆弧",
     slot: "直槽口", slotCenter: "中心槽口", slotArc: "圆弧槽口", slotCenterArc: "中心点圆弧槽口", // port-sketch3d
     polygon: "多边形", offset: "等距实体", fillet: "草图圆角", chamfer: "草图倒角",
     line: "直线", centerline: "中心线", midpointLine: "中点线",
@@ -3641,6 +3645,8 @@ function buildSketchToolOptionsHTML(tool: string, opts: SketchToolOptions, units
     slot: "起点 → 终点", slotCenter: "中心 → 端点", slotArc: "起点 → 终点 → 弧上点", slotCenterArc: "圆心 → 起点 → 终点",
     arc: "圆心 → 起点 → 终点，移动鼠标指定旋转方向", arcTangent: "点直线、圆弧或开放样条的端点。沿切线或法线起弧，返回端点可换方向", arc3pt: "起点 → 终点 → 弧上点",
     circle: "圆心 → 圆周点", circle3pt: "依次指定圆周上的三个点",
+    circleLens: t("第一圆心 → 第二圆心 → 交点。保留两圆的重叠部分。"),
+    circleCrescent: t("第一圆心 → 第二圆心 → 交点。从第一圆中减去第二圆。"),
     midpointLine: "中点 → 端点，两端关于中点对称", centerline: "起点 → 终点，双击结束链",
     line: "单击连续绘制，拖动绘制单段。双击结束链，Esc 退出。按 A 切换切线弧，Ctrl 暂停自动关系。",
   };
@@ -3689,7 +3695,8 @@ function buildSketchToolOptionsHTML(tool: string, opts: SketchToolOptions, units
   }
   if (steps[tool]) {
     const group = tool.startsWith("arc") ? modes({ arc:"圆心", arcTangent:"相切", arc3pt:"3点" })
-      : tool.startsWith("circle") ? modes({ circle:"圆心", circle3pt:"周边" })
+      : tool.startsWith("circle") ? modes({ circle:t("圆心"), circle3pt:t("周边") }) +
+        modes({ circleLens:t("透镜"), circleCrescent:t("月牙") })
       : modes({ line:"直线", centerline:"中心线", midpointLine:"中点线" });
     let orientation = "";
     if (["line","centerline","midpointLine"].includes(tool)) {
