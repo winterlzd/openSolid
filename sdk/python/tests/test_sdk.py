@@ -34,6 +34,7 @@ from opensolid import (
     SnapshotImage,
     ToolError,
     TransportError,
+    __version__,
 )
 
 
@@ -58,6 +59,7 @@ class _MockMCPState:
         self.session_counter = 0
         self.sessions: dict[str, dict[str, Any]] = {}
         self.require_session = True
+        self.version = "0.2.0"
         self.doc_id = "doc-1"
         self.doc_type = "part"
         self.title = "Part1"
@@ -188,7 +190,11 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
                 state.session_counter += 1
                 new_sid = f"sess-{state.session_counter}"
                 pv = params.get("protocolVersion", "2025-06-18")
-                state.sessions[new_sid] = {"protocolVersion": pv, "initialized": False}
+                state.sessions[new_sid] = {
+                    "protocolVersion": pv,
+                    "initialized": False,
+                    "clientInfo": params.get("clientInfo"),
+                }
             self._write_json(
                 200,
                 {
@@ -201,7 +207,7 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
                             "resources": {"listChanged": True},
                             "prompts": {"listChanged": True},
                         },
-                        "serverInfo": {"name": "openSolid", "version": "0.2.0"},
+                        "serverInfo": {"name": "openSolid", "version": state.version},
                         "instructions": "openSolid parametric 3D CAD MCP",
                     },
                 },
@@ -695,7 +701,38 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(self.state.calls[-1]["arguments"]["params"],
                              {"bodyIndices": [0], "docId": "doc-1", "ifRevision": 2})
 
+    def test_strict_configure_requires_supported_server(self) -> None:
+        # 3.6 knows requireExact for other actions but ignores it on configure.
+        change = {"action": "create", "name": "Tall"}
+        for version in ("3.6.0", "3.6.90", "", "unknown"):
+            with self.subTest(version=version):
+                self.state.version = version
+                client = OpenSolidClient(self.mcp_url)
+                try:
+                    with self.assertRaisesRegex(ToolError, "3.7"):
+                        client.configure(change, require_exact=True)
+                    with self.assertRaisesRegex(ToolError, "3.7"):
+                        client.workspace("configure", params={**change, "requireExact": True})
+                    with self.assertRaisesRegex(ToolError, "3.7"):
+                        client.configure({**change, "requireExact": True})
+                    self.assertFalse(self.state.calls, "strict change reached a legacy server")
+                finally:
+                    client.close()
+        self.state.version = "3.10.0"
+        client = OpenSolidClient(self.mcp_url)
+        try:
+            client.configure(change, require_exact=True)
+            self.assertTrue(self.state.calls[-1]["arguments"]["requireExact"])
+        finally:
+            client.close()
+        # Ordinary configuration changes remain available on older versions.
+        self.state.version = "3.6.0"
+        with OpenSolidClient(self.mcp_url) as client:
+            client.configure(change)
+            self.assertEqual(self.state.calls[-1]["arguments"]["action"], "configure")
+
     def test_configuration_preview_and_commit_guard(self) -> None:
+        self.state.version = "3.7.0"
         change = {"action": "set", "parameters": {"$last.depth": "10mm"}}
         with OpenSolidClient(self.mcp_url) as client:
             client.inspect()
@@ -711,6 +748,8 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(self.state.calls[-1]["arguments"], {
                 "action": "configure", "params": change, "docId": "doc-1", "ifRevision": 1, "requireExact": True,
             })
+            with self.assertRaisesRegex(ToolError, "Conflicting"):
+                client.configure({**change, "requireExact": False}, require_exact=True)
             client.configure(change, if_revision=None)
             self.assertNotIn("ifRevision", self.state.calls[-1]["arguments"])
             self.assertNotIn("docId", self.state.calls[-1]["arguments"])
@@ -861,6 +900,7 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertTrue(client.initialized)
             self.assertIsNotNone(client.session_id)
             self.assertEqual(client.server_info["name"], "openSolid")
+            self.assertEqual(self.state.sessions[client.session_id]["clientInfo"]["version"], __version__)
 
             self.assertEqual(client.ping(), {})
             tools = client.list_tools()

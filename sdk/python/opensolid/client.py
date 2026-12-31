@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +26,7 @@ from .models import (
     TransportError,
 )
 
+SDK_VERSION = "0.5.0"
 DEFAULT_MCP_URL = "http://127.0.0.1:1206/mcp"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 
@@ -118,7 +120,7 @@ class OpenSolidClient:
         *,
         protocol_version: str = DEFAULT_PROTOCOL_VERSION,
         client_name: str = "opensolid-python-sdk",
-        client_version: str = "0.4.0",
+        client_version: str = SDK_VERSION,
         timeout: float = 30.0,
         auto_initialize: bool = True,
         track_revision: bool = True,
@@ -658,6 +660,23 @@ class OpenSolidClient:
             raw=dict(raw_result),
         )
 
+    def _guard_exact_configuration(self, payload: Mapping[str, Any]) -> None:
+        # Older desktops recognize the flag for set_kernel but silently
+        # ignore it on configure. Check before sending any such mutation.
+        nested = payload.get("params")
+        nested_exact = nested.get("requireExact") if isinstance(nested, Mapping) else None
+        exact = payload.get("requireExact", nested_exact)
+        if nested_exact is not None and nested_exact != exact:
+            raise ToolError("workspace", "Conflicting requireExact values for configure")
+        if not exact:
+            return
+        if not self._initialized and self.auto_initialize:
+            self.initialize()
+        version = str(self._server_info.get("version", "")) if self._initialized else ""
+        match = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.[0-9]+(?:[-+][\w.+-]+)?", version)
+        if not match or tuple(map(int, match.groups())) < (3, 7):
+            raise ToolError("workspace", "Exact configuration changes require openSolid Desktop 3.7 or later")
+
     def call_tool_raw(
         self,
         name: str,
@@ -672,6 +691,10 @@ class OpenSolidClient:
         effective_track = self.track_revision if track_revision is None else track_revision
         is_mutating, is_doc_switch = self._classify_mutation(name, payload, mutating=mutating)
 
+        config_edit = name == "workspace" and str(payload.get("action", "")).strip().lower() == "configure"
+        if config_edit:
+            self._guard_exact_configuration(payload)
+
         sent_if_revision: int | None = None
         if if_revision is not _UNSET:
             if isinstance(if_revision, int) and not isinstance(if_revision, bool):
@@ -680,7 +703,6 @@ class OpenSolidClient:
         elif effective_track and is_mutating and not is_doc_switch and self._revision is not None:
             payload.setdefault("ifRevision", self._revision)
             sent_if_revision = int(payload["ifRevision"])
-            config_edit = name == "workspace" and str(payload.get("action", "")).strip().lower() == "configure"
             if self.send_doc_guard and (config_edit or name in ("assembly", "drawing", "build_part", "manage_feature", "ref_geom")):
                 if self._doc_id:
                     payload.setdefault("docId", self._doc_id)
@@ -823,7 +845,7 @@ class OpenSolidClient:
         """Commit a design change as one undoable edit (Desktop 3.7+)."""
         return self.workspace(
             "configure", params=change, doc_id=doc_id, if_revision=if_revision,
-            requireExact=require_exact,
+            **({"requireExact": True} if require_exact else {}),
         )
 
     def select(

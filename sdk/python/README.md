@@ -89,6 +89,8 @@ A preview leaves the client's active document and revision unchanged. Re-read th
 
 ### Check a configuration before applying it
 
+SDK 0.5.0 adds `preview_configuration` and `configure`. Use openSolid Desktop 3.7 or later for previews and strict commits. Version 3.6 accepts `requireExact` on configuration changes without enforcing it. Before sending a strict change, the SDK checks the running server's version and raises `ToolError` if support cannot be confirmed. Ordinary configuration edits remain available on older versions.
+
 Desktop 3.7 can evaluate a proposed configuration without changing the part or its undo history. This example uses the [crescent and gauge](../../desktop/testdata/advanced/crescent-stop.osd) in its initial configuration. Open the part in the desktop app first. Volumes are in mm³. A positive delta means that the new part takes up more volume.
 
 ```python
