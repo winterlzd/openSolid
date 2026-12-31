@@ -136,9 +136,6 @@ func (d convexDraft) encode(pl Plane, holes []arcDraftBore, mode, volume float64
 		values = append(values, -d.stations[0].z, d.slopes[0])
 	}
 	if crescentProfile(d.edges) {
-		if stop != nil {
-			return ExactStep{}, fmt.Errorf("月牙拔模暂不支持倾斜终止面")
-		}
 		values = d.encodeCrescent(values, base)
 	} else {
 		for i, e := range d.edges {

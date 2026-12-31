@@ -17,12 +17,16 @@ func (d *inclinedDraft) samples(end draftSlice, holes []arcDraftBore) ([]int, fl
 			counts[i] = 1
 			continue
 		}
-		tol = min(tol, (e.radius+d.stock.lo)*1e-4)
-		sweep := min(2*math.Pi, d.stock.widest[i].sweep*stretch)
+		minR := e.radius + d.stock.lo
+		if e.sweep < 0 {
+			minR = e.radius - d.stock.hi
+		}
+		tol = min(tol, minR*1e-4)
+		sweep := min(2*math.Pi, math.Abs(d.stock.widest[i].sweep)*stretch)
 		n := max(8, int(math.Ceil(80*sweep/math.Pi)))
 		r := max(e.radius, end.edges[i].radius)
 		for _, h := range holes {
-			gap := (e.radius - h.radius - e.center.Dist(h.center) + 2*h.lo) / stretch
+			gap := (draftClearance(e, h.center, h.lo) - (h.radius - h.lo)) / stretch
 			for r*(1-math.Cos(sweep/(2*float64(n)))) >= gap/2 {
 				if n >= 1024 {
 					return nil, 0, fmt.Errorf("倾斜终止圆孔与外壁间隙过小，无法可靠显示")
@@ -72,7 +76,7 @@ func (d *inclinedDraft) subdivide(a, b draftRow, counts []int, tol float64) bool
 			p := a.pts[at].Add(b.pts[at]).Scale(.5)
 			q, t := d.ref.Add(V2(p.X, p.Y)), p.Z*d.stock.slopes[0]
 			if j == 0 && 2*q.Dist(d.stock.corner(i, t)) > tol ||
-				e.kind == 1 && e.radius+t-q.Dist(e.center) > tol {
+				e.kind == 1 && math.Abs(draftClearance(e, q, t)) > tol {
 				return true
 			}
 			at++

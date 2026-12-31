@@ -59,11 +59,15 @@ func (d *inclinedDraft) slice(u float64) (draftSlice, error) {
 	supports := make([]exactSeg, len(d.stock.edges))
 	for i, e := range d.stock.edges {
 		if e.kind == 1 {
-			c, r := s.circle(e.center, e.radius, d.k)
+			k := d.k
+			if e.sweep < 0 {
+				k = -k
+			}
+			c, r := s.circle(e.center, e.radius, k)
 			if !isFiniteVec2(c) || !isFinite(r) || r <= surfaceJoinTol {
 				return s, fmt.Errorf("倾斜端面上的拔模圆弧退化")
 			}
-			supports[i] = exactSeg{kind: 1, center: c, radius: r}
+			supports[i] = exactSeg{kind: 1, center: c, radius: r, sweep: e.sweep}
 		} else {
 			n := profileRight(e, e.p0)
 			m := s.inverse(n.Add(d.g.Scale(t)))
@@ -104,9 +108,6 @@ func inclinedDraftFrame(pl Plane, ref Vec2, opts ExtrudeOptions, stop extrusionL
 }
 
 func newInclinedDraft(pl Plane, ring []exactSeg, opts ExtrudeOptions, stop extrusionLimit) (inclinedDraft, error) {
-	if crescentProfile(ring) {
-		return inclinedDraft{}, fmt.Errorf("月牙拔模暂不支持倾斜终止面")
-	}
 	if len(ring) < 2 || len(ring) > max(maxConvexDraftWalls, maxArcDraftCuts+1) {
 		return inclinedDraft{}, fmt.Errorf("倾斜圆弧拔模的凸轮廓边数无效")
 	}
@@ -145,13 +146,20 @@ func newInclinedDraft(pl Plane, ring []exactSeg, opts ExtrudeOptions, stop extru
 	}
 
 	// The speed of a moving corner is |k|/cos(turn/2). The largest
-	// turn occurs at the smallest radius: the cosine of a line/circle
-	// or circle/circle junction increases with the common offset.
+	// turn on convex profiles occurs at the smallest common offset.
+	// For opposite tapers cos(turn) = 1-(S²-d²)/(2*R*r), where S=R+r
+	// is constant. R*r is concave, so check both extreme offsets.
 	// Require strictly increasing plane distance along all such curves.
 	small := d.stock.section(d.stock.lo, nil)
-	for i, e := range small {
-		prev := small[(i+len(small)-1)%len(small)]
-		cosine := profileRight(prev, e.p0).Dot(profileRight(e, e.p0))
+	turnCos := func(edges []exactSeg, i int) float64 {
+		e, prev := edges[i], edges[(i+len(edges)-1)%len(edges)]
+		return profileRight(prev, e.p0).Dot(profileRight(e, e.p0))
+	}
+	for i := range small {
+		cosine := turnCos(small, i)
+		if crescentProfile(ring) {
+			cosine = min(cosine, turnCos(d.stock.widest, i))
+		}
 		if !(math.Sqrt((1+cosine)/2) > math.Abs(d.k)*d.g.Len()+1e-8) {
 			return d, fmt.Errorf("倾斜终止面与拔模转角过近或无法确认唯一交点")
 		}

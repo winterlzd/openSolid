@@ -78,7 +78,27 @@ func TestNativeCrescentProtocol(t *testing.T) {
 		p[6], p[7], p[17], p[18] = 5, .2, 8, k
 		reject(p, "相切")
 	}
+	// At 0.001 mm centre spacing a seemingly valid, nearly concentric
+	// sliver previously failed the OCCT Boolean pcurve check after STEP.
+	// Its independent volume is 0.023275194963446058 mm³. Use it to
+	// ensure that the rejection is about root conditioning, not mass.
 	p := slices.Clone(valid)
+	m, e := math.Frexp(.023275194963446058)
+	p[2], p[4], p[6], p[7], p[19], p[24] = m, float64(e), 1, .0001, -.0005, .0005
+	reject(p, "交角")
+	// On well separated axes OCCT can describe the same tiny taper's
+	// intersections using B-splines. Preserve these verified cases.
+	p = slices.Clone(valid)
+	const shallow = 224.70336336448932
+	m, e = math.Frexp(shallow)
+	p[2], p[4], p[6], p[7] = m, float64(e), 1, .0001
+	data.Reset()
+	r, err = Evaluate(plan(p), "step", &data)
+	if err != nil || r.Readback == nil || r.Readback.Faces != 4 || r.Readback.Solids != 1 || bytes.Count(data.Bytes(), []byte("CONICAL_SURFACE(")) != 2 {
+		t.Fatalf("shallow crescent: %v %+v", err, r.Readback)
+	}
+	assertRelNear(t, "shallow crescent", r.Readback.Volume, shallow, 1e-7)
+	p = slices.Clone(valid)
 	p[24] = 14 - 1e-7
 	reject(p, "相切")
 	p = slices.Clone(valid)
