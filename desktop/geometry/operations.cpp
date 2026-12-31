@@ -273,7 +273,11 @@ TopoDS_Shape ruledTool(const std::vector<double> &p) {
 // coverage against the actual trimmed B-Rep faces, then check the entire
 // swept interval. A tiny ray passing through a gap cannot prove either.
 TopoDS_Shape nextPlaneTool(const TopoDS_Shape &base, const std::vector<double> &p) {
-    check(!base.IsNull() && p.size()>=14 && (p[10]==3 || p[10]==7 || p[10]==8 || p[10]==14 || p[10]==15 || p[10]==17),
+    // Only a single band may be trimmed to the next face. A crescent
+    // uses 14/18 for a parallel cap and 14/19 for an inclined one.
+    const bool crescent = p.size() >= 39 && p[10] == 18 && p[27] == 0 && p[28] == 0;
+    check(!base.IsNull() && p.size()>=14 &&
+          (p[10]==3 || p[10]==7 || p[10]==8 || p[10]==14 || p[10]==15 || p[10]==17 || crescent || p[10]==19),
           "成形到下一面需要先前实体和解析截面");
     const gp_Pnt point(p[4],p[5],p[6]);
     const gp_Vec axis(p[7],p[8],p[9]);

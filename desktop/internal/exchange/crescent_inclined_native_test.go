@@ -16,7 +16,9 @@ import (
 // directly. This does not use the planner's oblique conic sections.
 func inclinedCrescentReference(k, h, g float64, bore bool) (float64, float64) {
 	primitive := func(r, y float64) float64 {
-		return (y*math.Sqrt(r*r-y*y) + r*r*math.Asin(y/r)) / 2
+		// At y=±r an FMA evaluating r*r-y*y can leave a negative
+		// rounding residual. The factored radicand is exactly zero.
+		return (y*math.Sqrt((r-y)*(r+y)) + r*r*math.Asin(y/r)) / 2
 	}
 	section := func(z float64) (float64, float64) {
 		u := k * z
@@ -63,6 +65,9 @@ func TestNativeInclinedCrescentProtocol(t *testing.T) {
 		for _, sign := range []float64{1, -1} {
 			for _, bore := range []bool{false, true} {
 				vol, x := inclinedCrescentReference(k, 5, g, bore)
+				if !(vol > 0 && vol < math.MaxFloat64 && math.Abs(x) < math.MaxFloat64) {
+					t.Fatalf("invalid reference values: volume=%g x=%g", vol, x)
+				}
 				fraction, exponent := math.Frexp(vol)
 				q := []float64{19, 2, fraction, 0, float64(exponent), 0, sign * 8, sign * k, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, sign * 5, 0, g / n, sign / n, -6, 0, 1, 0, 10, 6, 0, 1, 0, 10}
 				rims := 2
