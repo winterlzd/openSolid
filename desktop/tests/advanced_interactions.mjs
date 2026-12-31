@@ -106,6 +106,23 @@ async function extrusionLimits() {
   assert.match(point.startVertexId,/^vertex:/);
   assert.ok(Math.abs(point.pos.z-5)<1e-6);
 
+  await page.locator('[data-key="refPoint:'+point.id+'"]').first().dispatchEvent("dblclick");
+  await page.selectOption("#datum-position","end");
+  await page.fill("#datum-distance","1000");
+  await page.locator(".datum-report.error").waitFor();
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  await page.fill("#datum-distance","2.5");
+  await page.click("#pm-ok");
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+  const dist = (await rpc("State")).datums[0];
+  assert.equal(dist.id,point.id);
+  assert.equal(dist.input.distance,2.5);
+  assert.equal(dist.input.fromEnd,true);
+  assert.equal(dist.input.fraction,undefined);
+  assert.notEqual(dist.startVertexId,point.startVertexId);
+  const chord = Math.hypot(dist.pos.x-arc.b.x, dist.pos.y-arc.b.y, dist.pos.z-arc.b.z);
+  assert.ok(Math.abs(2*arc.radius*Math.asin(chord/(2*arc.radius))-2.5)<1e-6);
+
   const seam = lensState.bodies[0].edgeGroups.find(e=>e.curveKind==="arc" && Math.abs(e.a.z)<1e-7 && Math.abs(e.b.z)<1e-7);
   assert.ok(seam?.topoId);
   await command("ref:point");
@@ -244,6 +261,14 @@ async function extrusionLimits() {
 }
 
 async function datumLimits() {
+  await reset();
+  await rpc("SetUnits","in");
+  await open();
+  await command("ref:point");
+  await page.fill("#datum-z","0.5");
+  await page.click("#pm-ok");
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+  assert.ok(Math.abs((await rpc("State")).datums[0].pos.z-12.7)<1e-8);
   await reset();
   const point = (await rpc("ApplyDatum",{kind:"xyz",pos:{x:0,y:0,z:8}},"",0)).datums[0];
   const frame = (await rpc("ApplyDatum",{kind:"frame",originId:point.id,xRef:"X",yRef:"Y"},"",0)).datums[1];

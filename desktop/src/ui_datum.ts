@@ -2,6 +2,7 @@ import { nativeCanvas, nativeDialog, syncNative } from "./native_workspace";
 import { standardPlanes, planeName } from "./standard_planes";
 import { Solid, type DatumInput, type DatumView, type Snapshot, type Vec3 } from "./mygo";
 import type { SelectionItem } from "./viewport";
+import { edgePosition, positionFields, type EdgePosition } from "./datum_position";
 import { escapeHTML as esc, fromUserUnit, icon, toUserUnit, unitLabel, type UnitSystem } from "./ui";
 
 type Option = [string,string];
@@ -77,15 +78,19 @@ export class DatumEditor {
       d.kind = kind === "circle" || kind === "ellipse" || (kind === "arc" || kind === "ellipseArc") && d.kind !== "edge" ? "center" : "edge";
       d.edgeId = it.topoId;
       d.refs = undefined;
-      d.fraction = d.kind === "edge" ? d.fraction ?? 0.5 : undefined;
+      if (d.kind !== "edge") {
+        d.distance = d.fraction = undefined;
+        d.fromEnd = undefined;
+      } else if (d.distance == null) d.fraction ??= .5;
     } else if (it.kind === "vertex" && this.pickingEdgePoint) {
       if (!it.edgeRef?.topoId || !it.edgeRef.endpoint) return false;
       d.edgeId = it.edgeRef.topoId;
-      d.fraction = it.edgeRef.endpoint === "end" ? 1 : 0;
+      if (d.distance != null) d.fromEnd = it.edgeRef.endpoint === "end";
+      else d.fraction = it.edgeRef.endpoint === "end" ? 1 : 0;
     } else if (it.kind === "vertex" && it.point) {
       d.kind = "xyz";
       d.pos = {...it.point};
-      d.edgeId = d.refs = d.fraction = undefined;
+      d.edgeId = d.refs = d.fraction = d.distance = d.fromEnd = undefined;
     } else if (it.kind === "plane" && it.planeKey && d.refs && (d.kind === "axisPlane" || d.kind === "planes")) {
       const slot = d.kind === "axisPlane" ? 1 : Math.max(0,d.refs.findIndex(r => !r));
       d.refs[slot] = it.planeKey;
@@ -97,11 +102,33 @@ export class DatumEditor {
     const d = this.input;
     d.kind = kind;
     d.targetVertex = undefined;
+    d.distance = d.fromEnd = undefined;
     d.fraction = kind === "edge" ? 0.5 : undefined;
     if (kind !== "edge" && kind !== "center" || !this.snap.bodies.some(b =>
       b.edgeGroups?.some(e => e.topoId === d.edgeId && (e.curveKind === "arc" || e.curveKind === "ellipseArc")))) d.edgeId = undefined;
     d.refs = kind === "axes" ? ["X","Y"] : kind === "planes" ? standardPlanes() : kind === "axisPlane" ? ["Z","Front"] : undefined;
     this.draw();
+  }
+  private edgeLength() {
+    for (const body of this.snap.bodies) {
+      const edge = body.edgeGroups?.find(e => e.topoId === this.input.edgeId);
+      if (edge) return edge.length;
+    }
+    return undefined;
+  }
+  private edgeFields() {
+    const d = this.input;
+    const mode = field("position", "定位方式", [["fraction", "按长度比例"], ["start", "距起点"], ["end", "距终点"]], edgePosition(d));
+    if (d.distance != null) {
+      const value = Number((d.distance / fromUserUnit(1, this.units)).toPrecision(12));
+      return mode + `<div class="pm-row"><label for="datum-distance">沿边距离</label>
+        <input required id="datum-distance" type="number" min="0" step="any" value="${Number.isFinite(value) ? value : ""}">
+        <span class="unit">${unitLabel(this.units)}</span></div>
+        <p class="pm-note">距离沿直边或弧线测量，须大于零且小于边长。可拾取端点改变起算位置。</p>`;
+    }
+    return mode + `<div class="pm-row"><label for="datum-fraction">位置</label><input required id="datum-fraction" type="number" min="0" max="100" step="any" value="${Number(((d.fraction ?? 0.5)*100).toPrecision(12))}"><span class="unit">%</span></div>
+      <div class="datum-quick">${["起点","中点","终点"].map((n,i) => `<button class="relbtn" data-percent="${i*50}">${n}</button>`).join("")}</div>
+      <p class="pm-note">选择直边、圆弧、椭圆弧或端点。弧线按弧长定位，两端都需要唯一的顶点名称。</p>`;
   }
   private fields() {
     const d = this.input, units = this.units;
@@ -138,10 +165,8 @@ export class DatumEditor {
           entries.push([e.topoId,label]);
         }
       }
-      return title + field("edgeId","参考边",entries,d.edgeId ?? "") + (d.kind !== "edge" ? "" :
-        `<div class="pm-row"><label for="datum-fraction">位置</label><input required id="datum-fraction" type="number" min="0" max="100" step="any" value="${Number(((d.fraction ?? 0.5)*100).toPrecision(12))}"><span class="unit">%</span></div>
-         <div class="datum-quick">${["起点","中点","终点"].map((n,i) => `<button class="relbtn" data-percent="${i*50}">${n}</button>`).join("")}</div>`) +
-         (d.kind === "edge" ? '<p class="pm-note">选择直边、圆弧、椭圆弧或端点。弧线按弧长定位，两端都需要唯一的顶点名称。</p>' :
+      return title + field("edgeId","参考边",entries,d.edgeId ?? "") +
+        (d.kind === "edge" ? this.edgeFields() :
           '<p class="pm-note">可选择圆、椭圆或它们的弧线。中心点将跟随源特征更新。</p>');
     }
     if (d.kind === "xyz") return title + (["x","y","z"] as const).map(k =>
@@ -173,6 +198,11 @@ export class DatumEditor {
     for (const el of this.root.querySelectorAll<HTMLSelectElement>("select")) el.onchange = () => {
       const k = el.dataset.key!;
       if (k === "kind") return this.setMethod(el.value);
+      if (k === "position") {
+        Object.assign(d, positionFields(d, el.value as EdgePosition, this.edgeLength()));
+        this.draw();
+        return;
+      }
       if (k.startsWith("ref")) d.refs![Number(k.slice(3))] = el.value;
       else if (k === "edgeId" || k === "originId" || k === "xRef" || k === "yRef") d[k] = el.value;
       if (k === "originId" || k === "xRef") this.nextPoint = k === "originId" ? "xRef" : "yRef";
@@ -181,7 +211,8 @@ export class DatumEditor {
     for (const el of this.root.querySelectorAll<HTMLInputElement>("input")) el.oninput = () => {
       if (el.id === "datum-name") d.name = el.value;
       else if (el.id === "datum-fraction") d.fraction = el.valueAsNumber/100;
-      else d.pos[el.dataset.coordinate as keyof Vec3] = el.valueAsNumber;
+      else if (el.id === "datum-distance") d.distance = fromUserUnit(el.valueAsNumber, this.units);
+      else d.pos[el.dataset.coordinate as keyof Vec3] = fromUserUnit(el.valueAsNumber, this.units);
       this.queue();
     };
     for (const el of this.root.querySelectorAll<HTMLButtonElement>("[data-percent]")) el.onclick = () => {
@@ -207,7 +238,7 @@ export class DatumEditor {
     const stamp = ++this.version;
     const missingVertex = this.input.kind === "vertex" && !this.input.targetVertex;
     const accept = this.root?.querySelector<HTMLButtonElement>("#pm-ok");
-    if (accept) accept.disabled = missingVertex;
+    if (accept) accept.disabled = true;
     if (missingVertex) {
       this.report("在视口单击实体边线的端点"); return;
     }
@@ -221,6 +252,7 @@ export class DatumEditor {
         const v = await Solid.previewDatum(this.input,this.snap.docId,this.snap.revision);
         if (stamp !== this.version) return;
         this.preview(v);
+        if (accept) accept.disabled = false;
         this.report((this.frame ? "原点  " : "位置  ") + triple(v.pos,this.units) +
           (this.frame ? "\nX  " + triple(v.xdir) + "\nY  " + triple(v.ydir) : ""));
       } catch (err) { if (stamp === this.version) this.report(String(err),true); }

@@ -97,7 +97,10 @@ type RefAxis struct {
 
 // RefPoint is a reference point in 3D model space.
 type RefPoint struct {
-	// StartVertexID fixes the sense of an interior edge fraction.
+	// Distance is a length along the edge from the named anchor, in mm.
+	Distance float64 `json:"distance,omitempty"`
+	FromEnd  bool    `json:"fromEnd,omitempty"`
+	// StartVertexID fixes the sense of an interior edge fraction or distance.
 	StartVertexID TopoID   `json:"startVertexId,omitempty"`
 	VertexID      TopoID   `json:"vertexId,omitempty"`
 	Kind          string   `json:"kind,omitempty"` // xyz, edge, center, planes, axisPlane, axes
@@ -1428,6 +1431,9 @@ func (d *Document) forStorage() *Document {
 	}
 	for _, p := range d.RefPoints {
 		cp.Version = max(cp.Version, p.VertexID.vertexVersion())
+		if p.Distance != 0 || p.FromEnd || p.usesJointOrigin() {
+			cp.Version = max(cp.Version, 55)
+		}
 		if p.StartVertexID != "" || isEllipseKind(p.EdgeKind) {
 			cp.Version = max(cp.Version, 54)
 		}
@@ -1532,10 +1538,13 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 	}
 	for _, p := range d.RefPoints {
 		if p != nil {
+			if err := p.checkEdgeDistance(d.Version); err != nil {
+				return err
+			}
 			if isEllipseKind(p.EdgeKind) && d.Version < 54 {
 				return fmt.Errorf("椭圆截线参考点需要文档版本 54 或更高")
 			}
-			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.Kind == "edge" && p.EdgeID != "" && p.VertexID == "" && hasFiniteEnds(p.EdgeKind) && p.Fraction > 0 && p.Fraction < 1); err != nil {
+			if err := validateVertex(p.StartVertexID, d.Version >= 54 && p.Kind == "edge" && p.EdgeID != "" && p.VertexID == "" && hasFiniteEnds(p.EdgeKind) && (p.Distance > 0 || p.Fraction > 0 && p.Fraction < 1)); err != nil {
 				return err
 			}
 			if err := validateVertex(p.VertexID, p.Kind == "edge" && p.EdgeID != "" && (p.Fraction == 0 || p.Fraction == 1)); err != nil {

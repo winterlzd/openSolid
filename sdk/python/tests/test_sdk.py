@@ -757,6 +757,13 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(sent["params"], {"secondId": "rp2"})
             self.assertEqual(sent["id"], "rp1")
             self.assertEqual(sent["docId"], state["activeDocId"])
+            c.create_feature("extrude", plane="front", target_datum_id="$rp",
+                             profile={"kind": "rect", "width": 10, "height": 5})
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"targetDatumId": "$rp"})
+            c.ref_geom("point", kind="edge", edge_topo_id="edge1", distance=2.5, from_end=True)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"datum": {"distance": 2.5, "fromEnd": True}})
+            c.ref_geom("point", kind="edge", edge_topo_id="edge1", fraction=.4)
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"datum": {"fraction": .4}})
 
     def test_native_import_and_surface_parameters(self) -> None:
         with OpenSolidClient(self.mcp_url) as c:

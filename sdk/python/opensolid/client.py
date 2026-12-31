@@ -1070,6 +1070,7 @@ class OpenSolidClient:
         depth: float | None = None,
         depth2: float | None = None,
         end_condition: str | None = None,
+        target_datum_id: str | None = None,
         reverse: bool | None = None,
         midplane: bool | None = None,
         both: bool | None = None,
@@ -1118,6 +1119,7 @@ class OpenSolidClient:
             "net": dict(net) if net is not None else None,
             "network": dict(network) if network is not None else None,
             "loftContinuity": loft_continuity,
+            "targetDatumId": target_datum_id,
             "continuity": continuity,
             "blendEnds": [dict(e) for e in blend_ends] if blend_ends is not None else None,
             "surfaceIds": list(surface_ids) if surface_ids is not None else None,
@@ -1257,6 +1259,10 @@ class OpenSolidClient:
         face_topo_id: str | None = None,
         edge_topo_id: str | None = None,
         point_ids: Sequence[str] | None = None,
+        datum: Mapping[str, Any] | None = None,
+        distance: float | None = None,
+        from_end: bool | None = None,
+        fraction: float | None = None,
         second_id: str | None = None,
         doc_id: str | None = None,
         material_id: str | None = None,
@@ -1268,6 +1274,12 @@ class OpenSolidClient:
     ) -> dict[str, Any]:
         """Call ``ref_geom`` tool (planes, axes, points, frames, 3D curves, materials)."""
         opts = dict(params or {})
+        position = _drop_none({"distance": distance, "fromEnd": from_end, "fraction": fraction})
+        if datum is not None or position:
+            data = dict(opts.get("datum", {}))
+            data.update(datum or {})
+            data.update(position)
+            opts["datum"] = data
         opts.update(_drop_none({
             "materialId": material_id,
             "bodyId": body_id,

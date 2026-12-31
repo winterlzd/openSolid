@@ -163,7 +163,13 @@ client.workspace("new")
 client.ref_geom("point", kind="xyz", origin=[0, 0, 12])
 client.ref_geom("add_plane", base="Front", point_ids=["$pt"])
 client.ref_geom("edit_plane", id="$rp", base="Front", point_ids=["$pt"], params={"offset": 2})
+client.create_feature("extrude", plane="Front", target_datum_id="$rp",
+                      profile={"kind": "rect", "width": 8, "height": 5})
+edge = next(e for e in client.inspect("edges")["edges"] if abs(e["length"] - 14) < 1e-6)
+client.ref_geom("point", kind="edge", edge_topo_id=edge["topoId"], distance=3, from_end=True)
 ```
+
+The last point stays 3 mm from its named endpoint. Use either `fraction=0.25` for a quarter of the curve length or `distance=3` for a fixed distance in mm. A distance must be strictly inside the edge.
 
 Use `kind="threePoint"` and three different point IDs for a plane controlled by three positions. Use `kind="midplane"` with `base` and `second_id` for the plane halfway between parallel supports. Read actual IDs with `client.inspect("references")` before editing older planes.
 

@@ -30,7 +30,10 @@ func datumViews(d *cad.Document, b *cad.BuildResult) []DatumView {
 		if in.Kind == "" {
 			in.Kind = "xyz"
 		}
-		if p.Kind == "edge" {
+		if p.Distance != 0 {
+			dist := p.Distance
+			in.Distance, in.FromEnd = &dist, p.FromEnd
+		} else if p.Kind == "edge" {
 			t := p.Fraction
 			in.Fraction = &t
 		}
@@ -48,7 +51,7 @@ func trialDatum(t *docTab, in cad.DatumInput, docID string, revision int) (*cad.
 	if docID != "" && docID != t.id || revision != 0 && revision != t.rev {
 		return nil, nil, DatumView{}, fmt.Errorf("文档已更改，请重新选择参考几何体")
 	}
-	if t.editID != "" || t.dragSession != nil {
+	if t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
 		return nil, nil, DatumView{}, fmt.Errorf("请先退出草图编辑")
 	}
 	d := clonePartDoc(t.partDoc)

@@ -1208,7 +1208,11 @@ func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType st
 		return id, warns, nil
 	case "ref_geom":
 		var r mcpRefGeomArgs
-		if err := json.Unmarshal(flattenMCPParams(payload), &r); err != nil {
+		raw := flattenMCPParams(payload)
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return "", nil, err
+		}
+		if err := r.checkPointFields(raw); err != nil {
 			return "", nil, err
 		}
 		if r.IfRevision != nil || r.DocID != "" {
@@ -5369,7 +5373,12 @@ func datumAlias(d *cad.Document, id string) string {
 
 func datumArgs(d *cad.Document, r mcpRefGeomArgs) (cad.DatumInput, error) {
 	args := r.Datum
-	in := cad.DatumInput{ID: datumAlias(d, r.ID), Name: r.Name, Kind: r.Kind, EdgeID: cad.TopoID(r.EdgeTopoID), Fraction: args.Fraction}
+	in := cad.DatumInput{ID: datumAlias(d, r.ID), Name: r.Name, Kind: r.Kind, EdgeID: cad.TopoID(r.EdgeTopoID), Fraction: args.Fraction, Distance: args.Distance, FromEnd: args.FromEnd}
+	if args.Distance != nil || args.FromEnd {
+		if in.Kind != "edge" || args.Distance == nil || args.Fraction != nil || strings.EqualFold(strings.TrimSpace(r.Action), "frame") {
+			return in, fmt.Errorf("datum.distance requires kind=edge with no fraction, optionally datum.fromEnd")
+		}
+	}
 	if strings.EqualFold(strings.TrimSpace(r.Action), "frame") {
 		if r.EdgeTopoID != "" || len(r.Origin) > 0 || len(args.Refs) > 0 || args.Fraction != nil {
 			return in, fmt.Errorf("frame uses datum.originId, xRef and yRef")
@@ -5500,7 +5509,11 @@ func compactDatums(t *docTab, id, frameID string, limit int) (map[string]any, er
 			row["edgeTopoId"], row["afterId"] = p.EdgeID, p.AfterID
 		}
 		if p.Kind == "edge" {
-			row["fraction"] = p.Fraction
+			if p.Distance != 0 {
+				row["distance"], row["fromEnd"] = p.Distance, p.FromEnd
+			} else {
+				row["fraction"] = p.Fraction
+			}
 			if p.VertexID != "" {
 				row["vertexId"] = p.VertexID
 			}

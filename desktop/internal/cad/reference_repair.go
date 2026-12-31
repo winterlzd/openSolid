@@ -515,6 +515,9 @@ func (d *Document) TrialReferenceRepair(owner string, replacements map[string]st
 							forward = forward.Scale(-1)
 						}
 						s.point.EdgeID, s.point.StartVertexID, s.point.Forward = c.edge.ID, c.ID, &forward
+						if s.point.Distance != 0 {
+							s.point.FromEnd = c.fraction == 1
+						}
 					} else {
 						s.point.EdgeID, s.point.VertexID, s.point.Forward, s.point.Fraction = c.edge.ID, c.ID, &forward, c.fraction
 					}

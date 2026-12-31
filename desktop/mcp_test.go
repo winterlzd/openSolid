@@ -14207,3 +14207,88 @@ func TestMCPLinkedPlanes(t *testing.T) {
 	})
 	check(12)
 }
+
+func TestMCPDatumEdgeDistance(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "plane": "Front", "width": 20, "height": 14, "depth": 12})
+	var edge obj
+	for _, row := range c.mustTool("inspect", obj{"what": "edges"})["edges"].([]any) {
+		e := row.(obj)
+		if num(e, "length") == 12 && str(e, "startVertexId") != "" && str(e, "endVertexId") != "" {
+			edge = e
+			break
+		}
+	}
+	if edge == nil {
+		t.Fatal("no named vertical edge")
+	}
+	fromEnd := edge["end"].([]any)[2].(float64) == 12
+	start, end := str(edge, "startVertexId"), str(edge, "endVertexId")
+	if fromEnd {
+		start, end = end, start
+	}
+	input := func(data obj) obj {
+		return obj{"action": "point", "kind": "edge", "edgeTopoId": edge["topoId"], "datum": data}
+	}
+	op := func(data obj) obj { return obj{"type": "ref_geom", "params": data} }
+	unchangedSketch(t, s, func() {
+		for _, bad := range []obj{
+			input(obj{"distance": 0}), input(obj{"distance": 12}), input(obj{"distance": -1}),
+			input(obj{"distance": 2, "fraction": .4}), input(obj{"fromEnd": true}),
+			{"action": "point", "kind": "edge", "edgeTopoId": edge["topoId"], "distance": 5},
+			input(obj{"distance": nil}), input(obj{"distance": 10, "fraction": nil}), input(obj{"fromEnd": false}),
+			{"action": "frame", "datum": obj{"distance": 1}},
+			{"action": "point", "kind": "xyz", "origin": []int{0, 0, 1}, "datum": obj{"distance": 1}},
+		} {
+			if _, failed, _ := c.callTool("ref_geom", bad); !failed {
+				t.Fatal("accepted incompatible distance", bad)
+			}
+			if _, failed, _ := c.callTool("build_part", obj{"ops": []obj{op(bad)}}); !failed {
+				t.Fatal("batch accepted", bad)
+			}
+		}
+	})
+	c.mustTool("build_part", obj{"ops": []obj{
+		op(input(obj{"distance": 3.5, "fromEnd": fromEnd})),
+		op(obj{"action": "add_plane", "pointIds": []string{"$op1"}, "base": "Front"}),
+	}})
+	state := s.State()
+	id, top := state.Datums[0].ID, state.Features[0].ID
+	check := func(anchor string, atEnd bool, z float64) {
+		t.Helper()
+		s1 := s.State()
+		v := s1.Datums[0]
+		if v.Error != "" || v.ID != id || v.Input.Distance == nil || *v.Input.Distance != 3.5 || v.Input.FromEnd != atEnd ||
+			string(v.StartVertexID) != anchor || v.Input.Fraction != nil || math.Abs(v.Pos.Z-z) > 1e-9 || math.Abs(s1.RefPlanes[0].Origin.Z-z) > 1e-9 {
+			t.Fatal("distance binding", v, s1.RefPlanes)
+		}
+		v1 := c.mustTool("inspect", obj{"what": "references", "id": id})["references"].([]any)[0].(obj)
+		if v1["fraction"] != nil || v1["startVertexId"] != anchor || v1["fromEnd"] != atEnd || num(v1, "distance") != 3.5 || v1["afterId"] != top {
+			t.Fatal(v1)
+		}
+		*v.Input.Distance = 42
+		if *s.State().Datums[0].Input.Distance != 3.5 {
+			t.Fatal("distance pointer leaked")
+		}
+	}
+	check(start, fromEnd, 8.5)
+	resize := func(h float64) obj { return obj{"action": "update", "featureId": top, "params": obj{"depth": h}} }
+	c.mustTool("manage_feature", resize(25))
+	check(start, fromEnd, 21.5)
+	unchangedSketch(t, s, func() {
+		if _, fail, _ := c.callTool("manage_feature", resize(3)); !fail {
+			t.Fatal("committed a point outside the edge")
+		}
+	})
+	check(start, fromEnd, 21.5)
+	change := input(obj{"distance": 3.5, "fromEnd": !fromEnd})
+	change["id"] = "$pt"
+	c.mustTool("ref_geom", change)
+	check(end, !fromEnd, 3.5)
+	s.Undo()
+	check(start, fromEnd, 21.5)
+	s.Redo()
+	check(end, !fromEnd, 3.5)
+}

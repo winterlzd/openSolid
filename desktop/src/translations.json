@@ -1,4 +1,11 @@
 {
+  "定位方式": ["Placement", "位置の指定"],
+  "按长度比例": ["By percentage", "長さの割合"],
+  "距起点": ["From start", "始点からの距離"],
+  "距终点": ["From end", "終点からの距離"],
+  "沿边距离": ["Distance along edge", "エッジに沿う距離"],
+  "距离沿直边或弧线测量，须大于零且小于边长。可拾取端点改变起算位置。": ["Distance follows the line or arc. Enter more than zero and less than the edge length. Pick an endpoint to change the origin.", "直線または弧に沿った距離を 0 より大きく、エッジ長より小さい値で入力します。端点を選択すると起点を変更できます。"],
+  "请选择一个实体顶点。": ["Pick a body vertex.", "ボディの頂点を選択してください。"],
   "编辑基准面…": ["Edit Plane…", "平面を編集…"],
   "编辑基准面": ["Edit Plane", "平面を編集"],
   "等距偏移": ["Offset", "オフセット"],

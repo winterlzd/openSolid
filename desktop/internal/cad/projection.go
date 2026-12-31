@@ -256,6 +256,16 @@ func (buf *projectionBuffer) project(s *Sketch, old *Entity, edge EdgeGroup, ref
 		}
 		ref.CurveKind = edge.CurveKind
 	}
+	if ref.Endpoint == "" && edge.profileBranch && edge.CurveKind == "ellipseArc" {
+		// The two conic intersections share the same walls. Whole-edge
+		// projection needs a signed branch AND two still-identifiable ends.
+		if !measuredWallJoint(&edge) {
+			return nil, fmt.Errorf("无法确认两侧壁之间的椭圆弧分支")
+		}
+		if a, _ := namedEnds(t, names, edge); a == "" {
+			return nil, fmt.Errorf("轮廓交线 %s 的两个端点无法确认", edge.ID)
+		}
+	}
 	var e *Entity
 	if ref.Endpoint != "" {
 		axis := edge.End.Sub(edge.Start).Unit()

@@ -200,6 +200,19 @@ with OpenSolidClient(sys.argv[1]) as client:
 # outside the text-only modeling subset.
 with OpenSolidClient(sys.argv[1].partition("?")[0], timeout=130) as client:
     client.workspace("new", doc_kind="part")
+    client.ref_geom("point", kind="xyz", origin=[0, 0, 10])
+    client.ref_geom("add_plane", base="Front", point_ids=["$pt"], offset=2)
+    block = client.create_feature("extrude", plane="Front", target_datum_id="$rp",
+                                  profile={"kind": "rect", "width": 8, "height": 5})
+    assert abs(client.inspect("mass")["volume"] - 480) < 1e-5
+    client.ref_geom("edit_plane", id="$rp", base="Front", point_ids=["$pt"], offset=4)
+    assert abs(client.inspect("mass")["volume"] - 560) < 1e-5
+    edge = next(e for e in client.inspect("edges")["edges"] if abs(e["length"] - 14) < 1e-6)
+    client.ref_geom("point", kind="edge", edge_topo_id=edge["topoId"], distance=3, from_end=True)
+    item = next(v for v in client.inspect("references")["references"] if v.get("edgeTopoId") == edge["topoId"])
+    assert item["distance"] == 3 and item["startVertexId"] == edge["endVertexId"], item
+    assert item["afterId"] == block.created_id and abs(abs(item["origin"][2] - edge["end"][2]) - 3) < 1e-6, item
+    client.workspace("new", doc_kind="part")
     client.create_primitive("box", width=10, height=20, depth=30)
     client.ref_geom("set_material", material_id="aluminum_bronze")
     assert abs(client.inspect("mass")["density"] - 7400) < 1e-6

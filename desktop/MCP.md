@@ -1133,6 +1133,16 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 `ref_geom` 的 `action=point` 可用 `kind=xyz` 与 `origin:[x,y,z]`，或 `kind=edge` 与直边、圆弧或椭圆弧的 `edgeTopoId` 及 `datum:{fraction:0.5}`（0 到 1，按长度计），或 `kind=center` 与圆、椭圆及其弧段的 `edgeTopoId`。交点使用 `datum.refs` 传引用 ID。按三平面、两轴、轴与平面的顺序，分别为 `planes`、`axes`、`axisPlane`。有歧义或不相交时返回错误。
 
+沿边固定距离时，将 `inspect what="edges"` 返回的 `topoId` 填入 `edgeTopoId`。选择两端都有顶点名称的直边、圆弧或椭圆弧。例如，以下请求在距终点 3 mm 处创建一个参考点。
+
+```json
+{"action":"point","kind":"edge","edgeTopoId":"<topoId>","datum":{"distance":3,"fromEnd":true}}
+```
+
+- `distance` 是毫米数，必须大于零且小于实际边长。`fromEnd` 默认省略，从初次选择的起点量起。距离和比例不能同时填写。改为按比例时，传完整的 `id`、`kind`、`edgeTopoId` 和 `datum.fraction`。
+- `inspect what="references"` 返回 `distance`、`fromEnd` 和实际起算端的 `startVertexId`。名称随上游特征重建，边的遍历方向变化不会交换起算端。零件格式为 v55。边缩短到指定距离以内时，重建会报告错误。
+- 圆弧按解析半径和有向圆心角计算，椭圆弧按积分弧长定位。闭合圆和椭圆没有可选端点。两侧壁之间经验证的两条独立交线可通过各自的 `@j+` 或 `@j-` 名称区分。只能使用 `inspect` 返回的完整标识。
+
 从 `inspect what="edges"` 读到 `startVertexId` 或 `endVertexId` 后，可直接向 `ref_geom` 传下面的定义。也适用于 `build_part` 的 `type="ref_geom"`。提交后将其保存为带顶点名称的边线端点，`inspect what="references"` 返回 `method="edge"`、`edgeTopoId`、`vertexId` 和求值位置 `afterId`。不要同时传坐标、比例或另一条边线。
 
 ```json
@@ -1224,7 +1234,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ### 参考点与边线方向
 
-查看 `inspect what="schema" kind="edge_point"` 获取参考点参数。比例 0、1 对应端点，其他比例按长度计算。直边在两端可命名时保留起点，圆弧和斜截椭圆弧要求两端均可命名。旧文件的直边中点可省略 `startVertexId`。改成非对称内部比例时，若能确认方向和两个端点，则记录起点。两侧壁之间的非圆弧分支交线只接受端点。用 `inspect what="references"` 核对 `vertexId` 或 `startVertexId`。丢失起点时可从原边的两个端点中重选，用 `manage_feature action="repair"` 单独修复，比例不变。
+查看 `inspect what="schema" kind="edge_point"` 获取参考点参数。比例 0、1 对应端点，其他比例按长度计算。直边在两端可命名时保留起点，圆弧和斜截椭圆弧要求两端均可命名。旧文件的直边中点可省略 `startVertexId`。改成非对称内部比例时，若能确认方向和两个端点，则记录起点。两侧壁的交线若是有符号且两端可命名的直线或解析椭圆弧，可按长度定位。未经解析验证的折线分支仅接受可命名的端点。用 `inspect what="references"` 核对 `vertexId` 或 `startVertexId`。丢失起点时可从原边的两个端点中重选，用 `manage_feature action="repair"` 单独修复，保留原比例或距离。
 
 `resolution.status` 可为 `unchanged`、`remapped`、`support_split`、`merged` 或 `support_missing`。一对一替换时可读 `newTopoId`。分裂后仅剩一个子项，或在连续两次重建中确认分裂子面合回原平面时，都需要人工核对 `candidates`，候选过多时另给 `candidateCount`。保留旧显示或超过 65536 条名称变化时标记 `retained` 或 `historyLimited`，不提供解析结果。`basis=featureHistory` 来自成功重建步骤的实体面名称，不记录单纯的形状变化、开放片体或内核的全部历史。
 

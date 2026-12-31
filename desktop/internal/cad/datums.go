@@ -127,15 +127,18 @@ func (p *RefPoint) sampleUsing(ix topologyLookup) error {
 	if err != nil {
 		return err
 	}
-	endpoint := p.Kind == "edge" && (p.Fraction == 0 || p.Fraction == 1)
+	distance := p.Distance != 0
+	endpoint := p.Kind == "edge" && !distance && (p.Fraction == 0 || p.Fraction == 1)
 	anchor := p.StartVertexID
 	if endpoint {
 		anchor = p.VertexID
 	}
-	if p.EdgeKind != "" && p.EdgeKind != edge.CurveKind && !(endpoint && edge.profileBranch && p.VertexID != "") && !followsRimTilt(p.EdgeKind, edge.CurveKind, anchor) {
+	if p.EdgeKind != "" && p.EdgeKind != edge.CurveKind && !(endpoint && edge.profileBranch && p.VertexID != "") &&
+		!followsRimTilt(p.EdgeKind, edge.CurveKind, anchor) && !p.followsWallTaper(&edge) {
 		return fmt.Errorf("边线 %s 的几何类型已改变", p.EdgeID)
 	}
-	if ix.hasSibling(p.EdgeID, body, edge) && !(edge.profileBranch && endpoint) {
+	joint := p.Kind == "edge" && measuredWallJoint(&edge)
+	if ix.hasSibling(p.EdgeID, body, edge) && !(edge.profileBranch && endpoint) && !joint {
 		return fmt.Errorf("两相邻面间有多条边线，无法唯一定位 %s", edge.ID)
 	}
 	if p.Kind == "center" {
@@ -180,13 +183,23 @@ func (p *RefPoint) sampleUsing(ix topologyLookup) error {
 	}
 	forward := p.Forward
 	if forward == nil {
-		forward = &dir
+		sense := dir
+		if distance && p.FromEnd {
+			sense = dir.Scale(-1)
+		}
+		forward = &sense
 	}
 	t := p.Fraction
+	if distance {
+		t, err = edgeDistanceFraction(edge, p.Distance)
+		if err != nil {
+			return err
+		}
+	}
 	// Older files already store a direction for straight midpoints. Replaying
 	// one needs no extra dependency or format upgrade. A new point, a named
 	// point or a change away from 1/2 still fixes the start for later edits.
-	midpoint := p.EdgeKind == "line" && edge.CurveKind == "line" && t == .5 && p.Forward != nil
+	midpoint := !distance && p.EdgeKind == "line" && edge.CurveKind == "line" && t == .5 && p.Forward != nil
 	if p.StartVertexID != "" {
 		origin, err := ix.build.vertexFrom(tess, edge, p.StartVertexID, names)
 		if err != nil {
@@ -224,10 +237,10 @@ func (p *RefPoint) sampleUsing(ix topologyLookup) error {
 		start = ""
 	default:
 		arc := isRimArc(edge.CurveKind)
-		if arc || start == "" && !midpoint && edge.ID == p.EdgeID {
+		if arc || distance || joint || start == "" && !midpoint && edge.ID == p.EdgeID {
 			a, z := namedEnds(tess, names, edge)
-			if a == "" && arc {
-				return fmt.Errorf("弧线 %s 缺少可追踪的两端", edge.ID)
+			if a == "" && (arc || distance || joint) {
+				return fmt.Errorf("边线 %s 缺少可追踪的两端", edge.ID)
 			}
 			if start == "" {
 				start = a
@@ -396,6 +409,8 @@ type DatumInput struct {
 	Refs         []string `json:"refs,omitempty"`
 	EdgeID       TopoID   `json:"edgeId,omitempty"`
 	Fraction     *float64 `json:"fraction,omitempty"`
+	Distance     *float64 `json:"distance,omitempty"`
+	FromEnd      bool     `json:"fromEnd,omitempty"`
 	OriginID     string   `json:"originId,omitempty"`
 	XRef         string   `json:"xRef,omitempty"`
 	YRef         string   `json:"yRef,omitempty"`
@@ -416,34 +431,40 @@ func (d *Document) stagePoint(in DatumInput, previous *BuildResult) (string, err
 		// Persist the verified endpoint on its canonical source edge. A
 		// later cut may consume it, so keep the same historical cut as an
 		// explicit edge pick instead of looking on the finished body.
-		point, live, e, err := previous.vertexSource(previous.BodyTess, TopoID(in.Refs[0]))
-		if err != nil {
-			return "", err
+		if old != nil && old.Kind == "edge" && old.VertexID != "" && old.VertexID == TopoID(in.Refs[0]) && previous.PointErrors[old.ID] == "" {
+			// A rename or re-selection of the same vertex has to survive
+			// a subsequent feature consuming that exact corner.
+			p.Kind, p.Refs, p.VertexID, p.EdgeID = "edge", nil, old.VertexID, old.EdgeID
+			in.Fraction = &old.Fraction
+		} else {
+			point, live, e, err := previous.vertexSource(previous.BodyTess, TopoID(in.Refs[0]))
+			if err != nil {
+				return "", err
+			}
+			p.Kind, p.Refs, p.VertexID, p.EdgeID = "edge", nil, live, e.ID
+			fraction := 0.
+			if point == e.End {
+				fraction = 1
+			}
+			in.Fraction = &fraction
 		}
-		p.Kind, p.Refs, p.VertexID, p.EdgeID = "edge", nil, live, e.ID
-		fraction := 0.
-		if point == e.End {
-			fraction = 1
-		}
-		in.Fraction = &fraction
 	}
 	if p.Kind == "edge" || p.Kind == "center" {
 		if p.EdgeID == "" || len(p.Refs) > 0 || (p.Kind == "center" && in.Fraction != nil) {
 			return "", fmt.Errorf("请指定唯一的实体边线")
 		}
-		if p.Kind == "edge" {
+		if in.Distance != nil {
+			p.Distance, p.FromEnd = *in.Distance, in.FromEnd
+		} else if p.Kind == "edge" {
 			p.Fraction = 0.5
 			if in.Fraction != nil {
 				p.Fraction = *in.Fraction
 			}
 		}
 		// Preserve the historical cut and its orientation when only the offset changes.
-		if in.Kind != "vertex" && old != nil && old.EdgeID == p.EdgeID && old.Kind == p.Kind && previous.PointErrors[old.ID] == "" {
-			p.AfterID, p.EdgeKind, p.Forward = old.AfterID, old.EdgeKind, old.Forward
-			p.StartVertexID = old.StartVertexID
-			if p.Fraction == old.Fraction {
-				p.VertexID = old.VertexID
-			}
+		if old != nil && old.EdgeID == p.EdgeID && old.Kind == p.Kind && previous.PointErrors[old.ID] == "" &&
+			(in.Kind != "vertex" || p.VertexID == old.VertexID) {
+			p.retainEdgeOrigin(old)
 		} else {
 			p.AfterID = "import"
 			for _, f := range d.Features {
@@ -507,6 +528,13 @@ func (d *Document) StageDatum(in DatumInput, previous *BuildResult) (string, *Bu
 	}
 	if previous == nil {
 		previous = d.RebuildFrom(nil)
+	}
+	if in.Distance != nil {
+		if in.Kind != "edge" || in.Fraction != nil || !isFinite(*in.Distance) || *in.Distance <= 0 {
+			return "", nil, fmt.Errorf("定距参考点仅适用于有两个端点的边，距离需为正且不能同时指定比例")
+		}
+	} else if in.FromEnd {
+		return "", nil, fmt.Errorf("从末端定位需要提供沿边距离")
 	}
 	if in.TargetVertex != nil {
 		if in.Kind != "vertex" || len(in.Refs) != 0 {

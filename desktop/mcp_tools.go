@@ -2342,6 +2342,8 @@ func (a *mcpAdapter) execManageFeatureLocked(ctx context.Context, t *docTab, arg
 // --- 7. ref_geom ---
 
 type mcpDatumSpec struct {
+	Distance *float64 `json:"distance,omitempty"`
+	FromEnd  bool     `json:"fromEnd,omitempty"`
 	Refs     []string `json:"refs,omitempty"`
 	Fraction *float64 `json:"fraction,omitempty"`
 	OriginID string   `json:"originId,omitempty"`
@@ -2397,10 +2399,43 @@ type mcpRefGeomArgs struct {
 	BodyID           string    `json:"bodyId,omitempty"`
 }
 
+// A misplaced or null dimension must never fall back to the default
+// midpoint. Validate the same flattened request in direct and batch calls.
+func (r mcpRefGeomArgs) checkPointFields(raw json.RawMessage) error {
+	if !strings.EqualFold(strings.TrimSpace(r.Action), "point") && !strings.EqualFold(strings.TrimSpace(r.Action), "frame") {
+		return nil
+	}
+	var top, datum map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return err
+	}
+	if payload, ok := top["datum"]; ok {
+		if err := json.Unmarshal(payload, &datum); err != nil || datum == nil {
+			return fmt.Errorf("datum requires an object")
+		}
+	}
+	for _, key := range []string{"fraction", "distance", "fromEnd"} {
+		if _, exists := top[key]; exists {
+			return fmt.Errorf("use datum.%s", key)
+		}
+		if value, exists := datum[key]; exists && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return fmt.Errorf("datum.%s cannot be null", key)
+		}
+	}
+	if _, ok := datum["fromEnd"]; ok && r.Datum.Distance == nil {
+		return fmt.Errorf("datum.fromEnd requires datum.distance")
+	}
+	return nil
+}
+
 func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp.ToolResult, error) {
-	args, err := mcp.DecodeArgs[mcpRefGeomArgs](flattenMCPParams(raw))
+	raw = flattenMCPParams(raw)
+	args, err := mcp.DecodeArgs[mcpRefGeomArgs](raw)
 	if err != nil {
 		return nil, err
+	}
+	if err := args.checkPointFields(raw); err != nil {
+		return mcp.ErrorResult(err.Error()), nil
 	}
 	// Resolve aliases and selections under the guard. Service calls recheck
 	// this document and revision before publishing an undoable operation.

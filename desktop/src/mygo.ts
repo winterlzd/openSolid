@@ -912,6 +912,8 @@ export interface DatumInput {
   refs?: string[];
   edgeId?: TopoID;
   fraction?: number;
+  distance?: number;
+  fromEnd?: boolean;
   originId?: string;
   xRef?: string;
   yRef?: string;
@@ -3388,7 +3390,10 @@ export interface RefPlaneView {
 
 /** RefPoint is a reference point in 3D model space. */
 export interface RefPoint {
-  /** StartVertexID fixes the sense of an interior edge fraction. */
+  /** Distance is a length along the edge from the named anchor, in mm. */
+  distance?: number;
+  fromEnd?: boolean;
+  /** StartVertexID fixes the sense of an interior edge fraction or distance. */
   startVertexId?: TopoID;
   vertexId?: TopoID;
   /** xyz, edge, center, planes, axisPlane, axes */
