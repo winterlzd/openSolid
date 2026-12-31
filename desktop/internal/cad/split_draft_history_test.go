@@ -107,7 +107,7 @@ func TestSplitDraftAuthoredCrescent(t *testing.T) {
 }
 
 func TestSplitDraftRejectsUnsafe(t *testing.T) {
-	for _, name := range []string{"noSecondDirection", "midplane", "nearCoincident", "tinyStep", "shortBand", "through", "lostCorner", "lostBore", "touchingBores", "boreBreakout", "nonCircular", "folded", "lowerTangency", "lowerContainment"} {
+	for _, name := range []string{"noSecondDirection", "midplane", "nearCoincident", "tinyStep", "shortBand", "through", "lostCorner", "lostBore", "touchingBores", "boreBreakout", "nonCircular", "folded", "positiveAngleLimit", "negativeAngleLimit"} {
 		t.Run(name, func(t *testing.T) {
 			s := lensSketch(10, 10, false)
 			f := &Feature{ID: "draft", Kind: FeatExtrude, Op: "boss", SketchID: s.ID, Both: true, Draft: 8, Draft2: 12, Depth: 4, Depth2: 3}
@@ -143,14 +143,10 @@ func TestSplitDraftRejectsUnsafe(t *testing.T) {
 				// With a clipping chord this is no longer a disk difference.
 				s = lensSketch(10, 10, true)
 				s.Entities[0].CW = true
-			case "lowerTangency", "lowerContainment":
-				// The first band is valid. In the second the two radii
-				// differ by the center distance (12 mm), or pass it.
-				s.Entities[0].CW = true
-				f.Depth2, f.Draft2 = 6, 45
-				if name == "lowerContainment" {
-					f.Depth2, f.Draft2 = 7, -45
-				}
+			case "positiveAngleLimit":
+				f.Draft2 = 45
+			case "negativeAngleLimit":
+				f.Draft2 = -45
 			}
 			if _, err := exactSweep(f, s); err == nil {
 				t.Fatal("unsafe split operation accepted")
@@ -164,6 +160,37 @@ func TestSplitDraftRejectsUnsafe(t *testing.T) {
 				t.Fatal("unsafe split preview accepted")
 			}
 		})
+	}
+}
+
+func TestSplitDraftCrescentContact(t *testing.T) {
+	// Keep both angles strictly inside the allowed range. With slopes
+	// ±1/2 the difference between the radii equals the second depth.
+	// The two centers are 12 mm apart, so contact occurs at exactly 12.
+	for _, reverse := range []bool{false, true} {
+		for _, slope := range []float64{.5, -.5} {
+			s := lensSketch(10, 10, false)
+			s.Entities[0].CW = true
+			f := &Feature{ID: "draft", Kind: FeatExtrude, Op: "boss", SketchID: s.ID,
+				Both: true, Reverse: reverse, Depth: 4, Draft: 8, Draft2: math.Atan(slope) * 180 / math.Pi}
+			d := NewDocument()
+			d.Sketches = []*Sketch{s}
+			for _, depth := range []float64{10, 12, 14} {
+				f.Depth2 = depth
+				check := func(operation string, err error) {
+					t.Helper()
+					if depth < 12 && err != nil || depth >= 12 && (err == nil || !strings.Contains(err.Error(), "相切或相互包含")) {
+						t.Fatalf("%s reverse=%t slope=%g depth=%g: %v", operation, reverse, slope, depth, err)
+					}
+				}
+				_, err := exactSweep(f, s)
+				check("exact", err)
+				_, err = extrusionAnchor(f, s, s.Plane)
+				check("array origin", err)
+				_, err = d.featureMesh(f, &BuildResult{})
+				check("preview", err)
+			}
+		}
 	}
 }
 
