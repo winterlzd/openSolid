@@ -1,5 +1,5 @@
 import type { Snapshot, Vec3 } from "./mygo";
-import { standardPlanes, isStandardPlane, planeName } from "./standard_planes";
+import { referencePlanes, referencePoints } from "./ref_options";
 import { planeMethods, switchPlaneMethod, type PlaneDraft, type PlaneMethod } from "./ref_plane";
 import { icon } from "./ui";
 import { escapeHTML as esc, fromUserUnit, unitLabel, type UnitSystem } from "./ui_values";
@@ -33,11 +33,7 @@ function vector(key: string, label: string, v: Vec3, units?: UnitSystem) {
 }
 
 export function renderRefPlanePanel(host: HTMLElement, snap: Snapshot, d: PlaneDraft, units: UnitSystem, handlers: Handlers) {
-  const planes: Option[] = standardPlanes().map(id => [id, planeName(id)]);
-  for (const key of [d.base, d.secondId]) {
-    if (isStandardPlane(key) && !planes.some(([id]) => id === key)) planes.push([key, planeName(key)]);
-  }
-  for (const p of snap.refPlanes ?? []) if (p.id !== d.id && !p.error) planes.push([p.id, p.name]);
+  const planes: Option[] = referencePlanes(snap, [d.base, d.secondId], d.id).map(p => [p.id, p.label]);
   let fields = select("method", "定义方式", Object.entries(planeMethods), d.method);
   if (["offset","parallel","angle","midplane"].includes(d.method)) {
     const base: Option[] = d.baseFace ? [["", "实体面"], ...planes] : planes;
@@ -45,7 +41,7 @@ export function renderRefPlanePanel(host: HTMLElement, snap: Snapshot, d: PlaneD
     fields += '<p class="pm-note">可在视口选择基准面或实体平面。</p>';
   }
   if (d.method === "threePoint" || d.method === "parallel") {
-    const points: Option[] = (snap.datums ?? []).filter(p => p.kind === "refPoint" && !p.error).map(p => [p.id, p.name]);
+    const points: Option[] = referencePoints(snap).map(p => [p.id, p.label]);
     const labels = d.method === "parallel" ? ["参考点"] : ["原点", "X 方向点", "平面内点"];
     fields += labels.map((label, i) => select("pt" + i, label, points, d.pointIds[i])).join("");
     fields += points.length ? (d.method === "parallel"

@@ -27,11 +27,12 @@ import { ModelItemsEditor, ModelDimensionEditor, appendSizeManager, sizeMenu, ty
 import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
 import { newPlaneDraft, planeInput, planePick, validPlaneNumbers, type PlaneDraft } from "./ref_plane";
 import { renderRefPlanePanel } from "./ui_ref_plane";
+import { nativePlaneFields, nativePlanePatch } from "./native_ref_plane";
 import { newAxisDraft, axisPick, axisFields, axisHint, axisInput, axisFieldPatch, patternAxes, patternAxisPatch, type AxisDraft } from "./ref_axis";
 import { renderRefAxisPanel } from "./ui_ref_axis";
 import { datumItem } from "./datum_overlay";
 import { showHistory } from "./ui_history";
-import { renderConfigPanel } from "./ui_design";
+import { configurationLocked, openConfigEditor, renderConfigPanel, type DesignActions } from "./ui_design";
 import { applyAppSettings, getAppSettings, sketchPreferences, gbViewsEnabled, onAppSettingsChange, openSettingsModal } from "./settings";
 import { isStandardPlane, sideLabel, sidePlane, sideView, standardPlane } from "./standard_planes";
 import { Sketch3DController, relationChoices3D, renderSketch3DPanel, renderSketchAdvPM, type SketchAdvPMKind } from "./sketch3d"; // port-sketch3d
@@ -393,6 +394,8 @@ let refPlaneDraft: PlaneDraft;
 let planePreviewTimer: ReturnType<typeof setTimeout> | undefined;
 let previewSequence = 0;
 let savingPlane = false;
+let planePreviewText = "";
+let readyPlane = false;
 let refAxisDraft: AxisDraft;
 let axisPreviewTimer: ReturnType<typeof setTimeout> | undefined;
 let axisPreviewSequence = 0;
@@ -2595,6 +2598,7 @@ function apply(nextRaw: Snapshot) {
     flatViewSequence++;
     closeFlatView?.();
   }
+  if (snap?.docId !== next.docId) document.querySelector<HTMLDialogElement>(".design-dialog[open]")?.close();
   if (revised) document.querySelector<HTMLDialogElement>(".travel-dialog[open]")?.close();
   if (revised) document.querySelector<HTMLDialogElement>(".cam-dialog[open]")?.close();
   if (revised && (asmPanel === "asmMass" || evalPanel === "mass")) {
@@ -3055,31 +3059,35 @@ function renderTopCommandBar() {
   renderCommandBar(cmdRoot, tabsRoot, currentUIOptions(), (cmd) => void runCommand(cmd));
 }
 
+function designActions({ docId, revision }: Snapshot): DesignActions {
+  return {
+    async change(input) {
+      const next = await Solid.configure(input, docId, revision);
+      if (snap?.docId !== docId || snap.revision > next.revision) return;
+      vpSelection = [];
+      selectedFace = null;
+      selectedEdges = [];
+      vp.setSelection([]);
+      apply(next);
+    },
+    preview: input => Solid.previewConfiguration(input, docId, revision),
+    currentCSV: () => Solid.designTableCSV(),
+    openCSV: () => Solid.readDesignTable(),
+    async exportCSV() {
+      const path = await Solid.exportFile("design-csv");
+      if (path) showToast("已导出设计表 " + path, false);
+    },
+    onError: err => showToast(err, true),
+  };
+}
+
 function renderLeftPanels() {
   if(nativeCanvas){renderProps();scheduleNative();return}
   if (!snap) return;
   renderTreePanel();
   renderProps();
   if (managerTab === "config") {
-    const { docId, revision } = snap;
-    renderConfigPanel($("#panel-config"), snap, {
-      async change(input) {
-        const next = await Solid.configure(input, docId, revision);
-        vpSelection = [];
-        selectedFace = null;
-        selectedEdges = [];
-        vp.setSelection([]);
-        apply(next);
-      },
-      preview: input => Solid.previewConfiguration(input, docId, revision),
-      currentCSV: () => Solid.designTableCSV(),
-      openCSV: () => Solid.readDesignTable(),
-      async exportCSV() {
-        const path = await Solid.exportFile("design-csv");
-        if (path) showToast("已导出设计表 " + path, false);
-      },
-      onError: err => showToast(err, true),
-    }, !!draft || !!evalPanel);
+    renderConfigPanel($("#panel-config"), snap, designActions(snap), !!draft || !!evalPanel);
   }
   renderDimXpertPanel($("#panel-dimxpert"), snap, (sketchId, dimId, val) => {
     void editDimFromDimXpert(sketchId, dimId, val);
@@ -5502,7 +5510,9 @@ function clearPlanePreview() {
 }
 
 function planeStatus(message: string, ready = false, error = false) {
-  if (nativeCanvas) return;
+  readyPlane = ready;
+  planePreviewText = message;
+  if (nativeCanvas) { scheduleNative(); return; }
   const status = document.getElementById("rp-status");
   if (!status) return;
   status.textContent = message;
@@ -5512,6 +5522,7 @@ function planeStatus(message: string, ready = false, error = false) {
 }
 
 function queuePlanePreview() {
+  if (savingPlane) return;
   clearTimeout(planePreviewTimer);
   const ticket = ++previewSequence;
   const d = refPlaneDraft;
@@ -5542,7 +5553,7 @@ function queuePlanePreview() {
 
 async function commitRefPlanes() {
   const d = refPlaneDraft;
-  if (evalPanel !== "refPlane" || savingPlane || !validPlaneNumbers(d)) return;
+  if (evalPanel !== "refPlane" || savingPlane || !validPlaneNumbers(d) || nativeCanvas && !readyPlane) return;
   savingPlane = true;
   clearPlanePreview();
   planeStatus(t("正在重建…"));
@@ -10654,8 +10665,16 @@ function panelState(){
     insert:insertDraft,mate:mateDraft,move:moveDraft,explode:explodeDraft,pattern:patternDraft,
     mirror:mirrorDraft,replace:replaceDraft,copyWithMates:copyWithMatesDraft,asmFeature:asmFeatureDraft,toolbox:toolboxDraft,
     section:{plane:sectionCfg.plane,offset:sectionCfg.offset,flip:sectionCfg.flipped},
-    draftAnalysis:{direction:draftPullDir,angle:draftReqAngle}, material:{materialId:selectedMaterialId,materialBody:materialTargetBodyId},refPlane:refPlaneDraft,curve3d:curve3DDraft,草图:{...sketchOpts,slotWidth:sketch.slotWidth},
+    draftAnalysis:{direction:draftPullDir,angle:draftReqAngle}, material:{materialId:selectedMaterialId,materialBody:materialTargetBodyId},curve3d:curve3DDraft,草图:{...sketchOpts,slotWidth:sketch.slotWidth},
   };
+  if (snap && evalPanel === "refPlane") {
+    const units = currentUnits();
+    const actions = [];
+    if (readyPlane && !savingPlane) actions.push({ id: "ok", label: "确定" });
+    if (!savingPlane) actions.push({ id: "cancel", label: "取消" });
+    return { panel: refPlaneDraft.id ? "编辑基准面" : "基准面", actions, ...nativePlaneFields(refPlaneDraft, snap, units),
+      preview: t("预览 · 全局坐标") + " (" + unitLabel(units) + ")\n" + planePreviewText };
+  }
   if (snap && evalPanel === "refAxis") {
     const rows = axisFields(refAxisDraft, snap, currentUnits());
     const choices: Record<string, { id: string; label: string }[]> = {};
@@ -10958,6 +10977,7 @@ async function sendNativeState(){
     confirmAt:confirmationMode() !== "none" ? confirmAtCursor : null,
     renderItems, rollbackAfter:snap.rollbackAfter,
     filters:filterBarOpen?filters?.kinds.map(id=>({id,label:filterLabels[id],selected:filters.has(id)})):[],
+    configLocked: configurationLocked(snap, !!draft || !!evalPanel) || !!document.querySelector(".design-dialog[open]"),
     configs:snap.design?.configurations?.map(a=>({id:a.id,label:a.name,selected:a.id===snap?.design?.activeId})),
     dimensions:[...dimensions,...(snap.modelDimensions??[]).map(a=>({id:a.spec.id,kind:"model",label:a.label}))],
     materials:evalPanel==="material"?materialsCache?.map(m=>({id:m.id,label:m.nameZh})):[],
@@ -10983,7 +11003,7 @@ function visibleRenderItems(doc:SnapshotEx) {
 async function nativeAction({kind,id,value}:NativeAction){
   if (kind === "workspaceTheme" && typeof value === "boolean") { setWindowsWorkspaceTheme(value); return; }
   if(kind === "settings") { applySettingsEdits(value); return; }
-  if(!snap||openingDocument||externalOpens)return;
+  if(!snap||openingDocument||externalOpens||document.querySelector(".design-dialog[open]"))return;
   if (kind === "command" && id === "view:orient") {
     openViewOrientation(value ? () => ({ x: innerWidth - value.fromRight, y: value.top }) : undefined);
     return;
@@ -11003,7 +11023,22 @@ async function nativeAction({kind,id,value}:NativeAction){
       }
       break;
     case "filter":{const f=activeFilterSet();const k=f?.kinds.find(k=>k===id);if(k)f?.toggle(k);else f?.clear();refreshFilters();break}
-    case "config":apply(await Solid.configure({action:"activate",id},snap.docId,snap.revision));break;
+    case "config":
+    case "design": {
+      if (!snap.design || value?.docID !== snap.docId || value?.revision !== snap.revision ||
+          configurationLocked(snap, !!draft || !!evalPanel)) break;
+      const actions = designActions(snap);
+      if (kind === "config") {
+        if (id !== snap.design.activeId && snap.design.configurations.some(row => row.id === id))
+          await actions.change({ action: "activate", id });
+      } else if (id === "export_csv") await actions.exportCSV();
+      else if (id === "set" || id === "create" || id === "import_csv" || id === "delete" && snap.design.configurations.length > 1) {
+        const dialog = await openConfigEditor(id, snap, snap.design, actions);
+        if (snap?.docId !== value.docID || snap.revision !== value.revision) dialog?.close();
+        else dialog?.addEventListener("close", scheduleNative, { once: true });
+      }
+      break;
+    }
     case "dimension":{
       if(value==="model")openSizeEditor(false,id);
       else {const sk=snap.sketches.find(sk=>sk.id===value);const dim=sk&&constraintsOf(sk).find(c=>c.id===id);if(dim)void editDimFromDimXpert(value,id,dim.value??0)}
@@ -11105,8 +11140,10 @@ async function nativeAction({kind,id,value}:NativeAction){
       }
       if (drwPanel && ["standard3", "modelView", "editView", "tool"].includes(drwPanel) && !Object.hasOwn(fields, key)) return;
       if(drwPanel==="bom"){drwSelected={kind:"view",id:value};break}
-      if (evalPanel === "refAxis") {
-        if (Object.hasOwn(fields, key)) updateAxisDraft(axisFieldPatch(refAxisDraft, key, value, currentUnits()));
+      if (evalPanel === "refPlane" || evalPanel === "refAxis") {
+        if (id !== key || !Object.hasOwn(fields, key)) break;
+        if (evalPanel === "refPlane") updatePlaneDraft(nativePlanePatch(refPlaneDraft, key, value, currentUnits()));
+        else updateAxisDraft(axisFieldPatch(refAxisDraft, key, value, currentUnits()));
         break;
       }
       if (draft?.kind === "circularPattern" && key === "axis") {

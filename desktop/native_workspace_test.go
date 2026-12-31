@@ -681,3 +681,52 @@ func TestNativeAxisChoices(t *testing.T) {
 		t.Errorf("global axes replaced part choices: %#v", opts)
 	}
 }
+
+func TestNativeConfigurationGuards(t *testing.T) {
+	s := newWorkspace()
+	var sent []string
+	s.emit = func(data string) { sent = append(sent, data) }
+	st := workspaceState{DocType: "part", DocID: "a", Revision: 8, Configs: []treeItem{{ID: "c1", Selected: true}, {ID: "c2"}}}
+	s.publish(st)
+	controls := s.state.Peek()
+	for _, item := range configCommands {
+		s.sendConfiguration(controls, "design", item.ID)
+	}
+	s.sendConfiguration(controls, "config", "c2")
+	if len(sent) != 6 {
+		t.Fatal(sent)
+	}
+	for _, raw := range sent {
+		var event struct {
+			Kind, ID string
+			Value    struct {
+				DocID    string
+				Revision int
+			}
+		}
+		if err := json.Unmarshal([]byte(raw), &event); err != nil || event.ID == "" || event.Value.DocID != "a" || event.Value.Revision != 8 {
+			t.Fatal(raw, err)
+		}
+	}
+	sent = nil
+	s.sendConfiguration(controls, "config", "c1")
+	s.sendConfiguration(controls, "config", "bad")
+	s.sendConfiguration(controls, "design", "bad")
+	st.ConfigLocked = true
+	s.publish(st)
+	s.sendConfiguration(controls, "config", "c2")
+	s.sendConfiguration(s.state.Peek(), "design", "set")
+	st.ConfigLocked = false
+	st.Revision++
+	s.publish(st)
+	s.sendConfiguration(controls, "design", "import_csv")
+	stale := s.state.Peek()
+	st.DocID = "b"
+	st.Configs = st.Configs[:1]
+	s.publish(st)
+	s.sendConfiguration(stale, "design", "create")
+	s.sendConfiguration(s.state.Peek(), "design", "delete")
+	if len(sent) > 0 {
+		t.Fatalf("stale or invalid config action accepted: %v", sent)
+	}
+}

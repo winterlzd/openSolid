@@ -667,12 +667,23 @@ func (s *nativeWorkspace) manager() {
 								if cfg.Selected {
 									b.Style(style.Background(style.Palette.SurfacePressed))
 								}
-								b.OnClick(func() {
-									s.send("config", cfg.ID, nil)
-								})
+								b.Disabled(func() bool { return st.ConfigLocked || cfg.Selected })
+								b.OnClick(func() { s.sendConfiguration(st, "config", cfg.ID) })
 							}
 							if len(st.Configs) == 0 {
 								ui.Text(tr("当前文档没有可切换的配置"))
+								return
+							}
+							if st.DocType != "part" {
+								return
+							}
+							for _, item := range configCommands {
+								if item.ID == "import_csv" {
+									ui.Text(tr("设计表")).Style(style.FontWeight(style.Bold))
+								}
+								b := ui.Button(tr(item.Label))
+								b.Disabled(func() bool { return st.ConfigLocked || item.ID == "delete" && len(st.Configs) < 2 })
+								b.OnClick(func() { s.sendConfiguration(st, "design", item.ID) })
 							}
 						})
 					case 3:
@@ -701,7 +712,55 @@ func (s *nativeWorkspace) manager() {
 	})
 }
 
+// Keep the document and revision that were visible when these controls were
+// built. A delayed click must never operate on a newly selected part.
+func (s *nativeWorkspace) sendConfiguration(st *workspaceState, kind, id string) {
+	if st == nil || st.ConfigLocked || st.DocType != "part" || len(st.Configs) == 0 {
+		return
+	}
+	if current := s.state.Peek(); current.ConfigLocked || current.DocID != st.DocID || current.Revision != st.Revision {
+		return
+	}
+	switch kind {
+	case "config":
+		if !slices.ContainsFunc(st.Configs, func(row treeItem) bool { return row.ID == id && !row.Selected }) {
+			return
+		}
+	case "design":
+		if id == "delete" && len(st.Configs) < 2 || !slices.ContainsFunc(configCommands, func(c commandSpec) bool { return c.ID == id }) {
+			return
+		}
+	default:
+		return
+	}
+	s.send(kind, id, map[string]any{"docID": st.DocID, "revision": st.Revision})
+}
+
+var configCommands = commands("set", "编辑配置与方程…", "create", "添加配置…", "delete", "删除活动配置…", "import_csv", "编辑或导入…", "export_csv", "导出 CSV…")
+
 var fieldLabels = map[string]string{
+	"planeMethod":        "定义方式",
+	"planeBase":          "第一参考",
+	"planeSecond":        "第二参考",
+	"planeAxis":          "旋转轴",
+	"planePoint1":        "参考点 1",
+	"planePoint2":        "参考点 2",
+	"planePoint3":        "参考点 3",
+	"planeAngle":         "角度 (°)",
+	"planeOffset":        "偏移距离",
+	"planeCount":         "创建平面数",
+	"planeAx":            "第一点 X",
+	"planeAy":            "第一点 Y",
+	"planeAz":            "第一点 Z",
+	"planeBx":            "第二点 X",
+	"planeBy":            "第二点 Y",
+	"planeBz":            "第二点 Z",
+	"planeCx":            "第三点 X",
+	"planeCy":            "第三点 Y",
+	"planeCz":            "第三点 Z",
+	"planeNx":            "法向量 X",
+	"planeNy":            "法向量 Y",
+	"planeNz":            "法向量 Z",
 	"axisMethod":         "定义方式",
 	"axisPoint1":         "原点",
 	"axisPoint2":         "方向点",
@@ -1025,6 +1084,9 @@ func propertyRows(st *workspaceState) []propertyRow {
 	if st.DocType == "drawing" {
 		order = strings.Fields("name sourceDocId includeIso paperSize orientation displayStyle exploded showLabel scale posX posY standard projectionMethod backgroundMode titleBlock")
 	}
+	if _, plane := st.Fields["planeMethod"]; plane {
+		order = strings.Fields("name planeMethod planeBase planeSecond planePoint1 planePoint2 planePoint3 planeAxis planeOffset planeCount planeAngle axisOx axisOy axisOz planeNx planeNy planeNz planeAx planeAy planeAz planeBx planeBy planeBz planeCx planeCy planeCz flip")
+	}
 	if _, axis := st.Fields["axisMethod"]; axis {
 		order = strings.Fields("name axisMethod axisPoint1 axisPoint2 axisPlane1 axisPlane2 axisEdge axisOx axisOy axisOz axisDx axisDy axisDz flip")
 	}
@@ -1217,7 +1279,7 @@ func (s *nativeWorkspace) field(r propertyRow) {
 				if len(opts.ids) > 0 {
 					names := slices.Clone(opts.names)
 					switch r.key {
-					case "sourceDocId", "viewId", "sketchId", "pathSketchId", "secondSketchId", "sourceFeature", "axisPoint1", "axisPoint2", "axisEdge":
+					case "sourceDocId", "viewId", "sketchId", "pathSketchId", "secondSketchId", "sourceFeature", "axisPoint1", "axisPoint2", "axisEdge", "planePoint1", "planePoint2", "planePoint3":
 					case "materialBody":
 						names[0] = tr(names[0])
 					default:

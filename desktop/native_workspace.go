@@ -225,6 +225,7 @@ type treeItem struct {
 type canvasPoint struct{ X, Y float32 }
 
 type workspaceState struct {
+	ConfigLocked                                                                                                     bool
 	Breadcrumbs                                                                                                      []treeItem
 	BreadcrumbAt, ConfirmAt                                                                                          *canvasPoint
 	Choices                                                                                                          map[string][]treeItem
@@ -371,7 +372,7 @@ func (s *nativeWorkspace) sendWorkspaceTheme() {
 func (s *nativeWorkspace) send(kind, id string, value any) {
 	b, err := json.Marshal(map[string]any{"kind": kind, "id": id, "value": value})
 	if err == nil {
-		if s.web != nil && (kind == "command" || kind == "action" || kind == "switch" || kind == "activate" || kind == "select" || kind == "breadcrumb") {
+		if s.web != nil && (kind == "command" || kind == "action" || kind == "design" || kind == "switch" || kind == "activate" || kind == "select" || kind == "breadcrumb") {
 			s.web.Focus()
 		}
 		s.emit(string(b))

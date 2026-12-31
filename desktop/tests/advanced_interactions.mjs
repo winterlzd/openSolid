@@ -17,12 +17,18 @@ page.on("pageerror", e=>errors.push(e.message));
 page.setDefaultTimeout(Number(process.env.OPEN_SOLID_E2E_TIMEOUT_MS || 18000));
 await page.addInitScript(()=>{
   const events = {};
+  window.sendWorkspace = action => Promise.all((events["workspace:input"] ?? []).map(fn=>fn(JSON.stringify(action))));
   window.trigger = name => Promise.all((events.command ?? []).map(fn=>fn(name)));
   window.mygo = {
     platform:"darwin", locale:"zh-CN",
     on(name, fn) { (events[name] ??= []).push(fn); return () => {}; },
     call:(method,...args)=>window.mygo.callWith(method,args),
     async callWith(method,args) {
+      if (location.pathname === "/canvas.html" && method === "Solid.WorkspaceSync") {
+        const [channel,data] = args;
+        if (channel === "state") window.workspace = JSON.parse(data);
+        return;
+      }
       const data = await (await fetch("/rpc/"+method,{method:"POST",body:JSON.stringify(args)})).json();
       if (data.error) throw Error(data.error);
       return data.result;
@@ -378,6 +384,68 @@ async function axesAndPattern() {
   console.log("linked reference axis",axis.id,"pattern",pattern.id,edited.volume);
 }
 
+// Use the actual desktop canvas entry. Only the native widgets are replaced
+// with an event sink. All previews and edits run on the ordinary Go service.
+async function canvasReferences() {
+  await page.goto(url+"/canvas.html",{waitUntil:"domcontentloaded"});
+  await page.waitForFunction(()=>window.workspace?.docID && document.documentElement.dataset.boot==="ready");
+  const initial = await rpc("State");
+  const point = initial.datums[0], axis = initial.refAxes[0];
+  const guard = {docID:initial.docId,revision:initial.revision};
+  const send = (kind,id,value)=>page.evaluate(a=>window.sendWorkspace(a),{kind,id,value});
+  const ready = async () => page.waitForFunction(()=>window.workspace.actions.some(a=>a.id==="ok"));
+
+  await send("manager","config");
+  await send("design","set",guard);
+  const editor = page.locator("dialog.design-dialog");
+  await editor.locator("[data-search]").fill(point.id+".X");
+  await editor.locator(".design-params label:visible input").fill("25");
+  await editor.locator("[data-preview]").click();
+  const result=editor.locator("[data-trial]");
+  await result.waitFor();
+  assert.match(await result.innerText(),/192/);
+  await editor.locator("[data-cancel]").first().click();
+  await page.waitForFunction(()=>!window.workspace.configLocked);
+  assert.equal((await rpc("State")).revision,guard.revision);
+
+  await send("activate",axis.id,"refAxis");
+  await ready();
+  let panel=await page.evaluate(()=>window.workspace);
+  assert.equal(panel.fields.axisMethod,"pointNormal");
+  assert.equal(panel.fields.axisPoint1,point.id);
+  assert.deepEqual(panel.choices.axisPoint1.map(p=>p.id),initial.datums.map(p=>p.id));
+  assert.ok(panel.configLocked);
+  await send("field","axisMethod","pointPair");
+  await page.waitForFunction(()=>window.workspace.fields.axisPoint2);
+  await ready();
+  assert.match(await page.evaluate(()=>window.workspace.preview),/\(0, 0, 1\)/);
+  await send("action","cancel");
+  await page.waitForFunction(()=>window.workspace.manager==="tree");
+  await send("command","ref:plane");
+  await page.waitForFunction(()=>window.workspace.fields.planeMethod==="offset");
+  panel=await page.evaluate(()=>window.workspace);
+  assert.equal(panel.fields.docId,undefined);
+  assert.equal(panel.fields.revision,undefined);
+  assert.equal(panel.choices.planeMethod.length,7);
+  await send("field","planeMethod","angle");
+  await page.waitForFunction(()=>window.workspace.choices?.planeAxis?.length>1);
+  await send("field","planeAxis",axis.id);
+  await page.waitForFunction(id=>window.workspace.fields.planeAxis===id,axis.id);
+  await send("field","planeMethod","parallel");
+  await page.waitForFunction(()=>window.workspace.fields.planePoint1==="");
+  await send("field","planePoint1",point.id);
+  await send("field","planeOffset",6);
+  await page.waitForFunction(()=>window.workspace.preview?.includes("(0, 0, 6)"));
+  await ready();
+  await send("action","ok");
+  await page.waitForFunction(rev=>window.workspace.revision===rev,guard.revision+1);
+  const created=await rpc("State");
+  assert.equal(created.refPlanes[0].input.pointIds[0],point.id);
+  assert.equal(created.refPlanes[0].origin.z,6);
+  assert.equal(created.refAxes[0].input.kind,"pointNormal");
+  console.log("desktop canvas",axis.id,created.refPlanes[0].id);
+}
+
 async function datumLimits() {
   await reset();
   await rpc("SetUnits","in");
@@ -564,6 +632,7 @@ try {
   await diskProfiles();
   await datumLimits();
   await axesAndPattern();
+  await canvasReferences();
   await extrusionLimits();
   // The same non-construction line can split a disk and define the
   // revolution axis. Commit must keep the original axis and the picked half.

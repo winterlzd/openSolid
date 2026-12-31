@@ -4,7 +4,7 @@ import { displayTitle, t } from "./i18n";
 import { dimensionLabel, parameterFilter } from "./design_parameters";
 
 type EditorMode = "create" | "set" | "delete" | "import_csv";
-type DesignActions = {
+export type DesignActions = {
   change(change: DesignChange): Promise<void>;
   preview(change: DesignChange): Promise<ConfigurationPreview>;
   currentCSV(): Promise<string>;
@@ -20,13 +20,17 @@ const namedMessage = (source: string, name: string) =>
 
 const numberText = (n: number) => Number(n.toPrecision(10)).toString();
 
+export function configurationLocked(snap: Snapshot, editing: boolean) {
+  return snap.docType !== "part" || !snap.design || !!snap.sketch || !!snap.sketch3d || !!snap.rollbackAfter || editing;
+}
+
 export function renderConfigPanel(host: HTMLElement, snap: Snapshot, actions: DesignActions, editing: boolean) {
   const state = snap.design;
   if (snap.docType !== "part" || !state) {
     host.innerHTML = `<div class="property"><div class="pm-body">${t("请选择零件文档以管理零件配置。")}</div></div>`;
     return;
   }
-  const blocked = !!snap.sketch || !!snap.rollbackAfter || editing;
+  const blocked = configurationLocked(snap, editing);
   const disabled = blocked ? "disabled" : "";
   const driven = state.parameters.filter(p => p.driven);
   host.innerHTML = `<div class="property design-panel">
@@ -71,12 +75,12 @@ export function renderConfigPanel(host: HTMLElement, snap: Snapshot, actions: De
     };
   }
   for (const button of host.querySelectorAll<HTMLButtonElement>("[data-action]")) {
-    button.onclick = () => void openEditor(button.dataset.action as EditorMode, snap, state, actions).catch(actions.onError);
+    button.onclick = () => void openConfigEditor(button.dataset.action as EditorMode, snap, state, actions).catch(actions.onError);
   }
   host.querySelector<HTMLButtonElement>("[data-export-csv]")!.onclick = () => void actions.exportCSV().catch(actions.onError);
 }
 
-async function openEditor(mode: EditorMode, snap: Snapshot, state: DesignState, actions: DesignActions) {
+export async function openConfigEditor(mode: EditorMode, snap: Snapshot, state: DesignState, actions: DesignActions) {
   const active = state.configurations.find(c => c.id === state.activeId)!;
   const name = mode === "create" ? "" : active.name;
   const title = { create: "添加配置", set: "编辑配置与方程", delete: "删除活动配置", import_csv: "编辑设计表" }[mode];
@@ -301,4 +305,5 @@ async function openEditor(mode: EditorMode, snap: Snapshot, state: DesignState, 
   document.body.append(dialog);
   dialog.showModal();
   form.querySelector<HTMLInputElement>('input[name="name"]')?.select();
+  return dialog;
 }

@@ -1,6 +1,6 @@
 import type { RefAxisInput, RefAxisView, Snapshot, Vec3 } from "./mygo";
 import type { SelectionItem } from "./viewport";
-import { isStandardPlane, planeName, standardPlanes } from "./standard_planes";
+import { referencePlanes, referencePoints, withCurrentReference, type ReferenceOption as Choice } from "./ref_options";
 import { fromUserUnit, type UnitSystem } from "./ui_values";
 
 export const axisMethods = {
@@ -30,15 +30,11 @@ export interface AxisDraft {
 
 function zero(): Vec3 { return { x: 0, y: 0, z: 0 }; }
 
-function points(snap: AxisDocument) {
-  return (snap.datums ?? []).filter(p => p.kind === "refPoint" && !p.error);
-}
-
 export function newAxisDraft(snap: AxisDocument, selection: SelectionItem[], axis?: RefAxisView): AxisDraft {
   const current = axis?.input;
   const picked = current ? [] : selection.filter(p => p.kind === "refPoint").map(p => p.id);
   const base = current ? [] : selection.filter(p => p.kind === "plane" && p.planeKey).map(p => p.planeKey!);
-  const candidates = points(snap);
+  const candidates = referencePoints(snap);
   const first = current?.pointIds?.[0] ?? picked[0] ?? candidates[0]?.id ?? "";
   const second = current?.pointIds?.[1] ?? picked[1] ?? candidates.find(p => p.id !== first)?.id ?? "";
   const plane = current?.plane1 || base[0] || "Front";
@@ -80,7 +76,6 @@ export function axisPick(d: AxisDraft, item: SelectionItem): Partial<AxisDraft> 
   }
 }
 
-type Choice = { id: string; label: string };
 type AxisField = { key: string; label: string; value: string | number | boolean; choices?: Choice[]; length?: boolean };
 
 // The native shell and the web panel use the same values, including unavailable
@@ -88,23 +83,16 @@ type AxisField = { key: string; label: string; value: string | number | boolean;
 export function axisFields(d: AxisDraft, snap: AxisDocument, units: UnitSystem): AxisField[] {
   const rows: AxisField[] = [{ key: "name", label: "名称", value: d.name }];
   function select(key: string, label: string, value: string, choices: Choice[]) {
-    if (!choices.some(c => c.id === value)) {
-      choices = [{ id: value, label: value ? "原引用 · " + value : "请选择…" }, ...choices];
-    }
-    rows.push({ key, label, value, choices });
+    rows.push({ key, label, value, choices: withCurrentReference(value, choices) });
   }
   select("axisMethod", "定义方式", d.method, Object.entries(axisMethods).map(([id, label]) => ({ id, label })));
   if (d.method === "pointPair" || d.method === "pointNormal") {
-    const choices = points(snap).map(p => ({ id: p.id, label: p.name }));
+    const choices = referencePoints(snap);
     select("axisPoint1", "原点", d.pointIds[0], choices);
     if (d.method === "pointPair") select("axisPoint2", "方向点", d.pointIds[1], choices);
   }
   if (d.method === "twoPlane" || d.method === "pointNormal") {
-    const planes: Choice[] = standardPlanes().map(id => ({ id, label: planeName(id) }));
-    for (const key of d.planes) {
-      if (isStandardPlane(key) && !planes.some(p => p.id === key)) planes.push({ id: key, label: planeName(key) });
-    }
-    for (const p of snap.refPlanes ?? []) if (!p.error) planes.push({ id: p.id, label: p.name });
+    const planes = referencePlanes(snap, d.planes);
     select("axisPlane1", "基准面", d.planes[0], planes);
     if (d.method === "twoPlane") select("axisPlane2", "第二参考", d.planes[1], planes);
   }
