@@ -56,7 +56,7 @@ func waistCorner(p Vec3, edges [4]*EdgeGroup, faces map[TopoID]*FaceGroup) TopoI
 		a, b = b, a
 	}
 	joins := func(e *EdgeGroup, f, g *FaceGroup) bool {
-		return (e.CurveKind == "line" || e.CurveKind == "polyline") &&
+		return isProfileJoint(e) &&
 			(e.FaceIDs == [2]TopoID{f.ID, g.ID} || e.FaceIDs == [2]TopoID{g.ID, f.ID})
 	}
 	if !joins(upper, a.upper, b.upper) || !joins(lower, a.lower, b.lower) {

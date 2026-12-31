@@ -52,6 +52,7 @@ func TestNativeCrescentProtocol(t *testing.T) {
 	if err != nil || r.Readback == nil || r.Readback.Solids != 1 || r.Readback.Planes != 2 || r.Readback.Faces != 4 || r.Readback.Cylinders != 0 || r.MassProperties == nil {
 		t.Fatalf("crescent STEP %+v: %v", r, err)
 	}
+	checkSTEPConicEdges(t, data.Bytes(), 0, 2)
 	assertRelNear(t, "crescent STEP", r.Readback.Volume, crescentVolume, 1e-7)
 	assertRelNear(t, "crescent centroid", r.MassProperties.CenterOfMass.X, crescentCenter, 1e-7)
 	reject := func(q []float64, reason string) {
@@ -127,6 +128,11 @@ func TestNativeCrescentDraftHistory(t *testing.T) {
 			if err != nil || r.Readback == nil || r.MassProperties == nil || r.Readback.Solids != 1 || r.Readback.Planes != 2 || r.Readback.Faces != faces || r.Readback.Cylinders != cylinders || !bytes.Contains(out.Bytes(), []byte("CONICAL_SURFACE")) {
 				t.Fatalf("split=%t angle=%g STEP %+v: %v", split, angle, r.Readback, err)
 			}
+			joints := branches
+			if angle == 0 {
+				joints -= 2 // the undrafted band has two straight generators
+			}
+			checkSTEPConicEdges(t, out.Bytes(), 0, joints)
 			assertRelNear(t, "crescent STEP", r.Readback.Volume, v, 1e-7)
 			y := 0.
 			if split {
@@ -139,6 +145,7 @@ func TestNativeCrescentDraftHistory(t *testing.T) {
 			}
 			assertRelNear(t, "crescent pilot", s.Plane.ToLocal(r.MassProperties.CenterOfMass).Y, y, 1e-7)
 			live := map[cad.TopoID]bool{}
+			ellipses := 0
 			for _, edge := range b.BodyTess[0].EdgeGroups {
 				if edge.Ambiguous {
 					t.Fatal("ambiguous crescent edge", edge.ID)
@@ -150,7 +157,23 @@ func TestNativeCrescentDraftHistory(t *testing.T) {
 				if a.Y*b.Y <= 0 {
 					t.Fatal("crossed the centre line", edge.ID)
 				}
+				switch edge.CurveKind {
+				case "ellipseArc":
+					ellipses++
+					if edge.Radius != 0 || !(edge.Length > edge.Start.Dist(edge.End)) {
+						t.Fatal("lost analytical joint length", edge.ID)
+					}
+				case "line":
+					if angle != 0 {
+						t.Fatal("lost crescent joint", edge.ID)
+					}
+				default:
+					t.Fatal("unverified crescent joint", edge.ID, edge.CurveKind)
+				}
 				live[edge.ID] = a.Y > 0
+			}
+			if ellipses != joints {
+				t.Fatalf("got %d ellipses, expected %d", ellipses, joints)
 			}
 			if len(live) != branches || old != nil && !maps.Equal(old, live) {
 				t.Fatalf("split=%t angle=%g changed roots %v -> %v", split, angle, old, live)

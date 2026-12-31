@@ -17,6 +17,13 @@ import (
 // These fixtures use millimetres, radians and non-rational pcurves.
 func checkSTEPConics(t *testing.T, data []byte, want int) {
 	t.Helper()
+	checkSTEPConicEdges(t, data, want, 0)
+}
+
+// A plane/cone rim needs one conical pcurve. A crescent joint needs two,
+// on distinct cones and with the same 3D ellipse. Check every incidence.
+func checkSTEPConicEdges(t *testing.T, data []byte, wantRims, wantJoints int) {
+	t.Helper()
 	entities := map[string]string{}
 	text := strings.Join(strings.Fields(string(data)), "")
 	for _, m := range regexp.MustCompile(`(#\d+)=([^;]+);`).FindAllStringSubmatch(text, -1) {
@@ -63,7 +70,9 @@ func checkSTEPConics(t *testing.T, data []byte, want int) {
 		return o, x, z.Cross(x), z
 	}
 
-	count := 0
+	type support struct{ id, ellipse, cone, plane, pc string }
+	var checks []support
+	rims, joints := 0, 0
 	for id, e := range entities {
 		if !strings.HasPrefix(e, "SURFACE_CURVE(") {
 			continue
@@ -75,24 +84,41 @@ func checkSTEPConics(t *testing.T, data []byte, want int) {
 		if len(ids) != 3 {
 			t.Fatal("incomplete elliptic STEP edge", id)
 		}
-		ellipse := ids[0]
-		center, ex, ey, _ := frame(links(ellipse, 1)[0])
-		radii := tuple(ellipse, 2)
-		var cone, plane, pc string
+		n, plane := len(checks), ""
 		for _, p := range ids[1:] {
 			pair := links(p, 2)
 			switch {
 			case strings.HasPrefix(entities[pair[0]], "PLANE("):
 				plane = pair[0]
 			case strings.HasPrefix(entities[pair[0]], "CONICAL_SURFACE("):
-				cone, pc = pair[0], links(pair[1], 2)[0]
+				checks = append(checks, support{id: id, ellipse: ids[0], cone: pair[0], pc: links(pair[1], 2)[0]})
 			}
 		}
-		if cone == "" || plane == "" || !strings.HasPrefix(entities[pc], "B_SPLINE_CURVE_WITH_KNOTS(") {
+		switch {
+		case plane != "" && len(checks) == n+1:
+			rims++
+			checks[n].plane = plane
+		case plane == "" && len(checks) == n+2 && checks[n].cone != checks[n+1].cone:
+			joints++
+		default:
 			t.Fatal("lost ellipse supports", id)
 		}
+	}
+	if rims != wantRims || joints != wantJoints {
+		t.Fatalf("found %d STEP rims and %d conic joints, expected %d and %d", rims, joints, wantRims, wantJoints)
+	}
+	for _, c := range checks {
+		id, ellipse, cone, pc := c.id, c.ellipse, c.cone, c.pc
+		if !strings.HasPrefix(entities[pc], "B_SPLINE_CURVE_WITH_KNOTS(") {
+			t.Fatal("lost cone pcurve", id)
+		}
+		center, ex, ey, _ := frame(links(ellipse, 1)[0])
+		radii := tuple(ellipse, 2)
 		origin, x, y, z := frame(links(cone, 1)[0])
-		base, _, _, normal := frame(links(plane, 1)[0])
+		var base, normal cad.Vec3
+		if c.plane != "" {
+			base, _, _, normal = frame(links(c.plane, 1)[0])
+		}
 		spec := tuple(cone, 2)
 
 		groups := args.FindAllStringSubmatch(entities[pc], -1)
@@ -159,10 +185,6 @@ func checkSTEPConics(t *testing.T, data []byte, want int) {
 		if !(gap <= 2e-9 && planeGap <= 1e-11) {
 			t.Errorf("STEP %s: ellipse %s to cone pcurve %s %.9g mm, plane %.9g mm", id, ellipse, pc, gap, planeGap)
 		}
-		count++
-	}
-	if count != want {
-		t.Fatalf("found %d conic STEP rims, expected %d", count, want)
 	}
 }
 
