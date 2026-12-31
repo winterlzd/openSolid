@@ -245,26 +245,45 @@ func triangleEdges(tris []Tri) []edgeIncidence {
 	return indexTriangleEdges(len(tris), func(i int) Tri { return tris[i] })
 }
 
-// The index stores only one-based offsets into the output. At most three
-// new edges per triangle leave at least a quarter of the slots empty, even
-// for triangle soup. Linear probing always verifies both vertex indices.
+// One-based offsets need at most three entries per triangle. Use narrow
+// slots when possible without limiting the number of input vertices.
 func indexTriangleEdges(count int, triangle func(int) Tri) []edgeIncidence {
-	// Preserve first-seen orientation and the first two adjacent triangles
-	// (also for non-manifold input), without allocating a slice per edge.
+	if count == 0 {
+		return []edgeIncidence{}
+	}
+	if count <= math.MaxUint32/3 {
+		return collectTriangleEdges[uint32](count, triangle)
+	}
+	return collectTriangleEdges[uint](count, triangle)
+}
+
+func collectTriangleEdges[I uint32 | uint](count int, triangle func(int) Tri) []edgeIncidence {
+	// Even triangle soup leaves at least a quarter of the slots empty.
 	seed := maphash.MakeSeed()
-	slots := make([]int, 4*count)
+	slots := make([]I, 1<<bits.Len(uint(4*count-1)))
+	mask := uint64(len(slots) - 1)
 	edges := make([]edgeIncidence, 0, count*3/2)
 	for ti := range count {
 		t := triangle(ti)
 		for k, a := range t {
 			b := t[(k+1)%3]
-			hash := maphash.Comparable(seed, makeEdgeKey(a, b))
-			slot, _ := bits.Mul64(hash, uint64(len(slots))) // scale to [0, len(slots))
-			for {
+			// Adjacent triangles usually have nearby vertex indices. Start
+			// near the sum of the endpoints, using the smaller endpoint to
+			// distinguish local edges with the same sum.
+			key := makeEdgeKey(a, b)
+			slot := (((uint64(a) + uint64(b)) << 2) | (uint64(key.a) & 3)) & mask
+			step := uint64(1)
+			for probe := 0; ; probe++ {
+				if probe == 4 {
+					// Bound local probing for irregular numbering. An odd stride
+					// visits every slot in a power-of-two table.
+					h := maphash.Comparable(seed, key)
+					slot, step = h&mask, (h>>32)|1
+				}
 				idx := slots[slot]
 				if idx == 0 {
 					edges = append(edges, edgeIncidence{a, b, ti, -1, false})
-					slots[slot] = len(edges)
+					slots[slot] = I(len(edges))
 					break
 				}
 				e := &edges[idx-1]
@@ -276,10 +295,7 @@ func indexTriangleEdges(count int, triangle func(int) Tri) []edgeIncidence {
 					}
 					break
 				}
-				slot++
-				if slot == uint64(len(slots)) {
-					slot = 0
-				}
+				slot = (slot + step) & mask
 			}
 		}
 	}

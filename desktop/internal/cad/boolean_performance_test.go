@@ -93,7 +93,7 @@ func TestBooleanSubdivisionWithHoleAndIsolatedPoint(t *testing.T) {
 		splits := map[edgeKey][]int{{0, 1}: {8, 9}}
 		m := &Mesh{Verts: e.pool.verts}
 		used := make([]bool, len(m.Verts))
-		for _, tr := range e.subdivideTri(&td, splits) {
+		for _, tr := range e.subdivideTri(&td, splits, &subdivisionScratch{}) {
 			a, b, c := m.Verts[tr[0]], m.Verts[tr[1]], m.Verts[tr[2]]
 			if b.Sub(a).Cross(c.Sub(a)).Z*sign <= 0 {
 				t.Fatalf("flipped triangle %v, reversed=%t", tr, reverse)

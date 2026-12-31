@@ -616,6 +616,7 @@ func (e *corefineEngine) retriangulate() ([]subTri, []subTri) {
 }
 
 func (e *corefineEngine) subdivideMesh(tris []triData, edgePts map[edgeKey][]int) []subTri {
+	var scratch subdivisionScratch
 	out := make([]subTri, 0, len(tris))
 	for i := range tris {
 		if e.ctx.Err() != nil {
@@ -636,7 +637,7 @@ func (e *corefineEngine) subdivideMesh(tris []triData, edgePts map[edgeKey][]int
 			out = append(out, subTri{v: td.v, faceID: td.faceID})
 			continue
 		}
-		subs := e.subdivideTri(td, edgePts)
+		subs := e.subdivideTri(td, edgePts, &scratch)
 		for _, st := range subs {
 			out = append(out, subTri{v: st, faceID: td.faceID})
 		}
@@ -669,17 +670,43 @@ func (e *corefineEngine) orderedEdgeSplits(points map[edgeKey][]int, u, v int) [
 	return splits
 }
 
+type subdivisionVertex struct {
+	id int
+	p  Vec2
+}
+
+type planarHalfEdge struct {
+	from, next int
+	ang        float64
+	visited    bool
+}
+
+// A mesh visits its triangles in order. Keep the temporary arrays for
+// those visits local to one subdivision. Returned triangles do not refer
+// to the arrays, and all entries are overwritten before the next read.
+type subdivisionScratch struct {
+	projected  []subdivisionVertex
+	edges      []triSeg
+	halfEdges  []planarHalfEdge
+	links, ids []int
+	points     []Vec2
+}
+
 // subdivideTri performs exact 2D planar arrangement subdivision of a single triangle
 // along its shared boundary edge splits, interior vertices, and constrained segments.
-func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) [][3]int {
+func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int, scratch *subdivisionScratch) [][3]int {
 	pl := PlaneFromNormal(e.pool.verts[td.v[0]], td.normal)
-	pts2 := make(map[int]Vec2)
+	// registerPointOnTri keeps distinct interior IDs. Using that count
+	// avoids large reservations when many raw segments are duplicates.
+	pts2 := make(map[int]Vec2, 3+len(td.intPts))
+	projected := scratch.projected[:0]
 	p2 := func(id int) Vec2 {
 		if v, ok := pts2[id]; ok {
 			return v
 		}
 		v := pl.ToLocal(e.pool.verts[id])
 		pts2[id] = v
+		projected = append(projected, subdivisionVertex{id, v})
 		return v
 	}
 
@@ -698,11 +725,24 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 	triArea := triArea2 * 0.5
 
 	// 1. Boundary segments take precedence over coincident cuts.
-	allEdges := make(map[edgeKey]triSeg)
-	boundary := func(a, b int) {
-		if a != b {
-			allEdges[makeEdgeKey(a, b)] = triSeg{a, b}
+	// A positive entry is a one-based offset in edges. Zero reserves an
+	// unsplit interior segment, which may be replaced by shorter pieces.
+	estimate := min(len(td.segs), 3+len(td.intPts))
+	edgeIndex := make(map[edgeKey]int, estimate)
+	edges := scratch.edges[:0]
+	addEdge := func(a, b int, boundary bool) {
+		if a == b {
+			return
 		}
+		key := makeEdgeKey(a, b)
+		if i := edgeIndex[key]; i != 0 {
+			if boundary {
+				edges[i-1] = triSeg{a, b}
+			}
+			return
+		}
+		edges = append(edges, triSeg{a, b})
+		edgeIndex[key] = len(edges)
 	}
 	for k, u := range vOrder {
 		v := vOrder[(k+1)%3]
@@ -710,54 +750,58 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 		for _, sv := range e.orderedEdgeSplits(edgePts, u, v) {
 			if sv != u && sv != v {
 				_ = p2(sv)
-				boundary(prev, sv)
+				addEdge(prev, sv, true)
 				prev = sv
 			}
 		}
-		boundary(prev, v)
+		addEdge(prev, v, true)
 	}
 
-	// 2. Deduplicate interior segments and skip any that coincide with boundary edges.
-	rawInt := make([]triSeg, 0, len(td.segs))
-	seenSeg := make(map[edgeKey]bool, len(td.segs))
-	for _, s := range td.segs {
+	// 2. Project each distinct cut once. Keep boundary edges intact.
+	type cutSegment struct {
+		triSeg
+		start, delta Vec2
+		splits       []float64
+	}
+	var local [4]cutSegment
+	cuts := slices.Grow(local[:0], estimate)
+	for i, s := range td.segs {
+		if i%256 == 0 && e.ctx.Err() != nil {
+			return nil
+		}
 		if s.a == s.b {
 			continue
 		}
-		ek := makeEdgeKey(s.a, s.b)
-		if _, onBoundary := allEdges[ek]; onBoundary || seenSeg[ek] {
+		key := makeEdgeKey(s.a, s.b)
+		if _, seen := edgeIndex[key]; seen {
 			continue
 		}
-		seenSeg[ek] = true
-		_ = p2(s.a)
-		_ = p2(s.b)
-		rawInt = append(rawInt, s)
+		edgeIndex[key] = 0
+		start := p2(s.a)
+		cuts = append(cuts, cutSegment{triSeg: s, start: start, delta: p2(s.b).Sub(start)})
 	}
 
-	// 3. Read-only pairwise intersection splitting of interior segments against each other
-	// AND against boundary edges/vertices (without mutating boundary segments!).
-	intSplits := make([][]float64, len(rawInt))
-	for i := 0; i < len(rawInt); i++ {
+	// 3. Split intersecting or overlapping cuts. Keep the same order of
+	// pair checks and vertex insertions as the original segments.
+	for i := range cuts {
 		if e.ctx.Err() != nil {
 			return nil
 		}
-		sa := rawInt[i]
-		a0, a1 := p2(sa.a), p2(sa.b)
-		da := a1.Sub(a0)
+		sa := &cuts[i]
+		a0, da := sa.start, sa.delta
 		la2 := da.Dot(da)
 		if la2 < 1e-16 {
 			continue
 		}
-		for j := i + 1; j < len(rawInt); j++ {
+		for j := i + 1; j < len(cuts); j++ {
 			if j%256 == 0 && e.ctx.Err() != nil {
 				return nil
 			}
-			sb := rawInt[j]
+			sb := &cuts[j]
 			if sa.a == sb.a || sa.a == sb.b || sa.b == sb.a || sa.b == sb.b {
 				continue
 			}
-			b0, b1 := p2(sb.a), p2(sb.b)
-			db := b1.Sub(b0)
+			b0, db := sb.start, sb.delta
 			denom := da.Cross(db)
 			if math.Abs(denom) > 1e-12 {
 				ca := b0.Sub(a0)
@@ -768,56 +812,47 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 					vid := e.pool.intern(pl.ToWorld(ix))
 					_ = p2(vid)
 					if t > 1e-6 && t < 1-1e-6 && vid != sa.a && vid != sa.b {
-						intSplits[i] = append(intSplits[i], t)
+						sa.splits = append(sa.splits, t)
 					}
 					if u > 1e-6 && u < 1-1e-6 && vid != sb.a && vid != sb.b {
-						intSplits[j] = append(intSplits[j], u)
+						sb.splits = append(sb.splits, u)
 					}
 				}
 			}
 		}
-		// Check if any vertex lies collinearly in the middle of rawInt[i].
-		for vid, pv := range pts2 {
+		// Scan contiguous points instead of walking the ID map for
+		// every cut. Include vertices inserted by earlier intersections.
+		for _, vertex := range projected {
+			vid, pv := vertex.id, vertex.p
 			if vid == sa.a || vid == sa.b {
 				continue
 			}
 			t := pv.Sub(a0).Dot(da) / la2
 			if t > 1e-6 && t < 1-1e-6 && pv.Dist(a0.Add(da.Scale(t))) < 1e-6 {
-				intSplits[i] = append(intSplits[i], t)
+				sa.splits = append(sa.splits, t)
 			}
 		}
 	}
 
-	interior := func(a, b int) {
-		if a == b {
-			return
-		}
-		key := makeEdgeKey(a, b)
-		if _, exists := allEdges[key]; !exists {
-			allEdges[key] = triSeg{a, b}
-		}
-	}
-	for i, s := range rawInt {
+	edges = slices.Grow(edges, len(cuts))
+	for i := range cuts {
+		s := &cuts[i]
 		prev := s.a
-		if len(intSplits[i]) != 0 {
-			a := p2(s.a)
-			da := p2(s.b).Sub(a)
-			ts := sortFloatsUnique(append([]float64{0, 1}, intSplits[i]...), 1e-6)
+		if len(s.splits) != 0 {
+			a, da := s.start, s.delta
+			ts := sortFloatsUnique(append([]float64{0, 1}, s.splits...), 1e-6)
 			for _, t := range ts[1 : len(ts)-1] {
 				vid := e.pool.intern(pl.ToWorld(a.Add(da.Scale(t))))
 				_ = p2(vid)
-				interior(prev, vid)
+				addEdge(prev, vid, false)
 				prev = vid
 			}
 		}
-		interior(prev, s.b)
+		addEdge(prev, s.b, false)
 	}
 
 	// 4. Build 2D DCEL over all edges inside T and extract all minimal planar faces!
-	edges := make([]triSeg, 0, len(allEdges))
-	for _, s := range allEdges {
-		edges = append(edges, s)
-	}
+	scratch.edges = edges
 	// Deterministic ordering for reproducible meshes.
 	slices.SortFunc(edges, func(a, b triSeg) int {
 		if a.a != b.a {
@@ -826,16 +861,13 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 		return cmp.Compare(a.b, b.b)
 	})
 
-	type dcelHE struct {
-		from, next int
-		ang        float64
-		visited    bool
-	}
-	hes := make([]dcelHE, 0, len(edges)*2)
+	scratch.halfEdges = slices.Grow(scratch.halfEdges[:0], len(edges)*2)
+	hes := scratch.halfEdges
 	outHE := make(map[int][]int, len(pts2))
 	// Boundary vertices usually have degree two or three. Share storage
 	// for their outgoing edges and let higher-degree vertices grow.
-	links := make([]int, 3*len(pts2))
+	scratch.links = slices.Grow(scratch.links[:0], 3*len(pts2))
+	links := scratch.links[:3*len(pts2)]
 	addOutgoing := func(v, h int) {
 		list := outHE[v]
 		if list == nil && len(links) >= 3 {
@@ -849,9 +881,9 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 			continue
 		}
 		h0 := len(hes)
-		hes = append(hes, dcelHE{from: seg.a, ang: pb.Sub(pa).Angle()})
+		hes = append(hes, planarHalfEdge{from: seg.a, ang: pb.Sub(pa).Angle()})
 		h1 := len(hes)
-		hes = append(hes, dcelHE{from: seg.b, ang: pa.Sub(pb).Angle()})
+		hes = append(hes, planarHalfEdge{from: seg.b, ang: pa.Sub(pb).Angle()})
 		addOutgoing(seg.a, h0)
 		addOutgoing(seg.b, h1)
 	}
@@ -881,13 +913,15 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 		pts  []Vec2
 		area float64 // signed area
 	}
-	var posFaces []dcelFace
+	var localFaces [2]dcelFace
+	posFaces := localFaces[:0]
 	var holeFaces []dcelFace
 
 	// A half-edge is visited at most once, so all loop coordinates and
 	// their original vertex IDs fit in one pair of arrays.
-	ids := make([]int, 0, len(hes))
-	pts := make([]Vec2, 0, len(hes))
+	scratch.ids = slices.Grow(scratch.ids[:0], len(hes))
+	scratch.points = slices.Grow(scratch.points[:0], len(hes))
+	ids, pts := scratch.ids, scratch.points
 	for start := range hes {
 		if hes[start].visited {
 			continue
@@ -1002,6 +1036,7 @@ func (e *corefineEngine) subdivideTri(td *triData, edgePts map[edgeKey][]int) []
 		}
 	}
 
+	scratch.projected = projected
 	if flipped {
 		for i := range out {
 			out[i][1], out[i][2] = out[i][2], out[i][1]
@@ -1118,8 +1153,14 @@ func (e *corefineEngine) classifyAndAssemble(subA, subB []subTri, op boolOp) (*M
 		}
 	}
 
-	clsA := e.classifySubTris(subA, subB)
-	clsB := e.classifySubTris(subB, subA)
+	// Only the class labels survive each pass. Refill the bounding boxes
+	// with the opposite mesh for the second pass.
+	var boxes []triBox
+	if len(small) > 0 {
+		boxes = make([]triBox, len(large))
+	}
+	clsA := e.classifySubTris(subA, subB, boxes)
+	clsB := e.classifySubTris(subB, subA, boxes)
 	if e.ctx.Err() != nil {
 		return nil, false
 	}
@@ -1200,8 +1241,8 @@ type triBox struct {
 	w        float64
 }
 
-func buildTriBoxes(pool *vertPool, tris []subTri) []triBox {
-	out := make([]triBox, len(tris))
+func buildTriBoxes(pool *vertPool, tris []subTri, boxes []triBox) []triBox {
+	out := boxes[:len(tris)]
 	for i, t := range tris {
 		a, b, c := pool.verts[t.v[0]], pool.verts[t.v[1]], pool.verts[t.v[2]]
 		n := b.Sub(a).Cross(c.Sub(a)).Unit()
@@ -1238,7 +1279,7 @@ func indexTriBoxes(boxes []triBox, indices []int) *triBoxNode {
 	first := boxes[indices[0]]
 	node := &triBoxNode{min: first.min, max: first.max}
 	for _, i := range indices[1:] {
-		box := boxes[i]
+		box := &boxes[i]
 		node.min = V3(min(node.min.X, box.min.X), min(node.min.Y, box.min.Y), min(node.min.Z, box.min.Z))
 		node.max = V3(max(node.max.X, box.max.X), max(node.max.Y, box.max.Y), max(node.max.Z, box.max.Z))
 	}
@@ -1254,8 +1295,15 @@ func indexTriBoxes(boxes []triBox, indices []int) *triBoxNode {
 		axis = 2
 	}
 	center := func(i int) float64 {
-		p := boxes[i].min.Add(boxes[i].max)
-		return [3]float64{p.X, p.Y, p.Z}[axis]
+		box := &boxes[i]
+		switch axis {
+		case 0:
+			return box.min.X + box.max.X
+		case 1:
+			return box.min.Y + box.max.Y
+		default:
+			return box.min.Z + box.max.Z
+		}
 	}
 	slices.SortFunc(indices, func(a, b int) int {
 		return cmp.Compare(center(a), center(b))
@@ -1270,7 +1318,9 @@ func (node *triBoxNode) candidates(p Vec3, out []int) []int {
 	if node == nil || !containsTriBoxPoint(node.min, node.max, p) {
 		return out
 	}
-	out = append(out, node.indices...)
+	if len(node.indices) > 0 {
+		return append(out, node.indices...)
+	}
 	out = node.left.candidates(p, out)
 	return node.right.candidates(p, out)
 }
@@ -1282,19 +1332,19 @@ func containsTriBoxPoint(min, max, p Vec3) bool {
 		p.Z >= min.Z-eps && p.Z <= max.Z+eps
 }
 
-func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri) []patchClass {
+func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri, boxes []triBox) []patchClass {
 	res := make([]patchClass, len(tris))
 	if len(tris) == 0 || e.ctx.Err() != nil {
 		return res
 	}
-	otherBoxes := buildTriBoxes(e.pool, other)
-	indices := make([]int, len(otherBoxes))
-	for i := range indices {
-		indices[i] = i
-	}
+	otherBoxes := buildTriBoxes(e.pool, other, boxes)
 	var index *triBoxNode
 	// On small cutters the linear scan costs less than constructing a tree.
-	if len(otherBoxes) > 64 && len(tris)*len(otherBoxes) > 250_000 {
+	if len(otherBoxes) > 64 && len(tris) > 250_000/len(otherBoxes) {
+		indices := make([]int, len(otherBoxes))
+		for i := range indices {
+			indices[i] = i
+		}
 		index = indexTriBoxes(otherBoxes, indices)
 	}
 	var candidates []int
@@ -1311,19 +1361,23 @@ func (e *corefineEngine) classifySubTris(tris []subTri, other []subTri) []patchC
 			continue
 		}
 		first := len(other)
-		if index == nil {
-			candidates = indices
-		} else {
+		count := len(otherBoxes)
+		if index != nil {
 			candidates = index.candidates(centroid, candidates[:0])
+			count = len(candidates)
 		}
-		for jIndex, j := range candidates {
+		for jIndex := range count {
+			j := jIndex
+			if index != nil {
+				j = candidates[jIndex]
+			}
 			if jIndex%256 == 0 && e.ctx.Err() != nil {
 				return nil
 			}
 			if j >= first {
 				continue
 			}
-			ob := otherBoxes[j]
+			ob := &otherBoxes[j]
 			if !containsTriBoxPoint(ob.min, ob.max, centroid) || ob.normal.Len() < 0.5 {
 				continue
 			}
