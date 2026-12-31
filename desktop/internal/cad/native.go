@@ -651,9 +651,15 @@ func (b *BuildResult) mapNativeFaces(native *Mesh, metrics ExactMetrics, areas m
 			}
 			edges[e.ID] = e.CurveKind
 		}
-		for _, e := range view.EdgeGroups {
-			if e.Ambiguous || edges[e.ID] != e.CurveKind {
+		for i := range view.EdgeGroups {
+			e := &view.EdgeGroups[i]
+			if e.Ambiguous {
 				return false
+			}
+			if kind := edges[e.ID]; kind != e.CurveKind {
+				if kind != "ellipseArc" || !bindNativeCrescentRim(e, b.Bodies[0].Faces, faces) {
+					return false
+				}
 			}
 			delete(edges, e.ID)
 		}

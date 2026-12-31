@@ -82,3 +82,53 @@ func crescentRim(pts []Vec3, a, b FaceSurface) *profileEllipseRim {
 func isProfileJoint(e *EdgeGroup) bool {
 	return e.CurveKind == "line" || e.CurveKind == "polyline" || e.profileBranch && e.CurveKind == "ellipseArc" && e.profileEllipse != nil
 }
+
+// OCCT builds each tapered disk from its two rounded endpoint radii.
+// If the radii have different binary exponents the two recovered angles
+// can differ even though the authored tapers are exact opposites. Only
+// restore a named junction when the same endpoint circles reproduce
+// both native supports. Never change a kernel angle or infer a new ID.
+func bindNativeCrescentRim(edge *EdgeGroup, authored, native map[TopoID]FaceSurface) bool {
+	if !edge.profileBranch || edge.Ambiguous || edge.CurveKind != "polyline" ||
+		edge.profileEllipse != nil || len(edge.Points) < 2 ||
+		edge.Start != edge.Points[0] || edge.End != edge.Points[len(edge.Points)-1] {
+		return false
+	}
+	a, b := authored[edge.FaceIDs[0]], authored[edge.FaceIDs[1]]
+	if a.HalfAngle != -b.HalfAngle || a.Normal != b.Normal {
+		return false
+	}
+	axis := a.Normal.Unit()
+	span := edge.End.Sub(edge.Start).Dot(axis)
+	if !(math.Abs(span) > surfaceJoinTol) {
+		return false
+	}
+	for _, id := range edge.FaceIDs {
+		f, g := authored[id], native[id]
+		if f.ID != id || g.ID != id || f.Kind != SurfaceCone || g.Kind != SurfaceCone ||
+			f.FeatureID != edge.FeatureID || g.FeatureID != f.FeatureID || f.profileSource != g.profileSource ||
+			g.splineWall || g.Normal != f.Normal || g.Origin.Sub(f.Origin).Cross(axis) != (Vec3{}) ||
+			!(f.HalfAngle*g.HalfAngle > 0) {
+			return false
+		}
+		// Round the radial increment before subtracting it, even on
+		// platforms with fused multiply-add. The native angle must also
+		// be exactly reproducible from these two end circles.
+		radius := func(s FaceSurface, p Vec3) float64 {
+			return s.Radius - float64(p.Sub(s.Origin).Dot(axis)*math.Tan(s.HalfAngle))
+		}
+		r0, r1 := radius(f, edge.Start), radius(f, edge.End)
+		if r0 == r1 || r0 != radius(g, edge.Start) || r1 != radius(g, edge.End) ||
+			g.HalfAngle != math.Atan((r0-r1)/span) {
+			return false
+		}
+	}
+	rim := crescentRim(edge.Points, a, b)
+	if rim == nil {
+		return false
+	}
+	edge.profileEllipse, edge.CurveKind = rim, "ellipseArc"
+	edge.Center, edge.Normal = rim.center, rim.u.Cross(rim.v).Unit()
+	edge.Radius, edge.Length = 0, rim.length
+	return true
+}

@@ -349,3 +349,39 @@ func TestNativeCrescentShallowJoints(t *testing.T) {
 		t.Fatalf("lost shallow roots %v", roots)
 	}
 }
+
+// R=10 and r=7 differ in binary spacing. With a 2e-7 mm radial change,
+// deriving each angle independently can lose the native display despite
+// both end circles being identical to their authored supports.
+func TestNativeCrescentRoundedSupports(t *testing.T) {
+	requireOCCT(t)
+	d := nativeCrescent(t, false)
+	s, f := d.Sketches[0], d.Features[0]
+	s.Plane = cad.PlaneXY()
+	s.Entity("R").Radius = 7
+	f.Depth, f.Draft = 1000, math.Atan(2e-10)*180/math.Pi
+	var roots map[cad.TopoID]bool
+	var prev *cad.BuildResult
+	for _, rev := range []bool{false, true} {
+		f.Reverse = rev
+		slices.Reverse(s.Entities)
+		b := d.RebuildFrom(prev)
+		if err := ActivatePart(d, b, prev); err != nil || !b.HasNativeSolid() || !b.Kernel.NativeDisplay || len(b.BodyTess) != 1 {
+			t.Fatalf("reverse=%t: %v %+v", rev, err, b.Kernel)
+		}
+		live := map[cad.TopoID]bool{}
+		for _, edge := range b.BodyTess[0].EdgeGroups {
+			if !strings.HasSuffix(string(edge.ID), "@j+") && !strings.HasSuffix(string(edge.ID), "@j-") {
+				continue
+			}
+			if edge.Ambiguous || edge.CurveKind != "ellipseArc" || !(math.Abs(edge.Length-1000) < 1e-9) {
+				t.Fatalf("native joint %s %s %.12g", edge.ID, edge.CurveKind, edge.Length)
+			}
+			live[edge.ID] = edge.Start.Y > 0
+		}
+		if len(live) != 2 || roots != nil && !maps.Equal(roots, live) {
+			t.Fatalf("joint roots %v -> %v", roots, live)
+		}
+		roots, prev = live, b
+	}
+}

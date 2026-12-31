@@ -157,3 +157,80 @@ func TestCrescentJointProof(t *testing.T) {
 		}
 	}
 }
+
+// The two end circles of differently sized cones can round on opposite
+// sides of the same nominal rise. Only an exactly reproducible pair of
+// supports on the original signed branch may retain the analytic arc.
+func TestNativeCrescentRimProof(t *testing.T) {
+	const k, h = 2e-10, 1000.
+	a := FaceSurface{ID: "f:a", FeatureID: "f", profileSource: "a", Kind: SurfaceCone, Normal: V3(0, 0, 1), Origin: V3(-6, 0, 0), Radius: 10, HalfAngle: -math.Atan(k)}
+	b := a
+	b.ID, b.profileSource, b.Origin.X, b.Radius, b.HalfAngle = "f:b", "b", 6, 7, -a.HalfAngle
+	source := map[TopoID]FaceSurface{a.ID: a, b.ID: b}
+	point := func(z float64) Vec3 {
+		r, s := 10+k*z, 7-k*z
+		x := (144 + r*r - s*s) / 24
+		return V3(x-6, math.Sqrt(r*r-x*x), z)
+	}
+	for _, height := range []float64{h, -h} {
+		actual := map[TopoID]FaceSurface{}
+		for id, wall := range source {
+			end := wall.Radius - float64(height*math.Tan(wall.HalfAngle))
+			wall.HalfAngle = math.Atan((wall.Radius - end) / height)
+			if height < 0 {
+				wall.Origin.Z, wall.Radius = height, end
+			}
+			actual[id] = wall
+		}
+		pts := []Vec3{point(0), point(height / 3), point(height)}
+		if crescentRim(pts, actual[a.ID], actual[b.ID]) != nil {
+			t.Fatal("different measured slopes require authored support")
+		}
+		for range 2 {
+			edge := EdgeGroup{ID: "f@j+", FeatureID: "f", FaceIDs: [2]TopoID{a.ID, b.ID}, profileBranch: true, CurveKind: "polyline", Points: pts, Start: pts[0], End: pts[2]}
+			restored := edge
+			if !bindNativeCrescentRim(&restored, source, actual) || restored.ID != edge.ID || restored.CurveKind != "ellipseArc" || restored.profileEllipse == nil {
+				t.Fatal("lost matched joint")
+			}
+			mid, err := pointOnRim(restored, .5)
+			if err != nil || !(mid.Dist(point(height/2)) < 1e-9) {
+				t.Fatal(mid, err)
+			}
+			if _, ok := rimNormal(restored.Start, restored.Normal, &FaceGroup{SurfaceKind: SurfaceCone}, &restored); ok {
+				t.Fatal("a wall joint cannot act as a cap rim")
+			}
+			for _, reason := range []string{"source", "owner", "origin", "axis", "radius", "slope", "type", "unproved", "ambiguous", "offCurve"} {
+				bad := edge
+				wrong := actual[b.ID]
+				switch reason {
+				case "source":
+					wrong.profileSource = "other"
+				case "owner":
+					wrong.FeatureID = "other"
+				case "origin":
+					wrong.Origin.X = math.Nextafter(wrong.Origin.X, math.Inf(1))
+				case "axis":
+					wrong.Normal.X = 1e-15
+				case "radius":
+					wrong.Radius = math.Nextafter(wrong.Radius, math.Inf(1))
+				case "slope":
+					wrong.HalfAngle = math.Nextafter(wrong.HalfAngle, math.Inf(1))
+				case "type":
+					wrong.Kind = SurfaceCylinder
+				case "unproved":
+					bad.profileBranch = false
+				case "ambiguous":
+					bad.Ambiguous = true
+				case "offCurve":
+					bad.Points = slices.Clone(pts)
+					bad.Points[1].Y += .01
+				}
+				mixed := map[TopoID]FaceSurface{a.ID: actual[a.ID], b.ID: wrong}
+				if bindNativeCrescentRim(&bad, source, mixed) || bad.profileEllipse != nil || bad.CurveKind != "polyline" {
+					t.Fatalf("accepted %s", reason)
+				}
+			}
+			slices.Reverse(pts)
+		}
+	}
+}
