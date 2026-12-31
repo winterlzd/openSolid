@@ -425,14 +425,16 @@ Ubuntu 24.04 推荐安装 `.deb`。WebKitGTK 6.0 使用用户命名空间隔离�
 
 本机仅构建与打包 macOS。Windows 和 Linux 的编译、交叉编译和打包只在 [GitHub Actions](../.github/workflows/desktop.yml) 执行。 Linux x64 打包固定使用 Ubuntu 24.04，并按 runner 镜像区分 OCCT 缓存，避免滚动镜像将精确内核的 glibc 依赖抬高。产物仍沿用 `openSolid-ubuntu-latest` 名称；实际发行兼容性以打包后在目标系统的测试为准。
 
-在 `desktop/` 目录下执行：
+小改动在本机按范围验证。仅在合并较大的 C++ 内核改动、确实需要新组件时，可以手动运行 `desktop` 工作流，选中 `occt_only`。它只分配一台 Ubuntu 24.04 运行器，复用正式构建的 OCCT 缓存。缓存缺失时结束本次检查。下载 `openSolid-exchange-linux-amd64`，解压内层 tar 包后把 `OPEN_SOLID_OCCT_WORKER` 指向其中的 `occt/opensolid-occt`。组件检查不产生发行安装包。主分支和拉取请求的三平台构建仍执行全量 Go、竞态与前端测试。
+
+在 `desktop/` 目录下按改动选择定向检查。
 
 ```bash
-# 运行全部 Go 内核与服务测试
-go test ./...
+# 参考几何和设计表
+go test -count=1 -run '^TestDesign(LinkedLimits|CrescentAcrossZero|LegacyReferenceColumns)$' ./internal/cad
 
-# 前端重绘调度、TypeScript 类型检查及产物构建
-bun test ./tests
+# 前端参数编辑、TypeScript 类型检查及产物构建
+bun test tests/design_parameters.test.ts tests/datum_position.test.ts
 bun tests/drawing-performance.mjs  # 工程图拖动、取消、缩放和视图复用，需要 Playwright Chromium 或设置 OPEN_SOLID_CHROME 指向浏览器
 bun run typecheck
 bun run build:web        # 输出到 desktop/dist/

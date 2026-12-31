@@ -12,6 +12,11 @@ on:
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
     inputs:
+      occt_only:
+        description: 仅生成 Linux OCCT 组件，供原生建模大改动的本地定向验证使用
+        required: false
+        type: boolean
+        default: false
       macos_runner:
         description: macOS ARM64 镜像（默认队列拥塞时可选 macOS 15）
         required: false
@@ -25,7 +30,46 @@ permissions:
   contents: read
 
 jobs:
+  # A manual geometry check only needs the worker and its runtime libraries.
+  # It cannot supply desktop packages to release-assets.yml. Push and PR
+  # builds always run the full matrix regardless of workflow inputs.
+  occt-only:
+    if: github.event_name == 'workflow_dispatch' && inputs.occt_only
+    runs-on: ubuntu-24.04
+    env:
+      OPEN_SOLID_GEOMETRY_BUILD_DIR: ${{ github.workspace }}/.openSolid-cache/OCCT/7.9.3
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.x"
+      - name: 恢复与正式构建相同的 Linux 内核和许可文件
+        uses: actions/cache/restore@v4
+        with:
+          # Do not spend a partial check rebuilding all of OCCT.
+          fail-on-cache-miss: true
+          path: |
+            .openSolid-cache/OCCT/7.9.3/install
+            .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/LICENSE_LGPL_21.txt
+            .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/OCCT_LGPL_EXCEPTION.txt
+            .openSolid-cache/OCCT/7.9.3/source/OCCT-7_9_3/README.md
+          key: opensolid-occt-7.9.3-ubuntu-24.04-${{ runner.arch }}-v2
+      - name: 构建并校验 Linux 交换组件
+        run: |
+          bun scripts/stage-occt.ts
+          tar -czf exchange-linux-amd64.tar.gz -C .. LICENSE -C desktop/resources/linux-amd64 occt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openSolid-exchange-linux-amd64
+          path: desktop/exchange-linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   build:
+    if: github.event_name != 'workflow_dispatch' || !inputs.occt_only
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     env:
