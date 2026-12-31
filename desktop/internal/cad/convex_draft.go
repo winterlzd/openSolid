@@ -16,6 +16,9 @@ const (
 )
 
 func multiArcDraft(ring []exactSeg) bool {
+	if crescentProfile(ring) {
+		return true
+	}
 	count, sharp := 0, false
 	for i, e := range ring {
 		if e.kind == 1 {
@@ -51,6 +54,7 @@ func newConvexDraft(ring []exactSeg, stations []extrusionStation) (convexDraft, 
 		return d, fmt.Errorf("单弧拔模需要 1 至 %d 条直边", maxArcDraftCuts)
 	}
 	d.edges, d.stations = ring, stations
+	crescent := crescentProfile(ring)
 	d.lo, d.hi = stations[0].offset, stations[0].offset
 	d.slopes = make([]float64, len(stations)-1)
 	for i := range d.slopes {
@@ -77,8 +81,13 @@ func newConvexDraft(ring []exactSeg, stations []extrusionStation) (convexDraft, 
 			return d, fmt.Errorf("圆弧拔模需要精确闭合的直线和圆弧")
 		}
 		if e.kind == 1 && (!isFiniteVec2(e.center) || !isFinite(e.radius) || !isFinite(e.sweep) ||
-			e.sweep <= 0 || e.radius+d.lo <= exactGeomTol) {
+			!crescent && (e.sweep <= 0 || e.radius+d.lo <= exactGeomTol)) {
 			return d, fmt.Errorf("圆弧拔模需要向外凸且半径为正的圆弧")
+		}
+	}
+	if crescent {
+		if err := d.checkCrescent(); err != nil {
+			return d, err
 		}
 	}
 	// Verify the author's actual intersection branches at neutral height,
@@ -98,6 +107,9 @@ func newConvexDraft(ring []exactSeg, stations []extrusionStation) (convexDraft, 
 		if err := d.validateSection(section); err != nil {
 			return d, err
 		}
+	}
+	if crescent {
+		return d, nil
 	}
 	// On a circle, each other disk/plane excludes an angular sector
 	// around a fixed outward direction. Its width can only shrink as t
@@ -131,6 +143,9 @@ func newConvexDraft(ring []exactSeg, stations []extrusionStation) (convexDraft, 
 
 func draftClearance(e exactSeg, p Vec2, t float64) float64 {
 	if e.kind == 1 {
+		if e.sweep < 0 {
+			return p.Dist(e.center) - e.radius + t
+		}
 		return e.radius + t - p.Dist(e.center)
 	}
 	return t - p.Sub(e.p0).Dot(profileRight(e, e.p0))
@@ -140,11 +155,13 @@ func draftClearance(e exactSeg, p Vec2, t float64) float64 {
 // Factoring both radicands avoids subtracting nearly equal squared radii.
 func draftIntersection(a, b exactSeg, t float64) Vec2 {
 	if a.kind == 1 && b.kind == 1 {
-		mid, h, ok := circleCircleRoots(a.center, a.radius+t, b.center, b.radius+t)
+		sa, sb := math.Copysign(1, a.sweep), math.Copysign(1, b.sweep)
+		mid, h, ok := circleCircleRoots(a.center, a.radius+sa*t, b.center, b.radius+sb*t)
 		if !ok {
 			return V2(math.NaN(), math.NaN())
 		}
-		return mid.Add(b.center.Sub(a.center).Unit().Perp().Scale(h))
+		// One inward normal exchanges the two circle intersection roots.
+		return mid.Add(b.center.Sub(a.center).Unit().Perp().Scale(sa * sb * h))
 	}
 	if a.kind == 0 && b.kind == 0 {
 		n, m := profileRight(a, a.p1), profileRight(b, b.p0)
@@ -180,10 +197,11 @@ func (d convexDraft) section(t float64, out []exactSeg) []exactSeg {
 		e := &out[i]
 		if e.kind == 1 {
 			a, b := e.p0.Sub(e.center), e.p1.Sub(e.center)
-			e.radius += t
+			sign := math.Copysign(1, e.sweep)
+			e.radius += sign * t
 			e.sweep = math.Atan2(a.Cross(b), a.Dot(b))
-			if e.sweep < 0 {
-				e.sweep += 2 * math.Pi
+			if sign*e.sweep < 0 {
+				e.sweep += sign * 2 * math.Pi
 			}
 		}
 	}

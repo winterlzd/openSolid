@@ -207,6 +207,9 @@ func TestConvexDraftRejectsUnsafe(t *testing.T) {
 				f.EndCondition = "upToSurface"
 				f.TargetFaces = []FaceRef{{Normal: V3(.2, 0, 1), Point: V3(0, 0, .4)}}
 			case "concave":
+				// An additional chord prevents this mixed-sign profile
+				// from being represented as one disk minus another.
+				s = lensSketch(10, 10, true)
 				s.Entities[0].CW = true
 			}
 			if _, err := exactSweep(f, s); err == nil {

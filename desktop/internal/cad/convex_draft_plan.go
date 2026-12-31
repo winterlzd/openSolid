@@ -135,15 +135,22 @@ func (d convexDraft) encode(pl Plane, holes []arcDraftBore, mode, volume float64
 		values[0] = ruledSplitDraft
 		values = append(values, -d.stations[0].z, d.slopes[0])
 	}
-	for i, e := range d.edges {
-		if e.kind == 0 {
-			n := profileRight(e, e.p0)
-			p := e.p0.Add(n.Scale(base.offset))
-			values = append(values, p.X, p.Y, n.X, n.Y, 0)
-		} else {
-			w := d.widest[i]
-			u := w.p0.Sub(e.center).Unit().Rotate(w.sweep / 2).Scale(-1)
-			values = append(values, e.center.X, e.center.Y, u.X, u.Y, e.radius+base.offset)
+	if crescentProfile(d.edges) {
+		if stop != nil {
+			return ExactStep{}, fmt.Errorf("月牙拔模暂不支持倾斜终止面")
+		}
+		values = d.encodeCrescent(values, base)
+	} else {
+		for i, e := range d.edges {
+			if e.kind == 0 {
+				n := profileRight(e, e.p0)
+				p := e.p0.Add(n.Scale(base.offset))
+				values = append(values, p.X, p.Y, n.X, n.Y, 0)
+			} else {
+				w := d.widest[i]
+				u := w.p0.Sub(e.center).Unit().Rotate(w.sweep / 2).Scale(-1)
+				values = append(values, e.center.X, e.center.Y, u.X, u.Y, e.radius+base.offset)
+			}
 		}
 	}
 	for _, h := range holes {

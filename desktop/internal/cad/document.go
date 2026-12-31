@@ -11,7 +11,7 @@ import (
 
 // DocumentVersion is the format this build reads and writes.
 // Preserve the v3 format for plain parts that need no new records.
-const DocumentVersion = 54
+const DocumentVersion = 55
 
 // FeatureKind names a history entry.
 type FeatureKind string
@@ -1906,6 +1906,13 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 	}
 	d.upgradeContourIDs()
 	d.upgradeSecantIDs()
+	if d.Version < 55 {
+		for _, f := range d.Features {
+			if d.usesCrescentDraft(f) {
+				return fmt.Errorf("月牙轮廓拔模需要文档版本 55 或更高")
+			}
+		}
+	}
 	return nil
 }
 
