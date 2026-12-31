@@ -50,7 +50,7 @@ void savePartSTEP(const TopoDS_Shape &shape, const char *path) {
     STEPControl_Writer writer;
     Interface_Static::SetCVal("xstep.cascade.unit", "MM");
     Interface_Static::SetCVal("write.step.unit", "MM");
-    if (writer.Transfer(shape, STEPControl_AsIs) != IFSelect_RetDone)
+    if (writer.Transfer(prepareSTEPShape(shape), STEPControl_AsIs) != IFSelect_RetDone)
         throw std::runtime_error("STEP transfer failed");
     writeModelSTEP(writer, path);
 }

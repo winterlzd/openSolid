@@ -36,6 +36,7 @@ func TestNativeInclinedDraftBores(t *testing.T) {
 			t.Fatalf("sign %g, clipped pilots: %+v %v", sign, b, err)
 		}
 		assertRelNear(t, "tilted lens with two pilots", b.Volume, want, 1e-7)
+		checkSTEPConics(t, out.Bytes(), 4)
 		reject := func(reason string, holes ...float64) {
 			t.Helper()
 			q := append(slices.Clone(p[:33]), holes...)
