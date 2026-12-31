@@ -41,7 +41,7 @@ openSolid 是面向 macOS、Windows 和 Linux 的参数化 CAD 原型。可以�
 | [透镜上的两个偏心孔](testdata/advanced/lens-inclined-pilots.osd) | 两孔各自截止于底板斜面，和底板合为一个实体 | 3155.195679 mm³ |
 | [短直槽](testdata/advanced/short-slot-inclined-draft.osd) | 两段 0.4 mm 的直壁保留不同名称，槽体与底板分为两个实体 | 866.310268 mm³ |
 
-[按 MCP 参数复建](MCP.md) · [内核性能对照与复核方法](MODELING_PERFORMANCE.md)
+[按 MCP 参数复建](MCP.md) · [内核性能对照与复核方法](MODELING_PERFORMANCE.md) · [用自己的 STEP 导入件复测](MODELING_PERFORMANCE.md#37-的导入实体重建)
 
 ## 装配体拖动
 
