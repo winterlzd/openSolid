@@ -106,13 +106,37 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 		SolidKnitExact bool     `json:",omitempty"`
 		Sketches       []Sketch
 		Sketches3D     []Sketch3D // port-sketch3d
-		Planes         []*RefPlane
-		Axes           []*RefAxis
+		MirrorPlane    *Plane     `json:",omitempty"`
+		TrimPlane      *Plane     `json:",omitempty"`
+		ToolPlane      *Plane     `json:",omitempty"`
+		PatternAxis    *[2]Vec3   `json:",omitempty"`
 		Curves3D       []*Curve3D // port-part-adv
 	}{
 		Feature: feature, DatumStop: f.datumStop,
 		SolidKnitExact: (f.KnitSolid() || d.ExactNormalWall(f) || f.Kind == FeatReplaceFace && f.SourceFeature != "") && d.RequireExact,
-		Planes:         d.RefPlanes, Axes: d.RefAxes, Curves3D: d.Curves3D,
+		Curves3D:       d.Curves3D,
+	}
+	// Hash the placement actually consumed at this step. The reference
+	// resolver has already checked the sources and refreshed any attached
+	// sketches and extrusion stops. Later points or axes (and display-only
+	// renames) must not invalidate the solid they were picked from.
+	support := func(id string) *Plane {
+		if id != "" {
+			if p := d.RefPlaneByID(id); p != nil {
+				return &p.Plane
+			}
+		}
+		return nil
+	}
+	input.MirrorPlane = support(f.MirrorPlane)
+	input.TrimPlane = support(f.TrimPlane)
+	if f.Weldment != nil {
+		input.ToolPlane = support(f.Weldment.ToolPlane)
+	}
+	if f.Kind == FeatCircular && f.Axis != "" {
+		if a := d.RefAxisByID(f.Axis); a != nil {
+			input.PatternAxis = &[2]Vec3{a.Origin, a.Dir}
+		}
 	}
 	for _, id := range f.sketchIDs() {
 		if id == "" {
@@ -121,6 +145,9 @@ func (d *Document) featureDigest(f *Feature) ([32]byte, error) {
 		if sk := d.Sketch(id); sk != nil {
 			s := *sk
 			s.Name, s.Hidden = "", false
+			if s.SupportRef != nil {
+				s.Support = "" // display label, separate from the resolved plane and reference ID
+			}
 			input.Sketches = append(input.Sketches, s)
 		} else if sk3 := d.Sketch3D(id); sk3 != nil { // port-sketch3d
 			s := *sk3

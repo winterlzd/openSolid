@@ -62,6 +62,42 @@ func (d *Document) pointLinkedAxis(a *RefAxis, b *BuildResult) error {
 	return nil
 }
 
+// PreviewVertexAxis is only for new axes. No feature can yet depend on the
+// pair, so resolve both names against the current build without allocating
+// points or replaying the part. Edits still need the full dependency check.
+func (b *BuildResult) PreviewVertexAxis(ids []TopoID, picks []EdgeRef, flip bool) (Vec3, Vec3, error) {
+	if b == nil || !(len(ids) == 2 && picks == nil || len(picks) == 2 && ids == nil) {
+		return Vec3{}, Vec3{}, fmt.Errorf("请选择两个不同的实体顶点")
+	}
+	var pts [2]Vec3
+	for i := range pts {
+		if picks != nil {
+			ref, err := b.VertexReference(picks[i])
+			if err != nil {
+				return Vec3{}, Vec3{}, err
+			}
+			pts[i] = ref.Point
+		} else {
+			pos, _, err := b.resolveVertex(b.BodyTess, ids[i])
+			if err != nil {
+				return Vec3{}, Vec3{}, err
+			}
+			pts[i] = pos
+		}
+	}
+	origin, dir, err := BuildRefAxis("twoPoint", Plane{}, Plane{}, pts[0], pts[1])
+	if err != nil {
+		return Vec3{}, Vec3{}, err
+	}
+	if !isFiniteVec3(origin) || !isFiniteVec3(dir) || dir.Len() < .99 {
+		return Vec3{}, Vec3{}, fmt.Errorf("基准轴坐标或方向无效")
+	}
+	if flip {
+		dir = dir.Scale(-1)
+	}
+	return origin, dir, nil
+}
+
 // StageVertexAxis runs on an isolated document. Materialize both verified
 // vertices at the same history position as ordinary editable reference points.
 // They and their axis become visible to the caller as a single undo step.

@@ -113,10 +113,26 @@ func TestRefAxisFromPickedVertices(t *testing.T) {
 	}
 	verify(after, 27)
 	unchangedSketch(t, s, func() {
+		if _, err := s.PreviewRefAxis(in, after.DocID, after.Revision); err == nil {
+			t.Fatal("accepted obsolete preview endpoints")
+		}
 		if _, err := s.ApplyRefAxis(in, after.DocID, after.Revision); err == nil {
 			t.Fatal("accepted endpoints from the old plate")
 		}
 		in.VertexIDs, in.VertexPicks = ids, nil
+		if _, err := s.PreviewRefAxis(in, after.DocID, after.Revision-1); err == nil {
+			t.Fatal("accepted obsolete preview revision")
+		}
+		row, err := s.PreviewRefAxis(in, after.DocID, after.Revision)
+		a := after.RefAxes[0]
+		if err != nil || row.Input == nil || !slices.Equal(row.Input.VertexIDs, ids) ||
+			row.Origin.Dist(a.Origin) > 1e-7 || row.Dir.Dist(a.Dir) > 1e-8 {
+			t.Fatal("preview on rebuilt vertices", row, err)
+		}
+		row.Input.VertexIDs[0] = "modified"
+		if ids[0] != after.Datums[0].VertexID {
+			t.Fatal("preview leaked named references")
+		}
 		if _, err := s.ApplyRefAxis(in, after.DocID, after.Revision-1); err == nil {
 			t.Fatal("accepted obsolete revision")
 		}

@@ -313,7 +313,20 @@ func (d *Document) refreshFeatureReferences(f *Feature, res *BuildResult) error 
 			return fmt.Errorf("阵列基准轴失效，%s", msg)
 		}
 	}
-	if f.Kind == FeatMirror || f.Kind == FeatDraft || f.Kind == FeatReplaceFace {
+	// Check before the prefix cache can restore a cut. A failed datum
+	// retains its last frame for repair, which is not a valid live support.
+	if f.Kind == FeatSurfaceTrim {
+		if _, err := d.datumPlane(res, f.TrimPlane); err != nil {
+			return err
+		}
+	}
+	if f.Kind == FeatSplitBody && f.SketchID == "" && f.MirrorPlaneFace == nil {
+		// Splits also accept legacy standard names (XY, YZ, XZ).
+		if msg := res.PlaneErrors[f.MirrorPlane]; msg != "" {
+			return fmt.Errorf("基准面 %s 失效", f.MirrorPlane)
+		}
+	}
+	if f.Kind == FeatMirror || f.Kind == FeatDraft || f.Kind == FeatReplaceFace || (f.Kind == FeatSplitBody && f.SketchID == "" && f.MirrorPlaneFace != nil) {
 		if face := f.MirrorPlaneFace; face != nil {
 			if face.TopoID != "" {
 				id, err := res.liveFace(face.TopoID)

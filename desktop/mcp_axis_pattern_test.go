@@ -105,6 +105,15 @@ func TestMCPCrescentPatternStations(t *testing.T) {
 		sin, cos := math.Sincos(tc.step)
 		n := tc.axis
 		want := seed.Scale(cos).Add(n.Cross(seed).Scale(sin)).Add(n.Scale(n.Dot(seed) * (1 - cos)))
+		// A new axis can be previewed from the live top corners directly.
+		// Its orientation must follow the first instance, including a reversal.
+		in := RefAxisInput{Kind: "vertexPair", VertexIDs: []cad.TopoID{st.Datums[2].StartVertexID, st.Datums[3].StartVertexID}}
+		preview, err := s.PreviewRefAxis(in, st.DocID, st.Revision)
+		cap := cad.V3(-28+5.0/3, 8*math.Sqrt(1-25.0/900), 5)
+		capNext := cap.Scale(cos).Add(n.Cross(cap).Scale(sin)).Add(n.Scale(n.Dot(cap) * (1 - cos)))
+		if err != nil || preview.ID != "" || preview.Origin.Dist(cap) > 1e-6 || preview.Dir.Dist(capNext.Sub(cap).Unit()) > 1e-6 {
+			t.Fatal("named cap preview", i, flip, preview, err)
+		}
 		chord := st.RefAxes[1]
 		if next.Dist(want) > 1e-6 || chord.Origin.Dist(seed) > 1e-6 || chord.Dir.Dist(want.Sub(seed).Unit()) > 1e-6 {
 			t.Fatal("adjacent instance or downstream axis moved", i, flip, next, want, chord)
@@ -118,6 +127,11 @@ func TestMCPCrescentPatternStations(t *testing.T) {
 	// Defining the driving axis by its own pattern outputs is cyclic. It must
 	// not succeed by sampling the points from the previous configuration.
 	unchangedSketch(t, s, func() {
+		st := s.State()
+		in := RefAxisInput{ID: st.RefAxes[0].ID, Kind: "vertexPair", VertexIDs: []cad.TopoID{st.Datums[2].StartVertexID, st.Datums[3].StartVertexID}}
+		if _, err := s.PreviewRefAxis(in, st.DocID, st.Revision); err == nil {
+			t.Fatal("accepted a cyclic preview of the driving axis")
+		}
 		if _, failed, _ := c.callTool("ref_geom", obj{"action": "edit_axis", "id": "$ra1", "kind": "pointPair", "pointIds": []string{"$pt3", "$pt4"}}); !failed {
 			t.Fatal("accepted a circular axis dependency")
 		}

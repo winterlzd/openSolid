@@ -159,7 +159,13 @@ func (s *Solid) axisTrialLocked(t *docTab, in RefAxisInput, commit bool) (*axisT
 	if err != nil {
 		return nil, err
 	}
-	if in.ID == "" && in.Kind != "vertexPair" {
+	if in.ID == "" && (!commit || in.Kind != "vertexPair") {
+		if in.Kind == "vertexPair" {
+			axis.Origin, axis.Dir, err = t.partBuild.PreviewVertexAxis(in.VertexIDs, in.VertexPicks, in.Flip)
+			if err != nil {
+				return nil, err
+			}
+		}
 		return &axisTrial{axis: axis}, nil
 	}
 	cp, err := t.partDoc.Checkpoint()
