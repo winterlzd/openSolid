@@ -1,14 +1,17 @@
 package cad
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
-// Reference and limit dimensions are appended after the legacy columns. A
-// cached coordinate on a derived plane, point, or frame is never a parameter.
+// Version 55 adds linked profile, limit and reference dimensions after the
+// legacy columns. Cached coordinates on derived references are read-only.
 func (d *Document) designBindings() []parameterBinding {
-	return d.appendReferenceBindings(d.modelBindings())
+	return d.appendLinkedBindings(d.modelBindings())
 }
 
-func (d *Document) appendReferenceBindings(out []parameterBinding) []parameterBinding {
+func (d *Document) appendLinkedBindings(out []parameterBinding) []parameterBinding {
 	add := func(id, name, key, label, unit string, value *float64, signed bool) {
 		if name == "" {
 			name = id
@@ -52,6 +55,9 @@ func (d *Document) appendReferenceBindings(out []parameterBinding) []parameterBi
 		if f.Kind != FeatExtrude {
 			continue
 		}
+		if pair := d.diskPairProfile(f); pair != nil {
+			out = pair.bindings(out, f)
+		}
 		if f.EndCondition == "offsetFromSurface" {
 			add(f.ID, f.Name, "endOffset", "终止面偏移", "mm", &f.Depth, true)
 		}
@@ -76,8 +82,17 @@ func (d *Document) checkBindingEdit(before, after []parameterBinding) error {
 		v, exists := lookup[b.Key]
 		if !exists {
 			for _, row := range d.Design.Rows {
-				if isFormula(row.Parameters[b.Key]) {
+				expr, exists := row.Parameters[b.Key]
+				if !exists {
+					continue
+				}
+				if isFormula(expr) {
 					return fmt.Errorf("配置 %s 的 %s 仍由方程驱动，请先解除方程", row.Name, b.Key)
+				}
+				if b.sketch != nil {
+					if value, err := strconv.ParseFloat(expr, 64); err != nil || !equalDesignValue(value, b.Value) {
+						return fmt.Errorf("配置 %s 的 %s 有独立的值，请先在配置管理器中处理", row.Name, b.Key)
+					}
 				}
 			}
 			continue
@@ -87,4 +102,24 @@ func (d *Document) checkBindingEdit(before, after []parameterBinding) error {
 		}
 	}
 	return nil
+}
+
+// CheckSketchDesign compares an edit with the entry snapshot. Unrelated
+// features keep their columns. Numeric edits may change an active row, but
+// deleting a column must not erase a different value in another row.
+func (cp *PartCheckpoint) CheckSketchDesign(after *Document, sketchID string) error {
+	before, err := cp.document()
+	if err != nil || before.Design == nil {
+		return err
+	}
+	onSketch := func(d *Document) []parameterBinding {
+		var out []parameterBinding
+		for _, p := range d.designBindings() {
+			if p.sketch != nil && p.sketch.ID == sketchID {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	return before.checkBindingEdit(onSketch(before), onSketch(after))
 }

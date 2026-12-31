@@ -1058,20 +1058,25 @@ func resolveBatchPlane(previous []string, plane *string, attach *mcpAttachSpec) 
 	return resolveBatchRefs(previous, plane)
 }
 
+// Use the same feature when inspecting and writing design dimensions.
+func resolveDesignFeature(doc *cad.Document, id string) (string, error) {
+	if id != "$last" {
+		return id, nil
+	}
+	if len(doc.Features) == 0 {
+		return "", fmt.Errorf("没有可引用的前一特征")
+	}
+	return doc.Features[len(doc.Features)-1].ID, nil
+}
+
 // Formula keys refer to persistent node IDs, so the suffix after the first dot
 // must survive resolution. Each operation owns its decoded maps and slices.
 func resolveDesignRefs(doc *cad.Document, previous []string, parameters map[string]string, suppressed map[string]bool, checks []cad.DesignCheck) error {
 	resolve := func(id string) (string, error) {
-		if id == "$last" {
-			if len(doc.Features) == 0 {
-				return "", fmt.Errorf("没有可引用的前一特征")
-			}
-			return doc.Features[len(doc.Features)-1].ID, nil
-		}
 		if err := resolveBatchRefs(previous, &id); err != nil {
 			return "", err
 		}
-		return id, nil
+		return resolveDesignFeature(doc, id)
 	}
 	for k, v := range parameters {
 		id, field, _ := strings.Cut(k, ".")

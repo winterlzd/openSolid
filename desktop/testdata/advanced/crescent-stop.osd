@@ -10,6 +10,9 @@
           "步距": "1.25mm"
         },
         "parameters": {
+          "f12.centerDistance": "12",
+          "f12.radiusA": "10",
+          "f12.radiusB": "10",
           "f12.draft": "11.309932474020215",
           "f17.diameter": "4",
           "f17.radius": "2",
@@ -37,6 +40,9 @@
           "步距": "2mm"
         },
         "parameters": {
+          "f12.centerDistance": "12",
+          "f12.radiusA": "10",
+          "f12.radiusB": "10",
           "f12.draft": "-5.710593137499643",
           "f17.diameter": "4",
           "f17.radius": "2",
@@ -64,6 +70,9 @@
           "步距": "1mm"
         },
         "parameters": {
+          "f12.centerDistance": "12",
+          "f12.radiusA": "10",
+          "f12.radiusB": "10",
           "f12.draft": "0",
           "f17.diameter": "4",
           "f17.radius": "2",

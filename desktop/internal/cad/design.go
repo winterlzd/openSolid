@@ -416,6 +416,16 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 			p.set(v)
 		}
 	}
+	for _, p := range bindings {
+		if p.finish == nil {
+			continue
+		}
+		if _, ok := changed[p.sketch]; ok {
+			if err := p.finish(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	for _, f := range d.Features {
 		f.Suppressed = row.Suppressed[f.ID]
 		// Suppressed entries are skipped by Rebuild. Validate the persisted

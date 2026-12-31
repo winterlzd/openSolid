@@ -38,6 +38,20 @@ func (d *Document) StageFeatureWithProbe(ctx context.Context, f *Feature, edit b
 			return nil, fmt.Errorf("新建钣金基体需要没有实体特征的零件")
 		}
 	}
+	// A second consumer makes an automatic disk profile ambiguous.
+	// Keep configured values until all rows have been reconciled.
+	if d.Design != nil {
+		used := f.sketchIDs()
+		for _, owner := range d.Features {
+			if owner.ID != f.ID && owner.Kind == FeatExtrude && owner.SketchID != "" && contains(used, owner.SketchID) {
+				if pair := d.diskPairProfile(owner); pair != nil {
+					if err := d.checkBindingEdit(pair.bindings(nil, owner), nil); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	}
 	broken := map[string]bool{}
 	for _, old := range d.Features {
 		if old.Error != "" {

@@ -14527,3 +14527,152 @@ func TestMCPSketchDiskPair(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPDiskPairDesign(t *testing.T) {
+	type obj = map[string]any
+	for _, kind := range []string{"lens", "crescent"} {
+		t.Run(kind, func(t *testing.T) {
+			s := newSolid()
+			c := referenceClient(t, s)
+			op := obj{"type": "feature", "params": obj{"kind": "extrude", "depth": 4, "plane": "front",
+				"profile": obj{"kind": kind, "a": []int{-6, 0}, "b": []int{6, 0}, "radius": 10}}}
+			edit := func(cells obj) obj {
+				return obj{"type": "configure", "params": obj{"action": "create", "name": "Wide", "variables": obj{"step": "2mm"}, "parameters": cells}}
+			}
+			unchangedSketch(t, s, func() {
+				for _, bad := range []obj{
+					{"$op1.centerDistance": "10*step"},
+					{"$last.radiusB": "11*step"},
+					{"$last.radiusA": "11", "$op1.radiusA": "12"},
+				} {
+					if _, failed, _ := c.callTool("build_part", obj{"ops": []obj{op, edit(bad)}}); !failed {
+						t.Fatal(bad)
+					}
+				}
+			})
+			c.mustTool("build_part", obj{"requireExact": exchange.Available(), "ops": []obj{op, edit(obj{
+				"$op1.radiusA": "15*step", "$last.radiusB": "11*step", "$op1.centerDistance": "13*step",
+			})}})
+			snap := s.State()
+			id := snap.Features[0].ID
+			params := parameterMap(c.mustTool("inspect", obj{"what": "design", "id": id}))
+			if len(params) != 4 || math.Abs(params[id+".radiusA"]-30) > 1e-9 || math.Abs(params[id+".radiusB"]-22) > 1e-9 || params[id+".centerDistance"] != 26 {
+				t.Fatal(params)
+			}
+			// Disk overlap is the sum of the two sectors less the kite.
+			alpha := math.Acos((900. + 676 - 484) / (2 * 30 * 26))
+			beta := math.Acos((484. + 676 - 900) / (2 * 22 * 26))
+			area := 900*alpha + 484*beta - 30*26*math.Sin(alpha)
+			if kind == "crescent" {
+				area = 900*math.Pi - area
+			}
+			diff := math.Abs(snap.reportedVolume() - 4*area)
+			if diff > 15 || exchange.Available() && diff > 2e-5 {
+				t.Fatal(diff, snap.Kernel)
+			}
+			c.mustTool("workspace", obj{"action": "configure", "params": obj{"action": "activate", "id": "default"}})
+			sid := s.ws.activeTab().partDoc.Features[0].SketchID
+			if _, err := s.EditSketch(sid); err != nil {
+				t.Fatal(err)
+			}
+			current, err := s.AddEntity(EntityInput{Kind: "point", Pts: []cad.Vec2{{X: 20, Y: 30}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.FinishSketch(); err == nil || !strings.Contains(err.Error(), "Wide") || s.State().Sketch == nil {
+				t.Fatal("discarded a driven size from another row", err)
+			}
+			// Restoring the pair before leaving edit mode must also restore
+			// the independent values and expressions in the inactive row.
+			s.DeleteEntities([]string{current.Sketch.Entities[2].ID})
+			if _, err = s.FinishSketch(); err != nil {
+				t.Fatal(err)
+			}
+			c.mustTool("workspace", obj{"action": "configure", "params": obj{"action": "activate", "id": snap.Design.ActiveID}})
+			if math.Abs(s.State().reportedVolume()-snap.reportedVolume()) > 1e-7 {
+				t.Fatal("configuration lost after sketch edit")
+			}
+		})
+	}
+}
+
+func TestMCPCrescentResize(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	state, err := s.OpenPath(filepath.Join("testdata", "advanced", "crescent-stop.osd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := referenceClient(t, s)
+	first := state.Datums[3]
+	fid := state.Features[0].ID
+	change := func(a, b, spacing string) obj {
+		return obj{"action": "configure", "params": obj{"action": "set", "parameters": obj{
+			fid + ".radiusA": a, fid + ".radiusB": b, fid + ".centerDistance": spacing,
+		}}}
+	}
+	// Independent calculation: at each z, intersect circles of radii
+	// A+.2z and B-.2z. Integrate speed on the positive-Y branch from
+	// z+.2y=5, and integrate the horizontal slices of retained material.
+	for _, tc := range []struct {
+		a, b, spacing string
+		point         cad.Vec3
+		volume        float64
+	}{
+		{"11", "9.5", "13.2", cad.V3(2.472046090843, 7.710445438606, 2.277075219298), 1708.183041366883},
+		{"12", "9", "15", cad.V3(4.270385538715, 7.088074398428, 2.394234066840), 2189.896171794207},
+		{"9", "11", "13", cad.V3(-.334708479204, 7.572822040915, 2.287197442588), 1063.268413181550},
+		{"10", "10", "12", cad.V3(.741620203183, 7.977969645437, 2.224860609548), 1303.394960962746},
+	} {
+		c.mustTool("workspace", change(tc.a, tc.b, tc.spacing))
+		snap := s.State()
+		p := snap.Datums[3]
+		if p.Input.EdgeID != first.Input.EdgeID || p.StartVertexID != first.StartVertexID || p.Pos.Sub(tc.point).Len() > 1e-8 ||
+			math.Abs(snap.RefPlanes[1].Origin.Z-p.Pos.Z-.625) > 1e-8 || math.Abs(snap.reportedVolume()-tc.volume) > 3e-5 || snap.Kernel.Source != "occt" {
+			t.Fatal(tc, p, snap.RefPlanes[1].Origin, snap.reportedVolume())
+		}
+	}
+	unchangedSketch(t, s, func() {
+		if _, failed, _ := c.callTool("workspace", change("10", "10", "8")); !failed {
+			t.Fatal("the notch must not touch the bore")
+		}
+	})
+}
+
+func TestMCPDesignPages(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	if _, failed, _ := c.callTool("inspect", obj{"what": "design", "id": "$last"}); !failed {
+		t.Fatal("resolved a nonexistent feature")
+	}
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 24, "height": 12, "depth": 3})
+	vars := map[string]string{"F": "6", "A": "1", "C": "3", "B": "2", "E": "5"}
+	c.mustTool("workspace", obj{"action": "configure", "params": obj{"action": "set", "variables": vars}})
+	list := func(start int) obj {
+		return c.mustTool("inspect", obj{"what": "design", "featureId": "$last", "start": start, "limit": 2})
+	}
+	a, b, d := list(0), list(2), list(4)
+	for i, item := range []obj{a, b, d} {
+		if item["truncated"] != (i < 2) || num(item, "start") != float64(i*2) || num(item, "variableCount") != 5 || num(item, "parameterCount") != 3 ||
+			len(item["parameters"].([]any)) != []int{2, 1, 0}[i] || len(item["variables"].([]any)) != []int{2, 2, 1}[i] ||
+			item["docId"] != s.State().DocID || num(item, "revision") != float64(s.State().Revision) {
+			t.Fatal(i, item)
+		}
+	}
+	if num(a, "nextStart") != 2 || num(b, "nextStart") != 4 || d["nextStart"] != nil || d["variables"].([]any)[0].(obj)["name"] != "F" {
+		t.Fatal(a, b, d)
+	}
+	end := list(1 << 30)
+	if len(end["parameters"].([]any)) != 0 || len(end["variables"].([]any)) != 0 || end["truncated"] != false {
+		t.Fatal(end)
+	}
+	if _, failed, _ := c.callTool("inspect", obj{"what": "design", "start": -1}); !failed {
+		t.Fatal("negative offset")
+	}
+	c.mustTool("workspace", obj{"action": "configure", "params": obj{"action": "set", "variables": obj{"A": "7"}}})
+	if _, failed, _ := c.callTool("inspect", obj{"what": "design", "docId": a["docId"], "ifRevision": a["revision"], "start": 2}); !failed {
+		t.Fatal("mixed revisions")
+	}
+}

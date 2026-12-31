@@ -56,7 +56,17 @@ func stageFinishedSketch(t *docTab) error {
 	if t.editID == "" || t.partDoc.Sketch(t.editID) == nil {
 		return fmt.Errorf("没有正在编辑的草图")
 	}
-	trial := clonePartDoc(t.partDoc)
+	// A temporary entity can hide a profile dimension while the user is
+	// still sketching. Compare against the table at entry, even if the
+	// live preview already dropped and then rediscovered those columns.
+	source := *t.partDoc
+	if sess := t.sketchSession; sess != nil && !sess.isNew && sess.beforeDesign != nil && sess.beforePart != nil {
+		source.Design = sess.beforeDesign
+		if err := sess.beforePart.CheckSketchDesign(&source, t.editID); err != nil {
+			return err
+		}
+	}
+	trial := clonePartDoc(&source)
 	if trial == nil {
 		return fmt.Errorf("无法创建草图重建副本")
 	}

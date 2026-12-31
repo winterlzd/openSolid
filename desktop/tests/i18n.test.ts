@@ -71,3 +71,15 @@ test("sketch support names preserve offsets and user labels", () => {
   expect(displaySupport({ support: "实体平面 · XY", supportRef: { kind: "refFrame" } }, "ja")).toBe("实体平面 · XY");
   expect(displaySupport({ support: "前视基准面 -7.00mm A" }, "en")).toBe("前视基准面 -7.00mm A");
 });
+
+test("configuration commands and disk dimensions keep their interpolation fields", () => {
+  for (const lang of ["en", "ja"]) {
+    for (const source of ["配置管理器", "编辑配置与方程", "圆 A 半径", "圆 B 半径", "圆心距",
+      "压缩 {count}", "切换到 {name}", "从「{name}」复制当前参数，确定后激活新配置。",
+      "删除「{name}」并切换到首个剩余配置？此操作可以撤销。"]) {
+      const display = translate(source, lang);
+      expect(display).not.toBe(source);
+      expect(display.match(/\{\w+\}/g)).toEqual(source.match(/\{\w+\}/g));
+    }
+  }
+});

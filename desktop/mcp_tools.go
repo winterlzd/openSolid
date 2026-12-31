@@ -810,6 +810,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(map[string]any{"nodes": nodes[:min(len(nodes), limit)], "truncated": len(nodes) > limit}), nil
 	case "design":
+		if args.Start != nil && *args.Start < 0 {
+			return mcp.ErrorResult("start must be nonnegative"), nil
+		}
 		a.svc.mu.Lock()
 		t, err := a.svc.requirePartTab()
 		if err != nil {
@@ -824,9 +827,15 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		if id == "" {
 			id = args.FeatureID
 		}
+		id, err = resolveDesignFeature(t.partDoc, id)
+		if err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
 		if id == "" {
 			id = args.SketchID
 		}
+		docID, revision := t.id, t.rev
 		state := t.partDoc.DesignState()
 		intent := t.partDoc.DesignIntent.Clone()
 		a.svc.mu.Unlock()
@@ -839,10 +848,27 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			}
 			state.Parameters = kept
 		}
-		limit = min(limit, 128)
+		// Parameters and variables are independent, ordered lists. Page
+		// both after filtering, so a long global variable list stays readable.
+		np, nv := len(state.Parameters), len(state.Variables)
+		total := max(np, nv)
+		start := 0
+		if args.Start != nil {
+			start = min(*args.Start, total)
+		}
+		end := start + min(limit, 128, total-start)
 		out := map[string]any{
-			"activeId": state.ActiveID, "configurations": state.Configurations, "parameters": state.Parameters[:min(limit, len(state.Parameters))], "variables": state.Variables[:min(limit, len(state.Variables))],
-			"truncated": len(state.Parameters) > limit || len(state.Variables) > limit,
+			"docId": docID, "revision": revision,
+			"activeId": state.ActiveID, "configurations": state.Configurations,
+			"parameters": state.Parameters[min(start, np):min(end, np)],
+			"variables":  state.Variables[min(start, nv):min(end, nv)],
+			"truncated":  end < total,
+		}
+		if end < total || args.Start != nil {
+			out["start"], out["parameterCount"], out["variableCount"] = start, np, nv
+			if end < total {
+				out["nextStart"] = end
+			}
 		}
 		if intent != nil {
 			out["intent"] = intent

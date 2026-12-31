@@ -1257,11 +1257,11 @@ func (d *Document) forStorage() *Document {
 			break
 		}
 	}
-	referenceColumns := false
+	linkedColumns := false
 	if d.Design != nil {
 		standard := cp.modelBindings()
-		bindings := cp.appendReferenceBindings(standard)
-		referenceColumns = len(bindings) != len(standard)
+		bindings := cp.appendLinkedBindings(standard)
+		linkedColumns = len(bindings) != len(standard)
 		cp.Design = cp.designCopy(bindings)
 		cp.Version = 5
 	}
@@ -1433,7 +1433,7 @@ func (d *Document) forStorage() *Document {
 	if d.DesignIntent != nil {
 		cp.Version = max(cp.Version, 47)
 	}
-	if referenceColumns {
+	if linkedColumns {
 		cp.Version = max(cp.Version, 55)
 	}
 	for _, p := range d.RefPoints {
@@ -1941,11 +1941,11 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		}
 	}
 	if d.Design != nil {
-		// Older tables have no reference columns. First validate their exact
+		// Older tables have no linked columns. First validate their exact
 		// original schema. designCopy seeds new cells from the live model.
 		bindings := d.modelBindings()
 		if d.Version >= 55 {
-			bindings = d.appendReferenceBindings(bindings)
+			bindings = d.appendLinkedBindings(bindings)
 		}
 		if err := d.validateDesign(bindings, true); err != nil {
 			return err

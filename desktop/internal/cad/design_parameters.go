@@ -22,6 +22,7 @@ type parameterBinding struct {
 	signed bool
 	DesignParameter
 	set    func(float64)
+	finish func() error // one callback per group of interdependent dimensions
 	sketch *Sketch
 }
 

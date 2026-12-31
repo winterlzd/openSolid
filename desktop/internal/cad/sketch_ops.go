@@ -160,10 +160,10 @@ func BuildCrescent(newID func(string) string, a, b Vec2, ra, rb float64, constru
 	return buildDiskPair(newID, a, b, ra, rb, construction, true)
 }
 
-func buildDiskPair(newID func(string) string, a, b Vec2, ra, rb float64, construction, subtract bool) ([]*Entity, []*Constraint, error) {
+func diskPairContacts(a, b Vec2, ra, rb float64, subtract bool) (Vec2, Vec2, bool) {
 	mid, h, ok := circleCircleRoots(a, ra, b, rb)
 	if !ok || h <= exactEndpointTol || ra+rb-a.Dist(b) <= exactEndpointTol || a.Dist(b)-math.Abs(ra-rb) <= exactEndpointTol {
-		return nil, nil, fmt.Errorf("双圆轮廓需要两个有不同圆心、半径为正且有两个独立交点的圆")
+		return Vec2{}, Vec2{}, false
 	}
 	v := b.Sub(a).Unit().Perp().Scale(h)
 	lo, hi := mid.Sub(v), mid.Add(v)
@@ -171,6 +171,14 @@ func buildDiskPair(newID func(string) string, a, b Vec2, ra, rb float64, constru
 	// direction, then B's original arc in the opposite direction.
 	if subtract {
 		lo, hi = hi, lo
+	}
+	return lo, hi, true
+}
+
+func buildDiskPair(newID func(string) string, a, b Vec2, ra, rb float64, construction, subtract bool) ([]*Entity, []*Constraint, error) {
+	lo, hi, ok := diskPairContacts(a, b, ra, rb, subtract)
+	if !ok {
+		return nil, nil, fmt.Errorf("双圆轮廓需要两个有不同圆心、半径为正且有两个独立交点的圆")
 	}
 	left := &Entity{ID: newID("e"), Kind: EntityArc, Pts: []Vec2{a, lo, hi}, Radius: ra, Construction: construction}
 	right := &Entity{ID: newID("e"), Kind: EntityArc, Pts: []Vec2{b, hi, lo}, Radius: rb, CW: subtract, Construction: construction}

@@ -1966,16 +1966,26 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 #### 配置、方程和设计表
 
-`inspect` 的 `what=design` 返回活动配置 ID、配置列表、变量、可写参数键、当前值和表达式，存在设计意图时同时返回 `intent`。可按 `id`、`featureId` 或 `sketchId` 过滤。`id` 可填节点持久 ID，或 `$pt1`、`$rp1` 等别名。默认分别返回最多 50 个参数和变量，`limit` 上限 128。打开早期设计表时先核对原参数列，新参考参数取原模型值。只提交改动的单元格。
+`inspect` 的 `what=design` 返回活动配置 ID、配置列表、变量、可写参数键、当前值和表达式，存在设计意图时同时返回 `intent`。可按 `id`、`featureId` 或 `sketchId` 过滤参数。`id` 可填节点持久 ID，或 `$last`（末项特征）、`$pt1`、`$rp1` 等别名。默认分别返回最多 50 个参数和变量，`limit` 上限 128。两列使用相同的零基 `start`。若有 `nextStart`，原样保留筛选条件，将其作为下一页的 `start`，并带上 `docId` 和 `ifRevision`（上页的 `revision`）。某列先读完时该列返回空数组。打开早期设计表时先核对原参数列，新参考参数取原模型值。只提交改动的单元格。
 
 - 定坐标点提供 `.x`、`.y`、`.z`。边线内点按定义提供 `.distance`（mm）或 `.fraction`（0 与 1 之间）。终点、圆心及相交点的位置由几何决定。距离达到边长时，整次更新失败。
 - 基准面提供 `.offset` 或 `.angle`，保留原定义的翻转方向。拉伸 `offsetFromSurface` 用 `.endOffset`，正值提前终止，负值越过目标面。已有拔模的拉伸可用 `.draft`、`.draft2`，角度须在 −45° 与 45° 之间，角度归零后保留配置列。各配置共用同一组支撑与终止引用。
 - 简单矩形拉伸提供 `<featureId>.width`/`.height`。单圆拉伸提供 `.radius` 和 `.diameter`，一次只写一项，另一项同步为数值。两者同时驱动会报错。同心双圆拉伸提供 `.outerDiameter`、`.innerDiameter`。
+- 单个拉伸使用的透镜或月牙轮廓可提供 `.radiusA`、`.radiusB` 和 `.centerDistance`。前提是两弧仅用两条端点重合约束闭合，允许额外的完整圆孔。投影、块、驱动尺寸、复用草图或按整圆选区建模时请查询实际参数列。修改时固定 A 圆心和 A 到 B 的方向，保留圆孔的中心和半径。三项在同一行中一起求值，两个交点及孔周间隙必须保留。
 - 双孔 `.pitch` 保持中点和方向。均布孔组 `.boltCircleDiameter` 保持中心和起始角。单孔的圆周阵列可用阵列 ID 的 `.boltCircleDiameter` 驱动种子孔位置，`.count` 包括种子。具体可写列以当前 `inspect what=design` 为准。
 
 向 `workspace` 传 `action=configure` 和 `params`。其中 `action` 支持 `create`（按 `name` 复制并激活）、`set`（修改活动配置）、`activate`、`delete`（按 `id`）、`rename`、`import_csv`。参数值和变量表达式均为字符串。设置变量为空串可删除变量，参数改成普通数值可解除方程驱动。变量可相互引用，循环、除零或无解会拒绝提交。
 
-例如用 `build_part` 将同一变量用于参考点、关联平面和拉伸。初始高度为 8 + 6 − 2 = 12 mm，第二个配置为 10 + 5 + 2 = 17 mm，体积从 480 变为 680 mm³。批处理内可用 `$opN`、`$ptN` 和 `$rpN` 定位参数，单独的 `workspace` 请求请用查询返回的完整参数键。
+例如将下面的参数交给 `build_part`。原来两圆相距 12 mm，若单独把 A 半径改成 30 mm，会暂时失去交点。通过一个配置操作把两个半径和圆心距分别改成 30、22、26 mm，可以直接得到合法轮廓。
+
+```json
+{"ops":[
+  {"type":"feature","params":{"kind":"extrude","plane":"front","depth":4,"profile":{"kind":"crescent","a":[-6,0],"b":[6,0],"radius":10}}},
+  {"type":"configure","params":{"action":"create","name":"Wide","variables":{"step":"2mm"},"parameters":{"$op1.radiusA":"15*step","$op1.radiusB":"11*step","$op1.centerDistance":"13*step"}}}
+]}
+```
+
+也可用 `build_part` 将同一变量用于参考点、关联平面和拉伸。初始高度为 8 + 6 − 2 = 12 mm，第二个配置为 10 + 5 + 2 = 17 mm，体积从 480 变为 680 mm³。批处理内可用 `$opN`、`$ptN` 和 `$rpN` 定位参数，单独的 `workspace` 请求请用查询返回的完整参数键。
 
 ```json
 {"ops":[
