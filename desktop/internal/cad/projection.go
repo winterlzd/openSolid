@@ -216,6 +216,7 @@ func (buf *projectionBuffer) curve(pl Plane, eg EdgeGroup) (*Entity, error) {
 	u := V2(major.Dot(pl.XDir), major.Dot(pl.YDir)).Unit()
 	if u.X < 0 || math.Abs(u.X) < 1e-10 && u.Y < 0 {
 		u = u.Scale(-1)
+		major = major.Scale(-1)
 	}
 	if tilt*eg.Radius < 1e-6 {
 		if arc {
@@ -225,15 +226,24 @@ func (buf *projectionBuffer) curve(pl Plane, eg EdgeGroup) (*Entity, error) {
 	}
 	e := &Entity{Kind: EntityEllipse, Pts: []Vec2{c}, Rx: eg.Radius, Ry: tilt * eg.Radius, Rotation: u.Angle()}
 	if arc {
-		param := func(p Vec2) float64 {
-			delta := p.Sub(c)
-			return math.Atan2(delta.Dot(u.Perp())/e.Ry, delta.Dot(u)/e.Rx)
+		// A nearly side-on projection can shrink the short radius
+		// by many orders of magnitude. Read the angle in the circle
+		// frame, where both components still have the same scale.
+		minor := n.Cross(major)
+		if dot < 0 {
+			minor = minor.Scale(-1)
+		}
+		param := func(p Vec3) float64 {
+			delta := p.Sub(eg.Center)
+			return math.Atan2(delta.Dot(minor), delta.Dot(major))
 		}
 		if sweep, ok := rimSweep(eg); ok {
 			dot *= sweep
 		}
-		e.StartAngle, e.EndAngle, e.CW = param(a), param(b), dot < 0
-		if e.IsClosed() {
+		e.StartAngle, e.CW = param(eg.Start), dot < 0
+		span := directedSketchSpan(e.StartAngle, param(eg.End), e.CW)
+		e.EndAngle = e.StartAngle + span
+		if math.Abs(span) <= 1e-6 || math.Abs(e.EndAngle-e.StartAngle) <= 1e-6 || e.IsClosed() {
 			return nil, fmt.Errorf("椭圆弧 %s 投影退化", eg.ID)
 		}
 	}
