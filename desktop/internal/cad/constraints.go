@@ -307,7 +307,6 @@ type varKey struct {
 
 type solver struct {
 	s               *Sketch
-	keys            []varKey
 	index           map[varKey]int
 	n               int
 	frozen          map[varKey]bool
@@ -321,6 +320,8 @@ type solver struct {
 	varEntity       []*Entity
 	varKind         []int
 	stencil         *sketchStencil
+	hardStencil     *sketchStencil
+	work            *sketchSolveScratch
 	record          func(*Constraint, string, int, int)
 	pulls           []sketchPull
 }
@@ -328,15 +329,25 @@ type solver struct {
 func newSolver(s *Sketch) *solver {
 	sol := &solver{
 		s:            s,
-		index:        make(map[varKey]int),
 		frozen:       make(map[varKey]bool),
 		signs:        make(map[string]float64),
 		lineArcJoint: make(map[string][2]int),
 		entities:     make(map[string]*Entity, len(s.Entities)),
 	}
+	var points, scalars int
 	for _, e := range s.Entities {
 		sol.entities[e.ID] = e
+		points += len(e.Pts)
+		switch e.Kind {
+		case EntityCircle:
+			scalars++
+		case EntityEllipse, EntityPartialEllipse:
+			scalars += 3
+		}
 	}
+	sol.index = make(map[varKey]int, points+scalars)
+	sol.varEntity = make([]*Entity, 0, 2*points+scalars)
+	sol.varKind = make([]int, 0, 2*points+scalars)
 	// Cache endpoint-coincident line-arc joints so Tangent uses full-rank radial dot product
 	// instead of dist(center, line) - |center - pt|, whose derivative vanishes at tangency.
 	for _, c := range s.Constraints {
@@ -388,7 +399,6 @@ func newSolver(s *Sketch) *solver {
 				sol.varKind = append(sol.varKind, k.point)
 			}
 			n += dim
-			sol.keys = append(sol.keys, k)
 		}
 	}
 	for _, e := range s.Entities {
@@ -414,13 +424,17 @@ func (sol *solver) nvars() int { return sol.n }
 
 func (sol *solver) readAll() []float64 {
 	x := make([]float64, sol.nvars())
-	for _, k := range sol.keys {
-		i := sol.index[k]
-		e := sol.entity(k.entity)
-		if e == nil {
-			continue
-		}
-		switch k.point {
+	sol.readInto(x)
+	return x
+}
+
+// Each control point occupies consecutive x and y slots. Use the scalar
+// layout captured by newSolver instead of re-resolving keys for every
+// finite difference and every trial step.
+func (sol *solver) readInto(x []float64) {
+	for i := 0; i < sol.n; i++ {
+		e, kind := sol.varEntity[i], sol.varKind[i]
+		switch kind {
 		case -1:
 			x[i] = e.Radius
 		case -2:
@@ -430,21 +444,17 @@ func (sol *solver) readAll() []float64 {
 		case -4:
 			x[i] = e.Rotation
 		default:
-			x[i] = e.Pts[k.point].X
-			x[i+1] = e.Pts[k.point].Y
+			x[i] = e.Pts[kind].X
+			x[i+1] = e.Pts[kind].Y
+			i++
 		}
 	}
-	return x
 }
 
 func (sol *solver) writeAll(x []float64) {
-	for _, k := range sol.keys {
-		i := sol.index[k]
-		e := sol.entity(k.entity)
-		if e == nil {
-			continue
-		}
-		switch k.point {
+	for i := 0; i < sol.n; i++ {
+		e, kind := sol.varEntity[i], sol.varKind[i]
+		switch kind {
 		case -1:
 			e.Radius = x[i]
 		case -2:
@@ -454,8 +464,9 @@ func (sol *solver) writeAll(x []float64) {
 		case -4:
 			e.Rotation = x[i]
 		default:
-			e.Pts[k.point].X = x[i]
-			e.Pts[k.point].Y = x[i+1]
+			e.Pts[kind].X = x[i]
+			e.Pts[kind].Y = x[i+1]
+			i++
 		}
 	}
 }
@@ -1050,15 +1061,16 @@ func (sol *solver) fixedVars() {
 
 func (sol *solver) activeIndices() []int {
 	active := make([]int, 0, sol.nvars())
-	for _, k := range sol.keys {
-		i := sol.index[k]
-		if sol.frozen[k] {
-			continue
-		}
-		if k.point < 0 {
+	for i := 0; i < sol.n; i++ {
+		kind := sol.varKind[i]
+		if !sol.frozen[varKey{sol.varEntity[i].ID, kind}] {
 			active = append(active, i)
-		} else {
-			active = append(active, i, i+1)
+			if kind >= 0 {
+				active = append(active, i+1)
+			}
+		}
+		if kind >= 0 {
+			i++
 		}
 	}
 	return active
@@ -1066,7 +1078,7 @@ func (sol *solver) activeIndices() []int {
 
 func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float64) (int, float64) {
 	if len(active) == 0 {
-		r, _ := sol.residuals(false)
+		r, _ := sol.residualsInto(false, nil, false)
 		return 0, norm(r)
 	}
 	r, _ := sol.residualsInto(includeDrag, nil, false)
@@ -1074,7 +1086,9 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 		return 0, 0
 	}
 	lambda := 1e-5
-	var jacobianScratch, normalScratch sketchMatrixScratch
+	var jac [][]float64
+	var w []float64
+	var objective float64
 	// Retain the accepted state and reuse two independent trial buffers.
 	x := sol.readAll()
 	trial := make([]float64, len(x))
@@ -1086,14 +1100,20 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 		if cur <= tol {
 			return iters, cur
 		}
-		jac := sol.jacobianInto(active, r, includeDrag, &jacobianScratch)
-		hardRows := len(jac)
-		if includeDrag {
-			hardRows -= len(sol.pulls)
+		// Rejected steps only change the damping. The accepted geometry,
+		// residuals and normalized derivatives are still exactly the same.
+		work := sol.scratch()
+		if jac == nil {
+			jac = sol.jacobianInto(active, r, includeDrag, &work.jac)
+			hardRows := len(jac)
+			if includeDrag {
+				hardRows -= len(sol.pulls)
+			}
+			w = slices.Grow(w[:0], len(jac))[:len(jac)]
+			balanceSketchRows(jac, hardRows, w)
+			objective = weightedSketchNorm(r, w)
 		}
-		w := balanceSketchRows(jac, hardRows)
-		objective := weightedSketchNorm(r, w)
-		dx, ok := sketchNormalStep(jac, r, w, lambda, &normalScratch)
+		dx, ok := sketchNormalStep(jac, r, w, lambda, work)
 		if !ok {
 			lambda *= 10
 			if lambda > 1e10 {
@@ -1134,6 +1154,7 @@ func (sol *solver) runLM(active []int, includeDrag bool, maxIter int, tol float6
 		if len(trialResidual) == len(r) && weightedSketchNorm(trialResidual, w) < objective {
 			x, trial = trial, x
 			r, trialResidual = trialResidual, r
+			jac = nil
 			lambda = math.Max(lambda*0.3, 1e-10)
 		} else {
 			sol.writeAll(x)
@@ -1215,7 +1236,7 @@ func solveConstraints(s *Sketch, opts SolveOptions) SolveResult {
 		iters = sol.solveIterative(active, opts)
 	}
 
-	rHard, spans := sol.residuals(false)
+	rHard, spans := sol.residualsInto(false, nil, !opts.SkipDiagnostics)
 	hardNorm := norm(rHard)
 	solved := isFinite(hardNorm) && hardNorm <= sketchHardTolerance
 	if !isFinite(hardNorm) {
@@ -1326,15 +1347,18 @@ func updateDrivenDimensions(s *Sketch, sol *solver) {
 func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []residualSpan, res *SolveResult, direct *sketchDifferences) {
 	nActive := len(active)
 	var rank int
-	var qCols [][]float64
+	var qRows [][]float64
 	var keptRows []bool
 	if direct != nil {
 		rank, keptRows = nActive-direct.dof, direct.kept
 	} else {
-		jac := sol.jacobian(active, rHard, false)
-		balanceSketchRows(jac, len(jac))
+		work := sol.scratch()
+		jac := sol.jacobianInto(active, rHard, false, &work.jac)
+		balanceSketchRows(jac, len(jac), nil)
+		// Preserve the Jacobian for the chronological redundancy check.
+		qRows = work.normal.cloneRows(jac)
 		var rowOrder []int
-		rank, rowOrder, qCols = pivotedQRRowSpace(jac, 1e-6)
+		rank, rowOrder = pivotedQRRows(qRows, 1e-6, nil)
 		if res.Solved && len(rHard) > rank {
 			keptRows = orderedIndependentRows(jac, rank, rowOrder)
 		}
@@ -1422,7 +1446,7 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 
 	// Compute per-variable nullspace mobility: 1 - sum_j Q[var][j]^2.
 	var activePos map[int]int
-	if direct == nil {
+	if direct == nil && rank < nActive {
 		activePos = make(map[int]int, len(active))
 		for ai, vi := range active {
 			activePos[vi] = ai
@@ -1434,14 +1458,14 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 		}
 		ai, ok := activePos[vi]
 		if !ok {
-			return false // frozen
+			return false // frozen or full rank
 		}
 		var proj2 float64
 		for j := 0; j < rank; j++ {
-			v := qCols[ai][j]
+			v := qRows[j][ai]
 			proj2 += v * v
 		}
-		return rank < nActive && (1.0-proj2) > 1e-11
+		return (1.0 - proj2) > 1e-11
 	}
 
 	// Map conflicting / redundant constraints back to affected entities.
@@ -1484,7 +1508,7 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 					// rank-one block gives the tangent even on a rotated line.
 					xx, xy, yy := 1., 0., 1.
 					for j := 0; j < rank; j++ {
-						x, y := qCols[activePos[base]][j], qCols[activePos[base+1]][j]
+						x, y := qRows[j][activePos[base]], qRows[j][activePos[base+1]]
 						xx -= x * x
 						xy -= x * y
 						yy -= y * y
@@ -1519,20 +1543,26 @@ func (sol *solver) analyzeDOFAndStates(active []int, rHard []float64, spans []re
 // with row pivoting, returning rank, pivoted row indices, and orthonormal basis vectors
 // qCols[col][0..rank-1] spanning rowspace(J).
 func pivotedQRRowSpace(jac [][]float64, tol float64) (int, []int, [][]float64) {
-	m := len(jac)
-	if m == 0 {
-		return 0, nil, nil
-	}
-	n := len(jac[0])
-	if n == 0 {
+	if len(jac) == 0 || len(jac[0]) == 0 {
 		return 0, nil, nil
 	}
 	var rowBuf, qBuf sketchMatrixScratch
-	rows, qCols := rowBuf.reset(m, n), qBuf.reset(n, m)
+	rows, qCols := rowBuf.cloneRows(jac), qBuf.reset(len(jac[0]), len(jac))
+	rank, order := pivotedQRRows(rows, tol, qCols)
+	return rank, order, qCols
+}
+
+// Work in place: rows[:rank] are the orthonormal basis on return. Only
+// callers that need a transposed copy (e.g. assembly DOF) pass qCols.
+func pivotedQRRows(rows [][]float64, tol float64, qCols [][]float64) (int, []int) {
+	m := len(rows)
+	if m == 0 || len(rows[0]) == 0 {
+		return 0, nil
+	}
+	n := len(rows[0])
 	order := make([]int, m)
 	norms := make([]float64, m)
-	for i, row := range jac {
-		copy(rows[i], row)
+	for i, row := range rows {
 		norms[i] = squaredNorm(row)
 		order[i] = i
 	}
@@ -1561,8 +1591,12 @@ func pivotedQRRowSpace(jac [][]float64, tol float64) (int, []int, [][]float64) {
 		for c, v := range qVec {
 			if v != 0 {
 				qVec[c] = v / rNorm
-				qCols[c][rank] = qVec[c]
+				if qCols != nil {
+					qCols[c][rank] = qVec[c]
+				}
 				columns = append(columns, c)
+			} else {
+				qVec[c] = 0 // Match the sign of untouched entries in the transposed basis.
 			}
 		}
 		// Sketch equations usually share few coordinates. Skip orthogonal
@@ -1584,7 +1618,7 @@ func pivotedQRRowSpace(jac [][]float64, tol float64) (int, []int, [][]float64) {
 		}
 		rank++
 	}
-	return rank, order, qCols
+	return rank, order
 }
 
 func norm(v []float64) float64 {

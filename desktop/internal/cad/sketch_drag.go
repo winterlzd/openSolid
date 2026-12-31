@@ -63,7 +63,7 @@ func (sol *solver) acceptFreePull(tol float64) bool {
 		trial[j] = p.target
 	}
 	sol.writeAll(trial)
-	res, _ := sol.residuals(false)
+	res, _ := sol.residualsInto(false, nil, false)
 	if norm(res) <= min(tol, 1e-12) {
 		if len(res) == 0 {
 			return true
@@ -75,7 +75,7 @@ func (sol *solver) acceptFreePull(tol float64) bool {
 			mid[i] = v + (trial[i]-v)*0.5
 		}
 		sol.writeAll(mid)
-		check, _ := sol.residuals(false)
+		check, _ := sol.residualsInto(false, res[:0], false)
 		if norm(check) <= min(tol, 1e-12) {
 			sol.writeAll(trial)
 			return true
@@ -106,13 +106,14 @@ func (s *Sketch) CanSetCoordinates(id string, pts []Vec2, radius float64) bool {
 // Only try this when the soft trial and hard correction failed. Keep the
 // projected step only if it still satisfies the original, nonlinear system.
 func (sol *solver) tryTangentPull(active []int, at []float64) bool {
-	r, _ := sol.residuals(false)
+	r, _ := sol.residualsInto(false, nil, false)
 	if len(r) == 0 || norm(r) > sketchHardTolerance {
 		return false
 	}
-	j := sol.jacobian(active, r, false)
-	balanceSketchRows(j, len(j))
-	rank, _, q := pivotedQRRowSpace(j, 1e-6)
+	work := sol.scratch()
+	j := sol.jacobianInto(active, r, false, &work.jac)
+	balanceSketchRows(j, len(j), nil)
+	rank, _ := pivotedQRRows(j, 1e-6, nil)
 	if rank >= len(active) {
 		return false
 	}
@@ -127,10 +128,10 @@ func (sol *solver) tryTangentPull(active []int, at []float64) bool {
 	for col := 0; col < rank; col++ {
 		var projection float64
 		for k, i := range active {
-			projection += step[i] * q[k][col]
+			projection += step[i] * j[col][k]
 		}
 		for k, i := range active {
-			step[i] -= projection * q[k][col]
+			step[i] -= projection * j[col][k]
 		}
 	}
 	for i, x := range at {
@@ -141,7 +142,7 @@ func (sol *solver) tryTangentPull(active []int, at []float64) bool {
 		}
 	}
 	sol.writeAll(step)
-	check, _ := sol.residuals(false)
+	check, _ := sol.residualsInto(false, r[:0], false)
 	if norm(check) <= sketchHardTolerance {
 		return true
 	}
@@ -157,13 +158,19 @@ func (sol *solver) resolveConstrainedPulls(active []int) {
 	if len(sol.pulls) == 0 || len(active) == 0 {
 		return
 	}
-	r, _ := sol.residuals(false)
+	r, _ := sol.residualsInto(false, nil, false)
 	if len(r) == 0 || norm(r) > sketchHardTolerance {
 		return
 	}
-	jac := sol.jacobian(active, r, false)
-	balanceSketchRows(jac, len(jac))
-	rank, _, basis := pivotedQRRowSpace(jac, 1e-6)
+	work := sol.scratch()
+	// Leave room for soft pull rows on a movable profile. Limit extra
+	// space to the hard row count for large multi-point selections.
+	if len(r) < len(active) && len(sol.pulls) <= len(r) {
+		work.jac.reserve(len(r)+len(sol.pulls), len(active))
+	}
+	jac := sol.jacobianInto(active, r, false, &work.jac)
+	balanceSketchRows(jac, len(jac), nil)
+	rank, _ := pivotedQRRows(jac, 1e-6, nil)
 	if rank == 0 {
 		return
 	}
@@ -171,13 +178,15 @@ func (sol *solver) resolveConstrainedPulls(active []int) {
 		sol.pulls = nil
 		return
 	}
-	movable := make(map[int]bool, len(active))
-	for i, col := range active {
-		used := 0.
-		for _, v := range basis[i][:rank] {
-			used += v * v
+	used := make([]float64, len(active))
+	for _, row := range jac[:rank] {
+		for i, v := range row {
+			used[i] += v * v
 		}
-		movable[col] = 1-used > 1e-11
+	}
+	movable := make([]bool, sol.n)
+	for i, col := range active {
+		movable[col] = 1-used[i] > 1e-11
 	}
 	filtered := sol.pulls[:0]
 	for _, p := range sol.pulls {
@@ -197,7 +206,7 @@ func (sol *solver) resolveConstrainedPulls(active []int) {
 // For a single circular handle the nearest point is the radial projection.
 // Only take this shortcut when the pivot and radius cannot move, and when
 // turning this handle alone preserves every hard equation.
-func (sol *solver) acceptRadialPull(movable map[int]bool) bool {
+func (sol *solver) acceptRadialPull(movable []bool) bool {
 	if len(sol.pulls) != 2 || sol.pulls[0].key != sol.pulls[1].key || sol.pulls[0].key.point < 0 {
 		return false
 	}

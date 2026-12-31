@@ -26,15 +26,27 @@ func (sol *solver) stencilFor(active []int, nrows int, drag bool) *sketchStencil
 	if p := sol.stencil; p != nil && p.nrows == nrows && p.drag == drag && slices.Equal(p.active, active) {
 		return p
 	}
+	// The drag Jacobian adds soft rows between two evaluations of the
+	// same hard constraint graph. Keep that stencil until the solve ends.
+	if p := sol.hardStencil; !drag && p != nil && p.nrows == nrows && slices.Equal(p.active, active) {
+		sol.stencil = p
+		return p
+	}
 	uses := make(map[string][]int, len(sol.s.Entities))
 	sol.record = func(c *Constraint, entity string, row, count int) {
 		mark := func(id string) {
 			if id == "" {
 				return
 			}
-			for r := row; r < row+count; r++ {
-				uses[id] = append(uses[id], r)
+			rows := uses[id]
+			// A distance may refer to both ends of the same entity.
+			if len(rows) > 0 && rows[len(rows)-1] >= row {
+				return
 			}
+			for r := row; r < row+count; r++ {
+				rows = append(rows, r)
+			}
+			uses[id] = rows
 		}
 		if c == nil {
 			mark(entity)
@@ -46,12 +58,25 @@ func (sol *solver) stencilFor(active []int, nrows int, drag bool) *sketchStencil
 			mark(id)
 		}
 	}
-	sol.residuals(drag)
+	sol.residualsInto(drag, nil, false)
 	sol.record = nil
 	p := &sketchStencil{active: slices.Clone(active), nrows: nrows, drag: drag}
 	// Each row remembers its previously assigned colors. This keeps memory
 	// proportional to dependencies, including for sparse chains of relations.
+	counts := make([]int, nrows)
+	total := 0
+	for _, vi := range active {
+		for _, r := range uses[sol.varEntity[vi].ID] {
+			counts[r]++
+			total++
+		}
+	}
+	colors := make([]int, total)
 	rowColors := make([][]int, nrows)
+	for r, count := range counts {
+		rowColors[r] = colors[:0:count]
+		colors = colors[count:]
+	}
 	unavailable := make([]int, len(active))
 	for ai, vi := range active {
 		rows := uses[sol.varEntity[vi].ID]
@@ -76,6 +101,9 @@ func (sol *solver) stencilFor(active []int, nrows int, drag bool) *sketchStencil
 		}
 	}
 	sol.stencil = p
+	if !drag {
+		sol.hardStencil = p
+	}
 	return p
 }
 
@@ -104,6 +132,22 @@ func sketchSteps(e *Entity, x float64, kind int) (float64, float64) {
 	return x + h, x - h
 }
 
+// Drag classification, LM and diagnostics run sequentially on one solver.
+// Their matrices are private to the solve, and QR can borrow the normal
+// equation storage while preserving the input for redundancy diagnostics.
+type sketchSolveScratch struct {
+	jac, normal sketchMatrixScratch
+	rhs         []float64
+	columns     []int
+}
+
+func (sol *solver) scratch() *sketchSolveScratch {
+	if sol.work == nil {
+		sol.work = new(sketchSolveScratch)
+	}
+	return sol.work
+}
+
 // A solve owns its scratch matrices. LM reuses the storage between
 // iterations; the next finite difference must start with zeroes, including
 // entries not written by the sparsity stencil.
@@ -113,14 +157,31 @@ type sketchMatrixScratch struct {
 	perturb []float64
 }
 
+func (m *sketchMatrixScratch) reserve(rows, cols int) {
+	m.data = slices.Grow(m.data[:0], rows*cols)
+	m.rows = slices.Grow(m.rows[:0], rows)
+}
+
 func (m *sketchMatrixScratch) reset(rows, cols int) [][]float64 {
-	m.data = slices.Grow(m.data[:0], rows*cols)[:rows*cols]
+	m.reserve(rows, cols)
+	m.data = m.data[:rows*cols]
 	clear(m.data)
-	m.rows = slices.Grow(m.rows[:0], rows)[:rows]
+	m.rows = m.rows[:rows]
 	for r := range m.rows {
 		m.rows[r] = m.data[r*cols : (r+1)*cols : (r+1)*cols]
 	}
 	return m.rows
+}
+
+func (m *sketchMatrixScratch) cloneRows(rows [][]float64) [][]float64 {
+	if len(rows) == 0 || len(rows[0]) == 0 {
+		return nil
+	}
+	dst := m.reset(len(rows), len(rows[0]))
+	for i, row := range rows {
+		copy(dst[i], row)
+	}
+	return dst
 }
 
 func (sol *solver) jacobian(active []int, rBase []float64, drag bool) [][]float64 {
@@ -137,14 +198,15 @@ func (sol *solver) jacobianInto(active []int, rBase []float64, drag bool, scratc
 	// Keep perturbations private to this solve. Limit slice capacity so
 	// a changing residual count cannot overwrite the neighboring buffer.
 	n, m := len(active), len(rBase)
-	size := 2*(n+m) + sol.nvars()
+	size := 2 * (n + m + sol.nvars())
 	scratch.perturb = slices.Grow(scratch.perturb[:0], size)[:size]
 	buf := scratch.perturb
 	plus, minus := buf[:n:n], buf[n:2*n:2*n]
 	buf = buf[2*n:]
 	rp, rm := buf[:0:m], buf[m:m:2*m]
-	base := sol.readAll()
-	x := buf[2*m:]
+	base := buf[2*m : 2*m+sol.nvars()]
+	x := buf[2*m+sol.nvars():]
+	sol.readInto(base)
 	copy(x, base)
 	for ai, vi := range active {
 		plus[ai], minus[ai] = sketchSteps(sol.varEntity[vi], base[vi], sol.varKind[vi])
@@ -179,22 +241,21 @@ func (sol *solver) jacobianInto(active []int, rBase []float64, drag bool, scratc
 // Normalize hard-equation rows so a dimensionless direction equation on a
 // long edge cannot disappear below the rank cutoff. Drag rows keep their
 // deliberately weak weight. Scales stay fixed during each trial step.
-func balanceSketchRows(jac [][]float64, hardRows int) []float64 {
-	weights := make([]float64, len(jac))
+func balanceSketchRows(jac [][]float64, hardRows int, weights []float64) {
 	for i, row := range jac {
-		weights[i] = 1
-		if i >= hardRows {
-			continue
-		}
-		n := norm(row)
-		if n > 1e-14 {
-			weights[i] = 1 / n
-			for k := range row {
-				row[k] *= weights[i]
+		scale := 1.
+		if i < hardRows {
+			if n := norm(row); n > 1e-14 {
+				scale = 1 / n
+				for k := range row {
+					row[k] *= scale
+				}
 			}
 		}
+		if weights != nil {
+			weights[i] = scale
+		}
 	}
-	return weights
 }
 
 func weightedSketchNorm(r, w []float64) float64 {
@@ -208,11 +269,13 @@ func weightedSketchNorm(r, w []float64) float64 {
 
 // Accumulate the normal equations row-wise. A point-to-point dimension
 // touches at most four scalar variables no matter how big the sketch is.
-func sketchNormalStep(jac [][]float64, r, w []float64, lambda float64, scratch *sketchMatrixScratch) ([]float64, bool) {
+func sketchNormalStep(jac [][]float64, r, w []float64, lambda float64, work *sketchSolveScratch) ([]float64, bool) {
 	n := len(jac[0])
-	a := scratch.reset(n, n)
-	b := make([]float64, n)
-	columns := make([]int, 0, n)
+	a := work.normal.reset(n, n)
+	work.rhs = slices.Grow(work.rhs[:0], n)[:n]
+	work.columns = slices.Grow(work.columns[:0], n)
+	b, columns := work.rhs, work.columns
+	clear(b)
 	for k, row := range jac {
 		columns = columns[:0]
 		for i, x := range row {
@@ -252,8 +315,9 @@ func solveSketchPositive(a [][]float64, b []float64, cols []int) ([]float64, boo
 		for j, k := range cols {
 			factor := row[k] / d
 			b[k] -= b[i] * factor
+			dst := a[k]
 			for _, l := range cols[j:] {
-				a[k][l] -= factor * row[l]
+				dst[l] -= factor * row[l]
 			}
 		}
 	}

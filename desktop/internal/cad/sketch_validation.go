@@ -14,7 +14,11 @@ type sketchState struct {
 }
 
 func saveSketchState(s *Sketch) sketchState {
-	x := sketchState{scalars: make([][4]float64, len(s.Entities)), values: make([]float64, len(s.Constraints))}
+	points := 0
+	for _, e := range s.Entities {
+		points += len(e.Pts)
+	}
+	x := sketchState{points: make([]Vec2, 0, points), scalars: make([][4]float64, len(s.Entities)), values: make([]float64, len(s.Constraints))}
 	for i, e := range s.Entities {
 		x.points = append(x.points, e.Pts...)
 		x.scalars[i] = [4]float64{e.Radius, e.Rx, e.Ry, e.Rotation}
@@ -74,7 +78,7 @@ func validateSolve(s *Sketch, opts SolveOptions) (string, error) {
 	if opts.Drag != nil && (!validPoint(*opts.Drag, false) || opts.Drag.Entity == "" || opts.Drag.Entity == "__origin__") || opts.TranslateEntity != "" && entities[opts.TranslateEntity] == nil || opts.ResizeCircle != "" && (entities[opts.ResizeCircle] == nil || entities[opts.ResizeCircle].Kind != EntityCircle || opts.Radius <= 0) {
 		return "", fmt.Errorf("拖动对象或目标尺寸无效")
 	}
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(s.Constraints))
 	for _, c := range s.Constraints {
 		if c == nil {
 			return "", fmt.Errorf("草图包含空约束")

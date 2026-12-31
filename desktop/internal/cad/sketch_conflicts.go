@@ -18,20 +18,26 @@ func isolateConflicts(s *Sketch, rHard []float64, spans []residualSpan, res *Sol
 	// Keep the UI bounded on densely connected profiles. A truncated diagnosis
 	// explicitly reports residual suspects, not an unverified minimal set.
 	budget := max(8, min(96, 4096/max(1, len(s.Entities))))
+	// Every probe starts from the same isolated geometry. Keep the full
+	// constraint slice in document order for restoration and select into
+	// a separate slice so a rejected probe cannot affect the next subset.
+	full := s.Clone()
+	full.Corners = nil
+	start := saveSketchState(full)
+	probe := *full
+	probe.Constraints = make([]*Constraint, 0, len(pool))
 	feasible := func(ids []int) bool {
 		if budget <= 0 {
 			res.DiagnosticsLimited = true
 			return true
 		}
 		budget--
-		cp := s.Clone()
-		cp.Corners = nil
-		cs := make([]*Constraint, 0, len(ids))
+		start.restore(full)
+		probe.Constraints = probe.Constraints[:0]
 		for _, i := range ids {
-			cs = append(cs, cp.Constraints[i])
+			probe.Constraints = append(probe.Constraints, full.Constraints[i])
 		}
-		cp.Constraints = cs
-		return solveSketchBlocks(cp, SolveOptions{MaxIter: 60, Tolerance: 1e-11, SkipDiagnostics: true}).Solved
+		return solveSketchBlocks(&probe, SolveOptions{MaxIter: 60, Tolerance: 1e-11, SkipDiagnostics: true}).Solved
 	}
 	var explain func([]int, []int) []int
 	explain = func(background, candidates []int) []int {
