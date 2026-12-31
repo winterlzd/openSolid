@@ -50,21 +50,40 @@ func projectProfileEllipse(pl Plane, edge EdgeGroup) (*Entity, error) {
 		}
 		return &Entity{Kind: EntityEllipse, Pts: []Vec2{c}, Rx: rx, Ry: ry, Rotation: angle}, nil
 	}
-	start, end := pl.ToLocal(rim.point(rim.start)), pl.ToLocal(rim.point(rim.start+rim.sweep))
+	start, end := pl.ToLocal(rim.pointFromStart(0)), pl.ToLocal(rim.pointFromStart(rim.sweep))
 	if start.Dist(end) < 1e-6 {
 		return nil, fmt.Errorf("椭圆弧 %s 的投影端点重合", edge.ID)
 	}
 	if circle {
 		return &Entity{Kind: EntityArc, Pts: []Vec2{c, start, end}, CW: cw}, nil
 	}
-	param := func(t float64) float64 {
-		s, q := math.Sincos(t)
-		p := u.Scale(q).Add(v.Scale(s))
-		return math.Atan2(p.Dot(axis.Perp())*rx, p.Dot(axis)*ry)
+	// In the principal frame let the major-axis row be (x,y). The
+	// minor-axis row is proportional to sign(det)*(-y,x). This gives
+	// the phase without subtracting nearly equal large components
+	// and amplifying their rounding error by the aspect ratio.
+	x, y := axis.Dot(u), axis.Dot(v)
+	s, q := math.Sincos(rim.start)
+	a, span := math.Atan2(x*s-y*q, x*q+y*s), rim.sweep
+	if det < 0 {
+		a, span = -a, -span
 	}
-	e := &Entity{Kind: EntityEllipse, Pts: []Vec2{c}, Rx: rx, Ry: ry, Rotation: angle, StartAngle: param(rim.start), EndAngle: param(rim.start + rim.sweep), CW: cw}
-	if e.IsClosed() {
+	e := &Entity{Kind: EntityEllipse, Pts: []Vec2{c}, Rx: rx, Ry: ry, Rotation: angle, StartAngle: a, EndAngle: a + span, CW: cw}
+	// The sketch sampler requires both represented angles to differ
+	// by more than 1e-6, otherwise it draws the full ellipse.
+	if math.Abs(span) <= 1e-6 || math.Abs(e.EndAngle-e.StartAngle) <= 1e-6 || e.IsClosed() {
 		return nil, fmt.Errorf("椭圆弧 %s 投影退化", edge.ID)
+	}
+	// On an almost straight cone joint the ellipse centre can be far
+	// outside the model. Check the actual sketch representation against
+	// local increments to reject a trim that lost precision.
+	if rim.anchored {
+		points := e.Polyline()
+		for i, p := range points {
+			q := pl.ToLocal(rim.pointFromStart(rim.sweep * float64(i) / float64(len(points)-1)))
+			if !(p.Dist(q) <= surfaceJoinTol) {
+				return nil, fmt.Errorf("椭圆弧 %s 投影精度不足，请调整草图平面", edge.ID)
+			}
+		}
 	}
 	return e, nil
 }
