@@ -855,6 +855,15 @@ const vp = new Viewport(canvas, overlay, {
       return;
     }
 
+    if (evalPanel === "refAxis" && refAxisDraft.method === "vertexPair" && ev.button === 0) {
+      const hit = vp.pickProjectionSource(ev.x, ev.y);
+      if (hit?.kind !== "vertex" || !hit.edgeRef?.endpoint || !hit.edgeRef.topoId) {
+        showToast(t("在视口单击实体边线的端点"), true);
+        return;
+      }
+      handlePartViewportPick(hit, ev);
+      return;
+    }
     if (evalPanel === "datum" && datumEditor?.pickingEdgePoint && ev.button === 0) {
       handlePartViewportPick(vp.pickProjectionSource(ev.x, ev.y), ev);
       return;
@@ -5576,7 +5585,11 @@ function openRefAxisEditor(id?: string, point?: string) {
   }
   const axis = snap.refAxes?.find(a => a.id === id);
   if (id && !axis?.input) return;
-  refAxisDraft = newAxisDraft(snap, point ? [{ kind: "refPoint", id: point }] : vpSelection, axis);
+  // Resolve the endpoint only at command entry, never in the hover pass.
+  const selected: SelectionItem[] = point ? [{ kind: "refPoint", id: point }] : axis ? [] : vpSelection.map(item =>
+    item.kind === "vertex" && item.bodyId && item.point && !item.edgeRef
+      ? { ...item, edgeRef: vp.vertexProjectionRef(item.bodyId, item.point) } : item);
+  refAxisDraft = newAxisDraft(snap, selected, axis);
   evalPanel = "refAxis";
   managerTab = "props";
   render();
@@ -5615,7 +5628,8 @@ function queueAxisPreview() {
   const ticket = ++axisPreviewSequence;
   const d = refAxisDraft;
   const input = axisInput(d);
-  if (input.kind === "edge" && !input.edgeId || input.pointIds?.some(id => !id) ||
+  if (input.kind === "edge" && !input.edgeId || input.kind === "vertexPair" && !input.vertexPicks ||
+      input.pointIds?.some(id => !id) ||
       ![...Object.values(input.origin), ...Object.values(input.dir)].every(Number.isFinite)) {
     vp.setAxisPreview();
     axisStatus(t("请补全基准轴的参考或坐标。"), false, true);
@@ -5688,8 +5702,7 @@ async function createRefAxisFromSelection() {
       return;
     }
     if (verts.length >= 2) {
-      const a = verts[0]!.point!, b = verts[1]!.point!;
-      await create({ name: "", kind: "twoPoint", origin: a, dir: { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z }, a, b });
+      openRefAxisEditor();
       return;
     }
     if (planes.length >= 2) {

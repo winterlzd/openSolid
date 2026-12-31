@@ -75,16 +75,26 @@ func newReferenceAxis(t *docTab, in RefAxisInput) (*cad.RefAxis, error) {
 		}
 	}
 	if (in.EdgeID != "" && kind != "edge") ||
-		((len(in.PointIDs) > 0 || in.Flip) && kind != "pointPair" && kind != "pointNormal") ||
+		((in.VertexIDs != nil || in.VertexPicks != nil) && kind != "vertexPair") ||
+		(in.Flip && kind != "pointPair" && kind != "pointNormal" && kind != "vertexPair") ||
+		(len(in.PointIDs) > 0 && kind != "pointPair" && kind != "pointNormal") ||
 		(in.Plane1 != "" && kind != "twoPlane" && kind != "pointNormal") || (in.Plane2 != "" && kind != "twoPlane") {
 		return nil, fmt.Errorf("参考与基准轴定义方式不匹配")
 	}
 	switch kind {
-	case "pointPair", "pointNormal":
+	case "pointPair", "pointNormal", "vertexPair":
 		if in.Origin != (cad.Vec3{}) || in.Dir != (cad.Vec3{}) || in.A != (cad.Vec3{}) || in.B != (cad.Vec3{}) {
 			return nil, fmt.Errorf("关联参考点时不能同时指定坐标或方向")
 		}
 		axis.PointIDs, axis.Plane1, axis.Flip = slices.Clone(in.PointIDs), in.Plane1, in.Flip
+		if kind == "vertexPair" {
+			if !(len(in.VertexIDs) == 2 && in.VertexPicks == nil || len(in.VertexPicks) == 2 && in.VertexIDs == nil) {
+				return nil, fmt.Errorf("请选择两个不同的实体顶点")
+			}
+			// StageVertexAxis creates the two supporting point IDs on the trial document.
+			axis.Kind = "pointPair"
+			return axis, nil
+		}
 	case "twoPlane":
 		if in.Plane1 == "" || in.Plane2 == "" {
 			return nil, fmt.Errorf("请选择两个基准面")
@@ -116,6 +126,27 @@ func newReferenceAxis(t *docTab, in RefAxisInput) (*cad.RefAxis, error) {
 	return axis, nil
 }
 
+// The interactive preview, guarded commit and MCP batch resolve the same
+// names. Edit only the isolated document, even for a failing second pick.
+func stageReferenceAxis(doc *cad.Document, previous *cad.BuildResult, in RefAxisInput, axis *cad.RefAxis) (*cad.RefAxis, *cad.BuildResult, error) {
+	if in.Kind == "vertexPair" {
+		ids := in.VertexIDs
+		for _, pick := range in.VertexPicks {
+			v, err := previous.VertexReference(pick)
+			if err != nil {
+				return nil, nil, err
+			}
+			ids = append(ids, v.TopoID)
+		}
+		return doc.StageVertexAxis(in.ID, *axis, ids, previous)
+	}
+	b, err := doc.StageAxisEdit(in.ID, *axis, previous)
+	if err != nil {
+		return nil, nil, err
+	}
+	return doc.RefAxisByID(in.ID), b, nil
+}
+
 type axisTrial struct {
 	axis   *cad.RefAxis
 	before *cad.PartCheckpoint
@@ -128,7 +159,7 @@ func (s *Solid) axisTrialLocked(t *docTab, in RefAxisInput, commit bool) (*axisT
 	if err != nil {
 		return nil, err
 	}
-	if in.ID == "" {
+	if in.ID == "" && in.Kind != "vertexPair" {
 		return &axisTrial{axis: axis}, nil
 	}
 	cp, err := t.partDoc.Checkpoint()
@@ -142,11 +173,11 @@ func (s *Solid) axisTrialLocked(t *docTab, in RefAxisInput, commit bool) (*axisT
 		if err != nil {
 			return err
 		}
-		b, err := doc.StageAxisEdit(in.ID, *axis, previous)
+		staged, b, err := stageReferenceAxis(doc, previous, in, axis)
 		if err != nil {
 			return err
 		}
-		trial.doc, trial.build, trial.axis = doc, b, doc.RefAxisByID(in.ID)
+		trial.doc, trial.build, trial.axis = doc, b, staged
 		if commit {
 			return activate(ctx, doc, b, previous)
 		}
@@ -167,7 +198,14 @@ func (s *Solid) PreviewRefAxis(in RefAxisInput, docID string, revision int) (Ref
 	if err != nil {
 		return RefAxisView{}, err
 	}
-	return axisView(trial.axis, trial.build), nil
+	row := axisView(trial.axis, trial.build)
+	if in.Kind == "vertexPair" {
+		// IDs allocated by a trial are not references in the live part.
+		in.VertexIDs = slices.Clone(in.VertexIDs)
+		in.VertexPicks = slices.Clone(in.VertexPicks)
+		row.ID, row.Input = in.ID, &in
+	}
+	return row, nil
 }
 
 // AddRefAxis keeps the creation-only API for older clients.
@@ -191,23 +229,27 @@ func (s *Solid) ApplyRefAxis(in RefAxisInput, docID string, revision int) (Snaps
 		return Snapshot{}, err
 	}
 	axis := trial.axis
-	if in.ID == "" {
+	if trial.doc == nil {
 		t.pushUndo("新建参考基准轴")
 		axis.ID = t.partDoc.NewID("ra")
 		t.partDoc.RefAxes = append(t.partDoc.RefAxes, axis)
 		t.last = "已创建" + axis.Name
 	} else {
-		t.pushFrame(t.frameWithPart(trial.before, "修改参考基准轴"))
+		label, status := "修改参考基准轴", "已修改"
+		if in.ID == "" {
+			label, status = "新建参考基准轴", "已创建"
+		}
+		t.pushFrame(t.frameWithPart(trial.before, label))
+		t.last = status + axis.Name
 		t.partDoc, t.partBuild = trial.doc, trial.build
 		t.bodyRev++
 		t.sketchRev++
-		t.last = "已修改" + axis.Name
 	}
 	t.created = axis.ID
 	t.syncDirty()
 	t.rev++
-	if in.ID != "" {
+	if trial.doc != nil {
 		s.propagatePartUpdateLocked(t.id, t.path)
 	}
-	return s.unlockAndNotify(in.ID == ""), nil
+	return s.unlockAndNotify(trial.doc == nil), nil
 }

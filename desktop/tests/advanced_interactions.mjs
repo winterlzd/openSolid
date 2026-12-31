@@ -301,6 +301,60 @@ async function diskProfiles() {
   console.log("two centres and a contact, lens and crescent sketch tools");
 }
 
+async function vertexPairAxis() {
+  // In both the front and back views a re-entrant corner of the L falls at
+  // the centre of the canvas. The two picks must name opposite cap vertices.
+  await reset();
+  const {sketchId} = await rpc("BeginSketch","Front");
+  const loop = [[-10,-10],[10,-10],[10,0],[0,0],[0,10],[-10,10]].map(([x,y])=>({x,y}));
+  for (const [i,p] of loop.entries()) await rpc("AddEntity",{kind:"line",pts:[p,loop[(i+1)%loop.length]]});
+  await rpc("FinishSketch");
+  const initial = await rpc("AddFeature",{kind:"extrude",op:"boss",sketchId,depth:12});
+  await open();
+  const view = async side => {
+    for (const id of ["view:"+side, "view:fit"]) {
+      await page.evaluate(id=>window.trigger(id),id);
+      await page.waitForSelector("#canvas:not([data-camera-transition])");
+    }
+  };
+  const atCorner = async () => {
+    const box = await page.locator("#canvas").boundingBox();
+    await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+  };
+  await view("front");
+  await command("ref:axis");
+  await page.selectOption("#ra-axisMethod","vertexPair");
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  await atCorner();
+  assert.equal(await page.inputValue("#ra-axisVertex"),"1");
+  await atCorner();
+  await page.locator("#ra-status.error").waitFor();
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  await page.selectOption("#ra-axisVertex","1");
+  await view("back");
+  await atCorner();
+  await page.locator("#pm-ok:enabled").waitFor();
+  assert.equal((await rpc("State")).revision,initial.revision);
+  await page.click("#ra-flip");
+  await page.locator("#ra-status").filter({hasText:"(0, 0, 1)"}).waitFor();
+  await page.click("#pm-ok");
+  await page.locator("#ra-status").waitFor({state:"detached"});
+  const saved = await rpc("State");
+  const [base,tip] = saved.datums;
+  const [axis] = saved.refAxes;
+  assert.equal(saved.revision,initial.revision+1);
+  assert.equal(base.pos.z,12);
+  assert.equal(tip.pos.z,0);
+  assert.ok(base.hidden && tip.hidden && base.vertexId !== tip.vertexId);
+  assert.equal(axis.input.kind,"pointPair");
+  assert.deepEqual(axis.input.pointIds,[base.id,tip.id]);
+  assert.equal(axis.dir.z,1);
+  const undone = await rpc("Undo");
+  assert.equal(undone.datums?.length ?? 0,0);
+  assert.equal(undone.refAxes?.length ?? 0,0);
+  console.log("linked vertices",base.vertexId,tip.vertexId);
+}
+
 async function axesAndPattern() {
   await reset();
   await rpc("SetUnits","mm");
@@ -658,6 +712,7 @@ async function datumLimits() {
 try {
   await diskProfiles();
   await datumLimits();
+  await vertexPairAxis();
   await axesAndPattern();
   await canvasReferences();
   await extrusionLimits();

@@ -14984,3 +14984,78 @@ func TestMCPLinkedAxisDesignGuard(t *testing.T) {
 		t.Fatal(state.RefAxes, state.Features)
 	}
 }
+
+func TestMCPVertexAxis(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	buildPlateInActivePart(t, s, 12)
+	c := referenceClient(t, s)
+	_, ids := pickedPlateDiagonal(t, s)
+	shape := func(vertices []cad.TopoID) obj {
+		return obj{"action": "add_axis", "kind": "vertexPair", "params": obj{"vertexIds": vertices}}
+	}
+	batch := func(ops ...obj) obj {
+		var rows []obj
+		for _, in := range ops {
+			rows = append(rows, obj{"type": "ref_geom", "params": in})
+		}
+		return obj{"ops": rows, "requireExact": exchange.Available()}
+	}
+	unchangedSketch(t, s, func() {
+		for _, bad := range []obj{
+			shape(ids[:1]), shape([]cad.TopoID{ids[0], ids[0]}),
+			{"action": "add_axis", "kind": "vertexPair", "vertexIds": ids, "a": []int{0, 0, 0}},
+			{"action": "add_axis", "kind": "vertexPair", "vertexIds": ids, "pointIds": []string{"$pt1", "$pt2"}},
+			{"action": "add_axis", "kind": "twoPlane", "plane1": "Front", "plane2": "Top", "vertexIds": ids},
+			{"action": "point", "kind": "xyz", "origin": []int{0, 0, 0}, "vertexIds": ids},
+		} {
+			if _, failed, _ := c.callTool("ref_geom", bad); !failed {
+				t.Fatal("invalid vertex axis", bad)
+			}
+		}
+		if _, failed, _ := c.callTool("build_part", batch(shape(ids), shape([]cad.TopoID{ids[1], "vertex:missing"}))); !failed {
+			t.Fatal("partial vertex pair accepted")
+		}
+	})
+	c.mustTool("build_part", batch(shape(ids)))
+	st := s.State()
+	if len(st.RefAxes) != 1 || len(st.Datums) != 2 {
+		t.Fatal("partial vertex pair", st.RefAxes, st.Datums)
+	}
+	id := st.RefAxes[0].ID
+	verify := func(pair []cad.TopoID, first int) {
+		t.Helper()
+		row := c.mustTool("inspect", obj{"what": "references", "id": id})["references"].([]any)[0].(obj)
+		got := row["vertexIds"].([]any)
+		pts := row["pointIds"].([]any)
+		if row["method"] != "pointPair" || len(got) != 2 || len(pts) != 2 || row["id"] != id {
+			t.Fatal(row)
+		}
+		state := s.State()
+		if len(state.Datums) != first+2 {
+			t.Fatal("lost independent points", state.Datums)
+		}
+		for i, v := range pair {
+			if got[i] != string(v) || pts[i] != state.Datums[first+i].ID || !state.Datums[first+i].Hidden {
+				t.Fatal(row)
+			}
+		}
+	}
+	verify(ids, 0)
+	reversed := []cad.TopoID{ids[1], ids[0]}
+	c.mustTool("ref_geom", obj{"action": "edit_axis", "kind": "vertexPair", "id": "$ra", "params": obj{"vertexIds": reversed, "flip": true}})
+	verify(reversed, 2)
+	if s.State().RefAxes[0].Dir.Dist(st.RefAxes[0].Dir) > 1e-9 {
+		t.Fatal("flipped order")
+	}
+	c.mustTool("workspace", obj{"action": "undo"})
+	verify(ids, 0)
+	c.mustTool("workspace", obj{"action": "undo"})
+	if after := s.State(); len(after.Datums) > 0 || len(after.RefAxes) > 0 {
+		t.Fatal("partial undo")
+	}
+	c.mustTool("ref_geom", shape(ids))
+	if after := s.State(); len(after.Datums) != 2 || len(after.RefAxes) != 1 || after.RefAxes[0].Input.Kind != "pointPair" {
+		t.Fatal("failed live vertex selection", after.RefAxes)
+	}
+}

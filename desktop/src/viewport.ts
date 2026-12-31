@@ -3250,7 +3250,7 @@ export class Viewport {
     return this.pickAt(x, y, "edge") ?? this.pickAt(x, y, "face");
   }
 
-  private vertexProjectionRef(bodyId: string, point: Vec3): EdgeRef | undefined {
+  vertexProjectionRef(bodyId: string, point: Vec3): EdgeRef | undefined {
     const body = this.bodyCache.find(b => b.id === bodyId);
     const distance = (p: Vec3) => Math.hypot(p.x - point.x, p.y - point.y, p.z - point.z);
     for (const edge of body?.projectionEdges ?? []) {

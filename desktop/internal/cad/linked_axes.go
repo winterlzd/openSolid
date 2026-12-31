@@ -62,6 +62,46 @@ func (d *Document) pointLinkedAxis(a *RefAxis, b *BuildResult) error {
 	return nil
 }
 
+// StageVertexAxis runs on an isolated document. Materialize both verified
+// vertices at the same history position as ordinary editable reference points.
+// They and their axis become visible to the caller as a single undo step.
+func (d *Document) StageVertexAxis(id string, next RefAxis, vertices []TopoID, previous *BuildResult) (*RefAxis, *BuildResult, error) {
+	if previous == nil || len(vertices) != 2 || vertices[0] == "" || vertices[1] == "" || vertices[0] == vertices[1] {
+		return nil, nil, fmt.Errorf("请选择两个不同的实体顶点")
+	}
+	if next.Kind != "pointPair" || len(next.PointIDs) > 0 || next.Plane1 != "" || next.Plane2 != "" || next.EdgeID != "" {
+		return nil, nil, fmt.Errorf("顶点拾取不能与其他参考定义混用")
+	}
+	if d.RollbackAfter != "" {
+		return nil, nil, fmt.Errorf("请先将回退栏移至特征树末尾")
+	}
+	for _, v := range vertices {
+		pt, err := d.stagePoint(DatumInput{Kind: "vertex", Refs: []string{string(v)}}, previous)
+		if err != nil {
+			return nil, nil, err
+		}
+		d.RefPointByID(pt).Hidden = true
+		next.PointIDs = append(next.PointIDs, pt)
+	}
+	if err := d.validateDatumIDs(); err != nil {
+		return nil, nil, err
+	}
+	if id != "" {
+		b, err := d.StageAxisEdit(id, next, previous)
+		if err != nil {
+			return nil, nil, err
+		}
+		return d.RefAxisByID(id), b, nil
+	}
+	next.ID = d.NewID("ra")
+	d.RefAxes = append(d.RefAxes, &next)
+	b, err := d.rebuildStagedAxis(&next, previous)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &next, b, nil
+}
+
 // StageAxisEdit runs on a private checkpoint. Replacing an axis can change
 // planes, datum frames, circular patterns and their downstream features.
 func (d *Document) StageAxisEdit(id string, next RefAxis, previous *BuildResult) (*BuildResult, error) {
@@ -87,23 +127,31 @@ func (d *Document) StageAxisEdit(id string, next RefAxis, previous *BuildResult)
 		before = d.designBindings()
 	}
 	*old = next
-	if err := d.validateHistoryOrder(); err != nil {
-		return nil, err
-	}
-	b := d.RebuildFrom(previous)
-	if msg := b.AxisErrors[id]; msg != "" {
-		return nil, fmt.Errorf("%s 失效，%s", old.Name, msg)
-	}
-	if err := d.CheckDatumChanges(previous, b); err != nil {
-		return nil, err
-	}
-	if err := b.CheckRebuildChanges(previous); err != nil {
+	b, err := d.rebuildStagedAxis(old, previous)
+	if err != nil {
 		return nil, err
 	}
 	if d.Design != nil {
 		if err := d.checkBindingEdit(before, d.designBindings()); err != nil {
 			return nil, err
 		}
+	}
+	return b, nil
+}
+
+func (d *Document) rebuildStagedAxis(axis *RefAxis, previous *BuildResult) (*BuildResult, error) {
+	if err := d.validateHistoryOrder(); err != nil {
+		return nil, err
+	}
+	b := d.RebuildFrom(previous)
+	if msg := b.AxisErrors[axis.ID]; msg != "" {
+		return nil, fmt.Errorf("%s 失效，%s", axis.Name, msg)
+	}
+	if err := d.CheckDatumChanges(previous, b); err != nil {
+		return nil, err
+	}
+	if err := b.CheckRebuildChanges(previous); err != nil {
+		return nil, err
 	}
 	return b, nil
 }

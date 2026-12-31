@@ -356,18 +356,22 @@ type RefPlaneInput struct {
 
 // RefAxisInput defines a fixed or linked reference axis.
 type RefAxisInput struct {
-	ID       string   `json:"id,omitempty"`
-	PointIDs []string `json:"pointIds,omitempty"`
-	Flip     bool     `json:"flip,omitempty"`
-	EdgeID   string   `json:"edgeId,omitempty"`
-	Name     string   `json:"name"`
-	Kind     string   `json:"kind,omitempty"` // "twoPoint"|"edge"|"twoPlane"|"pointPair"|"pointNormal"|"dir"
-	Plane1   string   `json:"plane1,omitempty"`
-	Plane2   string   `json:"plane2,omitempty"`
-	Origin   cad.Vec3 `json:"origin"`
-	Dir      cad.Vec3 `json:"dir"`
-	A        cad.Vec3 `json:"a,omitempty"`
-	B        cad.Vec3 `json:"b,omitempty"`
+	// Creation and redefinition by named vertices or live viewport picks.
+	// Saved axes refer to two ordinary points and never persist raw picks.
+	VertexIDs   []cad.TopoID  `json:"vertexIds,omitempty"`
+	VertexPicks []cad.EdgeRef `json:"vertexPicks,omitempty"`
+	ID          string        `json:"id,omitempty"`
+	PointIDs    []string      `json:"pointIds,omitempty"`
+	Flip        bool          `json:"flip,omitempty"`
+	EdgeID      string        `json:"edgeId,omitempty"`
+	Name        string        `json:"name"`
+	Kind        string        `json:"kind,omitempty"` // "twoPoint"|"edge"|"twoPlane"|"pointPair"|"vertexPair"|"pointNormal"|"dir"
+	Plane1      string        `json:"plane1,omitempty"`
+	Plane2      string        `json:"plane2,omitempty"`
+	Origin      cad.Vec3      `json:"origin"`
+	Dir         cad.Vec3      `json:"dir"`
+	A           cad.Vec3      `json:"a,omitempty"`
+	B           cad.Vec3      `json:"b,omitempty"`
 }
 
 // SectionViewResult holds clipped bodies and planar section caps from cad.SectionSlice.

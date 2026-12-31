@@ -1,4 +1,13 @@
 {
+  "两个实体顶点": ["Two solid vertices", "ソリッドの 2 頂点"],
+  "拾取顶点": ["Pick vertex", "頂点を選択"],
+  "起始顶点（已选）": ["Origin vertex (selected)", "始点（選択済み）"],
+  "起始顶点（待选）": ["Origin vertex (pick)", "始点（未選択）"],
+  "方向顶点（已选）": ["Direction vertex (selected)", "方向点（選択済み）"],
+  "方向顶点（待选）": ["Direction vertex (pick)", "方向点（未選択）"],
+  "依次拾取两个实体顶点。确认后会新建两个隐藏的参考点，轴随顶点更新。": ["Pick two vertices in order. Confirm to create two hidden reference points. The axis follows the vertices.", "ソリッドの頂点を順に 2 点選択します。確定すると非表示の参照点が 2 つ作成され、軸は頂点に追従します。"],
+  "请选择两个不同的实体顶点": ["Pick two distinct solid vertices", "異なる 2 つのソリッド頂点を選択してください。"],
+  "顶点拾取不能与其他参考定义混用": ["Choose vertices without other references", "頂点の選択とその他の参照定義は併用できません。"],
   "原点不变，箭头背离方向点。虚线标出方向点所在的一侧。": ["The origin stays fixed. The arrow points away from the second point, which lies on the dashed side.", "原点は固定され、矢印は方向点と反対側を向きます。破線は方向点のある側を示します。"],
   "基准轴通过参考点，方向与所选平面的法向相反。": ["The axis passes through the reference point and points opposite to the selected plane normal.", "基準軸は参照点を通り、選択した平面の法線と逆向きになります。"],
   "角度 (°)": ["Angle (°)", "角度 (°)"],

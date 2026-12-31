@@ -3316,12 +3316,18 @@ export interface RefAxis {
 
 /** RefAxisInput defines a fixed or linked reference axis. */
 export interface RefAxisInput {
+  /**
+   * Creation and redefinition by named vertices or live viewport picks.
+   * Saved axes refer to two ordinary points and never persist raw picks.
+   */
+  vertexIds?: TopoID[];
+  vertexPicks?: EdgeRef[];
   id?: string;
   pointIds?: string[];
   flip?: boolean;
   edgeId?: string;
   name: string;
-  /** "twoPoint"|"edge"|"twoPlane"|"pointPair"|"pointNormal"|"dir" */
+  /** "twoPoint"|"edge"|"twoPlane"|"pointPair"|"vertexPair"|"pointNormal"|"dir" */
   kind?: string;
   plane1?: string;
   plane2?: string;

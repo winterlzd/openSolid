@@ -762,6 +762,7 @@ var fieldLabels = map[string]string{
 	"planeNy":            "法向量 Y",
 	"planeNz":            "法向量 Z",
 	"axisMethod":         "定义方式",
+	"axisVertex":         "拾取顶点",
 	"axisPoint1":         "原点",
 	"axisPoint2":         "方向点",
 	"axisPlane1":         "基准面",
@@ -1088,7 +1089,7 @@ func propertyRows(st *workspaceState) []propertyRow {
 		order = strings.Fields("name planeMethod planeBase planeSecond planePoint1 planePoint2 planePoint3 planeAxis planeOffset planeCount planeAngle axisOx axisOy axisOz planeNx planeNy planeNz planeAx planeAy planeAz planeBx planeBy planeBz planeCx planeCy planeCz flip")
 	}
 	if _, axis := st.Fields["axisMethod"]; axis {
-		order = strings.Fields("name axisMethod axisPoint1 axisPoint2 axisPlane1 axisPlane2 axisEdge axisOx axisOy axisOz axisDx axisDy axisDz flip")
+		order = strings.Fields("name axisMethod axisPoint1 axisPoint2 axisVertex axisPlane1 axisPlane2 axisEdge axisOx axisOy axisOz axisDx axisDy axisDz flip")
 	}
 	if _, weld := st.Fields["weldMode"]; weld {
 		order = strings.Fields("previewVisible support1 support2 weldMode weldLeg weldLeg2 weldThroat weldLength weldPitch weldOffset weldEndOffset reverse")

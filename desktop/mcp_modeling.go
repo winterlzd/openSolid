@@ -5638,6 +5638,14 @@ func compactDatums(t *docTab, id, frameID string, limit int) (map[string]any, er
 		if len(a.PointIDs) > 0 {
 			row["pointIds"] = a.PointIDs
 		}
+		// Report the current source names, including after point edits. Never
+		// reconstruct a vertex from the saved axis placement or screen pick.
+		if len(a.PointIDs) == 2 && msg == "" {
+			first, second := t.partDoc.RefPointByID(a.PointIDs[0]), t.partDoc.RefPointByID(a.PointIDs[1])
+			if first != nil && second != nil && first.VertexID != "" && second.VertexID != "" {
+				row["vertexIds"] = []cad.TopoID{first.VertexID, second.VertexID}
+			}
+		}
 		if a.Flip {
 			row["flip"] = true
 		}

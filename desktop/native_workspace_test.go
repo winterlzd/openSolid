@@ -675,6 +675,19 @@ func TestNativeAxisChoices(t *testing.T) {
 	if strings.Join(opts.ids, " ") != "Front rp5" || strings.Join(opts.names, " ") != "前视基准面 顶面" {
 		t.Fatalf("lost stable plane ID or label: %#v", opts)
 	}
+	state = &workspaceState{DocType: "part", Panel: "基准轴", Fields: map[string]any{
+		"axisMethod": "vertexPair", "name": "棱角轴", "axisVertex": "1", "flip": false,
+	}, Choices: map[string][]treeItem{"axisVertex": {{ID: "0", Label: "起始顶点（已选）"}, {ID: "1", Label: "方向顶点（待选）"}}}}
+	names = nil
+	for _, row := range propertyRows(state) {
+		names = append(names, row.path)
+	}
+	if got := strings.Join(names, " "); got != "name axisMethod axisVertex flip" {
+		t.Errorf("vertex property order: %s", got)
+	}
+	if opts := optionsFor(state, "axisVertex", "axisVertex"); strings.Join(opts.ids, " ") != "0 1" || fieldLabels["axisVertex"] == "" {
+		t.Errorf("vertex pick slots: %#v", opts)
+	}
 	state = &workspaceState{DocType: "part", Panel: "圆周阵列", Fields: map[string]any{"axis": "ra2"},
 		Choices: map[string][]treeItem{"axis": {{ID: "x", Label: "X"}, {ID: "ra2", Label: "倾斜轴"}}}}
 	if opts := optionsFor(state, "axis", "axis"); strings.Join(opts.ids, " ") != "x ra2" {

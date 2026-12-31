@@ -420,14 +420,15 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Tool: "ref_geom", Kind: "reference_axis", Summary: "Create an axis or replace its definition without changing the ID.",
 		Required: []string{"action=add_axis|edit_axis", "id for edit_axis, omit for add_axis"},
 		Optional: map[string]any{
-			"kind":          "pointPair, pointNormal, twoPlane, edge, twoPoint or dir",
+			"kind":          "pointPair, vertexPair, pointNormal, twoPlane, edge, twoPoint or dir",
+			"vertexIds":     "vertexPair uses two ordered startVertexId/endVertexId values from inspect edges. Creates two hidden editable points plus their pointPair axis in one undo step. Optional flip keeps the origin.",
 			"pointIds":      "pointPair uses two ordered point IDs. pointNormal uses one point and plane1. Use flip to reverse either axis",
 			"plane1|plane2": "twoPlane intersects these planes, swap for the opposite direction",
 			"edgeTopoId":    "named line, arc or circle", "a|b": "twoPoint uses fixed [x,y,z] coordinates in mm", "origin|dir": "fixed placement for dir",
 			"docId|ifRevision": "active part guards",
 		},
 		Example: `{"action":"add_axis","kind":"pointPair","params":{"pointIds":["$pt1","$pt2"]}}`,
-		Notes:   "Read inspect references for source IDs. Use $ra or $raN with circularPattern, angle planes and frames. To track model vertices, create point datums first. No closest-point fallback.",
+		Notes:   "Read inspect references for source IDs. Use $ra or $raN with circularPattern, angle planes and frames. Use pointPair to reuse existing points. Replacing with vertexPair creates two new points and leaves existing ones intact. No closest-point fallback.",
 	},
 	"reference_plane": {
 		Tool: "ref_geom", Kind: "reference_plane", Summary: "Create a plane or replace its definition, preserving dependent sketches and features.",

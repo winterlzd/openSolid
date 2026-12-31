@@ -93,3 +93,27 @@ test("the circular pattern picker includes hidden but valid axes and retains una
   expect(patternAxisPatch("ra1")).toEqual({refAxisId:"ra1",axisRef:undefined,axisEntityId:""});
   expect(patternAxisPatch("y")).toEqual({axis:"y",refAxisId:undefined,axisRef:undefined,axisEntityId:""});
 });
+
+test("vertex axes keep endpoint order and clear transient picks when switching methods", () => {
+  const edge = {topoId:"edge:1",a:{...zero,z:12},b:zero};
+  const first: SelectionItem = {kind:"vertex",id:"v1",point:edge.a,edgeRef:{...edge,endpoint:"start"}};
+  const second: SelectionItem = {kind:"vertex",id:"v2",point:edge.b,edgeRef:{...edge,endpoint:"end"}};
+  const single = newAxisDraft(snap,[first]);
+  expect(single.method).toBe("vertexPair");
+  expect(single.activeSlot).toBe(1);
+  expect(axisInput(single).vertexPicks).toBeUndefined();
+  expect(axisPick(single,{...second,edgeRef:edge})).toBeUndefined();
+  const filled = {...single,...axisPick(single,second)};
+  const input = axisInput(filled);
+  expect(input.vertexPicks).toEqual([first.edgeRef,second.edgeRef]);
+  expect(input.pointIds).toBeUndefined();
+  expect(axisPreviewSpan({id:"",name:"",origin:edge.a,dir:{...zero,z:-1},input})).toBe(12);
+  expect(axisFields(filled,snap,"MMGS").map(r=>r.key)).toEqual(["name","axisMethod","axisVertex","flip"]);
+  const opposite = newAxisDraft(snap,[second,first]);
+  expect(axisInput(opposite).vertexPicks).toEqual([second.edgeRef,first.edgeRef]);
+  expect(axisInput({...opposite,method:"dir"})).toMatchObject({origin:zero,dir:{...zero,z:12}});
+  expect(axisInput({...opposite,method:"pointPair"}).vertexPicks).toBeUndefined();
+  expect(axisInput(newAxisDraft(snap,[first,{...second,edgeRef:undefined}])).vertexPicks).toBeUndefined();
+  expect(axisFieldPatch(filled,"axisVertex","1")).toEqual({activeSlot:1});
+  expect(axisFieldPatch(filled,"axisVertex","2")).toEqual({});
+});

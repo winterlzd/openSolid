@@ -2340,6 +2340,7 @@ type mcpDatumSpec struct {
 	FlipY    bool     `json:"flipY,omitempty"`
 }
 type mcpRefGeomArgs struct {
+	VertexIDs []cad.TopoID `json:"vertexIds,omitempty"`
 	mcpRevisionGuard
 	Datum      mcpDatumSpec `json:"datum,omitempty"`
 	EdgeTopoID string       `json:"edgeTopoId,omitempty"`
@@ -2389,6 +2390,21 @@ type mcpRefGeomArgs struct {
 // A misplaced or null dimension must never fall back to the default
 // midpoint. Validate the same flattened request in direct and batch calls.
 func (r mcpRefGeomArgs) checkPointFields(raw json.RawMessage) error {
+	if r.VertexIDs != nil || r.Kind == "vertexPair" {
+		action := strings.ToLower(strings.TrimSpace(r.Action))
+		if (action != "add_axis" && action != "edit_axis") || r.Kind != "vertexPair" || len(r.VertexIDs) != 2 {
+			return fmt.Errorf("use vertexPair with two vertexIds on add_axis or edit_axis")
+		}
+		var keys map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &keys); err != nil {
+			return err
+		}
+		for _, key := range []string{"pointIds", "datum", "edgeTopoId", "a", "b", "origin", "dir", "points", "plane1", "plane2", "base", "normal", "faceTopoId"} {
+			if _, exists := keys[key]; exists {
+				return fmt.Errorf("vertexPair cannot be combined with %s", key)
+			}
+		}
+	}
 	if !strings.EqualFold(strings.TrimSpace(r.Action), "point") && !strings.EqualFold(strings.TrimSpace(r.Action), "frame") {
 		return nil
 	}
@@ -2577,7 +2593,7 @@ func refAxisArgs(d *cad.Document, args mcpRefGeomArgs) (RefAxisInput, error) {
 		return RefAxisInput{}, fmt.Errorf("twoPoint needs a and b, dir needs a direction")
 	}
 	in := RefAxisInput{
-		ID: datumAlias(d, args.ID), EdgeID: args.EdgeTopoID, Name: args.Name, Kind: args.Kind, Flip: args.Flip,
+		ID: datumAlias(d, args.ID), EdgeID: args.EdgeTopoID, Name: args.Name, Kind: args.Kind, Flip: args.Flip, VertexIDs: args.VertexIDs,
 		Plane1: datumAlias(d, normalizePlaneArg(args.Plane1)), Plane2: datumAlias(d, normalizePlaneArg(args.Plane2)),
 		Origin: parseVec3(args.Origin), Dir: parseVec3(args.Dir), A: parseVec3(args.A), B: parseVec3(args.B),
 	}
@@ -2630,13 +2646,13 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 		if err != nil {
 			return "", err
 		}
-		if in.ID != "" {
-			b, err := t.partDoc.StageAxisEdit(in.ID, *ra, t.partBuild)
+		if in.ID != "" || in.Kind == "vertexPair" {
+			staged, b, err := stageReferenceAxis(t.partDoc, t.partBuild, in, ra)
 			if err != nil {
 				return "", err
 			}
 			t.partBuild = b
-			return in.ID, nil
+			return staged.ID, nil
 		}
 		ra.ID = t.partDoc.NewID("ra")
 		t.partDoc.RefAxes = append(t.partDoc.RefAxes, ra)

@@ -461,7 +461,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `plastic` \| `weldBead` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops` 中每项有 `type` 和 `params`。类型为 `primitive` \| `feature` \| `ref_geom` \| `manage_feature` \| `sketch` \| `configure` \| `design_intent` \| `pmi`。可选 `dryRun`、`inspect`、`newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史，以及修复失效拓扑引用 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `repair` \| `repair_references` \| `rename` \| `set_visible` \| `isolate` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
-| `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `edit_plane` \| `add_axis` \| `edit_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
+| `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `edit_plane` \| `add_axis` \| `edit_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `pointPair`\|`vertexPair`\|`pointNormal`\|`twoPoint`\|`twoPlane`\|`edge`\|`dir` |
 | `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action` 支持 `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `repair_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op` 指定 `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
 | `export` | 导出活动零件、装配体、草图或工程图到磁盘 | `format`: `render` \| `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `motion-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `sldasm` \| `slddrw` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；渲染设置使用 `params.render`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId`；可用顶层或 `params` 内 `docId`/`ifRevision` 保护活动页，不选择其他标签 |
 
@@ -1246,8 +1246,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 - `pointPair` 的原点取第一个参考点，方向指向第二个。交换点序会同时移动原点和改变方向。`pointNormal` 需要一个点和 `plane1`。两种定义都可单独传 `flip` 反向，保存时需要零件格式 v55。
-- 要跟随实体顶点或弧线，先创建关联参考点，再用点 ID 定义轴。固定坐标用 `twoPoint` 的 `a`、`b` 或 `dir` 的 `origin`、`dir`。两平面交线用 `twoPlane` 的 `plane1` 和 `plane2`。
+- 要复用现有参考点或以弧线上的测点建轴，用 `pointPair` 指定点 ID。固定坐标用 `twoPoint` 的 `a`、`b` 或 `dir` 的 `origin`、`dir`。两平面交线用 `twoPlane` 的 `plane1` 和 `plane2`。
 - 编辑前用 `inspect what="references"` 获取 `id`、`method`、`pointIds`、平面和方向。在已有零件中建议传持久 ID、`docId` 和 `ifRevision`。同一批次可用 `$opN`。重合点、平行面、循环依赖、失效参考及破坏既有配置方程的编辑会被拒绝。参数详见 `inspect what="schema" kind="reference_axis"`。
+
+#### 直接用两个实体顶点建轴
+
+用 `inspect what="edges"` 取得 `startVertexId` 和 `endVertexId`。将下例中的占位值换成两个实际的顶点 ID，它们可来自不同的边。第一点决定原点，`flip` 反转方向。模型已有修改时请传入最新的 `docId` 和 `ifRevision`。
+
+```json
+{"action":"add_axis","kind":"vertexPair","params":{"vertexIds":["<起始顶点 ID>","<方向顶点 ID>"],"flip":false}}
+```
+
+`ref_geom` 与 `build_part` 共用这一写法。提交后，`inspect what="references"` 返回的轴定义为 `pointPair`，可查看 `pointIds` 和两个来源的 `vertexIds`。两个新建的隐藏参考点与轴作为一次修改提交。若使用 `edit_axis` 和 `vertexPair` 重新定义，轴 ID 不变，两个新点替代原来的引用。原有参考点保留，可继续供其他特征使用。交换已有点的次序时，请直接传 `pointPair` 和原 `pointIds`，这样不会多建点。重复、失效或无法唯一定位的顶点会导致整个操作失败。
 
 #### 在阵列副本上复核命名交线
 

@@ -802,6 +802,11 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(sent["ifRevision"], previous)
             c.ref_geom("edit_axis", id="ra2", kind="twoPlane", plane1="rp5", plane2="Top")
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"plane1": "rp5", "plane2": "Top"})
+            previous = c.revision
+            c.ref_geom("add_axis", kind="vertexPair", vertex_ids=("vertex:a", "vertex:b"), flip=True)
+            sent = self.state.calls[-1]["arguments"]
+            self.assertEqual(sent["ifRevision"], previous)
+            self.assertEqual(sent["params"], {"vertexIds": ["vertex:a", "vertex:b"], "flip": True})
 
     def test_native_import_and_surface_parameters(self) -> None:
         with OpenSolidClient(self.mcp_url) as c:

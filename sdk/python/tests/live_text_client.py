@@ -223,6 +223,14 @@ with OpenSolidClient(sys.argv[1].partition("?")[0], timeout=130) as client:
     client.ref_geom("edit_axis", id="$ra", kind="twoPlane", plane1="Front", plane2="Top")
     crossing = client.inspect("references", id=linked["id"])["references"][0]
     assert crossing["plane2"] == "Top" and "pointIds" not in crossing and abs(crossing["dir"][0]) == 1, crossing
+    vertices = [edge["startVertexId"], edge["endVertexId"]]
+    client.ref_geom("add_axis", kind="vertexPair", vertex_ids=vertices, flip=True)
+    vertical = next(v for v in client.inspect("references")["references"] if v.get("vertexIds"))
+    assert vertical["method"] == "pointPair" and vertical["vertexIds"] == vertices, vertical
+    assert vertical["flip"] and len(vertical["pointIds"]) == 2, vertical
+    client.workspace("undo")
+    assert all(v["id"] not in [vertical["id"], *vertical["pointIds"]]
+               for v in client.inspect("references")["references"])
     client.workspace("new", doc_kind="part")
     client.create_primitive("box", width=10, height=20, depth=30)
     client.ref_geom("set_material", material_id="aluminum_bronze")

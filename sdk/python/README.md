@@ -210,6 +210,13 @@ axis = next(row for row in client.inspect("references")["references"]
 print(axis["id"], axis["origin"], axis["dir"])
 ```
 
+To track two named corners directly, use `vertexPair`. The order determines the origin and direction. The axis and its two hidden, editable points are one undo step. The two IDs below can also come from different edges.
+
+```python
+ends = [edge["startVertexId"], edge["endVertexId"]]
+client.ref_geom("add_axis", kind="vertexPair", vertex_ids=ends)
+```
+
 Use `kind="twoPlane", plane1="Front", plane2="Top"` for the intersection of two nonparallel planes. Supply the complete definition on each edit. Use the returned IDs when working in a document that already has other references.
 
 ### Materials and sampled linear travel
