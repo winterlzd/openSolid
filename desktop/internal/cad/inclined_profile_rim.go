@@ -9,11 +9,27 @@ type profileEllipseRim struct {
 	center, u, v         Vec3
 	start, sweep, length float64
 	closed               bool
+	// On a shallow cone junction an arc only millimetres long can have
+	// kilometre-scale semiaxes. Keep its first point in the part frame.
+	anchored bool
+	anchor   Vec3
 }
 
 func (e *profileEllipseRim) point(angle float64) Vec3 {
 	s, c := math.Sincos(angle)
 	return e.center.Add(e.u.Scale(c)).Add(e.v.Scale(s))
+}
+
+// Evaluate an angular increment without subtracting two positions on
+// a distant ellipse or rounding a tiny increment into the start angle.
+func (e *profileEllipseRim) pointFromStart(turn float64) Vec3 {
+	if !e.anchored {
+		return e.point(e.start + turn)
+	}
+	half := turn / 2
+	s, c := math.Sincos(e.start + half)
+	k := 2 * math.Sin(half)
+	return e.anchor.Add(e.u.Scale(-k * s)).Add(e.v.Scale(k * c))
 }
 
 // Only a verified open rim can contribute an endpoint normal. The
@@ -34,11 +50,13 @@ func (e *profileEllipseRim) normal(p, axis Vec3) (Vec3, bool) {
 
 func (e *profileEllipseRim) spanLength(sweep float64) (float64, bool) {
 	a, b := e.u.Len(), e.v.Len()
+	// Integrate in relative angles. Adding the start before subtracting
+	// two limits quantizes the length by up to an ulp times the major axis.
 	integrate := func(nodes [][2]float64, x, y float64) float64 {
 		var sum float64
 		for _, node := range nodes {
 			for _, t := range [2]float64{-node[0], node[0]} {
-				s, c := math.Sincos(x + (y-x)*(1+t)/2)
+				s, c := math.Sincos(e.start + (x + (y-x)*(1+t)/2))
 				sum += node[1] * math.Hypot(a*s, b*c)
 			}
 		}
@@ -66,7 +84,7 @@ func (e *profileEllipseRim) spanLength(sweep float64) (float64, bool) {
 	n := max(1, int(math.Ceil(math.Abs(sweep)/(math.Pi/2))))
 	var length float64
 	for i := range n {
-		span, ok := visit(e.start+sweep*float64(i)/float64(n), e.start+sweep*float64(i+1)/float64(n), 0)
+		span, ok := visit(sweep*float64(i)/float64(n), sweep*float64(i+1)/float64(n), 0)
 		if !ok {
 			return 0, false
 		}
@@ -82,7 +100,7 @@ func (e *profileEllipseRim) atFraction(t float64) (Vec3, bool) {
 		return Vec3{}, false
 	}
 	if t == 0 || t == 1 {
-		return e.point(e.start + t*e.sweep), true
+		return e.pointFromStart(t * e.sweep), true
 	}
 	lo, hi, x := 0., 1., t
 	for range 48 {
@@ -92,7 +110,7 @@ func (e *profileEllipseRim) atFraction(t float64) (Vec3, bool) {
 		}
 		gap := l - e.length*t
 		if math.Abs(gap) <= max(1e-10, e.length*1e-12) {
-			return e.point(e.start + x*e.sweep), true
+			return e.pointFromStart(x * e.sweep), true
 		}
 		if gap < 0 {
 			lo = x

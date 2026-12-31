@@ -38,6 +38,9 @@ func (t MeasureTarget) Resolve(build *BuildResult, m Mat4) (MeasureTarget, error
 				// local-space rim belongs to the source tessellation.
 				r := *e.profileEllipse
 				r.center, r.u, r.v = m.Transform(r.center), m.TransformDir(r.u), m.TransformDir(r.v)
+				if r.anchored {
+					r.anchor = m.Transform(r.anchor)
+				}
 				e.profileEllipse = &r
 				e.Center, e.Normal = r.center, m.TransformDir(e.Normal)
 				e.Start, e.End = m.Transform(e.Start), m.Transform(e.End)

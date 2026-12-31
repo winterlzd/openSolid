@@ -37,6 +37,9 @@ func (e *EdgeGroup) ConicExtent(dir Vec3) (lo, hi float64, ok bool) {
 		if u, v, ok = e.EllipseAxes(); !ok {
 			return 0, 0, false
 		}
+		if e.profileEllipse.anchored {
+			return e.profileEllipse.localArc().extent(dir)
+		}
 		start, sweep = e.profileEllipse.start, e.profileEllipse.sweep
 	default:
 		return 0, 0, false

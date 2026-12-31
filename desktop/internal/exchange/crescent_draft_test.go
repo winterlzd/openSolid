@@ -290,3 +290,62 @@ func TestNativeCrescentNext(t *testing.T) {
 		t.Fatalf("unchecked second band: %v", err)
 	}
 }
+
+// On this 1 m part the radius changes by 2e-7 mm. OCCT may represent
+// the short conic trims as splines. Each must keep its two proved
+// supports and a distinct branch, including on the native display.
+func TestNativeCrescentShallowJoints(t *testing.T) {
+	requireOCCT(t)
+	const h, k = 1000., 2e-10
+	d := nativeCrescent(t, false)
+	d.Sketches[0].Plane = cad.PlaneXY()
+	f := d.Features[0]
+	f.Depth, f.Draft = h, math.Atan(k)*180/math.Pi
+	b := d.Rebuild()
+	if err := ActivatePart(d, b, nil); err != nil || !b.HasNativeSolid() || !b.Kernel.NativeDisplay || len(b.BodyTess) != 1 {
+		t.Fatalf("shallow native crescent: %v %+v %v", err, b.Kernel, b.Issues)
+	}
+	p, err := d.ExactHistory(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	rep, err := Evaluate(p, "step", &out)
+	if err != nil || rep.Readback == nil || rep.Readback.Solids != 1 || rep.Readback.Faces != 4 || rep.Readback.Planes != 2 || bytes.Count(out.Bytes(), []byte("CONICAL_SURFACE(")) != 2 {
+		t.Fatalf("shallow STEP: %v %+v", err, rep.Readback)
+	}
+	// Independent circular-cap integral, as in crescentVolume.
+	assertRelNear(t, "shallow STEP volume", rep.Readback.Volume, 224700.22804184223, 1e-8)
+	roots := map[string]bool{}
+	for _, edge := range b.BodyTess[0].EdgeGroups {
+		id := string(edge.ID)
+		if !strings.HasSuffix(id, "@j+") && !strings.HasSuffix(id, "@j-") {
+			continue
+		}
+		lo, hi, ok := edge.ConicExtent(cad.V3(0, 0, 1))
+		if edge.Ambiguous || edge.CurveKind != "ellipseArc" || !ok || !(math.Abs(lo) <= 1e-9 && math.Abs(hi-h) <= 1e-9 && math.Abs(edge.Length-h) <= 1e-9) {
+			t.Fatalf("lost native trim %s %s %.12g: %.12g..%.12g", id, edge.CurveKind, edge.Length, lo, hi)
+		}
+		sign := id[len(id)-1:]
+		if _, exists := roots[sign]; exists || !(edge.Start.Y*edge.End.Y > 0) {
+			t.Fatalf("ambiguous shallow joint %s", id)
+		}
+		roots[sign] = edge.Start.Y > 0
+		item, err := (cad.MeasureTarget{Kind: "edge", Edge: cad.EdgeRef{TopoID: edge.ID}}).Resolve(b, cad.Identity4())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The joint lies in x=5*k*z/3. Offset a probe 2 mm normal to
+		// that plane and recover the point at axial travel 500 mm.
+		const z = h / 2
+		mid := cad.V3(5*k*z/3, math.Copysign(8*math.Sqrt(1-math.Pow(k*z/6, 2)), edge.Start.Y), z)
+		probe := cad.MeasureTarget{Kind: "point", Point: mid.Add(cad.V3(1, 0, -5*k/3).Unit().Scale(2))}
+		pair, err := cad.MeasureItems(item, &probe)
+		if err != nil || len(pair.Closest) != 2 || !(math.Abs(pair.Distance-2) <= 1e-9 && pair.Closest[0].Dist(mid) <= 1e-9) {
+			t.Fatalf("midpoint of %s: %+v %v", id, pair, err)
+		}
+	}
+	if len(roots) != 2 || roots["+"] == roots["-"] {
+		t.Fatalf("lost shallow roots %v", roots)
+	}
+}

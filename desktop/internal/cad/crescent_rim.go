@@ -38,31 +38,36 @@ func crescentRim(pts []Vec3, a, b FaceSurface) *profileEllipseRim {
 	if !isFiniteVec3(rim.center) || !isFiniteVec3(rim.u) || !isFiniteVec3(rim.v) {
 		return nil
 	}
-	var last, sign float64
+	var firstSine, lastSine, lastZ, sign float64
+	travel := pts[len(pts)-1].Sub(pts[0]).Dot(axis)
 	for i, p := range pts {
 		v := p.Sub(a.Origin)
 		z, h := v.Dot(axis), v.Dot(y)
 		if i == 0 {
 			sign = math.Copysign(1, h)
 		}
-		if !(sign*h > surfaceJoinTol && r+k*z > surfaceJoinTol && s-k*z > surfaceJoinTol) {
+		w := (r - s + 2*k*z) / d
+		if !(sign*h > surfaceJoinTol && r+k*z > surfaceJoinTol && s-k*z > surfaceJoinTol && math.Abs(w) < 1) {
 			return nil
 		}
-		t := math.Atan2(h/minor, (r-s+2*k*z)/d)
-		if !(rim.point(t).Dist(p) <= max(surfaceJoinTol, minor*1e-7)) {
+		sine := sign * math.Sqrt((1-w)*(1+w))
+		expected := a.Origin.Add(axis.Scale(z)).Add(x.Scale((d + sum*w) / 2)).Add(y.Scale(minor * sine))
+		if !(expected.Dist(p) <= max(surfaceJoinTol, minor*1e-7)) {
 			return nil
 		}
 		if i == 0 {
-			rim.start = t
-		} else {
-			turn := t - last
-			if turn*rim.sweep < -1e-12 {
-				return nil
-			}
-			rim.sweep += turn
+			firstSine = sine
+			rim.start = math.Atan2(sine, w)
+			rim.anchor, rim.anchored = expected, true
+		} else if (z-lastZ)*travel < 0 {
+			return nil
 		}
-		last = t
+		lastZ, lastSine = z, sine
 	}
+	// The branch stays in one open half-ellipse. Use
+	// tan((t-t0)/2) = (cos(t0)-cos(t))/(sin(t)+sin(t0)),
+	// computing the cosine difference directly from axial travel.
+	rim.sweep = 2 * math.Atan((-2*k*travel/d)/(lastSine+firstSine))
 	if !(math.Abs(rim.sweep) > 0 && math.Abs(rim.sweep) < math.Pi) {
 		return nil
 	}

@@ -10,13 +10,26 @@ import (
 // candidates. A segment contributes two point problems and one line problem
 // because its nearest-point map clamps the axial coordinate at both ends.
 func (e *profileEllipseRim) closest(target MeasureTarget) (Vec3, Vec3, error) {
+	center, u, v := e.center, e.u, e.v
+	start, end := e.start, e.start+e.sweep
+	var arc localEllipseArc
+	if e.anchored {
+		arc = e.localArc()
+		center, u, v = arc.midpoint, arc.a, arc.b
+		start, end = -1, 1
+	}
 	var first, second Vec3
 	best := math.Inf(1)
 	consider := func(t float64, project func(Vec3) Vec3) {
-		if !e.closed && t != e.start+e.sweep && !withinSweep(t, e.start, e.sweep) {
-			return
+		var p Vec3
+		if e.anchored {
+			p = arc.point(t)
+		} else {
+			if !e.closed && t != end && !withinSweep(t, start, e.sweep) {
+				return
+			}
+			p = e.point(t)
 		}
-		p := e.point(t)
 		q := project(p)
 		if d := p.Dist(q); d < best {
 			first, second, best = p, q, d
@@ -26,9 +39,15 @@ func (e *profileEllipseRim) closest(target MeasureTarget) (Vec3, Vec3, error) {
 	// semiaxes onto its normal space. Differentiating the resulting
 	// squared distance |q+u cos(t)+v sin(t)|² gives four coefficients.
 	minimize := func(q, u, v Vec3, project func(Vec3) Vec3) {
-		consider(e.start, project)
+		consider(start, project)
 		if !e.closed {
-			consider(e.start+e.sweep, project)
+			consider(end, project)
+		}
+		if e.anchored {
+			for _, t := range arc.perpendicular(q, u, v) {
+				consider(t, project)
+			}
+			return
 		}
 		a, b, c, d := q.Dot(v), -q.Dot(u), u.Dot(v), (v.Dot(v)-u.Dot(u))/2
 		scale := max(math.Abs(a), math.Abs(b), math.Abs(c), math.Abs(d))
@@ -40,7 +59,7 @@ func (e *profileEllipseRim) closest(target MeasureTarget) (Vec3, Vec3, error) {
 		}
 	}
 	point := func(p Vec3) {
-		minimize(e.center.Sub(p), e.u, e.v, func(Vec3) Vec3 { return p })
+		minimize(center.Sub(p), u, v, func(Vec3) Vec3 { return p })
 	}
 	switch target.Kind {
 	case "point", "vertex", "":
@@ -50,16 +69,23 @@ func (e *profileEllipseRim) closest(target MeasureTarget) (Vec3, Vec3, error) {
 		if !ok || !isFiniteVec3(target.Face.Point) {
 			return Vec3{}, Vec3{}, fmt.Errorf("测量平面无效")
 		}
-		h := e.center.Sub(target.Face.Point).Dot(n)
-		a, b := e.u.Dot(n), e.v.Dot(n)
+		h := center.Sub(target.Face.Point).Dot(n)
+		a, b := u.Dot(n), v.Dot(n)
 		project := func(p Vec3) Vec3 { return p.Sub(n.Scale(p.Sub(target.Face.Point).Dot(n))) }
-		consider(e.start, project)
+		consider(start, project)
 		if !e.closed {
-			consider(e.start+e.sweep, project)
+			consider(end, project)
 		}
 		// Distance vanishes at both intersections, otherwise a minimum
 		// occurs at an extremum of the signed height or a trim endpoint.
-		if magnitude := math.Hypot(a, b); magnitude > 0 {
+		if e.anchored {
+			for _, t := range localArcRoots(h, 2*b, arc.w*h-2*a) {
+				consider(t, project)
+			}
+			for _, t := range arc.stationary(a, b) {
+				consider(t, project)
+			}
+		} else if magnitude := math.Hypot(a, b); magnitude > 0 {
 			phase := math.Atan2(b, a)
 			consider(phase, project)
 			consider(phase+math.Pi, project)
@@ -88,7 +114,7 @@ func (e *profileEllipseRim) closest(target MeasureTarget) (Vec3, Vec3, error) {
 			point(target.Edge.B)
 			project = func(p Vec3) Vec3 { return closestPointOnSegment(target.Edge.A, target.Edge.B, p) }
 		}
-		minimize(normal(e.center.Sub(origin)), normal(e.u), normal(e.v), project)
+		minimize(normal(center.Sub(origin)), normal(u), normal(v), project)
 	default:
 		return Vec3{}, Vec3{}, fmt.Errorf("无法测量与 %q 的距离", target.Kind)
 	}
