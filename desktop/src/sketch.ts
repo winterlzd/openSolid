@@ -21,6 +21,7 @@ import {
   type SketchViewEx,
   type ViewportPick,
 } from "./viewport";
+import { sampleSketchEllipse } from "./sketch_ellipse";
 import { sampleAdvanced2DEntity, sampleParabola2D, sampleConic2D, samplePartialEllipse2D } from "./sketch3d"; // port-sketch3d
 
 export type Tool =
@@ -2939,7 +2940,7 @@ export function sampleEntity(e: Entity): Vec2[] {
       return sampleArcPts(p[0]!, p[1]!, p[2]!, ccw, 32);
     }
     case "ellipse":
-      return p[0] ? sampleEllipsePts(p[0], e.rx ?? 0, e.ry ?? 0, e.rotation ?? 0, 48) : [];
+      return sampleSketchEllipse(e, 48);
     case "spline":
       return sampleSpline(p, e.closed);
     case "point":

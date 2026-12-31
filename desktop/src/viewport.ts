@@ -7,6 +7,7 @@ import type { SizeBadge } from "./sketch_size";
 import { indexBodyForPicking } from "./body_picking";
 import * as THREE from "three";
 import { sampleSpline } from "./spline";
+import { appendClosedEllipseTriangles, sampleSketchEllipse } from "./sketch_ellipse";
 import { buildBodyTopology, type DisplayEdge, type DisplayFace as BodyFaceGroup } from "./body_topology";
 import { placeSketchLabel, placeRelationGlyph, type LabelObstacle } from "./sketch_labels";
 import { relationIcon } from "./relation_icons";
@@ -5799,24 +5800,8 @@ export class Viewport {
         }
         return out;
       }
-      case "ellipse": {
-        const rx = e.rx ?? 0, ry = e.ry ?? 0, rot = e.rotation ?? 0;
-        const ex = e as Entity & { startAngle?: number; endAngle?: number };
-        const a0 = ex.startAngle ?? 0;
-        const a1 = ex.endAngle !== undefined && ex.endAngle !== a0 ? ex.endAngle : a0 + Math.PI * 2;
-        const c = p[0]!;
-        const out: Vec2[] = [];
-        const n = 72;
-        for (let i = 0; i <= n; i++) {
-          const a = a0 + (i / n) * (a1 - a0);
-          const lx = Math.cos(a) * rx, ly = Math.sin(a) * ry;
-          out.push({
-            x: c.x + lx * Math.cos(rot) - ly * Math.sin(rot),
-            y: c.y + lx * Math.sin(rot) + ly * Math.cos(rot),
-          });
-        }
-        return out;
-      }
+      case "ellipse":
+        return sampleSketchEllipse(e);
       case "spline":
         return sampleSpline(p, e.closed);
       // port-sketch3d: Parabola, Conic, Partial Ellipse, Centerpoint Arc Slot, Sketch Text
@@ -6181,6 +6166,12 @@ export class Viewport {
       const sk = this.snap?.sketch;
       if (sk) {
         for (const e of entitiesOf(sk)) {
+          // The support centre of a finite ellipse can be far outside
+          // the sketch. Fit the same contour that is drawn and picked.
+          if (e.kind === "ellipse" || e.kind === "partial_ellipse" || e.kind === "centerpoint_arc_slot") {
+            for (const p of this.entityPoints(sk, e)) addPoint(this.toWorld(sk, p));
+            continue;
+          }
           for (const p of e.pts) addPoint(this.toWorld(sk, p));
           if (e.kind === "circle" && e.pts[0] && e.radius) {
             const r = e.radius;
@@ -7147,19 +7138,8 @@ function computeFallbackClosedLoopTris(sk: SketchView): number[] {
         const a1 = ((i + 1) / n) * Math.PI * 2;
         out.push(c.x, c.y, c.x + Math.cos(a0) * r, c.y + Math.sin(a0) * r, c.x + Math.cos(a1) * r, c.y + Math.sin(a1) * r);
       }
-    } else if (e.kind === "ellipse" && e.pts[0] && (e.rx ?? 0) > 0 && (e.ry ?? 0) > 0) {
-      const c = e.pts[0];
-      const rx = e.rx!, ry = e.ry!, rot = e.rotation ?? 0;
-      const n = 48;
-      const pt = (a: number) => {
-        const lx = Math.cos(a) * rx, ly = Math.sin(a) * ry;
-        return { x: c.x + lx * Math.cos(rot) - ly * Math.sin(rot), y: c.y + lx * Math.sin(rot) + ly * Math.cos(rot) };
-      };
-      for (let i = 0; i < n; i++) {
-        const p0 = pt((i / n) * Math.PI * 2);
-        const p1 = pt(((i + 1) / n) * Math.PI * 2);
-        out.push(c.x, c.y, p0.x, p0.y, p1.x, p1.y);
-      }
+    } else if (e.kind === "ellipse") {
+      appendClosedEllipseTriangles(out, e);
     }
   }
   return out;

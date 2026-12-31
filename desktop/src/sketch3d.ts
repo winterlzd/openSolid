@@ -18,6 +18,7 @@ import type {
   Vec3,
 } from "./mygo";
 import { entitiesOf } from "./doc";
+import { directedSketchSpan } from "./sketch_ellipse";
 import { relationBadge, relationLabel } from "./relation_icons";
 import type { RelationGlyphSpec, Viewport } from "./viewport";
 
@@ -87,7 +88,7 @@ export function samplePartialEllipse2D(e: Entity): Vec2[] {
   const cs = Math.cos(rot);
   const sn = Math.sin(rot);
   let a0 = e.startAngle ?? 0;
-  let a1 = e.endAngle ?? Math.PI;
+  let a1 = e.endAngle ?? 0;
   if (Math.abs(a1 - a0) < 1e-6 && pts.length >= 3) {
     const toAng = (p: Vec2) => {
       const dx = p.x - c.x;
@@ -97,12 +98,8 @@ export function samplePartialEllipse2D(e: Entity): Vec2[] {
     a0 = toAng(pts[1]!);
     a1 = toAng(pts[2]!);
   }
-  let span = a1 - a0;
-  if (e.cw) {
-    while (span >= 0) span -= Math.PI * 2;
-  } else {
-    while (span <= 0) span += Math.PI * 2;
-  }
+  let span = directedSketchSpan(a0, a1, e.cw);
+  if (!Number.isFinite(span)) return [];
   if (Math.abs(span) < 1e-6) span = Math.PI;
   const n = Math.max(16, Math.min(128, Math.ceil((Math.abs(span) * Math.max(rx, ry)) / 1.2)));
   const out: Vec2[] = [];
@@ -110,7 +107,7 @@ export function samplePartialEllipse2D(e: Entity): Vec2[] {
     const a = a0 + (span * i) / n;
     const lx = rx * Math.cos(a);
     const ly = ry * Math.sin(a);
-    out.push({ x: c.x + lx * cs - ly * sn, y: c.y + lx * sn + ly * cs });
+    out.push({ x: (lx * cs - ly * sn) + c.x, y: (lx * sn + ly * cs) + c.y });
   }
   return out;
 }
@@ -123,14 +120,9 @@ export function sampleCenterpointArcSlot2D(e: Entity): Vec2[] {
   const c = pts[0]!;
   const hw = w / 2;
   const a0 = e.startAngle ?? 0;
-  const a1 = e.endAngle ?? Math.PI / 2;
-  let span = a1 - a0;
-  if (e.cw) {
-    while (span >= 0) span -= Math.PI * 2;
-  } else {
-    while (span <= 0) span += Math.PI * 2;
-  }
-  if (Math.abs(span) < 1e-5) return [];
+  const a1 = e.endAngle ?? 0;
+  const span = directedSketchSpan(a0, a1, e.cw);
+  if (!Number.isFinite(span) || Math.abs(span) < 1e-5 || Math.abs(span) >= 2 * Math.PI - 1e-4) return [];
   const rOut = r + hw;
   const rIn = r - hw;
   const nArc = Math.max(12, Math.min(64, Math.ceil((Math.abs(span) * rOut) / 1.5)));
