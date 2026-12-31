@@ -642,6 +642,25 @@ export interface ConfigurationInfo {
 }
 
 /**
+ * ConfigurationPreview contains only evaluated values. A new row's temporary
+ * ID stays private until a successful commit creates it in the real document.
+ */
+export interface ConfigurationPreview {
+  docId: string;
+  revision: number;
+  name: string;
+  configurationCount: number;
+  parameters: DesignParameter[];
+  variables: DesignVariable[];
+  bodyCount: number;
+  volume: number;
+  deltaVolume: number;
+  source: string;
+  exact: boolean;
+  deltaExact: boolean;
+}
+
+/**
  * Constraint relates points and entities. Driving constraints carry a value
  * that the solver must satisfy; driven ("reference") dimensions only measure.
  */
@@ -4968,10 +4987,7 @@ export const Solid = {
   closeTab: bind<[string], Snapshot>("Solid.CloseTab", (docID: string) => [docID]),
   /** CommitSketchMove applies a validated move and optional endpoint contact together. */
   commitSketchMove: bind<[SketchMoveInput], Snapshot>("Solid.CommitSketchMove", (in_: SketchMoveInput) => [in_]),
-  /**
-   * Configure evaluates the complete table outside the workspace lock. Prevent
-   * a late result from replacing a newer edit, even after switching documents.
-   */
+  /** Configure commits a checked configuration as one undoable edit. */
   configure: bind<[DesignChange, string, number], Snapshot>("Solid.Configure", (change: DesignChange, docID: string, revision: number) => [change, docID, revision]),
   configureViewport: bind<[ViewportPolicy], void>("Solid.ConfigureViewport", (p: ViewportPolicy) => [p]),
   /**
@@ -5325,6 +5341,8 @@ export const Solid = {
    * local to this chart, independent of any assembly motor or saved study.
    */
   previewCamDiagram: bind<[TransmissionSpec, boolean, number], CamDiagram | null>("Solid.PreviewCamDiagram", (spec: TransmissionSpec, flip: boolean, rpm: number) => [spec, flip, rpm]),
+  /** PreviewConfiguration evaluates dimensions and volume without changing the document or its undo history. */
+  previewConfiguration: bind<[DesignChange, string, number], ConfigurationPreview>("Solid.PreviewConfiguration", (change: DesignChange, docID: string, revision: number) => [change, docID, revision]),
   previewDatum: bind<[DatumInput, string, number], DatumView>("Solid.PreviewDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
   previewDimensionPosition: bind<[string, Vec2, string, number], DimensionLayout>("Solid.PreviewDimensionPosition", (id: string, pos: Vec2, docID: string, revision: number) => [id, pos, docID, revision]),
   previewDrawingControl: bind<[ControlEdit, string, number], ControlView>("Solid.PreviewDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),

@@ -248,3 +248,29 @@ with OpenSolidClient(sys.argv[1]) as left, OpenSolidClient(sys.argv[1]) as right
     assert right.manage_feature("get", feature_id=box.created_id)["params"]["depth"] == 5
     right.workspace("undo")
     assert right.manage_feature("get", feature_id=box.created_id)["params"]["depth"] == 3
+
+# A preview is a read. The same change can be committed with its guard.
+with OpenSolidClient(sys.argv[1]) as left, OpenSolidClient(sys.argv[1]) as right:
+    left.workspace("new", doc_kind="part")
+    left.create_primitive("box", width=20, height=10, depth=3)
+    live = left.inspect("design")
+    change = {"action": "create", "name": "Tall", "variables": {"h": "1cm"},
+              "parameters": {"$last.depth": "h+2"}}
+    exact = bool(os.environ.get("OPEN_SOLID_OCCT_WORKER"))
+    trial = left.preview_configuration(change, doc_id=live["docId"], if_revision=live["revision"],
+                                       id="$last", limit=1, require_exact=exact)
+    assert trial["configurationCount"] == 2 and trial["nextStart"] == 1, trial
+    assert abs(trial["volume"] - 2400) < 1e-6 and abs(trial["deltaVolume"] - 1800) < 1e-6
+    assert not exact or trial["exact"] and trial["deltaExact"]
+    assert left.inspect("design") == live
+    right.inspect()
+    edit = left.configure(change, doc_id=trial["docId"], if_revision=trial["revision"], require_exact=exact)
+    assert edit["volume"] == 2400 and edit["revision"] == live["revision"]+1
+    try:
+        right.configure({"action": "set", "parameters": {"$last.depth": "7"}})
+    except RevisionConflictError as exc:
+        assert exc.actual_revision == edit["revision"]
+    else:
+        raise AssertionError("A stale configuration changed the part")
+    left.workspace("undo")
+    assert left.inspect("design")["activeId"] == live["activeId"]

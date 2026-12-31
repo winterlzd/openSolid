@@ -1,4 +1,4 @@
-import type { DesignChange, DesignState, Snapshot } from "./mygo";
+import type { ConfigurationPreview, DesignChange, DesignState, Snapshot } from "./mygo";
 import { escapeHTML, icon } from "./ui";
 import { displayTitle, t } from "./i18n";
 import { dimensionLabel, parameterFilter } from "./design_parameters";
@@ -6,6 +6,7 @@ import { dimensionLabel, parameterFilter } from "./design_parameters";
 type EditorMode = "create" | "set" | "delete" | "import_csv";
 type DesignActions = {
   change(change: DesignChange): Promise<void>;
+  preview(change: DesignChange): Promise<ConfigurationPreview>;
   currentCSV(): Promise<string>;
   openCSV(): Promise<string>;
   exportCSV(): Promise<void>;
@@ -96,7 +97,7 @@ async function openEditor(mode: EditorMode, snap: Snapshot, state: DesignState, 
         <div class="design-subtitle"><strong>${t("全局变量")}</strong><button type="button" data-add>${t("＋ 添加变量")}</button></div>
         <div class="design-vars"></div>
         <p>${t("示例　板厚 = 10mm，深度 = 板厚 * 2。支持 mm、cm、m、in、pi 和 sin、cos、tan、sqrt、abs、min、max。三角函数按度计算。")}</p>
-        <div class="design-subtitle"><strong>${t("参数和驱动尺寸")}</strong><span>${t("当前值为编辑前的数值")}</span></div>
+        <div class="design-subtitle"><strong>${t("参数和驱动尺寸")}</strong><span data-values-hint>${t("当前值为编辑前的数值")}</span></div>
         ${state.parameters.length ? `<div class="design-filter">
           <input type="search" data-search aria-label="${t("筛选参数")}" placeholder="${t("按名称、参数键或表达式筛选")}" spellcheck="false">
           <label><input type="checkbox" data-driven>${t("仅看方程驱动")}</label>
@@ -113,17 +114,72 @@ async function openEditor(mode: EditorMode, snap: Snapshot, state: DesignState, 
   dialog.innerHTML = `<form>
     <header><strong id="design-title">${t(title)}</strong><button type="button" data-cancel aria-label="${escapeHTML(t("关闭"))}">✕</button></header>
     <section>${content}</section>
+    <div class="design-trial" data-trial role="status" hidden>
+      <strong>${t("试算结果")}</strong><span data-trial-name></span><span data-trial-bodies></span>
+      <span data-trial-volume></span><span data-trial-delta></span>
+    </div>
     <footer><span role="alert"></span><button type="button" data-cancel>${t("取消")}</button>
+      <button type="button" data-preview>${t("试算")}</button>
       <button type="submit" class="design-primary">${t(mode === "delete" ? "确认删除" : mode === "import_csv" ? "检查并应用" : "确定")}</button>
     </footer></form>`;
   const form = dialog.querySelector("form")!;
   const status = dialog.querySelector<HTMLElement>('[role="alert"]')!;
   const submit = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+  const preview = form.querySelector<HTMLButtonElement>("[data-preview]")!;
+  const summary = form.querySelector<HTMLElement>("[data-trial]")!;
+  const hint = form.querySelector<HTMLElement>("[data-values-hint]");
+  const fields = [...form.querySelectorAll<HTMLInputElement>("[data-param]")];
+  let generation = 0;
+  let committing = false;
+
+  // Look up values by persistent key. A feature can change the set or order
+  // of exposed dimensions. Never pair two rows just because their indices match.
+  function evaluated(result?: ConfigurationPreview) {
+    const values = new Map(result?.parameters.map(p => [p.key, p]));
+    for (const [index, field] of fields.entries()) {
+      const original = state.parameters[index]!;
+      const next = values.get(original.key);
+      const out = field.parentElement!.querySelector("output")!;
+      const old = numberText(original.value);
+      const current = next && next.unit === original.unit ? numberText(next.value) : undefined;
+      const changed = current !== undefined && old !== current;
+      out.classList.toggle("changed", changed);
+      out.value = result && current === undefined ? "—"
+        : `${changed ? old + " → " : ""}${current ?? old} ${original.unit}`;
+    }
+    if (hint) hint.textContent = t(result ? "编辑前 → 试算值" : "当前值为编辑前的数值");
+    const variables = new Map(result?.variables.map(v => [v.name, v.value]));
+    for (const row of form.querySelectorAll(".design-vars > div")) {
+      const value = variables.get(row.querySelector("input")!.value.trim());
+      const out = row.querySelector("output")!;
+      out.hidden = value === undefined;
+      out.value = value === undefined ? "" : numberText(value);
+    }
+    summary.hidden = !result;
+    if (result) {
+      const delta = (result.deltaVolume > 0 ? "+" : "") + numberText(result.deltaVolume);
+      const source = result.exact ? "OCCT" : result.source === "empty" ? t("无实体") : t("估算");
+      summary.querySelector<HTMLElement>("[data-trial-name]")!.textContent = result.name;
+      summary.querySelector<HTMLElement>("[data-trial-bodies]")!.textContent =
+        `${source} · ${t("实体数")} ${result.bodyCount}`;
+      summary.querySelector<HTMLElement>("[data-trial-volume]")!.textContent =
+        `${t("体积")} ${result.exact ? "" : "≈ "}${numberText(result.volume)} mm³`;
+      summary.querySelector<HTMLElement>("[data-trial-delta]")!.textContent =
+        `Δ ${result.deltaExact ? "" : "≈ "}${delta} mm³`;
+    }
+  }
+  function invalidate() {
+    generation++;
+    status.textContent = "";
+    if (!summary.hidden) evaluated();
+  }
+  form.addEventListener("input", event => {
+    if (!(event.target instanceof Element && event.target.matches("[data-search],[data-driven]"))) invalidate();
+  });
   const search = form.querySelector<HTMLInputElement>("[data-search]");
   if (search) {
     const onlyDriven = form.querySelector<HTMLInputElement>("[data-driven]")!;
     const count = form.querySelector<HTMLOutputElement>("[data-count]")!;
-    const fields = [...form.querySelectorAll<HTMLInputElement>("[data-param]")];
     const refresh = () => {
       const matches = parameterFilter(search.value, onlyDriven.checked);
       let visible = 0;
@@ -156,7 +212,10 @@ async function openEditor(mode: EditorMode, snap: Snapshot, state: DesignState, 
     form.querySelector<HTMLButtonElement>("[data-load-csv]")!.onclick = async () => {
       try {
         const source = await actions.openCSV();
-        if (source) table.value = source.replace(/^\uFEFF/, "");
+        if (source && dialog.open && !committing) {
+          invalidate();
+          table.value = source.replace(/^\uFEFF/, "");
+        }
       } catch (err) { status.textContent = String(err); }
     };
   }
@@ -166,55 +225,78 @@ async function openEditor(mode: EditorMode, snap: Snapshot, state: DesignState, 
     const row = document.createElement("div");
     row.innerHTML = `<input aria-label="${escapeHTML(t("变量名"))}" placeholder="${escapeHTML(t("变量名"))}" required maxlength="128" spellcheck="false">
       <span>=</span><input aria-label="${escapeHTML(t("变量表达式"))}" placeholder="${escapeHTML(t("表达式或数值"))}" required spellcheck="false">
-      <button type="button" aria-label="${escapeHTML(t("删除变量"))}">✕</button>`;
+      <output hidden></output><button type="button" aria-label="${escapeHTML(t("删除变量"))}">✕</button>`;
     const inputs = row.querySelectorAll("input");
     inputs[0]!.value = key;
     inputs[1]!.value = expr;
-    row.querySelector("button")!.onclick = () => row.remove();
+    row.querySelector("button")!.onclick = () => { invalidate(); row.remove(); };
     vars.appendChild(row);
     if (!key) inputs[0]!.focus();
   };
   if (vars) {
     for (const v of state.variables) addVariable(v.name, v.expression);
-    form.querySelector<HTMLButtonElement>("[data-add]")!.onclick = () => addVariable();
+    form.querySelector<HTMLButtonElement>("[data-add]")!.onclick = () => { invalidate(); addVariable(); };
   }
   for (const b of dialog.querySelectorAll<HTMLButtonElement>("[data-cancel]")) {
-    b.onclick = () => { if (!submit.disabled) dialog.close(); };
+    b.onclick = () => { if (!committing) dialog.close(); };
   }
-  dialog.oncancel = e => { if (submit.disabled) e.preventDefault(); };
+  dialog.oncancel = e => { if (committing) e.preventDefault(); };
   dialog.onclose = () => dialog.remove();
-  form.onsubmit = async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    submit.disabled = true;
-    try {
-      const change: DesignChange = { action: mode, id: active.id };
-      if (table) change.csv = table.value;
-      if (vars) {
-        change.name = form.querySelector<HTMLInputElement>('[name="name"]')!.value.trim();
-        if (!change.name) throw new Error(t("请输入配置名称"));
-        const values = new Map(state.variables.map(v => [v.name, ""]));
-        const used = new Set<string>();
-        for (const row of vars.children) {
-          const [key, expr] = [...row.querySelectorAll("input")].map(input => input.value.trim());
-          if (!key || !expr || used.has(key)) throw new Error(t("请检查变量名是否重复，变量名和表达式不能为空"));
-          used.add(key);
-          values.set(key, expr);
-        }
-        change.variables = Object.fromEntries(values);
-        change.parameters = Object.fromEntries([...form.querySelectorAll<HTMLInputElement>("[data-param]")]
-          .filter(input => input.value.trim() !== state.parameters[Number(input.dataset.param)]!.expression)
-          .map(input => [state.parameters[Number(input.dataset.param)]!.key, input.value.trim()]));
-        change.suppressed = Object.fromEntries([...form.querySelectorAll<HTMLInputElement>("[data-suppress]")].map(input =>
-          [snap.features[Number(input.dataset.suppress)]!.id, input.checked]));
+
+  function collectChange(): DesignChange {
+    const change: DesignChange = { action: mode, id: active.id };
+    if (table) change.csv = table.value;
+    if (vars) {
+      change.name = form.querySelector<HTMLInputElement>('[name="name"]')!.value.trim();
+      if (!change.name) throw new Error(t("请输入配置名称"));
+      const values = new Map(state.variables.map(v => [v.name, ""]));
+      const used = new Set<string>();
+      for (const row of vars.children) {
+        const [key, expr] = [...row.querySelectorAll("input")].map(input => input.value.trim());
+        if (!key || !expr || used.has(key)) throw new Error(t("请检查变量名是否重复，变量名和表达式不能为空"));
+        used.add(key);
+        values.set(key, expr);
       }
-      status.textContent = t("正在试算…");
-      await actions.change(change);
-      dialog.close();
-    } catch (err) {
-      status.textContent = String(err).replace(/^Error: /, "");
-      submit.disabled = false;
+      change.variables = Object.fromEntries(values);
+      change.parameters = Object.fromEntries(fields
+        .filter(input => input.value.trim() !== state.parameters[Number(input.dataset.param)]!.expression)
+        .map(input => [state.parameters[Number(input.dataset.param)]!.key, input.value.trim()]));
+      change.suppressed = Object.fromEntries([...form.querySelectorAll<HTMLInputElement>("[data-suppress]")].map(input =>
+        [snap.features[Number(input.dataset.suppress)]!.id, input.checked]));
     }
+    return change;
+  }
+
+  async function run(commit: boolean) {
+    if (submit.disabled || !form.reportValidity()) return;
+    invalidate();
+    const stamp = generation;
+    committing = commit;
+    submit.disabled = preview.disabled = true;
+    const section = form.querySelector("section")!;
+    section.inert = commit;
+    try {
+      const change = collectChange();
+      status.textContent = t("正在试算…");
+      if (commit) {
+        await actions.change(change);
+        dialog.close();
+      } else {
+        const result = await actions.preview(change);
+        if (stamp !== generation || !dialog.open) return;
+        status.textContent = "";
+        evaluated(result);
+      }
+    } catch (err) {
+      if (stamp === generation && dialog.open) status.textContent = t(String(err).replace(/^Error: /, ""));
+    } finally {
+      section.inert = committing = submit.disabled = preview.disabled = false;
+    }
+  }
+  preview.onclick = () => void run(false);
+  form.onsubmit = event => {
+    event.preventDefault();
+    void run(true);
   };
   document.body.append(dialog);
   dialog.showModal();

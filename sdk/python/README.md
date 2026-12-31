@@ -54,7 +54,7 @@ with OpenSolidClient() as cad:
 
 `snapshot()` accepts optional `doc_id` and `if_revision` guards. Pass both to capture the exact revision you measured. A conflicting edit or tab switch raises `RevisionConflictError`. An unguarded call captures the active document.
 
-`OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations when tracking is enabled. It also sends the active `docId` for `manage_feature`, `ref_geom`, and in-place `build_part`, and both `docId` and `revision` for `assembly` and `drawing` mutations. If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
+`OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations when tracking is enabled. It also sends the active `docId` for `manage_feature`, `ref_geom`, `workspace("configure")`, and in-place `build_part`, and both `docId` and `revision` for `assembly` and `drawing` mutations. If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
 
 For a small preview of another open tab, read its `id` and `revision` from `client.workspace("status")["tabs"]`, then call `client.workspace("thumbnail", doc_id=tab["id"], if_revision=tab["revision"])`. Check `available` before using the base64 PNG in `image.data`. A preview returns `tabId` and `tabRevision` and leaves the client's active edit guards unchanged. Text-only profiles omit this action.
 
@@ -86,6 +86,30 @@ with OpenSolidClient("http://127.0.0.1:1206/mcp?profile=text") as client:
 ```
 
 A preview leaves the client's active document and revision unchanged. Re-read the summary after a revision conflict. `inspect("pick", view="top", probes=[(10, 0)])` returns an optional `hit` with `primitiveParams` for a planar part face. See [the integration test](tests/live_text_client.py) for placement, paging and `sketch("move", preview=True)`. To run it in an isolated temporary workspace, use `OPEN_SOLID_E2E_SDK=1 go test -count=1 -run '^TestPythonMCPInteractions$' .` from `desktop/`.
+
+### Check a configuration before applying it
+
+Desktop 3.7 can evaluate a proposed configuration without changing the part or its undo history. This example uses the [crescent and gauge](../../desktop/testdata/advanced/crescent-stop.osd) in its initial configuration. Open the part in the desktop app first. Volumes are in mm³. A positive delta means that the new part takes up more volume.
+
+```python
+from opensolid import OpenSolidClient
+
+change = {"action": "set", "parameters": {
+    "f12.radiusA": "11", "f12.radiusB": "9.5", "f12.centerDistance": "13.2",
+}}
+with OpenSolidClient() as client:
+    design = client.inspect("design", id="f12")
+    trial = client.preview_configuration(
+        change, id="f12", require_exact=True,
+        doc_id=design["docId"], if_revision=design["revision"],
+    )
+    print(trial["volume"], trial["deltaVolume"])  # about 1708.183 and +404.788
+    if trial["bodyCount"] == 2 and trial["deltaExact"] and 404 < trial["deltaVolume"] < 405:
+        client.configure(change, require_exact=True,
+                         doc_id=trial["docId"], if_revision=trial["revision"])
+```
+
+Use the same change and the original guards on later preview pages. Pass `nextStart` as `start`. The `id` filter limits the returned dimensions. The entire proposed configuration still takes part in the rebuild. `require_exact=True` requires an OCCT result for this call. Check `deltaExact` to confirm that the original volume was also verified. If another client edits or switches the part between calls, read the active table again and repeat the preview.
 
 ### Headless HTTP and filtered sketch queries
 

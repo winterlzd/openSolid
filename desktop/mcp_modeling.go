@@ -1058,6 +1058,106 @@ func resolveBatchPlane(previous []string, plane *string, attach *mcpAttachSpec) 
 	return resolveBatchRefs(previous, plane)
 }
 
+// inspectDesign pages values from either the live design table or an
+// uncommitted trial. IDs allocated by a trial must never reach subsequent edits.
+func (a *mcpAdapter) inspectDesign(ctx context.Context, args mcpInspectArgs, limit int) (*mcp.ToolResult, error) {
+	if args.Start != nil && *args.Start < 0 {
+		return mcp.ErrorResult("start must be nonnegative"), nil
+	}
+	preview := strings.EqualFold(strings.TrimSpace(args.Kind), "preview")
+	var change cad.DesignChange
+	if preview {
+		parsed, report, err := mcp.DecodeArgsWithReport[cad.DesignChange](args.Change, mcp.DecodeOptions{})
+		if err != nil {
+			return nil, err
+		}
+		if len(report.UnknownFields) > 0 {
+			return mcp.ErrorResult("Unknown change field(s): " + strings.Join(report.UnknownFields, ", ")), nil
+		}
+		if strings.TrimSpace(parsed.Action) == "" {
+			return mcp.ErrorResult("Use params.change.action to preview a configuration"), nil
+		}
+		change = parsed
+	} else if args.RequireExact {
+		return mcp.ErrorResult("For design, requireExact needs kind=preview"), nil
+	}
+
+	a.svc.mu.Lock()
+	defer a.svc.mu.Unlock()
+	t, err := a.svc.requirePartTab()
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	if conflict := args.conflictLocked(t); conflict != nil {
+		return conflict, nil
+	}
+	id := datumAlias(t.partDoc, args.ID)
+	if id == "" {
+		id = args.FeatureID
+	}
+	id, err = resolveDesignFeature(t.partDoc, id)
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	if id == "" {
+		id = args.SketchID
+	}
+
+	out := map[string]any{"docId": t.id, "revision": t.rev}
+	var parameters []cad.DesignParameter
+	var variables []cad.DesignVariable
+	if preview {
+		if err := resolveDesignRefs(t.partDoc, nil, change.Parameters, change.Suppressed, nil); err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		trial, err := a.svc.previewConfigurationLocked(ctx, change, t.id, t.rev, args.RequireExact)
+		if err != nil {
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		parameters, variables = trial.Parameters, trial.Variables
+		out["preview"], out["committed"] = true, false
+		out["name"], out["configurationCount"] = trial.Name, trial.ConfigurationCount
+		out["bodyCount"], out["source"] = trial.BodyCount, trial.Source
+		out["volume"], out["deltaVolume"] = trial.Volume, trial.DeltaVolume
+		out["exact"], out["deltaExact"] = trial.Exact, trial.DeltaExact
+	} else {
+		state := t.partDoc.DesignState()
+		parameters, variables = state.Parameters, state.Variables
+		out["activeId"], out["configurations"] = state.ActiveID, state.Configurations
+		if intent := t.partDoc.DesignIntent.Clone(); intent != nil {
+			out["intent"] = intent
+		}
+	}
+	if id != "" {
+		kept := parameters[:0]
+		for _, p := range parameters {
+			if strings.HasPrefix(p.Key, id+".") {
+				kept = append(kept, p)
+			}
+		}
+		parameters = kept
+	}
+	// Parameters and variables are independent, ordered lists. Page
+	// both after filtering, so a long global variable list stays readable.
+	np, nv := len(parameters), len(variables)
+	total := max(np, nv)
+	start := 0
+	if args.Start != nil {
+		start = min(*args.Start, total)
+	}
+	end := start + min(limit, 128, total-start)
+	out["parameters"] = parameters[min(start, np):min(end, np)]
+	out["variables"] = variables[min(start, nv):min(end, nv)]
+	out["truncated"] = end < total
+	if end < total || args.Start != nil {
+		out["start"], out["parameterCount"], out["variableCount"] = start, np, nv
+		if end < total {
+			out["nextStart"] = end
+		}
+	}
+	return mcp.JSONResult(out), nil
+}
+
 // Use the same feature when inspecting and writing design dimensions.
 func resolveDesignFeature(doc *cad.Document, id string) (string, error) {
 	if id != "$last" {

@@ -92,14 +92,24 @@ func (a *mcpAdapter) handleWorkspace(ctx context.Context, raw json.RawMessage) (
 			}
 			args.Params.CSV = data
 		}
-		revision := 0
-		if args.IfRevision != nil {
-			revision = *args.IfRevision
-			if revision <= 0 {
-				return nil, mcp.InvalidParamsError("ifRevision must be positive")
-			}
+		if args.IfRevision != nil && *args.IfRevision <= 0 {
+			return nil, mcp.InvalidParamsError("ifRevision must be positive")
 		}
-		state, err := a.svc.Configure(args.Params, args.DocID, revision)
+		a.svc.mu.Lock()
+		tab, err := a.svc.requirePartTab()
+		if err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		if conflict := args.conflictLocked(tab); conflict != nil {
+			a.svc.mu.Unlock()
+			return conflict, nil
+		}
+		if err := resolveDesignRefs(tab.partDoc, nil, args.Params.Parameters, args.Params.Suppressed, nil); err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
+		state, err := a.svc.configureAndUnlock(ctx, args.Params, tab.id, tab.rev, args.RequireExact != nil && *args.RequireExact)
 		if err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
@@ -341,6 +351,7 @@ func (args mcpInspectArgs) hasSurfaceProbe() bool {
 }
 
 type mcpInspectArgs struct {
+	Change                         json.RawMessage           `json:"change,omitempty"`
 	Stage                          json.RawMessage           `json:"stage,omitempty"`
 	Minimum                        float64                   `json:"minimum,omitempty"`
 	Maximum                        float64                   `json:"maximum,omitempty"`
@@ -447,6 +458,9 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		what = "compare"
 	}
 	args.What = what
+	if len(args.Change) > 0 && (what != "design" || !strings.EqualFold(strings.TrimSpace(args.Kind), "preview")) {
+		return mcp.ErrorResult("change requires what=design and kind=preview"), nil
+	}
 	if len(args.Stage) > 0 && what != "flat" {
 		return nil, mcp.InvalidParamsError("params.stage is only for inspect what=flat")
 	}
@@ -810,70 +824,7 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 		a.svc.mu.Unlock()
 		return mcp.JSONResult(map[string]any{"nodes": nodes[:min(len(nodes), limit)], "truncated": len(nodes) > limit}), nil
 	case "design":
-		if args.Start != nil && *args.Start < 0 {
-			return mcp.ErrorResult("start must be nonnegative"), nil
-		}
-		a.svc.mu.Lock()
-		t, err := a.svc.requirePartTab()
-		if err != nil {
-			a.svc.mu.Unlock()
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		if conflict := args.conflictLocked(t); conflict != nil {
-			a.svc.mu.Unlock()
-			return conflict, nil
-		}
-		id := datumAlias(t.partDoc, args.ID)
-		if id == "" {
-			id = args.FeatureID
-		}
-		id, err = resolveDesignFeature(t.partDoc, id)
-		if err != nil {
-			a.svc.mu.Unlock()
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		if id == "" {
-			id = args.SketchID
-		}
-		docID, revision := t.id, t.rev
-		state := t.partDoc.DesignState()
-		intent := t.partDoc.DesignIntent.Clone()
-		a.svc.mu.Unlock()
-		if id != "" {
-			kept := state.Parameters[:0]
-			for _, p := range state.Parameters {
-				if strings.HasPrefix(p.Key, id+".") {
-					kept = append(kept, p)
-				}
-			}
-			state.Parameters = kept
-		}
-		// Parameters and variables are independent, ordered lists. Page
-		// both after filtering, so a long global variable list stays readable.
-		np, nv := len(state.Parameters), len(state.Variables)
-		total := max(np, nv)
-		start := 0
-		if args.Start != nil {
-			start = min(*args.Start, total)
-		}
-		end := start + min(limit, 128, total-start)
-		out := map[string]any{
-			"docId": docID, "revision": revision,
-			"activeId": state.ActiveID, "configurations": state.Configurations,
-			"parameters": state.Parameters[min(start, np):min(end, np)],
-			"variables":  state.Variables[min(start, nv):min(end, nv)],
-			"truncated":  end < total,
-		}
-		if end < total || args.Start != nil {
-			out["start"], out["parameterCount"], out["variableCount"] = start, np, nv
-			if end < total {
-				out["nextStart"] = end
-			}
-		}
-		if intent != nil {
-			out["intent"] = intent
-		}
-		return mcp.JSONResult(out), nil
+		return a.inspectDesign(ctx, args, limit)
 	case "wall":
 		report, err := a.svc.InspectPlasticWall(cad.WallOptions{FaceTopoID: cad.TopoID(args.FaceTopoID), WholeBody: args.WholeBody, Minimum: args.Minimum, Maximum: args.Maximum, Samples: args.Samples})
 		if err != nil {

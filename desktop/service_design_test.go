@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -266,5 +268,142 @@ func TestPortableDesignAndProfileFixtures(t *testing.T) {
 	r, err := s.CheckSketchProfile(open.Sketches[0].ID)
 	if err != nil || r.WarningCount != 3 || !r.Extrudable || r.HoleCount != 0 {
 		t.Fatalf("loose line %+v %v", r, err)
+	}
+}
+
+func TestConfigurationPreviewDoesNotCommit(t *testing.T) {
+	s := newSolid()
+	_, fid := buildPlateInActivePart(t, s, 10)
+	key := fid + ".depth"
+	// Keep a redo entry across both successful trials and failures.
+	designEdit(t, s, cad.DesignChange{Action: "create", Name: "新配置"})
+	start := s.Undo()
+	tab := s.ws.activeTab()
+	raw, _ := tab.partDoc.Marshal()
+	doc, build, undo, redo := tab.partDoc, tab.partBuild, len(tab.undo), len(tab.redo)
+	dirty, bodyRev, sketchRev := tab.dirty, tab.bodyRev, tab.sketchRev
+	notifications := 0
+	s.setChangeObserver(func(Snapshot) { notifications++ })
+	check := func() {
+		t.Helper()
+		now, _ := tab.partDoc.Marshal()
+		if tab.partDoc != doc || tab.partBuild != build || !bytes.Equal(raw, now) || len(tab.undo) != undo || len(tab.redo) != redo || tab.rev != start.Revision || tab.dirty != dirty || tab.bodyRev != bodyRev || tab.sketchRev != sketchRev || notifications != 0 || len(s.rebuilds) != 0 {
+			t.Fatalf("trial altered active document or history (%d notifications)", notifications)
+		}
+	}
+	change := cad.DesignChange{Action: "create", Name: "加厚", Variables: map[string]string{"h": "5mm"}, Parameters: map[string]string{key: "3*h"}}
+	want := start.reportedVolume() * 1.5
+	got, err := s.PreviewConfiguration(change, start.DocID, start.Revision)
+	if err != nil || got.DocID != start.DocID || got.Revision != start.Revision || got.ConfigurationCount != 2 || got.Name != "加厚" || got.BodyCount != 1 || math.Abs(got.Volume-want) > 1e-6 || math.Abs(got.DeltaVolume-want/3) > 1e-6 || len(got.Variables) != 1 || got.Variables[0].Value != 5 || got.Source == "" {
+		t.Fatalf("preview %+v, %v", got, err)
+	}
+	found := false
+	for _, p := range got.Parameters {
+		if p.Key == key && p.Value == 15 && p.Driven && p.Expression == "3*h" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal(got.Parameters)
+	}
+	check()
+	// An inactive CSV row must pass the same rebuild as in Configure.
+	head := "name,active,var:h,param:" + key + ",suppress:" + fid + "\n"
+	data := head + "基准,false,10,h,false\n加厚,true,5,3*h,false\n"
+	csv, err := s.PreviewConfiguration(cad.DesignChange{Action: "import_csv", CSV: data}, start.DocID, start.Revision)
+	if err != nil || csv.Name != "加厚" || csv.Volume != got.Volume || csv.ConfigurationCount != 2 {
+		t.Fatal(csv, err)
+	}
+	check()
+	for _, bad := range []cad.DesignChange{
+		{Action: "import_csv", CSV: strings.Replace(data, "10,h", "10,h/0", 1)},
+		{Action: "set", Parameters: map[string]string{key: "h+"}},
+		{Action: "set", Parameters: map[string]string{key: "-1"}},
+		{Action: "delete", ID: "default"},
+	} {
+		if _, err := s.PreviewConfiguration(bad, start.DocID, start.Revision); err == nil {
+			t.Fatal("accepted", bad)
+		}
+		check()
+	}
+	for _, bad := range []struct {
+		id       string
+		revision int
+	}{{"other", tab.rev}, {tab.id, tab.rev + 1}, {tab.id, -1}} {
+		if _, err := s.PreviewConfiguration(change, bad.id, bad.revision); err == nil {
+			t.Fatal("unguarded preview", bad)
+		}
+	}
+	tab.edit3DID = "editing"
+	if _, err := s.PreviewConfiguration(change, tab.id, tab.rev); err == nil {
+		t.Fatal("preview in 3D sketch")
+	}
+	if _, err := s.Configure(change, tab.id, tab.rev); err == nil {
+		t.Fatal("commit in 3D sketch")
+	}
+	tab.edit3DID = ""
+	check()
+	actual := designEdit(t, s, change)
+	if math.Abs(actual.reportedVolume()-got.Volume) > 1e-6 || len(tab.undo) != undo+1 || len(tab.redo) != 0 || actual.Revision != start.Revision+1 {
+		t.Fatal("commit differs from trial")
+	}
+	if s.Undo().Design.ActiveID != start.Design.ActiveID {
+		t.Fatal("preview created extra history")
+	}
+}
+
+func TestConfigurationPreviewStaleAndCancelled(t *testing.T) {
+	for _, mode := range []string{"cancel", "switch", "replace"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newSolid()
+			_, id := buildPlateInActivePart(t, s, 10)
+			tab := s.ws.activeTab()
+			start := s.State()
+			change := cad.DesignChange{Action: "set", Parameters: map[string]string{id + ".depth": "20"}}
+			entered, release := make(chan struct{}), make(chan struct{})
+			s.activatePart = func(ctx context.Context, _ *cad.Document, _, _ *cad.BuildResult) error {
+				close(entered)
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			done := make(chan error, 1)
+			go func() { _, err := s.PreviewConfiguration(change, start.DocID, start.Revision); done <- err }()
+			select {
+			case <-entered:
+			case err := <-done:
+				t.Fatal("preview did not enter kernel", err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("preview timeout")
+			}
+			if _, err := s.Configure(change, start.DocID, start.Revision); err == nil {
+				t.Fatal("parallel commit accepted")
+			}
+			fragment := "过期"
+			want := start
+			switch mode {
+			case "switch":
+				if next, err := s.NewDoc("part"); err != nil || next.DocID == start.DocID {
+					t.Fatal("failed to switch tabs", err)
+				}
+			case "replace":
+				want = s.New()
+			default:
+				if s.CancelRebuild(start.DocID, start.Revision+1) || !s.CancelRebuild(start.DocID, start.Revision) {
+					t.Fatal("wrong cancel guard")
+				}
+				fragment = "取消"
+			}
+			close(release)
+			if err := <-done; err == nil || !strings.Contains(err.Error(), fragment) {
+				t.Fatal(err)
+			}
+			if len(s.rebuilds) != 0 || tab.rev != want.Revision || math.Abs(tab.partBuild.ReportedVolume()-want.reportedVolume()) > 1e-6 {
+				t.Fatal("late preview mutated model")
+			}
+		})
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -11,44 +12,120 @@ import (
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
 
-// Configure evaluates the complete table outside the workspace lock. Prevent
-// a late result from replacing a newer edit, even after switching documents.
-func (s *Solid) Configure(change cad.DesignChange, docID string, revision int) (Snapshot, error) {
-	s.mu.Lock()
+// ConfigurationPreview contains only evaluated values. A new row's temporary
+// ID stays private until a successful commit creates it in the real document.
+type ConfigurationPreview struct {
+	DocID              string                `json:"docId"`
+	Revision           int                   `json:"revision"`
+	Name               string                `json:"name"`
+	ConfigurationCount int                   `json:"configurationCount"`
+	Parameters         []cad.DesignParameter `json:"parameters"`
+	Variables          []cad.DesignVariable  `json:"variables"`
+	BodyCount          int                   `json:"bodyCount"`
+	Volume             float64               `json:"volume"`
+	DeltaVolume        float64               `json:"deltaVolume"`
+	Source             string                `json:"source"`
+	Exact              bool                  `json:"exact"`
+	DeltaExact         bool                  `json:"deltaExact"`
+}
+
+type configurationTrial struct {
+	tab    *docTab
+	before *cad.PartCheckpoint
+	doc    *cad.Document
+	build  *cad.BuildResult
+}
+
+// Preview and commit use the same guarded checkpoint and native evaluation.
+// runPartJobLocked releases the workspace lock for the whole trial and rejects
+// a late result even if the user only changed the editing session.
+func (s *Solid) configurationTrialLocked(ctx context.Context, change cad.DesignChange, docID string, revision int, requireExact bool) (*configurationTrial, error) {
 	t, err := s.requirePartTab()
 	if err != nil {
-		s.mu.Unlock()
-		return Snapshot{}, err
+		return nil, err
 	}
-	if t.editID != "" || t.dragSession != nil {
-		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("请先结束草图编辑")
+	if t.editID != "" || t.edit3DID != "" || t.dragSession != nil {
+		return nil, fmt.Errorf("请先结束草图编辑和拖动")
 	}
-	if docID != "" && docID != t.id || revision > 0 && revision != t.rev {
-		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("文档已更改，请重新打开配置")
+	if docID != "" && docID != t.id || revision != 0 && revision != t.rev {
+		return nil, fmt.Errorf("文档已更改，请重新打开配置")
 	}
 	before, err := t.partDoc.Checkpoint()
-	rev := t.rev
-	s.mu.Unlock()
 	if err != nil {
-		return Snapshot{}, err
+		return nil, err
 	}
-	doc, build, err := before.ApplyDesign(change)
+	previous := t.partBuild
+	trial := &configurationTrial{tab: t, before: before}
+	err = s.runPartJobLocked(ctx, t, nil, func(ctx context.Context, activate partActivator) error {
+		doc, build, err := before.ApplyDesign(change)
+		if err != nil {
+			return err
+		}
+		if err := activate(ctx, doc, build, previous); err != nil {
+			return err
+		}
+		trial.doc, trial.build = doc, build
+		return nil
+	})
 	if err != nil {
-		return Snapshot{}, err
+		return nil, err
 	}
+	if requireExact && !verifiedDesignBuild(trial.build) {
+		return nil, fmt.Errorf("配置试算没有通过 OCCT 精确重建")
+	}
+	return trial, nil
+}
+
+func verifiedDesignBuild(b *cad.BuildResult) bool {
+	return b != nil && !b.Retained && b.Error == "" && b.Kernel.Source == "occt" && b.Kernel.Metrics != nil
+}
+
+// PreviewConfiguration evaluates dimensions and volume without changing the document or its undo history.
+func (s *Solid) PreviewConfiguration(change cad.DesignChange, docID string, revision int) (ConfigurationPreview, error) {
 	s.mu.Lock()
-	if s.ws.activeTab() != t || rev != t.rev || t.editID != "" || t.dragSession != nil {
-		s.mu.Unlock()
-		return Snapshot{}, fmt.Errorf("模型已更改，已丢弃过期的配置试算")
+	defer s.mu.Unlock()
+	return s.previewConfigurationLocked(context.Background(), change, docID, revision, false)
+}
+
+func (s *Solid) previewConfigurationLocked(ctx context.Context, change cad.DesignChange, docID string, revision int, requireExact bool) (ConfigurationPreview, error) {
+	trial, err := s.configurationTrialLocked(ctx, change, docID, revision, requireExact)
+	if err != nil {
+		return ConfigurationPreview{}, err
 	}
-	if err = s.activateTrialLocked(t, doc, build, false); err != nil {
+	t, b := trial.tab, trial.build
+	state := trial.doc.DesignState()
+	volume := b.ReportedVolume()
+	out := ConfigurationPreview{
+		DocID: t.id, Revision: t.rev, ConfigurationCount: len(state.Configurations),
+		Parameters: state.Parameters, Variables: state.Variables,
+		BodyCount: len(b.Bodies), Volume: volume, DeltaVolume: volume - t.partBuild.ReportedVolume(),
+		Source: b.Kernel.Source, Exact: verifiedDesignBuild(b), DeltaExact: verifiedDesignBuild(b) && verifiedDesignBuild(t.partBuild),
+	}
+	for _, row := range state.Configurations {
+		if row.ID == state.ActiveID {
+			out.Name = row.Name
+			break
+		}
+	}
+	return out, nil
+}
+
+// Configure commits a checked configuration as one undoable edit.
+func (s *Solid) Configure(change cad.DesignChange, docID string, revision int) (Snapshot, error) {
+	s.mu.Lock()
+	return s.configureAndUnlock(context.Background(), change, docID, revision, false)
+}
+
+// Enter with the workspace locked. Release it after committing or on error.
+func (s *Solid) configureAndUnlock(ctx context.Context, change cad.DesignChange, docID string, revision int, requireExact bool) (Snapshot, error) {
+	trial, err := s.configurationTrialLocked(ctx, change, docID, revision, requireExact)
+	if err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err
 	}
-	t.pushFrame(t.frameWithPart(before, "修改零件配置"))
-	t.partDoc, t.partBuild = doc, build
+	t := trial.tab
+	t.pushFrame(t.frameWithPart(trial.before, "修改零件配置"))
+	t.partDoc, t.partBuild = trial.doc, trial.build
 	t.syncDirty()
 	t.rev++
 	t.bodyRev++

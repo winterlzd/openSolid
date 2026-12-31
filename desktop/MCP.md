@@ -1988,6 +1988,21 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 向 `workspace` 传 `action=configure` 和 `params`。其中 `action` 支持 `create`（按 `name` 复制并激活）、`set`（修改活动配置）、`activate`、`delete`（按 `id`）、`rename`、`import_csv`。参数值和变量表达式均为字符串。设置变量为空串可删除变量，参数改成普通数值可解除方程驱动。变量可相互引用，循环、除零或无解会拒绝提交。
 
+在修改前可以调用 `inspect`，把拟提交的 `params` 原样放在 `params.change`，设置 `what=design`、`kind=preview`。下面用[月牙与随动量柱](testdata/advanced/crescent-stop.osd)的「外扩」配置试算。`id` 只筛选结果，不限制一起求值的参数。
+
+```json
+{"what":"design","kind":"preview","id":"f12","params":{
+  "requireExact":true,
+  "change":{"action":"set","parameters":{
+    "f12.radiusA":"11","f12.radiusB":"9.5","f12.centerDistance":"13.2"
+  }}
+}}
+```
+
+成功时 `preview=true`、`committed=false`。`name` 和 `configurationCount` 描述试算后的配置。返回的 `docId` 与 `revision` 属于**当前未修改的文档**。这次结果应有两个实体，`volume` 约为 1708.183038 mm³，`deltaVolume` 约为 +404.788080 mm³。`exact` 说明试算体积是否经过 OCCT 重建验证，`deltaExact` 要求原件与试算件都通过。`source` 标明试算来源。可用 `start` 和 `limit` 分页，每次需保留完整变更和原文档的修订条件。无临时配置 ID、原始网格或撤销记录。试算 `import_csv` 时使用 `change.csv` 提供表格内容。
+
+要提交，调用 `workspace`，传 `action=configure`、`params=<上述 change>`、`docId` 和 `ifRevision=<上述 revision>`。试算与提交都可使用 `$last.depth`、`$pt1.z`、`$rp.offset` 等键。若要求精确重建，在两次调用都传 `requireExact=true`（提交时放在顶层）。这一检查只作用于本次操作。文档已处于严格模式时，省略该选项也会执行严格检查。`$opN` 只在 `build_part` 中有效。
+
 例如将下面的参数交给 `build_part`。原来两圆相距 12 mm，若单独把 A 半径改成 30 mm，会暂时失去交点。通过一个配置操作把两个半径和圆心距分别改成 30、22、26 mm，可以直接得到合法轮廓。
 
 ```json

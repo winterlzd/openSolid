@@ -414,12 +414,58 @@ async function datumLimits() {
   await row.fill("-4");
   await search.fill("10+2");
   assert.equal(await row.inputValue(),"10+2");
+  const preview = dialog.locator("[data-preview]");
+  const result = dialog.locator("[data-trial]");
+  const visibleValue = dialog.locator(".design-params label:visible output");
+  await preview.click();
+  await result.waitFor();
+  assert.match(await result.innerText(),/OCCT/);
+  assert.match(await result.locator("[data-trial-volume]").innerText(),/480 mm³/);
+  assert.match(await result.locator("[data-trial-delta]").innerText(),/\+160 mm³/);
+  assert.equal(await visibleValue.innerText(),"8 → 12 mm");
+  await search.fill(plane.id + ".offset");
+  assert.equal(await visibleValue.innerText(),"6 → -4 mm");
+  assert.equal(await result.isVisible(),true);
+  assert.equal((await rpc("State")).revision,undone.revision);
+  await row.fill("1/0");
+  assert.equal(await result.isVisible(),false);
+  assert.equal(await visibleValue.innerText(),"6 mm");
+  await preview.click();
+  await dialog.locator("[data-preview]:enabled").waitFor();
+  assert.ok(await dialog.locator("[role=alert]").innerText());
+  assert.equal((await rpc("State")).revision,undone.revision);
+  await row.fill("-4");
+
+  // Hold a real reply until the next edit. A stale trial must not replace
+  // the edited value, even if the final expression is also valid.
+  let resume;
+  const pause = new Promise(resolve => { resume=resolve; });
+  await page.route("**/rpc/Solid.PreviewConfiguration",async route=>{
+    const response=await route.fetch();
+    await pause;
+    await route.fulfill({response});
+  },{times:1});
+  await preview.click();
+  assert.equal(await submit.isDisabled(),true);
+  await row.fill("-3");
+  resume();
+  await dialog.locator("[data-preview]:enabled").waitFor();
+  assert.equal(await result.isVisible(),false);
+  assert.equal(await row.inputValue(),"-3");
+  await row.fill("-4");
   await submit.click();
   await dialog.waitFor({state:"detached"});
   const configured = await rpc("State");
   assert.ok(Math.abs(configured.volume-480)<1e-5);
   assert.equal(configured.refPlanes[0].origin.z,8);
   assert.equal(configured.kernel.source,"occt");
+  assert.equal(configured.revision,undone.revision+1);
+  await page.click('#panel-config [data-action="import_csv"]');
+  await preview.click();
+  await result.waitFor();
+  assert.match(await result.innerText(),/按参考点加高/);
+  await dialog.locator("[data-cancel]").first().click();
+  assert.equal((await rpc("State")).revision,configured.revision);
   await page.click('#panel-config [data-action="set"]');
   await dialog.locator("[data-driven]").check();
   assert.equal(await row.count(),1);

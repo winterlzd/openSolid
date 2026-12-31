@@ -680,7 +680,8 @@ class OpenSolidClient:
         elif effective_track and is_mutating and not is_doc_switch and self._revision is not None:
             payload.setdefault("ifRevision", self._revision)
             sent_if_revision = int(payload["ifRevision"])
-            if self.send_doc_guard and name in ("assembly", "drawing", "build_part", "manage_feature", "ref_geom"):
+            config_edit = name == "workspace" and str(payload.get("action", "")).strip().lower() == "configure"
+            if self.send_doc_guard and (config_edit or name in ("assembly", "drawing", "build_part", "manage_feature", "ref_geom")):
                 if self._doc_id:
                     payload.setdefault("docId", self._doc_id)
                 if name in ("assembly", "drawing"):
@@ -781,6 +782,49 @@ class OpenSolidClient:
         args.update(extra)
         res = self.call_tool("workspace", args, if_revision=if_revision)
         return res if isinstance(res, dict) else {"result": res}
+
+    def preview_configuration(
+        self,
+        change: Mapping[str, Any],
+        *,
+        require_exact: bool = False,
+        doc_id: str | None = None,
+        if_revision: int | None = None,
+        id: str | None = None,
+        start: int | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate a design change on a copy of the active part (Desktop 3.7+).
+
+        The returned docId and revision identify the unchanged source. Pass
+        both to configure() when committing, even after intervening queries.
+        Volume and deltaVolume are in cubic millimetres.
+        """
+        result = self.inspect(
+            "design", kind="preview", id=id, start=start, limit=limit,
+            doc_id=doc_id, if_revision=if_revision,
+            params={"change": dict(change), "requireExact": require_exact},
+        )
+        # Older servers may ignore kind and return the current design table.
+        if result.get("preview") is not True or result.get("committed") is not False:
+            raise ToolError("inspect", "Configuration previews require openSolid Desktop 3.7 or later")
+        if require_exact and result.get("exact") is not True:
+            raise ToolError("inspect", "OCCT did not verify this configuration")
+        return result
+
+    def configure(
+        self,
+        change: Mapping[str, Any],
+        *,
+        require_exact: bool = False,
+        doc_id: str | None = None,
+        if_revision: int | None | object = _UNSET,
+    ) -> dict[str, Any]:
+        """Commit a design change as one undoable edit (Desktop 3.7+)."""
+        return self.workspace(
+            "configure", params=change, doc_id=doc_id, if_revision=if_revision,
+            requireExact=require_exact,
+        )
 
     def select(
         self,

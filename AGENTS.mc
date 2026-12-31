@@ -2,6 +2,11 @@
 
 更新于 2027-01-01。开发、构建、缓存和平台约定见 [AGENTS.md](AGENTS.md)。本文件区分当前能力、实际验证和剩余问题。
 
+## 2027-01-01 配置试算
+
+- 配置对话框、MCP 的 `inspect what=design kind=preview` 和 Python 的 `preview_configuration` 可检查未提交的参数、压缩及 CSV 变更。试算与提交共用一份重建逻辑，试算不会把新配置的临时 ID 写入客户端。
+- 取消、替换当前零件、切换标签、过期提交以及未通过严格重建的处理有独立回归。MCP 试算和提交都接受 `$last`、`$ptN`、`$rpN` 和单次 `requireExact`。体积差只有在两次重建都由 OCCT 验证时才标为精确。
+
 ## 2027-01-01 参考几何显示与命名
 
 - 基准面和轴从文档读出隐藏状态，视口和树共用同一份快照。四类参考几何的显示开关可撤销、重做。MCP `manage_feature` 可按 `inspect references` 的种类和 ID 更名或显隐。

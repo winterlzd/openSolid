@@ -695,6 +695,27 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(self.state.calls[-1]["arguments"]["params"],
                              {"bodyIndices": [0], "docId": "doc-1", "ifRevision": 2})
 
+    def test_configuration_preview_and_commit_guard(self) -> None:
+        change = {"action": "set", "parameters": {"$last.depth": "10mm"}}
+        with OpenSolidClient(self.mcp_url) as client:
+            client.inspect()
+            # A server predating 3.7 returns the live table for unknown kinds.
+            with self.assertRaisesRegex(ToolError, "3.7"):
+                client.preview_configuration(change, id="$last", start=0, limit=1, require_exact=True,
+                                             doc_id="doc-1", if_revision=1)
+            self.assertEqual(self.state.calls[-1]["arguments"], {
+                "what": "design", "kind": "preview", "id": "$last", "start": 0, "limit": 1,
+                "params": {"change": change, "requireExact": True}, "docId": "doc-1", "ifRevision": 1,
+            })
+            client.configure(change, require_exact=True)
+            self.assertEqual(self.state.calls[-1]["arguments"], {
+                "action": "configure", "params": change, "docId": "doc-1", "ifRevision": 1, "requireExact": True,
+            })
+            client.configure(change, if_revision=None)
+            self.assertNotIn("ifRevision", self.state.calls[-1]["arguments"])
+            self.assertNotIn("docId", self.state.calls[-1]["arguments"])
+            self.assertNotIn("requireExact", change)
+
     def test_numeric_views_and_preview_preserve_live_guard(self) -> None:
         with OpenSolidClient(self.mcp_url) as client:
             client.inspect()

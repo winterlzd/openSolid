@@ -14761,3 +14761,89 @@ func TestMCPReferenceVisibility(t *testing.T) {
 		t.Fatal("visibility changed geometry or identity", st.Sketches)
 	}
 }
+
+func TestMCPConfigurationPreview(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("ref_geom", obj{"action": "point", "kind": "xyz", "origin": []int{3, 4, 5}})
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 20, "height": 12, "depth": 4})
+	start := s.State()
+	change := obj{"action": "create", "name": "preview", "variables": obj{"h": "10mm", "t": "5"}, "parameters": obj{"$last.depth": "h", "$pt.z": "h+t"}}
+	args := obj{"what": "design", "kind": "preview", "id": "$pt", "limit": 1, "params": obj{"change": change}, "requireExact": exchange.Available(), "docId": start.DocID, "ifRevision": start.Revision}
+	tab := s.ws.activeTab()
+	undo := len(tab.undo)
+	trial := c.mustTool("inspect", args)
+	if trial["committed"] != false || trial["preview"] != true || trial["docId"] != start.DocID || num(trial, "revision") != float64(start.Revision) || trial["name"] != "preview" || num(trial, "configurationCount") != 2 ||
+		trial["activeId"] != nil || trial["configurations"] != nil || trial["intent"] != nil || num(trial, "bodyCount") != 1 || math.Abs(num(trial, "volume")-2400) > 1e-6 || math.Abs(num(trial, "deltaVolume")-1440) > 1e-6 ||
+		num(trial, "nextStart") != 1 || num(trial, "parameterCount") != 3 || num(trial, "variableCount") != 2 {
+		t.Fatal(trial)
+	}
+	if exchange.Available() && (trial["exact"] != true || trial["deltaExact"] != true || trial["source"] != "occt") {
+		t.Fatal(trial)
+	}
+	args["start"] = 2
+	last := c.mustTool("inspect", args)
+	p := last["parameters"].([]any)[0].(obj)
+	if last["truncated"] != false || len(last["variables"].([]any)) != 0 || p["key"] != start.Datums[0].ID+".z" || num(p, "value") != 15 || p["expression"] != "h+t" {
+		t.Fatal(last)
+	}
+	for _, bad := range []obj{
+		{"what": "design", "kind": "preview"},
+		{"what": "design", "kind": "preview", "change": obj{"action": "set", "paramters": obj{"$last.depth": "5"}}},
+		{"what": "design", "kind": "preview", "change": obj{"action": "set", "parameters": obj{"$last.depth": "0"}}},
+		{"what": "design", "kind": "preview", "change": obj{"action": "set", "parameters": obj{"$last.depth": "5", start.Features[0].ID + ".depth": "9"}}},
+		{"what": "design", "kind": "preview", "change": change, "docId": "wrong"},
+		{"what": "design", "kind": "preview", "change": change, "ifRevision": start.Revision + 1},
+		{"what": "design", "change": change}, {"what": "summary", "change": change},
+	} {
+		if _, failed, _ := c.callTool("inspect", bad); !failed {
+			t.Fatal("accepted", bad)
+		}
+	}
+	if tab.rev != start.Revision || len(tab.undo) != undo || len(s.State().Design.Configurations) != 1 || s.State().Datums[0].Pos.Z != 5 {
+		t.Fatal("trial committed")
+	}
+	commit := obj{"action": "configure", "params": change, "requireExact": exchange.Available(), "docId": trial["docId"], "ifRevision": trial["revision"]}
+	actual := c.mustTool("workspace", commit)
+	if num(actual, "volume") != 2400 || tab.rev != start.Revision+1 || len(tab.undo) != undo+1 || s.State().Datums[0].Pos.Z != 15 {
+		t.Fatal(actual)
+	}
+	if _, failed, _ := c.callTool("inspect", args); !failed {
+		t.Fatal("stale page")
+	}
+	if _, failed, _ := c.callTool("workspace", commit); !failed {
+		t.Fatal("stale commit")
+	}
+	if s.Undo().Datums[0].Pos.Z != 5 {
+		t.Fatal("undo did not restore datum")
+	}
+}
+
+func TestMCPConfigurationPreviewExactGuard(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 20, "height": 12, "depth": 4})
+	s.activatePart = func(_ context.Context, _ *cad.Document, b, _ *cad.BuildResult) error {
+		b.Kernel = cad.KernelStatus{Source: "mesh"}
+		return nil
+	}
+	start := s.State()
+	change := obj{"action": "set", "parameters": obj{"$last.depth": "2"}}
+	probe := obj{"what": "design", "kind": "preview", "change": change}
+	mesh := c.mustTool("inspect", probe)
+	if mesh["exact"] != false || mesh["deltaExact"] != false || mesh["source"] != "mesh" || math.Abs(num(mesh, "volume")-480) > 1e-6 {
+		t.Fatal(mesh)
+	}
+	probe["requireExact"] = true
+	if _, failed, _ := c.callTool("inspect", probe); !failed {
+		t.Fatal("mesh-only preview passed exact check")
+	}
+	if _, failed, _ := c.callTool("workspace", obj{"action": "configure", "params": change, "requireExact": true}); !failed {
+		t.Fatal("mesh-only commit passed exact check")
+	}
+	if s.State().Revision != start.Revision || s.State().Volume != start.Volume {
+		t.Fatal("failed exact edit committed")
+	}
+}

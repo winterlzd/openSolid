@@ -1,4 +1,12 @@
 {
+  "试算": ["Preview", "試算"],
+  "编辑前 → 试算值": ["Current → preview", "変更前 → 試算値"],
+  "无实体": ["No solids", "ソリッドなし"],
+  "实体数": ["Bodies", "ボディ数"],
+  "估算": ["Estimate", "概算"],
+  "配置试算没有通过 OCCT 精确重建": ["OCCT could not verify the configuration.", "OCCT で構成を検証できませんでした。"],
+  "文档已更改，请重新打开配置": ["The document has changed. Reopen the configuration.", "文書が変更されました。構成を開き直してください。"],
+  "请先结束草图编辑和拖动": ["Finish sketch editing and dragging first.", "スケッチ編集とドラッグを終了してください。"],
   "圆 A 半径": ["Radius A", "円 A の半径"],
   "圆 B 半径": ["Radius B", "円 B の半径"],
   "圆心距": ["Center distance", "中心間距離"],

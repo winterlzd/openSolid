@@ -3053,6 +3053,7 @@ function renderLeftPanels() {
         vp.setSelection([]);
         apply(next);
       },
+      preview: input => Solid.previewConfiguration(input, docId, revision),
       currentCSV: () => Solid.designTableCSV(),
       openCSV: () => Solid.readDesignTable(),
       async exportCSV() {
