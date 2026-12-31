@@ -14,6 +14,7 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <gp_Cone.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Elips.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Pnt.hxx>
@@ -26,27 +27,52 @@
 
 namespace opensolid_desktop {
 namespace {
-// OCCT's Boolean section has an analytic 3D ellipse but an approximate
+// OCCT's Boolean section can have an analytic 3D conic and an approximate
 // pcurve. STEP does not carry the individual B-Rep edge tolerances. A
 // reader can therefore reject a valid conic at the default 1e-7 mm.
 // Fit in millimetres and recheck the transmitted curve at each span.
 constexpr double maxGap = 1.e-9;
 
-class ConeSection final : public AdvApprox_EvaluatorFunction {
+class ConicSection final : public AdvApprox_EvaluatorFunction {
 public:
-    ConeSection(const BRepAdaptor_Curve &curve, const BRepAdaptor_Surface &surface,
-                const Handle(Geom2d_Curve) &original)
-        : curve(curve), surface(surface), original(original), cone(surface.Cone()),
-          origin(original->Value(curve.FirstParameter())) {
-        const auto ellipse = curve.Ellipse();
-        // |dS/du| is the distance to the axis. Bound it over the whole
-        // ellipse, so the angular coordinate cannot dominate the 3D error.
-        scale = gp_Lin(cone.Axis()).Distance(ellipse.Location()) + ellipse.MajorRadius();
+    ConicSection(const BRepAdaptor_Curve &curve, const BRepAdaptor_Surface &surface,
+                 const Handle(Geom2d_Curve) &original)
+        : curve(curve), surface(surface), original(original),
+          origin(original->Value(curve.FirstParameter())),
+          cylindrical(surface.GetType() == GeomAbs_Cylinder) {
+        // |dS/du| is the distance to the axis. Bound it on the entire
+        // finite trim so an angular residual cannot dominate the 3D error.
+        if (cylindrical) {
+            cylinder = surface.Cylinder();
+            scale = cylinder.Radius();
+            return;
+        }
+        cone = surface.Cone();
+        const gp_Lin axis(cone.Axis());
+        if (curve.GetType() == GeomAbs_Ellipse) {
+            const auto ellipse = curve.Ellipse();
+            scale = axis.Distance(ellipse.Location()) + ellipse.MajorRadius();
+            return;
+        }
+        // A finite hyperbolic or parabolic arc is a rational quadratic.
+        // Its middle control point is the intersection of the endpoint
+        // tangents, with positive weight cosh(half) or 1 respectively.
+        // Bound the distance to the axis on this control triangle, even
+        // when the centre of a shallow hyperbola is very far away.
+        gp_Pnt start;
+        gp_Vec tangent;
+        curve.D1(curve.FirstParameter(), start, tangent);
+        const double half = (curve.LastParameter() - curve.FirstParameter()) * .5;
+        const double step = curve.GetType() == GeomAbs_Hyperbola ? std::tanh(half) : half;
+        const auto control = start.Translated(tangent * step);
+        scale = std::max({axis.Distance(start), axis.Distance(control),
+                          axis.Distance(curve.Value(curve.LastParameter()))});
     }
 
     gp_Pnt2d project(const gp_Pnt &point, double t) const {
         double u, v;
-        ElSLib::Parameters(cone, point, u, v);
+        if (cylindrical) ElSLib::Parameters(cylinder, point, u, v);
+        else ElSLib::Parameters(cone, point, u, v);
         // Keep the original sheet of the periodic surface, including a
         // full-turn bore whose coincident endpoints have different U.
         const double period = surface.UPeriod();
@@ -66,7 +92,7 @@ public:
             result[0] = (uv.X() - origin.X()) * scale;
             result[1] = uv.Y() - origin.Y();
         } else {
-            // The two conical isoparametric tangents are orthogonal.
+            // The isoparametric tangents on either surface are orthogonal.
             gp_Vec du, dv;
             surface.D1(uv.X(), uv.Y(), p, du, dv);
             if (du.SquareMagnitude() <= Precision::SquareConfusion()) return;
@@ -77,6 +103,7 @@ public:
     }
 
     Handle(Geom2d_Curve) refine(double first, double last) {
+        if (!std::isfinite(scale) || scale <= Precision::Confusion()) return {};
         double gap = 0;
         for (int i = 0; i <= 32; ++i) {
             const double t = first + (last - first) * i / 32.;
@@ -85,7 +112,7 @@ public:
             // Leave unrelated, inexact imported sections and singular
             // charts alone. Never move a 3D edge onto a different support.
             if (!(p.Distance(surface.Value(uv.X(), uv.Y())) <= maxGap) ||
-                std::abs(cone.RefRadius() + uv.Y() * std::sin(cone.SemiAngle())) <= Precision::Confusion())
+                (!cylindrical && std::abs(cone.RefRadius() + uv.Y() * std::sin(cone.SemiAngle())) <= Precision::Confusion()))
                 return {};
             const auto old = original->Value(t);
             gap = std::max(gap, p.Distance(surface.Value(old.X(), old.Y())));
@@ -96,7 +123,7 @@ public:
         tol->Init(maxGap / 10);
         AdvApprox_ApproxAFunction fit(0, 1, 0, {}, tol, {}, first, last, GeomAbs_C1, 12, 128, *this);
         if (!fit.IsDone() || !fit.HasResult())
-            throw std::runtime_error("STEP conical section approximation failed");
+            throw std::runtime_error("STEP conic section approximation failed");
         TColgp_Array1OfPnt2d poles(1, fit.NbPoles());
         fit.Poles2d(1, poles);
         for (int i = 1; i <= poles.Length(); ++i) {
@@ -111,7 +138,7 @@ public:
                 const double t = a + (b - a) * i / 32.;
                 const auto uv = pc->Value(t);
                 if (!(curve.Value(t).Distance(surface.Value(uv.X(), uv.Y())) <= maxGap))
-                    throw std::runtime_error("STEP conical section exceeds the 3D error bound");
+                    throw std::runtime_error("STEP conic section exceeds the 3D error bound");
             }
         }
         return pc;
@@ -121,8 +148,10 @@ private:
     const BRepAdaptor_Curve &curve;
     const BRepAdaptor_Surface &surface;
     const Handle(Geom2d_Curve) &original;
-    const gp_Cone cone;
     const gp_Pnt2d origin;
+    const bool cylindrical;
+    gp_Cone cone;
+    gp_Cylinder cylinder;
     double scale;
 };
 } // namespace
@@ -134,19 +163,24 @@ TopoDS_Shape prepareSTEPShape(const TopoDS_Shape &shape) {
         const auto &face = TopoDS::Face(faces.Current());
         if (!BRep_Tool::IsGeometric(face)) continue;
         BRepAdaptor_Surface surface(face, false);
-        if (surface.GetType() != GeomAbs_Cone) continue;
+        const bool cone = surface.GetType() == GeomAbs_Cone;
+        if (!cone && surface.GetType() != GeomAbs_Cylinder) continue;
         for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
             const auto &edge = TopoDS::Edge(edges.Current());
             if (!BRep_Tool::IsGeometric(edge) || BRep_Tool::Degenerated(edge) ||
-                BRep_Tool::IsClosed(edge, face) || !BRep_Tool::SameParameter(edge) ||
-                !BRep_Tool::SameRange(edge)) continue;
+                !BRep_Tool::SameParameter(edge) || !BRep_Tool::SameRange(edge)) continue;
             BRepAdaptor_Curve curve(edge);
-            if (!curve.Is3DCurve() || curve.GetType() != GeomAbs_Ellipse) continue;
+            if (!curve.Is3DCurve()) continue;
+            const auto kind = curve.GetType();
+            if (kind != GeomAbs_Ellipse &&
+                !(cone && (kind == GeomAbs_Hyperbola || kind == GeomAbs_Parabola))) continue;
+            if (BRep_Tool::IsClosed(edge, face)) continue;
             double first, last;
             const auto original = BRep_Tool::CurveOnSurface(edge, face, first, last);
-            if (original.IsNull() || !(first < last) || first != curve.FirstParameter() ||
-                last != curve.LastParameter()) continue;
-            const auto pc = ConeSection(curve, surface, original).refine(first, last);
+            if (original.IsNull() || !(first < last) ||
+                Precision::IsInfinite(first) || Precision::IsInfinite(last) ||
+                first != curve.FirstParameter() || last != curve.LastParameter()) continue;
+            const auto pc = ConicSection(curve, surface, original).refine(first, last);
             if (pc.IsNull()) continue;
 
             // Copy only the topology, lazily. Keep the original analytic

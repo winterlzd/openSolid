@@ -24,6 +24,11 @@ func checkSTEPConics(t *testing.T, data []byte, want int) {
 // on distinct cones and with the same 3D ellipse. Check every incidence.
 func checkSTEPConicEdges(t *testing.T, data []byte, wantRims, wantJoints int) {
 	t.Helper()
+	checkSTEPSections(t, data, "ELLIPSE", "CONICAL_SURFACE", wantRims, wantJoints)
+}
+
+func checkSTEPSections(t *testing.T, data []byte, curveType, wallType string, wantRims, wantJoints int) {
+	t.Helper()
 	entities := map[string]string{}
 	text := strings.Join(strings.Fields(string(data)), "")
 	for _, m := range regexp.MustCompile(`(#\d+)=([^;]+);`).FindAllStringSubmatch(text, -1) {
@@ -70,7 +75,7 @@ func checkSTEPConicEdges(t *testing.T, data []byte, wantRims, wantJoints int) {
 		return o, x, z.Cross(x), z
 	}
 
-	type support struct{ id, ellipse, cone, plane, pc string }
+	type support struct{ id, conic, wall, plane, pc string }
 	var checks []support
 	rims, joints := 0, 0
 	for id, e := range entities {
@@ -78,11 +83,11 @@ func checkSTEPConicEdges(t *testing.T, data []byte, wantRims, wantJoints int) {
 			continue
 		}
 		ids := refs.FindAllString(e, -1)
-		if len(ids) == 0 || !strings.HasPrefix(entities[ids[0]], "ELLIPSE(") {
+		if len(ids) == 0 || !strings.HasPrefix(entities[ids[0]], curveType+"(") {
 			continue
 		}
 		if len(ids) != 3 {
-			t.Fatal("incomplete elliptic STEP edge", id)
+			t.Fatal("incomplete STEP conic edge", id)
 		}
 		n, plane := len(checks), ""
 		for _, p := range ids[1:] {
@@ -90,36 +95,57 @@ func checkSTEPConicEdges(t *testing.T, data []byte, wantRims, wantJoints int) {
 			switch {
 			case strings.HasPrefix(entities[pair[0]], "PLANE("):
 				plane = pair[0]
-			case strings.HasPrefix(entities[pair[0]], "CONICAL_SURFACE("):
-				checks = append(checks, support{id: id, ellipse: ids[0], cone: pair[0], pc: links(pair[1], 2)[0]})
+			case strings.HasPrefix(entities[pair[0]], wallType+"("):
+				checks = append(checks, support{id: id, conic: ids[0], wall: pair[0], pc: links(pair[1], 2)[0]})
 			}
 		}
 		switch {
 		case plane != "" && len(checks) == n+1:
 			rims++
 			checks[n].plane = plane
-		case plane == "" && len(checks) == n+2 && checks[n].cone != checks[n+1].cone:
+		case plane == "" && len(checks) == n+2 && checks[n].wall != checks[n+1].wall:
 			joints++
 		default:
-			t.Fatal("lost ellipse supports", id)
+			t.Fatal("lost conic supports", id)
 		}
 	}
 	if rims != wantRims || joints != wantJoints {
 		t.Fatalf("found %d STEP rims and %d conic joints, expected %d and %d", rims, joints, wantRims, wantJoints)
 	}
 	for _, c := range checks {
-		id, ellipse, cone, pc := c.id, c.ellipse, c.cone, c.pc
+		id, conic, wall, pc := c.id, c.conic, c.wall, c.pc
 		if !strings.HasPrefix(entities[pc], "B_SPLINE_CURVE_WITH_KNOTS(") {
-			t.Fatal("lost cone pcurve", id)
+			t.Fatal("lost conic pcurve", id)
 		}
-		center, ex, ey, _ := frame(links(ellipse, 1)[0])
-		radii := tuple(ellipse, 2)
-		origin, x, y, z := frame(links(cone, 1)[0])
+		center, ex, ey, _ := frame(links(conic, 1)[0])
+		var conicPoint func(float64) cad.Vec3
+		if curveType == "PARABOLA" {
+			f := tuple(conic, 1)[0]
+			conicPoint = func(u float64) cad.Vec3 {
+				return center.Add(ex.Scale(u * u / (4 * f))).Add(ey.Scale(u))
+			}
+		} else {
+			radii := tuple(conic, 2)
+			conicPoint = func(u float64) cad.Vec3 {
+				sine, cosine := math.Sincos(u)
+				if curveType == "HYPERBOLA" {
+					sine, cosine = math.Sinh(u), math.Cosh(u)
+				}
+				return center.Add(ex.Scale(radii[0] * cosine)).Add(ey.Scale(radii[1] * sine))
+			}
+		}
+		origin, x, y, z := frame(links(wall, 1)[0])
 		var base, normal cad.Vec3
 		if c.plane != "" {
 			base, _, _, normal = frame(links(c.plane, 1)[0])
 		}
-		spec := tuple(cone, 2)
+		var radius, slope float64
+		if wallType == "CYLINDRICAL_SURFACE" {
+			radius = tuple(wall, 1)[0]
+		} else {
+			spec := tuple(wall, 2)
+			radius, slope = spec[0], math.Tan(spec[1])
+		}
 
 		groups := args.FindAllStringSubmatch(entities[pc], -1)
 		if len(groups) != 3 {
@@ -175,15 +201,15 @@ func checkSTEPConicEdges(t *testing.T, data []byte, wantRims, wantJoints int) {
 				uv := work[degree]
 				// ISO 10303-42 cone v is the axial coordinate. OCCT's in-memory
 				// v measures distance along the generator instead.
-				radius := spec[0] + uv.Y*math.Tan(spec[1])
-				q := origin.Add(x.Scale(radius * math.Cos(uv.X))).Add(y.Scale(radius * math.Sin(uv.X))).Add(z.Scale(uv.Y))
-				p := center.Add(ex.Scale(radii[0] * math.Cos(u))).Add(ey.Scale(radii[1] * math.Sin(u)))
+				r := radius + uv.Y*slope
+				q := origin.Add(x.Scale(r * math.Cos(uv.X))).Add(y.Scale(r * math.Sin(uv.X))).Add(z.Scale(uv.Y))
+				p := conicPoint(u)
 				gap = math.Max(gap, p.Dist(q))
 				planeGap = math.Max(planeGap, math.Abs(p.Sub(base).Dot(normal)))
 			}
 		}
 		if !(gap <= 2e-9 && planeGap <= 1e-11) {
-			t.Errorf("STEP %s: ellipse %s to cone pcurve %s %.9g mm, plane %.9g mm", id, ellipse, pc, gap, planeGap)
+			t.Errorf("STEP %s: %s %s to %s pcurve %s %.9g mm, plane %.9g mm", id, curveType, conic, wallType, pc, gap, planeGap)
 		}
 	}
 }
@@ -218,5 +244,86 @@ func TestNativeSTEPConicSlot(t *testing.T) {
 			assertRelNear(t, "XDE slot volume", rep.Readback.Volume, 2*(80000+vol), 1e-7)
 			checkSTEPConics(t, buf.Bytes(), 2)
 		})
+	}
+}
+
+// These drafts produce exact hyperbolic joints but previously reached
+// 2.2e-7 mm discrepancy on both cones after a STEP exchange.
+func TestNativeSTEPHyperbolicLens(t *testing.T) {
+	requireOCCT(t)
+	for _, k := range []float64{-.605, .65} {
+		d := nativeLens(t, false)
+		d.Sketches[0].Plane = cad.PlaneXY()
+		d.Features[0].Draft = math.Atan(k) * 180 / math.Pi
+		p, err := d.ExactHistory(d.Rebuild())
+		if err != nil || len(p.Steps) != 1 || p.Steps[0].Values[0] != 15 {
+			t.Fatalf("lens plan: %v", err)
+		}
+		var out bytes.Buffer
+		report, err := Evaluate(p, "step", &out)
+		if err != nil || report.Readback == nil || report.Readback.Solids != 1 || report.Readback.Planes != 2 || report.Readback.Faces != 4 {
+			t.Fatalf("lens STEP: %v %+v", err, report.Readback)
+		}
+		assertRelNear(t, "lens STEP", report.Readback.Volume, lensVolume(10, 6, k, 5), 1e-7)
+		checkSTEPSections(t, out.Bytes(), "HYPERBOLA", "CONICAL_SURFACE", 0, 2)
+	}
+}
+
+// No draft is involved. A tilted cap cuts two cylindrical half-walls.
+// Rotate the plane about Z in the second fixture to move the trim seam.
+func TestNativeSTEPCylindricalRims(t *testing.T) {
+	requireOCCT(t)
+	for _, tc := range []struct{ r, g, angle float64 }{{1, 2, 0}, {5.8, 1, .6}} {
+		h := 1.3 * tc.r * (1 + tc.g)
+		d, _, _, _ := makeInclinedDraft(t, "offset", h, tc.g)
+		sin, cos := math.Sincos(tc.angle)
+		pl := &d.Sketches[0].Plane
+		pl.XDir, pl.YDir = cad.V3(cos, -sin, 0), cad.V3(sin, cos, -tc.g).Unit()
+		s, f := d.Sketches[1], d.Features[1]
+		f.ContourIDs, f.Draft = nil, 0
+		s.Entities = []*cad.Entity{{ID: "outer", Kind: cad.EntityCircle, Radius: tc.r, Pts: []cad.Vec2{{}}}}
+		p, err := d.ExactHistory(d.Rebuild())
+		if err != nil || len(p.Steps) != 2 || p.Steps[1].Values[0] != 8 {
+			t.Fatalf("cylinder plan: %v", err)
+		}
+		var out bytes.Buffer
+		report, err := Evaluate(p, "step", &out)
+		if err != nil || report.Readback == nil || report.Readback.Solids != 2 || report.Readback.Cylinders != 2 || report.Readback.Faces != 10 {
+			t.Fatalf("cylinder STEP: %v %+v", err, report.Readback)
+		}
+		assertRelNear(t, "cylinder STEP", report.Readback.Volume, 80000+math.Pi*tc.r*tc.r*h, 1e-7)
+		checkSTEPSections(t, out.Bytes(), "ELLIPSE", "CYLINDRICAL_SURFACE", 2, 0)
+	}
+}
+
+// The moving chord y=-k*z of a half-lens meets its tapered disks on
+// two parabolas. The remaining two-cone junction is one hyperbolic arc.
+// Reference volumes integrate 2*(sqrt((10+k*z)²-y²)-6) between that
+// chord and the junction y=sqrt((10+k*z)²-36), from z=0 to z=5.
+func TestNativeSTEPParabolicRims(t *testing.T) {
+	requireOCCT(t)
+	for _, tc := range []struct{ k, volume float64 }{{-.5, 97.25697497206231}, {.8, 584.3423294125819}} {
+		d := nativeLens(t, false)
+		s, f := d.Sketches[0], d.Features[0]
+		s.Plane = cad.PlaneXY()
+		a, b, c := cad.V2(4, 0), cad.V2(0, 8), cad.V2(-4, 0)
+		s.Entities = []*cad.Entity{
+			{ID: "left", Kind: cad.EntityArc, Pts: []cad.Vec2{cad.V2(-6, 0), a, b}, Radius: 10},
+			{ID: "right", Kind: cad.EntityArc, Pts: []cad.Vec2{cad.V2(6, 0), b, c}, Radius: 10},
+			{ID: "chord", Kind: cad.EntityLine, Pts: []cad.Vec2{c, a}},
+		}
+		f.ContourIDs, f.Draft = nil, math.Atan(tc.k)*180/math.Pi
+		p, err := d.ExactHistory(d.Rebuild())
+		if err != nil || len(p.Steps) != 1 || p.Steps[0].Values[0] != 15 {
+			t.Fatalf("half-lens plan: %v", err)
+		}
+		var out bytes.Buffer
+		report, err := Evaluate(p, "step", &out)
+		if err != nil || report.Readback == nil || report.Readback.Solids != 1 || report.Readback.Faces != 5 || report.Readback.Planes != 3 {
+			t.Fatalf("half-lens STEP: %v %+v", err, report.Readback)
+		}
+		assertRelNear(t, "half-lens STEP", report.Readback.Volume, tc.volume, 1e-7)
+		checkSTEPSections(t, out.Bytes(), "PARABOLA", "CONICAL_SURFACE", 2, 0)
+		checkSTEPSections(t, out.Bytes(), "HYPERBOLA", "CONICAL_SURFACE", 0, 1)
 	}
 }
