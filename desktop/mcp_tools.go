@@ -2106,6 +2106,13 @@ func (a *mcpAdapter) handleManageFeature(ctx context.Context, raw json.RawMessag
 		return failure, nil
 	}
 	docID, revision := t.id, t.rev
+	if action == "rename" || action == "set_visible" {
+		args.Kind, args.FeatureID, err = resolveManagedReference(t, strings.TrimSpace(args.Kind), args.FeatureID)
+		if err != nil {
+			a.svc.mu.Unlock()
+			return mcp.ErrorResult(err.Error()), nil
+		}
+	}
 	var in FeatureInput
 	switch action {
 	case "get", "update":

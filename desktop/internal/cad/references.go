@@ -266,6 +266,7 @@ func (d *Document) refreshSupport(res *BuildResult, s *Sketch) error {
 		if msg := res.PlaneErrors[ref.ID]; msg != "" {
 			return fmt.Errorf("基准面 %s 失效：%s", rp.Name, msg)
 		}
+		s.Support = rp.Name
 		return s.projectSupportPlane(rp.Plane.Origin, rp.Plane.Normal())
 	case "face":
 		if ref.Face == nil {

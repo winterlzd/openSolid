@@ -426,7 +426,7 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 			"angle": "degrees", "edgeTopoId": "linear edge or circular axis for angle, instead of secondId", "secondId": "axis for angle, second plane for midplane", "points": "fixed triples instead of pointIds", "docId": "string", "ifRevision": "int",
 		},
 		Example: `{"action":"add_plane","kind":"offset","base":"Front","pointIds":["$pt"],"offset":2}`,
-		Notes:   "Read inspect references for IDs. edit_plane takes a complete replacement. Failed rebuilds leave existing dependents intact.",
+		Notes:   "Read inspect references for IDs. For manage_feature rename or set_visible use kind=plane|axis|point|frame and featureId=id or $rpN|$raN|$ptN|$csN. edit_plane takes a complete replacement. Failed rebuilds leave existing dependents intact.",
 	},
 	"edge_point": {
 		Tool: "ref_geom", Kind: "edge_point", Summary: "Constrain a datum point to an edge or a named endpoint.",

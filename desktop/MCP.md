@@ -1185,6 +1185,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 ### 创建和编辑关联基准面
 
+用 `inspect` 查 `{"what":"references"}`。要更名或隐藏一项，向 `manage_feature` 传该行的 `kind` 和 `featureId`，后者取该行的 `id`。`plane`、`axis`、`point`、`frame` 分别也接受 `$rp1`、`$ra1`、`$pt1`、`$cs1` 等文档相对别名。建议带 `docId` 和 `ifRevision`，避免改到另一个修订。示例中的两条命令要分别发送。
+
+```json
+{"action":"rename","kind":"plane","featureId":"$rp1","name":"顶面限位"}
+```
+
+```json
+{"action":"set_visible","kind":"plane","featureId":"$rp1","visible":false}
+```
+
+重新查询时隐藏项有 `hidden:true`。四类参考的显示状态随零件保存，可以撤销、重做。隐藏不改变依赖它们的几何。重名时请用持久 ID。标准面名称在建草图时仍指标准面，同名参考面请传 ID。
+
 `ref_geom` 的 `add_plane` 新建基准面。`edit_plane` 需要已有的 `id` 和完整定义，保留基准面 ID、显示状态及下游引用。省略名称时沿用原名。先通过 `inspect what="references"` 读取平面定义，`method` 对应写入时的 `kind`。在局部坐标系中查询也不会改变构造用的全局 `points`。详细参数见 `inspect what="schema" kind="reference_plane"`。
 
 | `kind` | 支撑和定位 |

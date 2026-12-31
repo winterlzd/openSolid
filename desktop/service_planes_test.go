@@ -147,3 +147,81 @@ func TestCollinearDatumEditFailsBeforePlanePreview(t *testing.T) {
 		t.Fatal("new plane direction missing")
 	}
 }
+
+func TestRefPlaneStableLookupAndRename(t *testing.T) {
+	s := newSolid()
+	for i := 1; i <= 2; i++ {
+		if _, err := s.AddRefPlane(RefPlaneInput{Kind: "offset", Name: "定位", Base: "Front", Offset: float64(i * 10)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := s.State()
+	a, b := before.RefPlanes[0].ID, before.RefPlanes[1].ID
+	for _, ambiguous := range []string{"定位", "no such plane"} {
+		if _, err := s.BeginSketch(ambiguous); err == nil || s.State().Revision != before.Revision {
+			t.Fatal("guessed sketch support", ambiguous)
+		}
+	}
+	// The display name of another plane cannot steal a persistent ID.
+	if _, err := s.RenameItem("refPlane", a, b); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.BeginSketch(b)
+	if err != nil || st.Sketch.SupportRef.ID != b || st.Sketch.Plane.Origin.Z != 20 {
+		t.Fatal(err, st.Sketch)
+	}
+	if _, err = s.AddEntity(EntityInput{Kind: "circle", Radius: 4, Pts: []cad.Vec2{{}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.FinishSketch(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = s.RenameItem("refPlane", b, "Plate")
+	if err != nil || st.Sketches[0].Support != "Plate" || st.Sketches[0].SupportRef.ID != b || st.RefPlanes[0].Name != b {
+		t.Fatal(st.Sketches, st.RefPlanes, err)
+	}
+	params := *st.RefPlanes[1].Input
+	params.Name, params.Offset = "Ceiling", 22
+	st, err = s.ApplyRefPlane(params, st.DocID, st.Revision)
+	if err != nil || st.Sketches[0].Support != "Ceiling" || st.Sketches[0].Plane.Origin.Z != 22 {
+		t.Fatal(err, st.Sketches)
+	}
+	if undo := s.Undo(); undo.Sketches[0].Support != "Plate" || undo.Sketches[0].Plane.Origin.Z != 20 {
+		t.Fatal(undo.Sketches)
+	}
+	if _, err = s.RenameItem("refPlane", a, "Front"); err != nil {
+		t.Fatal(err)
+	}
+	st, err = s.BeginSketch("Front")
+	if err != nil || st.Sketch.SupportRef.Kind != "standard" || st.Sketch.Plane.Origin.Z != 0 {
+		t.Fatal(st.Sketch, err)
+	}
+	s.CancelSketch()
+	st, err = s.BeginSketchOnPlane(SketchSupportInput{Kind: "refPlane", ID: a})
+	if err != nil || st.Sketch.SupportRef.ID != a || st.Sketch.Plane.Origin.Z != 10 {
+		t.Fatal(st.Sketch, err)
+	}
+}
+
+func TestRefAxisStableLookup(t *testing.T) {
+	s := newSolid()
+	for range 2 {
+		if _, err := s.AddRefAxis(RefAxisInput{Kind: "twoPlane", Name: "Datum", Plane1: "Front", Plane2: "Top"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	axes := s.State().RefAxes
+	if _, err := s.RenameItem("refAxis", "Datum", "Ambiguous"); err == nil {
+		t.Fatal("silently renamed first matching axis")
+	}
+	if _, err := s.RenameItem("refAxis", axes[0].ID, axes[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	st := s.SetVisible("refAxis", axes[1].ID, false)
+	if st.RefAxes[0].Hidden || !st.RefAxes[1].Hidden {
+		t.Fatal(st.RefAxes)
+	}
+	if undo := s.Undo(); undo.RefAxes[0].Hidden || undo.RefAxes[1].Hidden {
+		t.Fatal(undo.RefAxes)
+	}
+}

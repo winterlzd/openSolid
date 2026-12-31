@@ -1462,7 +1462,8 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 		}
 		return pl, f.Name + " · XY", &cad.SupportRef{Kind: "refFrame", ID: f.ID}, nil
 	}
-	if rp := a.svc.findRefPlane(pName); rp != nil {
+	std, standard := cad.StandardPlane(pName)
+	if rp := a.svc.findRefPlane(pName); !standard && rp != nil {
 		pl := rp.Plane.WithProjectedWorldOrigin()
 		sup := &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 		return applyPlaneOverrides(pl, rp.Name, sup, spec), rp.Name, clearSupIfOffset(sup, spec), nil
@@ -1482,8 +1483,7 @@ func (a *mcpAdapter) resolvePlaneLocked(t *docTab, spec mcpPlaneSpec) (cad.Plane
 		}
 	}
 
-	std, ok := cad.StandardPlane(pName)
-	if !ok {
+	if !standard {
 		return cad.Plane{}, "", nil, fmt.Errorf("unknown plane %q (use front|top|right|left|<refPlaneId>|<frameId> or faceTopoId)", pName)
 	}
 	pl, stdID, label := std.Plane, std.ID, std.Label
@@ -5348,6 +5348,35 @@ func compactSketchConstraints(sk *cad.Sketch, info map[string]any) {
 	if len(dims) > 0 {
 		info["dimensions"] = dims
 	}
+}
+
+// Match the kinds returned by inspect references. Confirm a datum target
+// under the revision lock before a rename or a visibility change.
+func resolveManagedReference(t *docTab, kind, id string) (string, string, error) {
+	switch kind {
+	case "plane":
+		if cad.IsStandardPlaneID(id) {
+			return kind, id, nil
+		}
+		kind = "refPlane"
+	case "axis":
+		kind = "refAxis"
+	case "point":
+		kind = "refPoint"
+	case "frame":
+		kind = "refFrame"
+	case "refPlane", "refAxis", "refPoint", "refFrame":
+	default:
+		return kind, id, nil
+	}
+	if t == nil || t.partDoc == nil {
+		return "", "", fmt.Errorf("请选择零件的参考几何体")
+	}
+	resolved, hidden, _ := t.referenceVisibility(kind, datumAlias(t.partDoc, id))
+	if hidden == nil {
+		return "", "", fmt.Errorf("无法唯一确定 %s %q，请使用参考几何体 ID", kind, id)
+	}
+	return kind, resolved, nil
 }
 
 // Document-relative datum indices make it possible to define a fixture and

@@ -1899,17 +1899,20 @@ func (s *Solid) BeginSketchOnPlane(support SketchSupportInput) (Snapshot, error)
 		supportName = rp.Name
 		supRef = &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 	default:
-		if rp := s.findRefPlane(support.ID); rp != nil {
+		if support.ID == "" {
+			support.ID = "Front"
+		}
+		if std, ok := cad.StandardPlane(support.ID); ok {
+			pl, supportName = std.Plane, std.Label
+			supRef = &cad.SupportRef{Kind: "standard", ID: std.ID}
+		} else if rp := s.findRefPlane(support.ID); rp != nil {
 			pl = rp.Plane.WithProjectedWorldOrigin()
 			supportName = rp.Name
 			supRef = &cad.SupportRef{Kind: "refPlane", ID: rp.ID}
 		} else {
-			std, ok := cad.StandardPlane(support.ID)
-			if !ok {
-				std, _ = cad.StandardPlane("Front")
-			}
-			pl, supportName = std.Plane, std.Label
-			supRef = &cad.SupportRef{Kind: "standard", ID: std.ID}
+			snap := s.snapshot(true)
+			s.mu.Unlock()
+			return snap, fmt.Errorf("无法唯一确定草图基准面 %q，请使用基准面 ID", support.ID)
 		}
 	}
 
@@ -4041,6 +4044,11 @@ func (s *Solid) renameItemLocked(kind, id, name string) (Snapshot, error) {
 		}
 		t.pushUndo("重命名基准面")
 		rp.Name = trimmed
+		for _, sk := range t.partDoc.Sketches {
+			if ref := sk.SupportRef; ref != nil && ref.Kind == "refPlane" && ref.ID == rp.ID {
+				sk.Support = trimmed
+			}
+		}
 	case "refAxis":
 		ra := s.findRefAxis(id)
 		if ra == nil {
@@ -4059,6 +4067,32 @@ func (s *Solid) renameItemLocked(kind, id, name string) (Snapshot, error) {
 	t.rev++
 	t.last = "已重命名为 " + trimmed
 	return s.unlockAndNotify(true), nil
+}
+
+// The document owns reference visibility. A second tab-local flag would
+// drift from saved files, configuration activations and undo checkpoints.
+func (t *docTab) referenceVisibility(kind, id string) (string, *bool, string) {
+	if t != nil && t.partDoc != nil && id != "" {
+		switch kind {
+		case "refPoint":
+			if p := t.partDoc.RefPointByID(id); p != nil {
+				return p.ID, &p.Hidden, "参考点显示状态"
+			}
+		case "refFrame":
+			if f := t.partDoc.RefFrameByID(id); f != nil {
+				return f.ID, &f.Hidden, "坐标系显示状态"
+			}
+		case "refPlane":
+			if rp := t.findRefPlane(id); rp != nil {
+				return rp.ID, &rp.Hidden, "基准面显示状态"
+			}
+		case "refAxis":
+			if ra := t.findRefAxis(id); ra != nil {
+				return ra.ID, &ra.Hidden, "基准轴显示状态"
+			}
+		}
+	}
+	return "", nil, ""
 }
 
 // SetVisible toggles visibility for a plane, sketch, feature, body, or assembly component.
@@ -4103,24 +4137,17 @@ func (s *Solid) setVisibleLocked(kind, id string, visible bool) Snapshot {
 				}
 				f.Hidden = !visible
 			}
-		case "refPoint":
-			if p := t.partDoc.RefPointByID(id); p != nil && p.Hidden == visible {
-				t.pushUndo("参考点显示状态")
-				p.Hidden = !visible
+		case "refPoint", "refFrame", "refPlane", "refAxis":
+			_, hidden, label := t.referenceVisibility(kind, id)
+			if hidden == nil || *hidden != visible {
+				return s.unlockAndNotify(true)
 			}
-		case "refFrame":
-			if f := t.partDoc.RefFrameByID(id); f != nil && f.Hidden == visible {
-				t.pushUndo("坐标系显示状态")
-				f.Hidden = !visible
-			}
-		case "refPlane":
-			if rp := s.findRefPlane(id); rp != nil {
-				rp.Hidden = !visible
-			}
-		case "refAxis":
-			if ra := s.findRefAxis(id); ra != nil {
-				ra.Hidden = !visible
-			}
+			t.pushUndo(label)
+			*hidden = !visible
+			t.syncDirty()
+			t.rev++
+			t.last = map[bool]string{true: "已显示对象", false: "已隐藏对象"}[visible]
+			return s.unlockAndNotify(true)
 		case "curve3d": // port-part-adv
 			if c := t.partDoc.Curve3DByID(id); c != nil {
 				c.Hidden = !visible
@@ -4460,25 +4487,44 @@ func (t *docTab) findRefPlane(id string) *cad.RefPlane {
 	if t == nil || t.partDoc == nil {
 		return nil
 	}
+	if rp := t.partDoc.RefPlaneByID(id); rp != nil {
+		return rp
+	}
+	var match *cad.RefPlane
 	for _, rp := range t.partDoc.RefPlanes {
-		if rp.ID == id || rp.Name == id {
-			return rp
+		if rp.Name == id {
+			if match != nil {
+				return nil
+			}
+			match = rp
 		}
 	}
-	return nil
+	return match
 }
 
 func (s *Solid) findRefAxis(id string) *cad.RefAxis {
-	t := s.ws.activeTab()
+	return s.ws.activeTab().findRefAxis(id)
+}
+
+func (t *docTab) findRefAxis(id string) *cad.RefAxis {
 	if t == nil || t.partDoc == nil {
 		return nil
 	}
 	for _, ra := range t.partDoc.RefAxes {
-		if ra.ID == id || ra.Name == id {
+		if ra.ID == id {
 			return ra
 		}
 	}
-	return nil
+	var match *cad.RefAxis
+	for _, ra := range t.partDoc.RefAxes {
+		if ra.Name == id {
+			if match != nil {
+				return nil
+			}
+			match = ra
+		}
+	}
+	return match
 }
 
 func (s *Solid) featureName(t *docTab, f *cad.Feature) string {
@@ -4676,10 +4722,16 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 
 	refPlanes := make([]RefPlaneView, 0, len(t.partDoc.RefPlanes))
 	for _, rp := range t.partDoc.RefPlanes {
+		if rp.Hidden {
+			hidden = append(hidden, "refPlane:"+rp.ID)
+		}
 		refPlanes = append(refPlanes, planeView(rp, t.partBuild))
 	}
 	refAxes := make([]RefAxisView, 0, len(t.partDoc.RefAxes))
 	for _, ra := range t.partDoc.RefAxes {
+		if ra.Hidden {
+			hidden = append(hidden, "refAxis:"+ra.ID)
+		}
 		refAxes = append(refAxes, RefAxisView{
 			Error:  t.partBuild.AxisErrors[ra.ID],
 			ID:     ra.ID,

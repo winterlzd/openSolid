@@ -14676,3 +14676,88 @@ func TestMCPDesignPages(t *testing.T) {
 		t.Fatal("mixed revisions")
 	}
 }
+
+func TestMCPReferenceVisibility(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	for _, op := range []obj{
+		{"action": "add_plane", "kind": "offset", "base": "Front", "name": "Front", "offset": 7},
+		{"action": "add_axis", "kind": "twoPlane", "plane1": "$rp", "plane2": "Top"},
+		{"action": "point", "kind": "xyz", "origin": []int{2, 3, 4}},
+		{"action": "frame", "datum": obj{"originId": "$pt", "xRef": "X", "yRef": "Y"}},
+	} {
+		c.mustTool("ref_geom", op)
+	}
+	// The standard name wins over a custom display name. An explicit
+	// reference continues to use the persistent plane ID.
+	c.mustTool("create_primitive", obj{"kind": "box", "plane": "Front", "width": 12, "height": 8, "depth": 3})
+	c.mustTool("create_feature", obj{"kind": "extrude", "plane": "$rp", "profile": obj{"kind": "circle", "radius": 1}, "depth": 2, "merge": false})
+	state := s.State()
+	if state.Sketches[0].SupportRef.Kind != "standard" || state.Sketches[1].SupportRef.ID != state.RefPlanes[0].ID {
+		t.Fatal(state.Sketches)
+	}
+	refs := []struct{ kind, alias, key, id string }{
+		{"plane", "$rp1", "refPlane", state.RefPlanes[0].ID},
+		{"axis", "$ra", "refAxis", state.RefAxes[0].ID},
+		{"point", "$pt", "refPoint", state.Datums[0].ID},
+		{"frame", "$cs", "refFrame", state.Datums[1].ID},
+	}
+	toggle := func(kind, id string, v bool) obj {
+		return obj{"action": "set_visible", "kind": kind, "featureId": id, "visible": v}
+	}
+	check := func(i int, want bool) {
+		t.Helper()
+		r := refs[i]
+		snap := s.State()
+		n := 0
+		for _, key := range snap.HiddenIDs {
+			if key == r.key+":"+r.id {
+				n++
+			}
+		}
+		if (n == 1) != want || n > 1 {
+			t.Fatal(r.key, n, snap.HiddenIDs)
+		}
+		rows := c.mustTool("inspect", obj{"what": "references", "id": r.id})["references"].([]any)
+		if len(rows) != 1 || (rows[0].(obj)["hidden"] == true) != want {
+			t.Fatal(r, rows)
+		}
+	}
+	for i, r := range refs {
+		c.mustTool("manage_feature", toggle(r.kind, r.alias, false))
+		check(i, true)
+		c.mustTool("workspace", obj{"action": "undo"})
+		check(i, false)
+		c.mustTool("workspace", obj{"action": "redo"})
+		check(i, true)
+	}
+	c.mustTool("manage_feature", obj{"action": "rename", "kind": "plane", "featureId": "$rp", "name": "Roof"})
+	if s.State().Sketches[1].Support != "Roof" {
+		t.Fatal("stale support label")
+	}
+	unchangedSketch(t, s, func() {
+		for _, invalid := range []obj{toggle("axis", "$rp", true), toggle("plane", "$rp9", false), toggle("frame", "$pt", true)} {
+			if _, failed, _ := c.callTool("manage_feature", invalid); !failed {
+				t.Fatal("unresolved target", invalid)
+			}
+		}
+	})
+	path := filepath.Join(t.TempDir(), "datums.osd")
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	s = newSolid()
+	if _, err := s.OpenPath(path); err != nil {
+		t.Fatal(err)
+	}
+	c = referenceClient(t, s)
+	for i, r := range refs {
+		check(i, true)
+		c.mustTool("manage_feature", toggle(r.key, r.id, true))
+		check(i, false)
+	}
+	if st := s.State(); st.Sketches[1].Support != "Roof" || st.Sketches[1].SupportRef.ID != refs[0].id || math.Abs(st.reportedVolume()-state.reportedVolume()) > 1e-7 {
+		t.Fatal("visibility changed geometry or identity", st.Sketches)
+	}
+}
