@@ -98,6 +98,7 @@ func (d *inclinedDraft) tessellate(m *Mesh, pl Plane, holes []arcDraftBore, wall
 	if err != nil {
 		return err
 	}
+	notchStart, notchEnd := d.stock.pairCrescentStrips(counts)
 	var faces []TopoID
 	for i, e := range d.stock.edges {
 		id := wall(0, i, draftSupport(pl, e, d.stock.slopes[0]))
@@ -149,7 +150,11 @@ func (d *inclinedDraft) tessellate(m *Mesh, pl Plane, holes []arcDraftBore, wall
 		upper := addRow(b)
 		for j, id := range faces {
 			next := (j + 1) % width
-			quad(lower+j, lower+next, upper+next, upper+j, id)
+			if j >= notchStart && j < notchEnd {
+				quad(lower+next, upper+next, upper+j, lower+j, id)
+			} else {
+				quad(lower+j, lower+next, upper+next, upper+j, id)
+			}
 		}
 		lower = upper
 		return nil

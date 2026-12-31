@@ -49,7 +49,10 @@ func (d convexDraft) tessellate(m *Mesh, pl Plane, holes []arcDraftBore, wall fu
 			}
 		}
 		counts[i] = count
-		width += count
+	}
+	notchStart, notchEnd := d.pairCrescentStrips(counts)
+	for _, n := range counts {
+		width += n
 	}
 	tol = max(tol, surfaceJoinTol)
 	faces := make([]TopoID, 0, width)
@@ -101,7 +104,11 @@ func (d convexDraft) tessellate(m *Mesh, pl Plane, holes []arcDraftBore, wall fu
 		upper := row(b, right)
 		for i, id := range faces {
 			j := (i + 1) % width
-			m.Tris = append(m.Tris, Tri{lower + i, lower + j, upper + j}, Tri{lower + i, upper + j, upper + i})
+			a, b, c, e := lower+i, lower+j, upper+j, upper+i
+			if i >= notchStart && i < notchEnd {
+				a, b, c, e = b, c, e, a
+			}
+			m.Tris = append(m.Tris, Tri{a, b, c}, Tri{a, c, e})
 			m.FaceIDs = append(m.FaceIDs, id, id)
 		}
 		lower = upper

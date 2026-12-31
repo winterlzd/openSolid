@@ -259,3 +259,34 @@ func TestNativeCrescentOperations(t *testing.T) {
 		})
 	}
 }
+
+// The checked-next envelope also wraps a parallel single-band crescent.
+// A hand-crafted second band must still fail before any Boolean operation.
+func TestNativeCrescentNext(t *testing.T) {
+	requireOCCT(t)
+	seed := nativeCrescent(t, false)
+	s, f := seed.Sketches[0], seed.Features[0]
+	s.Plane = cad.PlaneXY()
+	f.EndCondition, f.Depth, f.Merge = "upToNext", 0, true
+	d := cad.NewDocument()
+	d.RequireExact = true
+	face := cad.PlaneXY()
+	face.Origin.Z = 5
+	plate := addRectSketch(d, "plate", face, -30, -20, 30, 20)
+	d.Sketches = append(d.Sketches, s)
+	d.Features = []*cad.Feature{{ID: "plate", Kind: cad.FeatExtrude, Op: "boss", SketchID: plate.ID, Depth: 20}, f}
+	const vol = 60*40*20 + crescentVolume
+	b := checkBodyHistory(t, d, nil, 1, vol, crescentVolume*crescentCenter/vol)
+	p, err := d.ExactHistory(b)
+	if err != nil || len(p.Steps) != 2 {
+		t.Fatal("missing checked operation", err)
+	}
+	q := p.Steps[1].Values
+	if len(q) != 39 || q[0] != 10 || q[10] != 18 || q[27] != 0 || q[28] != 0 {
+		t.Fatal("missing checked crescent", q)
+	}
+	q[27], q[28] = 1, .3
+	if _, err = Evaluate(p, "", nil); err == nil || !strings.Contains(err.Error(), "需要先前实体和解析截面") {
+		t.Fatalf("unchecked second band: %v", err)
+	}
+}

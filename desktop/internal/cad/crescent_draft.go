@@ -92,3 +92,19 @@ func (d convexDraft) encodeCrescent(values []float64, base extrusionStation) []f
 	return append(values, a.center.X, a.center.Y, u.X, u.Y, a.radius+base.offset,
 		b.center.X, b.center.Y, u.X, u.Y, b.radius-base.offset)
 }
+
+// Nearly coincident arcs must have corresponding samples and diagonals.
+// Otherwise their different facet errors can exceed the local wall
+// thickness. The notch traverses those samples backwards, so return
+// the half-open range of quads where its diagonal must be reversed.
+func (d convexDraft) pairCrescentStrips(counts []int) (int, int) {
+	if !crescentProfile(d.edges) {
+		return 0, 0
+	}
+	n := max(counts[0], counts[1])
+	counts[0], counts[1] = n, n
+	if d.edges[0].sweep < 0 {
+		return 0, n
+	}
+	return n, 2 * n
+}
