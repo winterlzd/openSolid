@@ -1,5 +1,7 @@
 import type { DesignChange, DesignState, Snapshot } from "./mygo";
 import { escapeHTML, icon } from "./ui";
+import { t } from "./i18n";
+import { dimensionLabel, parameterFilter } from "./design_parameters";
 
 type EditorMode = "create" | "set" | "delete" | "import_csv";
 type DesignActions = {
@@ -42,7 +44,7 @@ export function renderConfigPanel(host: HTMLElement, snap: Snapshot, actions: De
       <div class="design-heading">全局变量和方程</div>
       <div class="design-values">
         ${state.variables.map(v => `<span title="${escapeHTML(v.expression)}">${escapeHTML(v.name)}</span><b>${numberText(v.value)}</b>`).join("")}
-        ${driven.map(p => `<span title="${escapeHTML(p.key)}">${escapeHTML(p.label)}<small>= ${escapeHTML(p.expression)}</small></span><b>${numberText(p.value)} ${p.unit}</b>`).join("")}
+        ${driven.map(p => `<span title="${escapeHTML(p.key)}">${escapeHTML(dimensionLabel(p.label))}<small>= ${escapeHTML(p.expression)}</small></span><b>${numberText(p.value)} ${p.unit}</b>`).join("")}
       </div>
       ${!state.variables.length && !driven.length ? '<div class="pm-note">可用全局变量驱动多个特征或草图尺寸。</div>' : ""}
       <div class="design-heading">设计表</div>
@@ -89,10 +91,15 @@ async function openEditor(mode: EditorMode, snap: Snapshot, state: DesignState, 
         <div class="design-subtitle"><strong>全局变量</strong><button type="button" data-add>＋ 添加变量</button></div>
         <div class="design-vars"></div>
         <p>示例　板厚 = 10mm，深度 = 板厚 * 2。支持 mm、cm、m、in、pi 和 sin、cos、tan、sqrt、abs、min、max。三角函数按度计算。</p>
-        <div class="design-subtitle"><strong>特征参数和驱动尺寸</strong><span>当前值为编辑前的数值</span></div>
-        ${state.parameters.length ? `<div class="design-params">${state.parameters.map((p, i) => `
-          <label><span>${escapeHTML(p.label)}<small>${escapeHTML(p.key)}</small></span>
-            <input required data-param="${i}" aria-label="${escapeHTML(p.label)}" value="${escapeHTML(p.expression)}" spellcheck="false">
+        <div class="design-subtitle"><strong>${t("参数和驱动尺寸")}</strong><span>当前值为编辑前的数值</span></div>
+        ${state.parameters.length ? `<div class="design-filter">
+          <input type="search" data-search aria-label="${t("筛选参数")}" placeholder="${t("按名称、参数键或表达式筛选")}" spellcheck="false">
+          <label><input type="checkbox" data-driven>${t("仅看方程驱动")}</label>
+          <output aria-live="polite" data-count></output>
+        </div>
+        <div class="design-params">${state.parameters.map((p, i) => `
+          <label><span>${escapeHTML(dimensionLabel(p.label))}<small>${escapeHTML(p.key)}</small></span>
+            <input required data-param="${i}" aria-label="${escapeHTML(dimensionLabel(p.label))}" value="${escapeHTML(p.expression)}" spellcheck="false">
             <output>${numberText(p.value)} ${p.unit}</output>
           </label>`).join("")}</div>` : "<p>当前没有可配置的数值参数。</p>"}
         ${snap.features.length ? `<div class="design-subtitle"><strong>压缩特征</strong></div>
@@ -107,6 +114,37 @@ async function openEditor(mode: EditorMode, snap: Snapshot, state: DesignState, 
   const form = dialog.querySelector("form")!;
   const status = dialog.querySelector<HTMLElement>('[role="alert"]')!;
   const submit = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+  const search = form.querySelector<HTMLInputElement>("[data-search]");
+  if (search) {
+    const onlyDriven = form.querySelector<HTMLInputElement>("[data-driven]")!;
+    const count = form.querySelector<HTMLOutputElement>("[data-count]")!;
+    const fields = [...form.querySelectorAll<HTMLInputElement>("[data-param]")];
+    const refresh = () => {
+      const matches = parameterFilter(search.value, onlyDriven.checked);
+      let visible = 0;
+      for (const [index, input] of fields.entries()) {
+        const show = matches(state.parameters[index]!, input.value);
+        input.parentElement!.hidden = !show;
+        if (show) visible++;
+      }
+      count.value = `${visible} / ${fields.length}`;
+    };
+    search.oninput = refresh;
+    search.onkeydown = event => {
+      if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+    };
+    onlyDriven.onchange = refresh;
+    // A filtered-out required cell still participates in the transaction.
+    // Reveal it before the browser focuses the invalid field.
+    form.addEventListener("invalid", event => {
+      if (event.target instanceof HTMLInputElement && event.target.matches("[data-param]")) {
+        search.value = "";
+        onlyDriven.checked = false;
+        refresh();
+      }
+    }, true);
+    refresh();
+  }
   const table = form.querySelector("textarea");
   if (table) {
     table.value = csv.replace(/^\uFEFF/, "");

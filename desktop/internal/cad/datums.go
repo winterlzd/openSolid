@@ -481,6 +481,13 @@ func (d *Document) stagePoint(in DatumInput, previous *BuildResult) (string, err
 		if p.Name == "" {
 			p.Name = old.Name
 		}
+		if d.Design != nil {
+			before := Document{RefPoints: []*RefPoint{old}}
+			after := Document{RefPoints: []*RefPoint{&p}}
+			if err := d.checkBindingEdit(before.designBindings(), after.designBindings()); err != nil {
+				return "", err
+			}
+		}
 		*old = p
 	} else {
 		p.ID = d.NewID("pt")

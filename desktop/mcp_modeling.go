@@ -1058,7 +1058,7 @@ func resolveBatchPlane(previous []string, plane *string, attach *mcpAttachSpec) 
 	return resolveBatchRefs(previous, plane)
 }
 
-// Formula keys refer to feature IDs, so the suffix after the first dot
+// Formula keys refer to persistent node IDs, so the suffix after the first dot
 // must survive resolution. Each operation owns its decoded maps and slices.
 func resolveDesignRefs(doc *cad.Document, previous []string, parameters map[string]string, suppressed map[string]bool, checks []cad.DesignCheck) error {
 	resolve := func(id string) (string, error) {
@@ -1079,6 +1079,9 @@ func resolveDesignRefs(doc *cad.Document, previous []string, parameters map[stri
 		if err != nil {
 			return err
 		}
+		// Point and plane aliases apply only to dimension columns. They
+		// cannot be used for suppression or feature-specific checks.
+		resolved = datumAlias(doc, resolved)
 		if id != resolved {
 			key := resolved + "." + field
 			if _, exists := parameters[key]; exists {

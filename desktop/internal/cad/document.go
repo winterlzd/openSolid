@@ -1257,8 +1257,12 @@ func (d *Document) forStorage() *Document {
 			break
 		}
 	}
+	referenceColumns := false
 	if d.Design != nil {
-		cp.SyncDesign()
+		standard := cp.modelBindings()
+		bindings := cp.appendReferenceBindings(standard)
+		referenceColumns = len(bindings) != len(standard)
+		cp.Design = cp.designCopy(bindings)
 		cp.Version = 5
 	}
 	for _, s := range d.Sketches {
@@ -1428,6 +1432,9 @@ func (d *Document) forStorage() *Document {
 	}
 	if d.DesignIntent != nil {
 		cp.Version = max(cp.Version, 47)
+	}
+	if referenceColumns {
+		cp.Version = max(cp.Version, 55)
 	}
 	for _, p := range d.RefPoints {
 		cp.Version = max(cp.Version, p.VertexID.vertexVersion())
@@ -1934,7 +1941,13 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 		}
 	}
 	if d.Design != nil {
-		if err := d.validateDesign(d.designBindings(), true); err != nil {
+		// Older tables have no reference columns. First validate their exact
+		// original schema. designCopy seeds new cells from the live model.
+		bindings := d.modelBindings()
+		if d.Version >= 55 {
+			bindings = d.appendReferenceBindings(bindings)
+		}
+		if err := d.validateDesign(bindings, true); err != nil {
 			return err
 		}
 	}

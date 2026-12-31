@@ -36,6 +36,12 @@ func (p parameterBinding) validate(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) || math.Abs(v) > 1e9 {
 		return fmt.Errorf("%s 超出范围", p.Label)
 	}
+	if strings.HasSuffix(p.Key, ".fraction") && !(v > 0 && v < 1) {
+		return fmt.Errorf("%s 必须大于 0 且小于 1，端点请使用顶点参考", p.Label)
+	}
+	if p.signed && (strings.HasSuffix(p.Key, ".draft") || strings.HasSuffix(p.Key, ".draft2")) && math.Abs(v) >= 45 {
+		return fmt.Errorf("%s 必须大于 −45° 且小于 45°", p.Label)
+	}
 	if p.signed || strings.HasSuffix(p.Key, ".trimOffset") {
 		return nil
 	}
@@ -90,7 +96,7 @@ func (p parameterBinding) validate(v float64) error {
 	return nil
 }
 
-func (d *Document) designBindings() []parameterBinding {
+func (d *Document) modelBindings() []parameterBinding {
 	var out []parameterBinding
 	add := func(key, label, unit string, value float64, set func(float64), sk *Sketch) {
 		out = append(out, parameterBinding{DesignParameter: DesignParameter{
@@ -493,25 +499,9 @@ func (d *Document) CheckFeatureEdit(old, updated *Feature) error {
 	if d.Design == nil {
 		return nil
 	}
-	lookup := map[string]float64{}
-	target := Document{Features: []*Feature{updated}, Sketches: d.Sketches, Design: d.Design}
-	for _, b := range target.designBindings() {
-		lookup[b.Key] = b.Value
-	}
 	source := Document{Features: []*Feature{old}, Sketches: d.Sketches, Design: d.Design}
-	for _, b := range source.designBindings() {
-		if _, exists := lookup[b.Key]; !exists {
-			for _, row := range d.Design.Rows {
-				if isFormula(row.Parameters[b.Key]) {
-					return fmt.Errorf("配置 %s 的 %s 仍由方程驱动，请先解除方程", row.Name, b.Key)
-				}
-			}
-		}
-		if err := d.CheckParameterEdit(b.Key, b.Value, lookup[b.Key]); err != nil {
-			return err
-		}
-	}
-	return nil
+	target := Document{Features: []*Feature{updated}, Sketches: d.Sketches, Design: d.Design}
+	return d.checkBindingEdit(source.designBindings(), target.designBindings())
 }
 
 func equalDesignValue(a, b float64) bool {

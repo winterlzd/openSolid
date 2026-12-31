@@ -14292,3 +14292,82 @@ func TestMCPDatumEdgeDistance(t *testing.T) {
 	s.Redo()
 	check(end, !fromEnd, 3.5)
 }
+
+func TestMCPDatumDesign(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	change := func(params map[string]string) obj {
+		return obj{"type": "configure", "params": obj{"action": "create", "name": "装配厚度", "variables": obj{"h": "10mm"}, "parameters": params}}
+	}
+	ops := []obj{
+		{"type": "ref_geom", "params": obj{"action": "point", "kind": "xyz", "origin": []int{0, 0, 8}}},
+		{"type": "ref_geom", "params": obj{"action": "add_plane", "base": "Front", "pointIds": []string{"$op1"}, "offset": 6}},
+		{"type": "feature", "params": obj{"kind": "extrude", "plane": "front", "profile": obj{"kind": "rect", "width": 10, "height": 4}, "endCondition": "offsetFromSurface", "targetDatumId": "$op2", "depth": 2}},
+	}
+	unchangedSketch(t, s, func() {
+		for _, bad := range []map[string]string{
+			{"$op1.z": "h", "$pt.z": "h*2"}, {"$pt3.y": "h"}, {"$rp.x": "h"},
+			{"$rp.offset": "-20"}, {"$op2.offset": "0", "$last.endOffset": "8"},
+		} {
+			if _, failed, _ := c.callTool("build_part", obj{"ops": append(slices.Clone(ops), change(bad))}); !failed {
+				t.Fatal("accepted invalid design", bad)
+			}
+		}
+	})
+	ops = append(ops, change(map[string]string{"$op1.z": "h", "$pt1.x": "-h", "$rp.offset": "h/2", "$last.endOffset": "-h/5"}))
+	c.mustTool("build_part", obj{"ops": ops, "requireExact": exchange.Available()})
+	ss := s.State()
+	pt, plane, base := ss.Datums[0].ID, ss.RefPlanes[0].ID, ss.Features[0].ID
+	if math.Abs(ss.Volume-680) > 1e-5 || ss.RefPlanes[0].Origin.Z != 15 || ss.Datums[0].Pos.X != -10 {
+		t.Fatal("wrong configured geometry", ss.Volume, ss.RefPlanes, ss.Datums)
+	}
+	for _, filter := range []struct {
+		query, key, expr string
+		count            int
+	}{
+		{"$pt", pt + ".z", "h", 3}, {pt, pt + ".x", "-h", 3}, {"$rp1", plane + ".offset", "h/2", 1}, {base, base + ".endOffset", "-h/5", 3},
+	} {
+		out := c.mustTool("inspect", obj{"what": "design", "id": filter.query})
+		rows := out["parameters"].([]any)
+		found := false
+		for _, row := range rows {
+			p := row.(obj)
+			if str(p, "key") == filter.key && str(p, "expression") == filter.expr && p["driven"] == true {
+				found = true
+			}
+		}
+		if !found || len(rows) != filter.count {
+			t.Fatal(filter, out)
+		}
+	}
+	unchangedSketch(t, s, func() {
+		for _, request := range []obj{
+			{"action": "point", "kind": "xyz", "id": pt, "origin": []int{-10, 0, 11}},
+			{"action": "edit_plane", "id": plane, "base": "Front", "pointIds": []string{pt}, "offset": 3},
+		} {
+			if _, failed, _ := c.callTool("ref_geom", request); !failed {
+				t.Fatal("manual edit erased equation", request)
+			}
+			if _, failed, _ := c.callTool("build_part", obj{"ops": []obj{{"type": "ref_geom", "params": request}}}); !failed {
+				t.Fatal("batch edit erased equation", request)
+			}
+		}
+		if _, failed, _ := c.callTool("manage_feature", obj{"action": "update", "featureId": base, "params": obj{"depth": 1}}); !failed {
+			t.Fatal("manual offset erased equation")
+		}
+	})
+	set := func(params obj) obj { return c.mustTool("workspace", obj{"action": "configure", "params": params}) }
+	if got := num(set(obj{"action": "set", "variables": obj{"h": "12"}}), "volume"); got != 816 {
+		t.Fatal(got)
+	}
+	if got := num(set(obj{"action": "activate", "id": "default"}), "volume"); got != 480 {
+		t.Fatal(got)
+	}
+	if got := num(set(obj{"action": "activate", "id": ss.Design.ActiveID}), "volume"); got != 816 {
+		t.Fatal(got)
+	}
+	if math.Abs(s.Undo().Volume-480) > 1e-5 {
+		t.Fatal("configuration undo lost original dimensions")
+	}
+}

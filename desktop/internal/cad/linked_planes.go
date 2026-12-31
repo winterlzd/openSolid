@@ -120,6 +120,13 @@ func (d *Document) StagePlaneEdit(id string, next RefPlane, previous *BuildResul
 	if next.AxisRef != nil && old.AxisRef != nil && next.AxisRef.TopoID == old.AxisRef.TopoID {
 		next.Orientation = old.Orientation
 	}
+	if d.Design != nil {
+		before := Document{RefPlanes: []*RefPlane{old}}
+		after := Document{RefPlanes: []*RefPlane{&next}}
+		if err := d.checkBindingEdit(before.designBindings(), after.designBindings()); err != nil {
+			return nil, err
+		}
+	}
 	*old = next
 	if err := d.validateHistoryOrder(); err != nil {
 		return nil, err

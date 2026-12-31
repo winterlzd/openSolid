@@ -820,14 +820,17 @@ func (a *mcpAdapter) handleInspect(ctx context.Context, raw json.RawMessage) (*m
 			a.svc.mu.Unlock()
 			return conflict, nil
 		}
+		id := datumAlias(t.partDoc, args.ID)
+		if id == "" {
+			id = args.FeatureID
+		}
+		if id == "" {
+			id = args.SketchID
+		}
 		state := t.partDoc.DesignState()
 		intent := t.partDoc.DesignIntent.Clone()
 		a.svc.mu.Unlock()
-		if args.FeatureID != "" || args.SketchID != "" {
-			id := args.FeatureID
-			if id == "" {
-				id = args.SketchID
-			}
+		if id != "" {
 			kept := state.Parameters[:0]
 			for _, p := range state.Parameters {
 				if strings.HasPrefix(p.Key, id+".") {

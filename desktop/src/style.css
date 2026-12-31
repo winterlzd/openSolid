@@ -2866,7 +2866,12 @@ dialog.design-dialog {
   grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1.5fr) 28px;
 }
 .design-params label { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(66px, 0.6fr); overflow-wrap: anywhere; }
-.design-params output { text-align: right; font-variant-numeric: tabular-nums; }
+.design-params label[hidden] { display: none; }
+.design-filter, .design-filter label { display: flex; gap: 6px; align-items: center; }
+.design-filter { margin: 6px 0; flex-wrap: wrap; }
+.design-filter input[type=search] { flex: 1; min-width: 10em; }
+.design-filter output { color: var(--ink-muted); }
+.design-filter output, .design-params output { text-align: right; font-variant-numeric: tabular-nums; }
 .design-suppress { display: flex; flex-wrap: wrap; gap: 7px 16px; }
 .design-suppress label { display: flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }
 

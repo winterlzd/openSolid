@@ -355,6 +355,45 @@ async function datumLimits() {
   const undone = await rpc("Undo");
   assert.ok(Math.abs(undone.volume-320)<1e-5);
   console.log("first boss on a datum plane, signed offset, frame and linked point edits");
+
+  await open();
+  await page.click('.mtab[data-panel="config"]');
+  await page.click('#panel-config [data-action="create"]');
+  const dialog = page.locator("dialog.design-dialog");
+  const search = dialog.locator("[data-search]");
+  const row = dialog.locator(".design-params label:visible input");
+  const submit = dialog.locator('[type=submit]');
+  await dialog.locator('[name="name"]').fill("按参考点加高");
+  await search.fill(point.id + ".z");
+  assert.equal(await row.count(),1);
+  await row.fill("");
+  await search.fill(plane.id + ".offset");
+  await search.press("Enter");
+  assert.equal(await dialog.isVisible(),true);
+  await submit.click();
+  assert.equal(await search.inputValue(),"");
+  assert.equal((await rpc("State")).revision,undone.revision);
+  await search.fill(point.id + ".Z");
+  await row.fill("10+2");
+  await search.fill(plane.id + ".offset");
+  await row.fill("-4");
+  await search.fill("10+2");
+  assert.equal(await row.inputValue(),"10+2");
+  await submit.click();
+  await dialog.waitFor({state:"detached"});
+  const configured = await rpc("State");
+  assert.ok(Math.abs(configured.volume-480)<1e-5);
+  assert.equal(configured.refPlanes[0].origin.z,8);
+  assert.equal(configured.kernel.source,"occt");
+  await page.click('#panel-config [data-action="set"]');
+  await dialog.locator("[data-driven]").check();
+  assert.equal(await row.count(),1);
+  assert.equal(await row.inputValue(),"10+2");
+  await dialog.locator("[data-cancel]").first().click();
+  await page.click('#panel-config [data-config="0"]');
+  await page.locator('#panel-config [data-config="0"][aria-pressed="true"]').waitFor();
+  assert.ok(Math.abs((await rpc("State")).volume-320)<1e-5);
+  console.log("filtered design table, equation and signed offset, configuration activation");
 }
 
 try {
