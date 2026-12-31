@@ -156,8 +156,16 @@ func profileJunctions(a, b FaceSurface, verts []Vec3, chains []chainedSegs) []To
 		}
 		side = axis.Cross(b.Normal).Unit()
 	case (a.Kind == SurfaceCylinder || a.Kind == SurfaceCone) && a.Kind == b.Kind:
-		if a.Kind == SurfaceCylinder && len(chains) != 2 || axis.Dot(b.Normal.Unit()) < 1-1e-12 ||
-			math.Abs(a.HalfAngle-b.HalfAngle) > 1e-8 {
+		// Opposing, equal tapers occur on a crescent. Both disjoint
+		// intersection branches must be present and verified below.
+		if a.Kind == SurfaceCylinder && len(chains) != 2 || axis.Dot(b.Normal.Unit()) < 1-1e-12 {
+			return nil
+		}
+		if a.HalfAngle*b.HalfAngle < 0 {
+			if a.Kind != SurfaceCone || len(chains) != 2 || math.Abs(a.HalfAngle+b.HalfAngle) > 1e-8 {
+				return nil
+			}
+		} else if math.Abs(a.HalfAngle-b.HalfAngle) > 1e-8 {
 			return nil
 		}
 		side = axis.Cross(b.Origin.Sub(a.Origin)).Unit()

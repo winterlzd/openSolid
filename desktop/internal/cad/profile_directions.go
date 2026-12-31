@@ -94,6 +94,9 @@ func (d *Document) limitVersion(f *Feature) int {
 		if split {
 			for key := range f.ProfileNames {
 				if strings.HasPrefix(key, draftAbove) || strings.HasPrefix(key, draftBelow) {
+					if d.usesCrescentDraft(f) {
+						return 55
+					}
 					return 54
 				}
 			}
@@ -120,6 +123,11 @@ func (d *Document) limitVersion(f *Feature) int {
 	regions, err := sk.profileRegions()
 	if err != nil {
 		return 0
+	}
+	// Check all regions first. A selected convex region must not hide a
+	// second, crescent-shaped region on the same extrusion.
+	if hasCrescentRegion(regions) {
+		return 55
 	}
 	version := 0
 	for _, r := range regions {

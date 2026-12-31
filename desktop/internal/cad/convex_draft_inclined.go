@@ -104,6 +104,9 @@ func inclinedDraftFrame(pl Plane, ref Vec2, opts ExtrudeOptions, stop extrusionL
 }
 
 func newInclinedDraft(pl Plane, ring []exactSeg, opts ExtrudeOptions, stop extrusionLimit) (inclinedDraft, error) {
+	if crescentProfile(ring) {
+		return inclinedDraft{}, fmt.Errorf("月牙拔模暂不支持倾斜终止面")
+	}
 	if len(ring) < 2 || len(ring) > max(maxConvexDraftWalls, maxArcDraftCuts+1) {
 		return inclinedDraft{}, fmt.Errorf("倾斜圆弧拔模的凸轮廓边数无效")
 	}

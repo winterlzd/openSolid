@@ -12,6 +12,9 @@ func draftSupport(pl Plane, e exactSeg, slope float64) FaceSurface {
 		normal := pl.XDir.Scale(n.X).Add(pl.YDir.Scale(n.Y)).Sub(axis.Scale(slope)).Unit()
 		return FaceSurface{Kind: SurfacePlane, Origin: pl.ToWorld(e.p0), Normal: normal, Planar: true}
 	}
+	if e.sweep < 0 {
+		slope = -slope
+	}
 	return FaceSurface{Kind: SurfaceCone, Origin: pl.ToWorld(e.center), Normal: axis, Radius: e.radius, HalfAngle: -math.Atan(slope)}
 }
 
@@ -26,14 +29,18 @@ func (d convexDraft) tessellate(m *Mesh, pl Plane, holes []arcDraftBore, wall fu
 	for i, e := range d.edges {
 		count := 1
 		if e.kind == 1 {
-			tol = min(tol, (e.radius+d.lo)*1e-4)
+			minR, maxR := e.radius+d.lo, e.radius+d.hi
+			if e.sweep < 0 {
+				minR, maxR = e.radius-d.hi, e.radius-d.lo
+			}
+			tol = min(tol, minR*1e-4)
 			w := d.widest[i]
-			count = max(8, int(math.Ceil(64*w.sweep/math.Pi)))
+			count = max(8, int(math.Ceil(64*math.Abs(w.sweep)/math.Pi)))
 			// Keep every chord outside each circular bore, even on the
 			// tighter end of an inward draft.
 			for _, h := range holes {
-				gap := e.radius - h.radius - e.center.Dist(h.center) + 2*d.lo
-				for w.radius*(1-math.Cos(w.sweep/(2*float64(count)))) >= gap/2 {
+				gap := draftClearance(e, h.center, d.lo) - (h.radius - d.lo)
+				for maxR*(1-math.Cos(w.sweep/(2*float64(count)))) >= gap/2 {
 					if count >= 1024 {
 						return fmt.Errorf("圆弧拔模的孔壁离外弧过近，无法可靠显示")
 					}
@@ -117,7 +124,8 @@ func (d convexDraft) tessellate(m *Mesh, pl Plane, holes []arcDraftBore, wall fu
 		}
 		left = right
 	}
-	if len(holes) > 0 {
+	// A fan from a junction can cross the subtracted disk.
+	if len(holes) > 0 || crescentProfile(d.edges) {
 		return m.arcDraftCaps(pl, d.stations, caps, holes, bottom, top)
 	}
 	for i := 2; i < width; i++ {

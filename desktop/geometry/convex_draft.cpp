@@ -98,10 +98,36 @@ TopoDS_Shape diskIntersection(std::vector<TopoDS_Shape> &disks) {
     return disks.front();
 }
 
+// A crescent keeps the part of the first disk outside the second.
+// Their radii R+t, r-t have constant sum and affine difference. The
+// smallest intersection chord occurs at one of the extreme offsets.
+// The normal cross product can also have a minimum at equal radii.
+void checkCrescent(const Boundary &outer, const Boundary &notch) {
+    const gp_Vec separation(outer.point, notch.point);
+    const double d = separation.Magnitude();
+    check(d > 1.e-5 && outer.radius > 0 && notch.radius > 0,
+          "月牙拔模需要两个不同圆心的圆弧");
+    const gp_Dir seam(separation);
+    check(seam.IsEqual(outer.direction, 1.e-8) && seam.IsEqual(notch.direction, 1.e-8),
+          "月牙拔模的锥面接缝方向无效");
+    const double delta = outer.height * outer.slope;
+    const double equal = (notch.radius - outer.radius) / 2;
+    const double sum = outer.radius + notch.radius;
+    for (double t : {0., delta, std::clamp(equal, std::min(0., delta), std::max(0., delta))}) {
+        const double a = outer.radius + t, b = notch.radius - t;
+        const double diff = std::abs(a - b);
+        check(a > 1.e-5 && b > 1.e-5 && sum - d > 1.e-5 && d - diff > 1.e-5,
+              "月牙拔模两圆退化、相切、分离或相互包含");
+        const double chord = std::sqrt((sum-d)*(sum+d)) * (std::sqrt((d-diff)*(d+diff))/d);
+        check(chord > 1.e-4 && chord*d/(2*a*b) > 1.e-7,
+              "月牙拔模两交点或交角过近");
+    }
+}
+
 // Each outward offset decreases a bore's radius by the same amount.
 // The worst clearance is at its largest radius. Two cutters only coexist
 // up to the shorter span. Reject tangency before any Boolean operation.
-void checkDraftBores(const std::vector<Boundary> &sides, size_t walls) {
+void checkDraftBores(const std::vector<Boundary> &sides, size_t walls, bool crescent) {
     for (size_t i=walls; i<sides.size(); ++i) {
         const auto &hole = sides[i];
         const double growth = std::max(0., hole.height*hole.slope);
@@ -110,8 +136,9 @@ void checkDraftBores(const std::vector<Boundary> &sides, size_t walls) {
         for (size_t j=0; j<i; ++j) {
             const auto &other = sides[j];
             if (j < walls) {
-                const double gap = other.radius ? other.radius-hole.point.Distance(other.point)
+                double gap = other.radius ? other.radius-hole.point.Distance(other.point)
                     : gp_Vec(hole.point, other.point).Dot(gp_Vec(other.direction))*std::hypot(1., other.slope);
+                if (crescent && j == 1) gap = -gap; // Stay outside the notch.
                 check(gap > hole.radius+2*growth+1.e-6, "圆弧拔模使圆孔与外壁相交或相切");
             } else {
                 const double both = std::min(growth, std::max(0., other.height*other.slope));
@@ -222,16 +249,23 @@ bool sharesInclinedTrim(const TopoDS_Face &side, const TopoDS_Face &cap,
 // slope after the frame. Both sides share the same neutral wall table.
 // OSG1 14/17 carries a signed stock height and an inclined stopping
 // plane (point and outward unit normal) before the neutral wall table.
+// OSG1 14/18 uses the 19-value split header for either one band
+// (both lower fields zero) or two. Its first two wall records are
+// the outer and subtracted arcs, followed by optional circular bores.
 TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
-    const bool split = !p.empty() && p[0] == 16;
+    const bool crescent = !p.empty() && p[0] == 18;
+    const bool split = (!p.empty() && p[0] == 16) || (crescent && p.size() > 17 && p[17] > 0);
     const bool inclined = !p.empty() && p[0] == 17;
-    const size_t header = inclined ? 23 : split ? 19 : 17;
+    const size_t header = inclined ? 23 : (split || crescent) ? 19 : 17;
     check(p.size() >= header && p[1] >= 2 && p[1] <= (split || inclined ? 33 : 32) && p[1] == std::trunc(p[1]) &&
           p[2] >= .5 && p[2] < 1 && (p[3] == 0 || p[3] == 1 || p[3] == 2) &&
           p[4] >= -30 && p[4] <= 102 && p[4] == std::trunc(p[4]) &&
           p[5] >= 0 && p[5] <= 256 && p[5] == std::trunc(p[5]),
           "圆弧拔模截面数、模式或期望体积无效");
     const size_t walls = static_cast<size_t>(p[1]), count = walls + static_cast<size_t>(p[5]);
+    check(!crescent || (walls == 2 && (split || (p[17] == 0 && p[18] == 0))),
+          "月牙拔模的外壁数或第二段无效");
+    const size_t positive = crescent ? 1 : walls;
     const gp_Pnt origin(p[8],p[9],p[10]);
     const gp_Vec z(p[11],p[12],p[13]), x(p[14],p[15],p[16]), y = z.Crossed(x);
     check(p.size() == header + 5*count && std::abs(z.Magnitude()-1) < 1.e-9 &&
@@ -270,7 +304,7 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
             const auto *q = p.data()+header+5*i;
             const auto point = origin.Translated(x*q[0]+y*q[1]);
             const auto direction = x*q[2]+y*q[3];
-            const double r = q[4], k = i < walls ? taper : -taper;
+            const double r = q[4], k = i < positive ? taper : -taper;
             double span = h;
             if (inclined && i >= walls) {
                 // Along a generator at radial projection t the directed
@@ -291,16 +325,17 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
         }
         check((arcs >= 2 && walls <= 32) || ((split || inclined) && arcs == 1),
               "圆弧拔模的弧面数或直边数无效");
-        checkDraftBores(bounds, walls);
+        if (crescent) checkCrescent(bounds[0], bounds[1]);
+        checkDraftBores(bounds, walls, crescent);
         return bounds;
     };
     // Validate both bands before building any solid. A tiny breakout at
     // a far cap can pass both the volume and face-count checks.
     auto sides = boundaries(height, slope);
     const auto below = split ? boundaries(-lower, p[18]) : std::vector<Boundary>{};
-    TopoDS_Shape tool = draftBand(sides, walls, axis, inclined ? &top : nullptr);
+    TopoDS_Shape tool = draftBand(sides, positive, axis, inclined ? &top : nullptr);
     if (split) {
-        tool = combine(tool, draftBand(below, walls, axis, nullptr), 1);
+        tool = combine(tool, draftBand(below, positive, axis, nullptr), 1);
         sides.insert(sides.end(), below.begin(), below.end());
     }
     TopExp_Explorer solids(tool, TopAbs_SOLID);
@@ -339,6 +374,23 @@ TopoDS_Shape convexDraftTool(const std::vector<double> &p) {
             check(sharesRim(foundFaces[i], foundFaces[count], sides[i], axis, i >= walls) &&
                   sharesInclinedTrim(foundFaces[i], foundFaces[count+1], sides[i], i >= walls),
                   "倾斜圆弧拔模未保留完整的两端解析边界");
+        }
+    }
+    if (crescent) {
+        // Each cap must have exactly one open arc per support. Neither
+        // seam may split a wall or turn the notch into a closed hole.
+        const size_t lowerStart = split ? count : 0, bottom = sides.size() - 2;
+        auto end = [&](Boundary s, double h) {
+            s.point.Translate(z * h);
+            s.radius += h * s.slope;
+            return s;
+        };
+        for (size_t i = 0; i < count; ++i) {
+            check(sharesRim(foundFaces[lowerStart+i], foundFaces[bottom],
+                            end(sides[lowerStart+i], -lower), axis, i >= walls) &&
+                  sharesRim(foundFaces[i], foundFaces[bottom+1],
+                            end(sides[i], height), axis, i >= walls),
+                  "月牙拔模未保留完整的两端圆弧和圆孔");
         }
     }
     return tool;
