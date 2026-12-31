@@ -70,8 +70,44 @@ func TestSplitDraftWallHistory(t *testing.T) {
 	}
 }
 
+// Reversing just one arc of a lens makes a valid two-support crescent.
+// Check both choices without going through a picked profile cell.
+func TestSplitDraftAuthoredCrescent(t *testing.T) {
+	for i, side := range []string{"left", "right"} {
+		t.Run(side, func(t *testing.T) {
+			s := lensSketch(10, 10, false)
+			s.Entities[i].CW = true
+			f := &Feature{ID: "draft", Kind: FeatExtrude, Op: "boss", SketchID: s.ID, Both: true, Draft: 8, Draft2: 12, Depth: 4, Depth2: 3}
+			lo, ml := crescentReference(i == 1, false, 10, 10, -3, 0, -math.Tan(12*math.Pi/180))
+			hi, mh := crescentReference(i == 1, false, 10, 10, 0, 4, math.Tan(8*math.Pi/180))
+			volume := lo + hi
+			center := ml.Add(mh).Scale(1 / volume)
+			step, err := exactSweep(f, s)
+			if err != nil || step.Kind != exactRuledSolid || len(step.Values) != 29 || step.Values[0] != ruledCrescentDraft {
+				t.Fatalf("expected a two-band crescent: %+v %v", step, err)
+			}
+			if got := math.Ldexp(step.Values[2], int(step.Values[4])); math.Abs(got-volume) > volume*1e-10 {
+				t.Fatalf("volume %.12g, want %.12g", got, volume)
+			}
+			if got, err := extrusionAnchor(f, s, s.Plane); err != nil || got.Dist(center) > 1e-8 {
+				t.Fatalf("array origin %v, want %v: %v", got, center, err)
+			}
+			d := NewDocument()
+			d.Sketches = []*Sketch{s}
+			mesh, err := d.featureMesh(f, &BuildResult{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertClosedWatertight(t, side, mesh)
+			if len(mesh.Faces) != 6 || math.Abs(mesh.Volume()-volume) > volume*.002 {
+				t.Fatalf("preview has %d faces and volume %.12g, want six faces and %.12g", len(mesh.Faces), mesh.Volume(), volume)
+			}
+		})
+	}
+}
+
 func TestSplitDraftRejectsUnsafe(t *testing.T) {
-	for _, name := range []string{"noSecondDirection", "midplane", "nearCoincident", "tinyStep", "shortBand", "through", "lostCorner", "lostBore", "touchingBores", "boreBreakout", "nonCircular", "folded"} {
+	for _, name := range []string{"noSecondDirection", "midplane", "nearCoincident", "tinyStep", "shortBand", "through", "lostCorner", "lostBore", "touchingBores", "boreBreakout", "nonCircular", "folded", "lowerTangency", "lowerContainment"} {
 		t.Run(name, func(t *testing.T) {
 			s := lensSketch(10, 10, false)
 			f := &Feature{ID: "draft", Kind: FeatExtrude, Op: "boss", SketchID: s.ID, Both: true, Draft: 8, Draft2: 12, Depth: 4, Depth2: 3}
@@ -104,7 +140,17 @@ func TestSplitDraftRejectsUnsafe(t *testing.T) {
 			case "nonCircular":
 				s.Entities = append(s.Entities, rect(2, 2)...)
 			case "folded":
+				// With a clipping chord this is no longer a disk difference.
+				s = lensSketch(10, 10, true)
 				s.Entities[0].CW = true
+			case "lowerTangency", "lowerContainment":
+				// The first band is valid. In the second the two radii
+				// differ by the center distance (12 mm), or pass it.
+				s.Entities[0].CW = true
+				f.Depth2, f.Draft2 = 6, 45
+				if name == "lowerContainment" {
+					f.Depth2, f.Draft2 = 7, -45
+				}
 			}
 			if _, err := exactSweep(f, s); err == nil {
 				t.Fatal("unsafe split operation accepted")
