@@ -680,7 +680,7 @@ class OpenSolidClient:
         elif effective_track and is_mutating and not is_doc_switch and self._revision is not None:
             payload.setdefault("ifRevision", self._revision)
             sent_if_revision = int(payload["ifRevision"])
-            if self.send_doc_guard and name in ("assembly", "drawing", "build_part", "manage_feature"):
+            if self.send_doc_guard and name in ("assembly", "drawing", "build_part", "manage_feature", "ref_geom"):
                 if self._doc_id:
                     payload.setdefault("docId", self._doc_id)
                 if name in ("assembly", "drawing"):
@@ -1256,6 +1256,9 @@ class OpenSolidClient:
         base: str | None = None,
         face_topo_id: str | None = None,
         edge_topo_id: str | None = None,
+        point_ids: Sequence[str] | None = None,
+        second_id: str | None = None,
+        doc_id: str | None = None,
         material_id: str | None = None,
         body_id: str | None = None,
         cascade: bool | None = None,
@@ -1265,7 +1268,12 @@ class OpenSolidClient:
     ) -> dict[str, Any]:
         """Call ``ref_geom`` tool (planes, axes, points, frames, 3D curves, materials)."""
         opts = dict(params or {})
-        opts.update(_drop_none({"materialId": material_id, "bodyId": body_id}))
+        opts.update(_drop_none({
+            "materialId": material_id,
+            "bodyId": body_id,
+            "pointIds": list(point_ids) if point_ids is not None else None,
+            "secondId": second_id,
+        }))
         args = _drop_none(
             {
                 "action": action,
@@ -1275,6 +1283,7 @@ class OpenSolidClient:
                 "base": base,
                 "faceTopoId": face_topo_id,
                 "edgeTopoId": edge_topo_id,
+                "docId": doc_id,
                 "cascade": cascade,
                 "params": opts if opts or params is not None else None,
             }

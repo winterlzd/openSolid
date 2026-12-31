@@ -575,6 +575,7 @@ export class Viewport {
   private isolatedBodies?: Set<string>;
   private lastBodyRev: number | null = null;
   private planeEntries: PlaneEntry[] = [];
+  private previewPlanes: PlaneEntry[] = [];
   private axisEntries: AxisEntry[] = [];
   private readonly datumOverlay = new DatumOverlay();
   private readonly pmi = new PMIOverlay();
@@ -1923,10 +1924,39 @@ export class Viewport {
     entry.outline.scale.set(size, size, 1);
   }
 
+  private removePlaneEntry(p: PlaneEntry) {
+    this.helpers.remove(p.mesh, p.outline);
+    p.mesh.geometry.dispose();
+    (p.mesh.material as THREE.Material).dispose();
+    p.outline.geometry.dispose();
+    (p.outline.material as THREE.Material).dispose();
+  }
+
+  // Keep the temporary overlay out of both the pick lists and document bounds.
+  setPlanePreview(rows: MygoRefPlaneView[]) {
+    if (!rows.length && !this.previewPlanes.length) return;
+    for (const p of this.previewPlanes) this.removePlaneEntry(p);
+    const size = this.planeEntries[0]?.size ?? 140;
+    this.previewPlanes = rows.map(row => {
+      const plane = { origin: row.origin, xdir: row.xdir, ydir: row.ydir };
+      const p = this.createPlaneEntry(row.id, row.name, plane, size, false);
+      const fill = p.mesh.material as THREE.MeshBasicMaterial;
+      const line = p.outline.material as THREE.LineBasicMaterial;
+      fill.color.set(COLOR_HOVER);
+      fill.opacity = 0.13;
+      line.color.set(COLOR_HOVER);
+      line.opacity = 0.92;
+      return p;
+    });
+    this.syncPlaneAndAxisVisibility();
+    this.invalidate();
+  }
+
   private syncPlaneAndAxisVisibility() {
     for (const p of this.planeEntries) {
       const hidden = this.visibility.hiddenIds.has(p.key) || this.visibility.hiddenIds.has(`plane:${p.key}`);
-      const vis = !hidden && (p.isStandard ? this.visibility.planes : this.visibility.refPlanes);
+      const vis = !hidden && !this.previewPlanes.some(q => q.key === p.key) &&
+        (p.isStandard ? this.visibility.planes : this.visibility.refPlanes);
       p.mesh.visible = vis;
       p.outline.visible = vis;
       const isSel = this.selectedPlaneKeys.has(p.key);
@@ -4169,6 +4199,7 @@ export class Viewport {
   }
 
   releaseDisplay() {
+    this.setPlanePreview([]);
     if (!this.snap) return;
     this.cancelComponentDrag();
     this.hasDragPreview = false;
@@ -4307,11 +4338,7 @@ export class Viewport {
     for (let i = this.planeEntries.length - 1; i >= 0; i--) {
       const p = this.planeEntries[i]!;
       if (p.isStandard) continue;
-      this.helpers.remove(p.mesh, p.outline);
-      p.mesh.geometry.dispose();
-      (p.mesh.material as THREE.Material).dispose();
-      p.outline.geometry.dispose();
-      (p.outline.material as THREE.Material).dispose();
+      this.removePlaneEntry(p);
       this.planeEntries.splice(i, 1);
     }
     this.planes = this.planeEntries.map((p) => p.mesh);

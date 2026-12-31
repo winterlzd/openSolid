@@ -73,6 +73,8 @@ type RefPlane struct {
 	AngleDeg float64  `json:"angle,omitempty"`
 	Flip     bool     `json:"flip,omitempty"`
 	Points   []Vec3   `json:"points,omitempty"`
+	PointIDs []string `json:"pointIds,omitempty"` // through one point parallel to a support, or through three points
+	Bisect   bool     `json:"bisect,omitempty"`   // true distance bisector, legacy midplanes only averaged origins
 	Plane    Plane    `json:"plane"`
 	Hidden   bool     `json:"hidden,omitempty"`
 }
@@ -1463,6 +1465,9 @@ func (d *Document) forStorage() *Document {
 		cp.Version = max(cp.Version, 51)
 	}
 	for _, p := range d.RefPlanes {
+		if len(p.PointIDs) > 0 || p.Bisect {
+			cp.Version = max(cp.Version, 55)
+		}
 		if p.Orientation != nil {
 			cp.Version = max(cp.Version, 53)
 		}
@@ -1791,6 +1796,17 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 	for _, p := range d.RefPlanes {
 		if p == nil {
 			return fmt.Errorf("零件包含空基准面")
+		}
+		if p.Bisect && (d.Version < 55 || p.Kind != "midplane") {
+			return fmt.Errorf("等距中间面需要文档版本 55 或更高和 midplane 类型")
+		}
+		if len(p.PointIDs) > 0 {
+			if d.Version < 55 {
+				return fmt.Errorf("参考点驱动的基准面需要文档版本 55 或更高")
+			}
+			if err := p.validatePointLinks(); err != nil {
+				return err
+			}
 		}
 		var edge TopoID
 		if p.AxisRef != nil {

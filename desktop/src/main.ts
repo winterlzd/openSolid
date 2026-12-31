@@ -25,6 +25,8 @@ import { chooseSlicerFormat, isSketchDimension } from "./ui";
 import { ControlEditor, controlMenu, type ControlMode } from "./ui_control";
 import { ModelItemsEditor, ModelDimensionEditor, appendSizeManager, sizeMenu, type SizeActions } from "./ui_pmi";
 import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
+import { newPlaneDraft, planeInput, planePick, validPlaneNumbers, type PlaneDraft } from "./ref_plane";
+import { renderRefPlanePanel } from "./ui_ref_plane";
 import { datumItem } from "./datum_overlay";
 import { showHistory } from "./ui_history";
 import { renderConfigPanel } from "./ui_design";
@@ -53,7 +55,6 @@ import {
   type MateRef,
   type MateView,
   type MeasureRef,
-  type RefPlaneInput,
   type RelationInput,
   type Report as ExactReport,
   type ProfileReport,
@@ -219,7 +220,6 @@ import {
   renderMassPanel,
   renderMeasurePanel,
   renderPlanePickPanel,
-  renderRefPlanePanel,
   renderSectionPanel,
   renderSketchPanel,
   renderSketchMirrorPanel,
@@ -387,7 +387,10 @@ let sectionCfg: SectionViewConfig = {
 };
 let asmSectionSeq = 0;
 let asmSectionDragPreviewing = false;
-let refPlaneDraft = { base: "Front", baseFace: undefined as FaceRef | undefined, offset: 20, flip: false, count: 1 };
+let refPlaneDraft: PlaneDraft;
+let planePreviewTimer: ReturnType<typeof setTimeout> | undefined;
+let previewSequence = 0;
+let savingPlane = false;
 
 let datumEditor: DatumEditor | null = null;
 let pmiEditor: ModelDimensionEditor | null = null;
@@ -1828,16 +1831,9 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
     return;
   }
 
-  if (evalPanel === "refPlane" && items.length > 0) {
-    const pl = items.find((i) => i.kind === "plane");
-    const fc = items.find((i) => i.kind === "face" && i.faceRef);
-    if (pl?.planeKey) {
-      refPlaneDraft = { ...refPlaneDraft, base: pl.planeKey, baseFace: undefined };
-      renderProps();
-    } else if (fc?.faceRef) {
-      refPlaneDraft = { ...refPlaneDraft, base: "实体面", baseFace: { ...fc.faceRef, topoId: fc.topoId } };
-      renderProps();
-    }
+  if (evalPanel === "refPlane" && pick) {
+    const patch = planePick(refPlaneDraft, pick);
+    if (patch) updatePlaneDraft(patch);
     return;
   }
 
@@ -2559,6 +2555,11 @@ function apply(nextRaw: Snapshot) {
   if (document.querySelector(".other-menu") ||
       (snap?.docId !== nextRaw.docId && document.getElementById("view-orientation-panel"))) hideAllPopups();
   const next = nextRaw as SnapshotEx;
+  if (evalPanel === "refPlane" && (refPlaneDraft.docId !== next.docId || refPlaneDraft.revision !== next.revision)) {
+    clearPlanePreview();
+    evalPanel = null;
+    managerTab = next.sketch ? "props" : "tree";
+  }
   if (evalPanel === "profile" && snap?.sketchRev !== next.sketchRev) {
     profileResult = null;
     evalPanel = null;
@@ -2821,6 +2822,7 @@ function render() {
   if (drwPanel !== "modelItems" && modelItems) { modelItems.dispose(); modelItems=null; }
   if (evalPanel !== "pmi" && pmiEditor) closeSizeEditor();
   if (evalPanel !== "datum" && datumEditor) closeDatumEditor();
+  if (evalPanel !== "refPlane") clearPlanePreview();
   if (evalPanel !== "measure") vp.setWitnesses([]);
   if (sectionCfg.enabled && !!sectionCfg.editing !== (evalPanel === "section")) {
     sectionCfg = { ...sectionCfg, editing: evalPanel === "section" };
@@ -3497,10 +3499,7 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
         void selectSketchPlane(planeSupport(id));
       }
       if (draft && pickingLimit(draft) === "face") routeSelectionToActivePanel(vpSelection);
-      if (evalPanel === "refPlane") {
-        refPlaneDraft = { ...refPlaneDraft, base: id, baseFace: undefined };
-        renderProps();
-      }
+      if (evalPanel === "refPlane") routeSelectionToActivePanel(vpSelection);
     }
   } else if (kind === "material") { // port-part-adv: clicking Material node opens Material Library
     void runCommand("evaluate:material");
@@ -3571,6 +3570,9 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { id: "tree:vis", label: isHidden ? "显示基准面" : "隐藏基准面", icon: "eye" },
     );
     if (kind === "refPlane") {
+      if (snap?.refPlanes?.find(p => p.id === id)?.input) {
+        items.unshift({ id: "tree:editPlane", label: "编辑基准面…", icon: "refPlane" });
+      }
       items.push(
         { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
         { separator: true },
@@ -3686,6 +3688,7 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       selectedTreeKeys = ["surface:"+id];
       void runCommand(act === "tree:thicken" ? "surface:thicken" : "surface:trim");
     } else if (act === "tree:sketch") void selectSketchPlane(planeSupport(id));
+    else if (act === "tree:editPlane") openRefPlaneEditor(id);
     else if (act === "tree:datum") openDatumEditor(kind === "refFrame", id);
     else if (act === "tree:newFrame") openDatumEditor(true, undefined, id);
     else if (act === "tree:frameMass") { measureFrameId = id; void runCommand("evaluate:mass"); }
@@ -4215,26 +4218,17 @@ function renderProps() {
   if (evalPanel === "refPlane") {
     managerTab = "props";
     renderManagerTabsOnly();
-    bindProperties(renderRefPlanePanel,
-      panel,
-      { base: refPlaneDraft.base, offset: refPlaneDraft.offset, flip: refPlaneDraft.flip, count: refPlaneDraft.count },
-      units,
-      {
-        update(patch) {
-          refPlaneDraft = { ...refPlaneDraft, ...patch };
-          renderProps();
-        },
-        ok() {
-          void commitRefPlanes();
-        },
-        cancel() {
-          evalPanel = null;
-          managerTab = "tree";
-          confirmAtCursor = null;
-          render();
-        },
+    bindProperties(renderRefPlanePanel, panel, snap, refPlaneDraft, units, {
+      update: updatePlaneDraft,
+      ok() { void commitRefPlanes(); },
+      cancel() {
+        evalPanel = null;
+        managerTab = "tree";
+        confirmAtCursor = null;
+        render();
       },
-    );
+    });
+    queuePlanePreview();
     return;
   }
 
@@ -5423,30 +5417,95 @@ async function commitFeature() {
   } finally { if (rebuilding === task) rebuilding = null; }
 }
 
-async function commitRefPlanes() {
-  try {
-    const count = Math.max(1, Math.min(10, Math.round(refPlaneDraft.count)));
-    let latest: Snapshot | null = null;
-    for (let i = 0; i < count; i++) {
-      const input: RefPlaneInput = {
-        name: "",
-        kind: "offset",
-        base: refPlaneDraft.baseFace ? "" : refPlaneDraft.base || "Front",
-        baseFace: refPlaneDraft.baseFace,
-        offset: refPlaneDraft.offset * (i + 1),
-        angle: 0,
-        flip: refPlaneDraft.flip,
-        origin: { x: 0, y: 0, z: 0 },
-        normal: { x: 0, y: 0, z: 0 },
-      };
-      latest = await Solid.addRefPlane(input);
+function openRefPlaneEditor(id?: string) {
+  if (!snap || snap.docType !== "part" || snap.sketch || snap.sketch3d || draft) {
+    showToast("请先完成当前编辑并选择零件文档", true);
+    return;
+  }
+  const saved = snap.refPlanes?.find(p => p.id === id)?.input;
+  if (id && !saved) return;
+  const selected = vpSelection.slice();
+  if (!id && selectedFace && !selected.some(it => it.kind === "face" || it.kind === "plane")) {
+    const { topoId, point, normal } = selectedFace;
+    selected.push({ kind: "face", id: topoId ?? "", faceRef: { topoId, point, normal } });
+  }
+  refPlaneDraft = newPlaneDraft(snap, selected, saved);
+  evalPanel = "refPlane";
+  managerTab = "props";
+  render();
+}
+
+function updatePlaneDraft(patch: Partial<PlaneDraft>, keepFocus = false) {
+  if (savingPlane) return;
+  refPlaneDraft = { ...refPlaneDraft, ...patch };
+  if (!keepFocus) renderProps();
+  else if (!("activePoint" in patch || "useSecond" in patch)) queuePlanePreview();
+}
+
+function clearPlanePreview() {
+  clearTimeout(planePreviewTimer);
+  planePreviewTimer = undefined;
+  ++previewSequence;
+  vp.setPlanePreview([]);
+}
+
+function planeStatus(message: string, ready = false, error = false) {
+  if (nativeCanvas) return;
+  const status = document.getElementById("rp-status");
+  if (!status) return;
+  status.textContent = message;
+  status.classList.toggle("error", error);
+  const ok = status.closest(".property")?.querySelector<HTMLButtonElement>("#pm-ok");
+  if (ok) ok.disabled = !ready || savingPlane;
+}
+
+function queuePlanePreview() {
+  clearTimeout(planePreviewTimer);
+  const ticket = ++previewSequence;
+  const d = refPlaneDraft;
+  if (!validPlaneNumbers(d)) {
+    vp.setPlanePreview([]);
+    planeStatus(t("请检查数值，平面数须为 1 至 10 的整数。"), false, true);
+    return;
+  }
+  planeStatus(t("正在预览…"));
+  const current = () => ticket === previewSequence && evalPanel === "refPlane" &&
+    snap?.docId === d.docId && snap.revision === d.revision;
+  planePreviewTimer = setTimeout(async () => {
+    if (!current()) return;
+    try {
+      const rows = await Solid.previewRefPlane(planeInput(d), d.docId, d.revision);
+      if (!current()) return;
+      vp.setPlanePreview(rows);
+      const u = currentUnits();
+      planeStatus(rows.map(({ name, origin }) => name + "  (" +
+        [origin.x, origin.y, origin.z].map(v => toUserUnit(v, u)).join(", ") + ")").join("\n"), true);
+    } catch (err) {
+      if (!current()) return;
+      vp.setPlanePreview([]);
+      planeStatus(err instanceof Error ? err.message : String(err), false, true);
     }
+  }, 120);
+}
+
+async function commitRefPlanes() {
+  const d = refPlaneDraft;
+  if (evalPanel !== "refPlane" || savingPlane || !validPlaneNumbers(d)) return;
+  savingPlane = true;
+  clearPlanePreview();
+  planeStatus(t("正在重建…"));
+  try {
+    const state = await Solid.applyRefPlane(planeInput(d), d.docId, d.revision);
+    if (snap?.docId !== d.docId || snap.revision > state.revision) return;
     evalPanel = null;
     confirmAtCursor = null;
     managerTab = "tree";
-    if (latest) apply(latest);
+    apply(state);
   } catch (err) {
-    showToast(err, true);
+    if (evalPanel === "refPlane") planeStatus(err instanceof Error ? err.message : String(err), false, true);
+    else showToast(err, true);
+  } finally {
+    savingPlane = false;
   }
 }
 
@@ -6533,17 +6592,7 @@ async function runCommand(id: string) {
       }
 
       case "ref:plane":
-        evalPanel = "refPlane";
-        draft = null;
-        refPlaneDraft = {
-          base: vpSelection.find((i) => i.kind === "plane")?.planeKey ?? "Front",
-          baseFace: selectedFace ? { topoId: selectedFace.topoId, point: selectedFace.point, normal: selectedFace.normal } : undefined,
-          offset: 20,
-          flip: false,
-          count: 1,
-        };
-        managerTab = "props";
-        render();
+        openRefPlaneEditor();
         break;
 
       case "dimxpert:size":

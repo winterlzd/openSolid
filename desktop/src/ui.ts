@@ -5077,46 +5077,6 @@ export function renderSectionPanel(
   wrap.querySelector("#sec-flip")!.addEventListener("click", () => handlers.update({ flip: !state.flip }));
 }
 
-export function renderRefPlanePanel(
-  host: HTMLElement,
-  state: { base: string; offset: number; flip: boolean; count: number },
-  units: UnitSystem,
-  handlers: { update(patch: Partial<{ base: string; offset: number; flip: boolean; count: number }>): void; ok(): void; cancel(): void },
-) {
-  host.replaceChildren();
-  const u = unitLabel(units);
-  const wrap = document.createElement("div");
-  wrap.className = "property";
-  wrap.innerHTML = `
-    <div class="pm-head">
-      <div class="pm-title-row">
-        <strong>${icon("refPlane")} 基准面</strong>
-        <div class="pm-actions">
-          <button type="button" class="iconbtn ok" id="pm-ok" title="创建基准面">✓</button>
-          <button type="button" class="iconbtn cancel" id="pm-cancel" title="取消 (Esc)">✕</button>
-        </div>
-      </div>
-    </div>
-    <div class="pm-body">
-      <div class="pm-selbox ${state.base ? "populated" : "active"}">
-        <div class="pm-selbox-hd"><span>第一参考</span></div>
-        <div class="pm-chips"><span class="pm-chip">${escapeHTML(planeName(state.base || "Front"))}</span></div>
-      </div>
-      <div class="pm-row"><label>偏移距离</label><input type="number" id="rp-off" step="1" min="0" value="${toUserUnit(state.offset, units)}"/><span class="unit">${u}</span><button type="button" class="pm-flip ${state.flip ? "on" : ""}" id="rp-flip" title="反转偏移">⇄</button></div>
-      <div class="pm-row"><label>创建平面数</label><input type="number" id="rp-cnt" step="1" min="1" max="10" value="${state.count}"/></div>
-    </div>`;
-  host.appendChild(wrap);
-  wrap.querySelector("#pm-ok")!.addEventListener("click", handlers.ok);
-  wrap.querySelector("#pm-cancel")!.addEventListener("click", handlers.cancel);
-  wrap.querySelector<HTMLInputElement>("#rp-off")!.addEventListener("change", (e) => {
-    handlers.update({ offset: fromUserUnit(Number((e.target as HTMLInputElement).value), units) });
-  });
-  wrap.querySelector<HTMLInputElement>("#rp-cnt")!.addEventListener("change", (e) => {
-    handlers.update({ count: Math.max(1, Number((e.target as HTMLInputElement).value)) });
-  });
-  wrap.querySelector("#rp-flip")!.addEventListener("click", () => handlers.update({ flip: !state.flip }));
-}
-
 export function showError(host: HTMLElement, text: string) {
   const el = host.querySelector<HTMLElement>("#pm-error");
   if (el) {

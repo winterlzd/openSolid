@@ -743,6 +743,21 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             client.build_part(ops, doc_id="doc-1", if_revision=2, reference_guard=ref)
             self.assertEqual(self.state.calls[-1]["arguments"]["referenceGuard"], ref)
 
+    def test_linked_plane_arguments_and_guards(self) -> None:
+        with OpenSolidClient(self.mcp_url) as c:
+            state = c.workspace("status")
+            c.ref_geom("add_plane", base="Front", point_ids=("pt2",), params={"offset": 4})
+            sent = self.state.calls[-1]["arguments"]
+            self.assertEqual(sent["params"], {"pointIds": ["pt2"], "offset": 4})
+            self.assertEqual(sent["ifRevision"], state["revision"])
+            self.assertEqual(sent["docId"], state["activeDocId"])
+            c.ref_geom("edit_plane", id="rp1", kind="midplane", base="Front", second_id="rp2",
+                       doc_id=state["activeDocId"], if_revision=c.revision)
+            sent = self.state.calls[-1]["arguments"]
+            self.assertEqual(sent["params"], {"secondId": "rp2"})
+            self.assertEqual(sent["id"], "rp1")
+            self.assertEqual(sent["docId"], state["activeDocId"])
+
     def test_native_import_and_surface_parameters(self) -> None:
         with OpenSolidClient(self.mcp_url) as c:
             c.workspace("open", path="example.sldprt", sketch_mode="require")
@@ -877,6 +892,7 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             self.assertEqual(rg["revision"], 5)
             self.assertEqual(client.revision, 5)
             self.assertEqual(self.state.calls[-1]["arguments"]["ifRevision"], 4)
+            self.assertEqual(self.state.calls[-1]["arguments"]["docId"], ws["docId"])
 
             # 6. sketch -> begin (5->6), add_entities (nested summary 6->7), diagnose (read-only), finish (7->8)
             sk_begin = client.sketch("begin", plane="front")

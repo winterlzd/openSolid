@@ -143,19 +143,37 @@ func (d *Document) ResolveAxis(res *BuildResult, axis *RefAxis) error {
 	return nil
 }
 
-// Resolve datum planes and axes together, because an angular plane may use
-// an axis that is itself the intersection of two derived planes.
+// Resolve planes, axes and intersection points in dependency order. An
+// offset plane through a point can itself be used to define another point.
+// Edge points are sampled once at their original cut in feature history.
 func (d *Document) updateRefPlanes(res *BuildResult) {
 	res.PlaneErrors = map[string]string{}
 	res.AxisErrors = map[string]string{}
-	defer d.updateDatums(res)
 	if len(d.RefPlanes)+len(d.RefAxes) == 0 {
+		d.updateDatums(res)
 		return
 	}
 	planes := map[string]*RefPlane{}
 	axes := map[string]*RefAxis{}
+	var points map[string]*RefPoint
 	for _, p := range d.RefPlanes {
 		planes[p.ID] = p
+		if len(p.PointIDs) > 0 && points == nil {
+			points = make(map[string]*RefPoint)
+		}
+	}
+	if points == nil {
+		defer d.updateDatums(res)
+	} else {
+		if res.PointErrors == nil {
+			res.PointErrors = map[string]string{}
+		}
+		for _, p := range d.RefPoints {
+			if p.Kind != "edge" && p.Kind != "center" {
+				points[p.ID] = p
+			}
+		}
+		defer d.updateDatumFrames(res)
 	}
 	for _, a := range d.RefAxes {
 		axes[a.ID] = a
@@ -163,13 +181,15 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 	state := map[string]int{}
 	var visit func(string) error
 	visit = func(id string) error {
-		rp, ra := planes[id], axes[id]
-		if rp == nil && ra == nil {
+		rp, ra, pt := planes[id], axes[id], points[id]
+		if rp == nil && ra == nil && pt == nil {
 			return nil
 		}
 		problems := res.PlaneErrors
 		if ra != nil {
 			problems = res.AxisErrors
+		} else if pt != nil {
+			problems = res.PointErrors
 		}
 		switch state[id] {
 		case 1:
@@ -182,7 +202,20 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 		}
 		state[id] = 1
 		var err error
-		if ra != nil {
+		if pt != nil {
+			for _, ref := range pt.Refs {
+				if err = visit(ref); err != nil {
+					break
+				}
+			}
+			if err == nil {
+				var pos Vec3
+				pos, err = d.resolvePoint(res, pt)
+				if err == nil {
+					pt.Pos = pos
+				}
+			}
+		} else if ra != nil {
 			if err = visit(ra.Plane1); err == nil {
 				err = visit(ra.Plane2)
 			}
@@ -192,6 +225,12 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 		} else {
 			if err = visit(rp.BaseRef); err == nil {
 				err = visit(rp.SecondID)
+			}
+			for _, ref := range rp.PointIDs {
+				if err != nil {
+					break
+				}
+				err = visit(ref)
 			}
 			if err == nil && rp.Kind == "angle" && rp.SecondID != "" && rp.AxisRef == nil && axes[rp.SecondID] == nil {
 				err = fmt.Errorf("找不到旋转基准轴 %s", rp.SecondID)
@@ -208,6 +247,8 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 		state[id] = 2
 		if err != nil {
 			problems[id] = err.Error()
+		} else {
+			delete(problems, id)
 		}
 		return err
 	}
@@ -216,6 +257,11 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 	}
 	for _, a := range d.RefAxes {
 		_ = visit(a.ID)
+	}
+	if points != nil {
+		for _, p := range d.RefPoints {
+			_ = visit(p.ID)
+		}
 	}
 }
 

@@ -48,8 +48,12 @@ type Curve3DInput struct {
 
 // AddCurve3D creates and evaluates a parametric 3D curve (Helix/Spiral, Projected, or Composite).
 func (s *Solid) AddCurve3D(in Curve3DInput) (Snapshot, error) {
+	return s.addCurve3D(in, "", 0)
+}
+
+func (s *Solid) addCurve3D(in Curve3DInput, docID string, revision int) (Snapshot, error) {
 	s.mu.Lock()
-	t, err := s.requirePartTab()
+	t, err := s.referenceTab(docID, revision)
 	if err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err

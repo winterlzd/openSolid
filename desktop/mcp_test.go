@@ -14111,3 +14111,99 @@ func TestMCPDatumExtrusionLimits(t *testing.T) {
 		t.Fatal("second body", v)
 	}
 }
+
+func TestMCPLinkedPlanes(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	ref := func(params obj) obj { return obj{"type": "ref_geom", "params": params} }
+	point := func(x, y, z int) obj { return ref(obj{"action": "point", "kind": "xyz", "origin": []int{x, y, z}}) }
+	ops := []obj{
+		point(0, 0, 10), point(10, 0, 10), point(0, 10, 14),
+		ref(obj{"action": "add_plane", "kind": "threePoint", "pointIds": []string{"$op1", "$pt2", "$op3"}}),
+		ref(obj{"action": "point", "kind": "axisPlane", "datum": obj{"refs": []string{"Z", "$op4"}}}),
+		ref(obj{"action": "add_plane", "base": "front", "pointIds": []string{"$op5"}, "offset": 2, "count": 2, "name": "Stop"}),
+		ref(obj{"action": "edit_plane", "id": "$op6", "base": "Front", "pointIds": []string{"$pt"}, "offset": 3}),
+		{"type": "feature", "params": obj{"kind": "extrude", "plane": "front", "targetDatumId": "$op7", "profile": obj{"kind": "rect", "width": 8, "height": 5}}},
+	}
+	c.mustTool("build_part", obj{"ops": ops, "requireExact": exchange.Available()})
+	state := s.State()
+	if len(state.RefPlanes) != 3 || len(state.Datums) != 4 {
+		t.Fatal(state.RefPlanes, state.Datums)
+	}
+	rp := state.RefPlanes[2]
+	if rp.Name != "Stop 2" || rp.Origin.Z != 13 || rp.Input == nil {
+		t.Fatal("bad round trip", rp)
+	}
+	get := func(id string) obj {
+		t.Helper()
+		report := c.mustTool("inspect", obj{"what": "references", "id": id})
+		rows := report["references"].([]any)
+		if len(rows) != 1 {
+			t.Fatal(report)
+		}
+		return rows[0].(obj)
+	}
+	check := func(height float64) {
+		t.Helper()
+		if v := num(c.mustTool("inspect", obj{"what": "mass"}), "volume"); math.Abs(v-40*height) > 1e-5 {
+			t.Fatal("volume", v, height)
+		}
+		if z := get(rp.ID)["origin"].([]any)[2].(float64); math.Abs(z-height) > 1e-9 {
+			t.Fatal("stale position", z)
+		}
+	}
+	slope := get(state.RefPlanes[0].ID)
+	if slope["method"] != "threePoint" || slope["pointIds"].([]any)[1] != state.Datums[1].ID {
+		t.Fatal(slope)
+	}
+	info := get(rp.ID)
+	if info["method"] != "offset" || info["base"] != "Front" || info["offset"] != float64(3) || info["pointIds"].([]any)[0] != state.Datums[3].ID {
+		t.Fatal(info)
+	}
+	check(13)
+	c.mustTool("ref_geom", obj{"action": "edit_plane", "id": "$rp", "base": "Front", "pointIds": []string{"$pt4"}, "offset": 4, "docId": state.DocID, "ifRevision": state.Revision})
+	check(14)
+	c.mustTool("ref_geom", obj{"action": "point", "id": "$pt1", "kind": "xyz", "origin": []int{0, 0, 8}})
+	check(12)
+	s.Undo()
+	check(14)
+	s.Redo()
+	check(12)
+	unchangedSketch(t, s, func() {
+		for _, action := range []string{"point", "frame", "edit_plane", "add_plane", "add_axis", "add_curve", "delete_plane", "delete_datum", "delete_axis", "delete_curve", "set_material", "clear_material"} {
+			for _, guard := range []obj{{"docId": state.DocID + "x"}, {"ifRevision": state.Revision}} {
+				guard["action"] = action
+				if _, bad, msg := c.callTool("ref_geom", guard); !bad || !strings.Contains(msg, "revision_conflict") {
+					t.Fatal("unguarded", guard, msg)
+				}
+			}
+		}
+		for _, bad := range []obj{
+			{"action": "edit_plane"}, {"action": "edit_plane", "id": "$rp", "base": "$rp"},
+			{"action": "edit_plane", "id": "$rp1", "base": "$rp3"}, {"action": "edit_plane", "id": "$rp", "base": "Front", "offset": -9},
+			{"action": "edit_plane", "id": "$rp1", "base": "Front", "pointIds": []string{"$pt4"}},
+			{"action": "add_plane", "id": "$rp"}, {"action": "add_plane", "base": "$rp99"},
+			{"action": "add_plane", "count": 0}, {"action": "add_plane", "kind": "midplane", "secondId": "Front"},
+			{"action": "add_plane", "kind": "angle", "edgeTopoId": "not-an-edge", "angle": 15},
+			{"action": "add_plane", "kind": "angle", "secondId": "$rp", "angle": 25},
+			{"action": "add_plane", "kind": "threePoint", "pointIds": []string{"$pt2", "$pt1", "$pt2"}},
+			{"action": "add_plane", "kind": "offset", "base": "front", "pointIds": []string{"$pt100"}},
+			{"action": "delete_plane", "id": "$rp1"},
+		} {
+			if _, failed, _ := c.callTool("ref_geom", bad); !failed {
+				t.Fatal("accepted", bad)
+			}
+		}
+		for _, last := range []obj{
+			{"action": "add_plane", "pointIds": []string{"$op3"}},
+			{"action": "edit_plane", "id": "$rp", "pointIds": []string{"$op1"}, "base": "$rp"},
+			{"action": "add_plane", "docId": "ignored"},
+		} {
+			if _, failed, _ := c.callTool("build_part", obj{"ops": []obj{point(2, 4, 6), ref(last)}}); !failed {
+				t.Fatal("batch committed", last)
+			}
+		}
+	})
+	check(12)
+}

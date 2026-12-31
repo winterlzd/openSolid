@@ -185,6 +185,9 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 			link(p.ID, p.BaseRef)
 		}
 		link(p.ID, p.SecondID)
+		for _, id := range p.PointIDs {
+			link(p.ID, id)
+		}
 		if p.AxisRef != nil {
 			topo(p.ID, p.AxisRef.TopoID)
 		}

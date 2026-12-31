@@ -416,6 +416,18 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "Read inspect(what=rebuild) for the last committed rebuild, exact steps, reusedSteps, firstEvaluated feature, retried flag and issues. False restores automatic mode. New primitives, features and batches also accept requireExact:true. A retained display cannot be exported.",
 		Example:  `{"action":"set_kernel","requireExact":true}`,
 	},
+	"reference_plane": {
+		Tool: "ref_geom", Kind: "reference_plane", Summary: "Create a plane or replace its definition, preserving dependent sketches and features.",
+		Required: []string{"action=add_plane|edit_plane", "id for edit_plane, omit for add_plane"},
+		Optional: map[string]any{
+			"kind": "offset (default), threePoint, angle, midplane or normal", "base": "standard plane or reference plane ID", "faceTopoId": "alternative planar support",
+			"pointIds": "one point for a parallel plane through that point, three for threePoint. Accepts IDs, $pt1 or earlier $opN in build_part",
+			"offset":   "signed mm from base or through-point plane", "flip": "reverse offset or normal", "count": "1..10 on add_plane for equal intervals, returns the last ID",
+			"angle": "degrees", "edgeTopoId": "linear edge or circular axis for angle, instead of secondId", "secondId": "axis for angle, second plane for midplane", "points": "fixed triples instead of pointIds", "docId": "string", "ifRevision": "int",
+		},
+		Example: `{"action":"add_plane","kind":"offset","base":"Front","pointIds":["$pt"],"offset":2}`,
+		Notes:   "Read inspect references for IDs. edit_plane takes a complete replacement. Failed rebuilds leave existing dependents intact.",
+	},
 	"edge_point": {
 		Tool: "ref_geom", Kind: "edge_point", Summary: "Constrain a datum point to an edge or a named endpoint.",
 		Required: []string{"action=point", "kind=edge or center with edgeTopoId, or kind=vertex with datum.refs:[vertexId]"},
@@ -1391,7 +1403,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   mcpFeatureKinds,
 		"profiles":   profs,
 		"inspection": []string{"flat", "wall", "measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "motion_study", "cam_curve", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
-		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "edge_point", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "render", "sldprt", "sldasm", "slddrw"},
+		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "edge_point", "reference_plane", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "render", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,

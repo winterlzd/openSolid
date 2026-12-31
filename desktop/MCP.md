@@ -461,7 +461,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 | `create_feature` | 无草图内联轮廓特征与二次实体特征 | `kind`: `sheet` \| `plastic` \| `weldBead` \| `surfaceExtrude` \| `surfaceLoft` \| `surfaceTrim` \| `surfaceBoundary` \| `surfaceFill` \| `surfaceBlend` \| `surfaceKnit` \| `thicken` \| `extrude` \| `revolve` \| `sweep` \| `pipe` \| `loft` \| `hole` \| `fillet` \| `chamfer` \| `shell` \| `draft` \| `rib` \| `pattern` \| `circularPattern` \| `mirror` \| `scale` \| `combine`；支持 `sketchId` 或内联 `plane`+`offset`+`profile`(+`holes`)、`profiles` / `profileSketchIds` 和 `ruled`（放样）、`pathPlane`+`pathProfile`(扫描)、`depth`/`endCondition`/`through`/`midplane`/`reverse`/`angle`/`axis`；孔向导 `points`/`standard`/`size`/`holeType`/`diameter`/`counterbore`/`countersink`/`drillPointAngle`；细节特征 `radius`/`distance`/`distance2`/`chamferAngle`/`tangentProp`/`thickness`/`shellOutward`/`edgeTopoIds`/`edgeFilter`/`faceTopoIds`/`faceFilter`/`neutralPlane`；阵列与修改 `sourceFeature`/`count`/`spacing`/`mirrorPlane`/`merge`/`scaleFactor`/`combineOp` |
 | `build_part` | 原子多步无草图建件（单次调用、单步撤销） | `ops` 中每项有 `type` 和 `params`。类型为 `primitive` \| `feature` \| `ref_geom` \| `manage_feature` \| `sketch` \| `configure` \| `design_intent` \| `pmi`。可选 `dryRun`、`inspect`、`newPart`、`title`、`units`、`rollbackOnError`（默认 `true`） |
 | `manage_feature` | 编辑、查询、删除或回退特征历史，以及修复失效拓扑引用 | `action`: `get` \| `update` \| `delete` \| `suppress` \| `reorder` \| `rollback` \| `repair` \| `repair_references` \| `rename` \| `set_visible` \| `isolate` \| `pmi`；`featureId`、`beforeId`、`name`、`visible`、`kind`、`params` |
-| `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
+| `ref_geom` | 基准面、参考轴、点与坐标系 | `action`: `add_plane` \| `edit_plane` \| `add_axis` \| `delete_plane` \| `delete_axis` \| `point` \| `frame` \| `delete_datum`；平面类型 `offset`\|`angle`\|`midplane`\|`threePoint`\|`normal`；轴类型 `twoPoint`\|`twoPlane`\|`edge` |
 | `sketch` | 显式 2D/3D 参数化草图与高级工具 | `action` 支持 `begin` \| `move` \| `reattach` \| `convert` \| `rebind` \| `detach` \| `check_profile` \| `repair_profile` \| `select_chain` \| `toggle_construction` \| `edit` \| `finish` \| `cancel` \| `delete` \| `add_entities`（含 `parabola`/`conic`/`partial_ellipse`/`centerpoint_arc_slot`） \| `add_relation` \| `add_dimension` \| `update_dimension` \| `diagnose` \| `repair` \| `fillet` \| `chamfer` \| `offset` \| `mirror` \| `trim` \| `pattern` \| `delete_entities` \| `add_text` \| `split` \| `dynamic_mirror` \| `transform` \| `block` \| `fully_define` \| `sketch3d`（通过 `params.op` 指定 `begin`/`edit`/`finish`/`cancel`/`delete`/`add_entities`/`add_constraint`/`update_dimension`/`delete_entities`/`delete_constraint`） |
 | `export` | 导出活动零件、装配体、草图或工程图到磁盘 | `format`: `render` \| `design-csv` \| `pmi-csv` \| `flat-dxf` \| `bend-csv` \| `motion-csv` \| `step-exact` \| `iges` \| `fcstd` \| `sldprt` \| `sldasm` \| `slddrw` \| `f3d` \| `pdf` \| `pdf-all` \| `step` \| `stl` \| `3mf` \| `obj` \| `glb` \| `svg` \| `dxf`；`path`；渲染设置使用 `params.render`；三维零件可选 `frameId`；导出草图 DXF 时可选 `sketchId`；可用顶层或 `params` 内 `docId`/`ifRevision` 保护活动页，不选择其他标签 |
 
@@ -1172,6 +1172,36 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 ```
 
 `targetVertexId` 隐含 `endCondition:"upToVertex"`，不能同时指定终止面、贯穿、中面或方向 2。`inspect what="features"` 保留原始 `targetVertexId`。只有当前重建能解析终止位置时才返回 `targetPoint` 和 `stopDepth`。压缩特征时不返回上一次的坐标。`manage_feature action="update"` 可以在 `params` 中改选顶点，或用 `{"endCondition":"blind","depth":3}` 改回固定深度。保存的特征只依赖顶点名称和历史，不依赖视口边线编号。
+
+### 创建和编辑关联基准面
+
+`ref_geom` 的 `add_plane` 新建基准面。`edit_plane` 需要已有的 `id` 和完整定义，保留基准面 ID、显示状态及下游引用。省略名称时沿用原名。先通过 `inspect what="references"` 读取平面定义，`method` 对应写入时的 `kind`。在局部坐标系中查询也不会改变构造用的全局 `points`。详细参数见 `inspect what="schema" kind="reference_plane"`。
+
+| `kind` | 支撑和定位 |
+|---|---|
+| `offset` | `base` 取标准面或参考面 ID，默认 Front。也可单独传平面面号 `faceTopoId`。有一个 `pointIds` 时先平移支撑面经过该参考点，再沿面法向偏移 `offset` 毫米。新建时 `count` 可为 1 至 10，创建间距为 `offset` 的独立平面，返回最后一个 ID。 |
+| `threePoint` | 三个不同且不共线的 `pointIds`。第一个点为原点，第二点给出 X 方向，第三点决定 Y 轴正侧。也可改传三个固定坐标 `points`。 |
+| `angle` | `base` 或 `faceTopoId`，加旋转角 `angle`（度）。以 `secondId` 指定参考轴，或以 `edgeTopoId` 指定直边、圆边或圆弧。省略时绕支撑面 X 轴。 |
+| `midplane` | `base` 或 `faceTopoId`，加第二平面 `secondId`。新建时取平行面中间面或相交面等距角平分面。查询的 `bisect:false` 表示旧文件沿用原点平均规则。 |
+| `normal` | 全局 `origin` 和非零 `normal`，各含三个数。 |
+
+以下 `build_part` 例子在过参考点的平面上方 3 mm 处终止 8 × 5 mm 的凸台。初始高度 13 mm，体积 520 mm³。
+
+```json
+{"newPart":true,"ops":[
+  {"type":"ref_geom","params":{"action":"point","kind":"xyz","origin":[0,0,10]}},
+  {"type":"ref_geom","params":{"action":"add_plane","base":"Front","pointIds":["$op1"],"offset":3}},
+  {"type":"feature","params":{"kind":"extrude","plane":"front","targetDatumId":"$op2","profile":{"kind":"rect","width":8,"height":5}}}
+]}
+```
+
+再调用 `ref_geom`，把偏移量改为 4 mm。体积更新为 560 mm³。
+
+```json
+{"action":"edit_plane","id":"$rp","kind":"offset","base":"Front","pointIds":["$pt"],"offset":4}
+```
+
+单独调用 `ref_geom` 时可传入最新的 `docId` 和 `ifRevision`。批量提交时只在 `build_part` 顶层传这两个字段。过期写入会返回 `revision_conflict`。编辑会先试算引用链，循环依赖、失效参考或下游重建失败时保留原模型。使用参考点关联或新等距中间面的零件需要文档格式 v55。
 
 ### 用参考几何终止拉伸
 

@@ -340,6 +340,10 @@ func (d *Document) updateDatums(res *BuildResult) {
 			delete(res.PointErrors, p.ID)
 		}
 	}
+	d.updateDatumFrames(res)
+}
+
+func (d *Document) updateDatumFrames(res *BuildResult) {
 	if len(d.RefFrames) == 0 {
 		return
 	}
@@ -356,6 +360,16 @@ func (d *Document) updateDatums(res *BuildResult) {
 func (d *Document) CheckDatumChanges(before, after *BuildResult) error {
 	if before == nil {
 		before = &BuildResult{}
+	}
+	for _, p := range d.RefPlanes {
+		if msg := after.PlaneErrors[p.ID]; msg != "" && before.PlaneErrors[p.ID] == "" {
+			return fmt.Errorf("%s 失效，%s", p.Name, msg)
+		}
+	}
+	for _, a := range d.RefAxes {
+		if msg := after.AxisErrors[a.ID]; msg != "" && before.AxisErrors[a.ID] == "" {
+			return fmt.Errorf("%s 失效，%s", a.Name, msg)
+		}
 	}
 	for _, p := range d.RefPoints {
 		if msg := after.PointErrors[p.ID]; msg != "" && before.PointErrors[p.ID] == "" {

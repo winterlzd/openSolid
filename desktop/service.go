@@ -314,13 +314,14 @@ type SketchView struct {
 
 // RefPlaneView describes a user-created reference plane.
 type RefPlaneView struct {
-	Error  string   `json:"error,omitempty"`
-	ID     string   `json:"id"`
-	Name   string   `json:"name"`
-	Origin cad.Vec3 `json:"origin"`
-	XDir   cad.Vec3 `json:"xdir"`
-	YDir   cad.Vec3 `json:"ydir"`
-	Hidden bool     `json:"hidden,omitempty"`
+	Input  *RefPlaneInput `json:"input,omitempty"`
+	Error  string         `json:"error,omitempty"`
+	ID     string         `json:"id"`
+	Name   string         `json:"name"`
+	Origin cad.Vec3       `json:"origin"`
+	XDir   cad.Vec3       `json:"xdir"`
+	YDir   cad.Vec3       `json:"ydir"`
+	Hidden bool           `json:"hidden,omitempty"`
 }
 
 // RefAxisView describes a user-created reference axis.
@@ -335,6 +336,9 @@ type RefAxisView struct {
 
 // RefPlaneInput creates a reference plane (offset, angle, midplane, threePoint, normal).
 type RefPlaneInput struct {
+	ID       string       `json:"id,omitempty"`
+	PointIDs []string     `json:"pointIds,omitempty"`
+	Count    int          `json:"count,omitempty"`
 	Name     string       `json:"name"`
 	Kind     string       `json:"kind,omitempty"` // "offset"|"angle"|"midplane"|"threePoint"|"normal"
 	Base     string       `json:"base"`           // "Front", "Top", "Right", "Left", or refPlaneId
@@ -4158,69 +4162,14 @@ func (s *Solid) setVisibleLocked(kind, id string, visible bool) Snapshot {
 	return s.unlockAndNotify(omitBodies)
 }
 
-// AddRefPlane creates a custom reference plane using kernel BuildRefPlane.
-func (s *Solid) AddRefPlane(in RefPlaneInput) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.requirePartTab()
-	if err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	kind := in.Kind
-	if kind == "" {
-		if len(in.Points) >= 3 {
-			kind = "threePoint"
-		} else if in.Angle != 0 {
-			kind = "angle"
-		} else if in.Normal.Len() > 0.5 {
-			kind = "normal"
-		} else {
-			kind = "offset"
-		}
-	}
-	pts := append([]cad.Vec3{}, in.Points...)
-	if kind == "normal" && len(pts) < 2 && in.Normal.Len() > 0.5 {
-		pts = []cad.Vec3{in.Origin, in.Normal}
-	}
-	baseRef := in.Base
-	if baseRef == "" && kind != "threePoint" && kind != "normal" && in.BaseFace == nil {
-		baseRef = "Front"
-	}
-	rp := &cad.RefPlane{
-		Name:     strings.TrimSpace(in.Name),
-		Kind:     kind,
-		BaseRef:  baseRef,
-		BaseFace: in.BaseFace,
-		SecondID: in.SecondID,
-		AxisRef:  in.AxisRef,
-		Offset:   in.Offset,
-		AngleDeg: in.Angle,
-		Flip:     in.Flip,
-		Points:   pts,
-	}
-	if rp.Name == "" {
-		rp.Name = fmt.Sprintf("基准面%d", len(t.partDoc.RefPlanes)+1)
-	}
-	if err := cad.BuildRefPlane(t.partDoc, t.partBuild, rp); err != nil {
-		snap := s.snapshot(true)
-		s.mu.Unlock()
-		return snap, err
-	}
-	t.pushUndo("新建参考基准面")
-	rp.ID = t.partDoc.NewID("rp")
-	t.partDoc.RefPlanes = append(t.partDoc.RefPlanes, rp)
-	t.syncDirty()
-	t.created = rp.ID
-	t.rev++
-	t.last = "已创建" + rp.Name
-	return s.unlockAndNotify(true), nil
-}
-
 // AddRefAxis retains source references for later rebuilds when available.
 func (s *Solid) AddRefAxis(in RefAxisInput) (Snapshot, error) {
+	return s.addRefAxis(in, "", 0)
+}
+
+func (s *Solid) addRefAxis(in RefAxisInput, docID string, revision int) (Snapshot, error) {
 	s.mu.Lock()
-	t, err := s.requirePartTab()
+	t, err := s.referenceTab(docID, revision)
 	if err != nil {
 		s.mu.Unlock()
 		return Snapshot{}, err
@@ -4727,15 +4676,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 
 	refPlanes := make([]RefPlaneView, 0, len(t.partDoc.RefPlanes))
 	for _, rp := range t.partDoc.RefPlanes {
-		refPlanes = append(refPlanes, RefPlaneView{
-			Error:  t.partBuild.PlaneErrors[rp.ID],
-			ID:     rp.ID,
-			Name:   rp.Name,
-			Origin: rp.Plane.Origin,
-			XDir:   rp.Plane.XDir,
-			YDir:   rp.Plane.YDir,
-			Hidden: rp.Hidden,
-		})
+		refPlanes = append(refPlanes, planeView(rp, t.partBuild))
 	}
 	refAxes := make([]RefAxisView, 0, len(t.partDoc.RefAxes))
 	for _, ra := range t.partDoc.RefAxes {

@@ -3345,12 +3345,19 @@ export interface RefPlane {
   angle?: number;
   flip?: boolean;
   points?: Vec3[];
+  /** through one point parallel to a support, or through three points */
+  pointIds?: string[];
+  /** true distance bisector, legacy midplanes only averaged origins */
+  bisect?: boolean;
   plane: Plane;
   hidden?: boolean;
 }
 
 /** RefPlaneInput creates a reference plane (offset, angle, midplane, threePoint, normal). */
 export interface RefPlaneInput {
+  id?: string;
+  pointIds?: string[];
+  count?: number;
   name: string;
   /** "offset"|"angle"|"midplane"|"threePoint"|"normal" */
   kind?: string;
@@ -3369,6 +3376,7 @@ export interface RefPlaneInput {
 
 /** RefPlaneView describes a user-created reference plane. */
 export interface RefPlaneView {
+  input?: RefPlaneInput;
   error?: string;
   id: string;
   name: string;
@@ -4856,7 +4864,7 @@ export const Solid = {
   addRectangleEx: bind<[string, Vec2[], boolean], Snapshot>("Solid.AddRectangleEx", (mode: string, pts: Vec2[], construction: boolean) => [mode, pts, construction]),
   /** AddRefAxis retains source references for later rebuilds when available. */
   addRefAxis: bind<[RefAxisInput], Snapshot>("Solid.AddRefAxis", (in_: RefAxisInput) => [in_]),
-  /** AddRefPlane creates a custom reference plane using kernel BuildRefPlane. */
+  /** AddRefPlane keeps the original creation-only binding for existing clients. */
   addRefPlane: bind<[RefPlaneInput], Snapshot>("Solid.AddRefPlane", (in_: RefPlaneInput) => [in_]),
   /**
    * AddRelation adds a geometric relation between selected sketch items.
@@ -4877,6 +4885,7 @@ export const Solid = {
   applyDatum: bind<[DatumInput, string, number], Snapshot>("Solid.ApplyDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
   applyDrawingControl: bind<[ControlEdit, string, number], Snapshot>("Solid.ApplyDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),
   applyModelDimensions: bind<[ModelDimensionEdit, string, number], Snapshot>("Solid.ApplyModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
+  applyRefPlane: bind<[RefPlaneInput, string, number], Snapshot>("Solid.ApplyRefPlane", (in_: RefPlaneInput, docID: string, revision: number) => [in_, docID, revision]),
   applySketchCorner: bind<[SketchCornerInput], Snapshot>("Solid.ApplySketchCorner", (in_: SketchCornerInput) => [in_]),
   /** ApplySketchRepair applies the complete selection as one undoable change. */
   applySketchRepair: bind<[ConstraintRepair[], string, number], Snapshot>("Solid.ApplySketchRepair", (changes: ConstraintRepair[], docID: string, sketchRev: number) => [changes, docID, sketchRev]),
@@ -5332,6 +5341,8 @@ export const Solid = {
   previewModelItems: bind<[string, string, string, number], ModelItemView[]>("Solid.PreviewModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   /** PreviewMotionStudy returns solved curves and only changed display poses. */
   previewMotionStudy: bind<[MotionStudy, string, number], MotionPreview>("Solid.PreviewMotionStudy", (study: MotionStudy, docID: string, revision: number) => [study, docID, revision]),
+  /** PreviewRefPlane returns only the planes, with neither a mesh nor an undo record. */
+  previewRefPlane: bind<[RefPlaneInput, string, number], RefPlaneView[]>("Solid.PreviewRefPlane", (in_: RefPlaneInput, docID: string, revision: number) => [in_, docID, revision]),
   /**
    * PreviewSheetStage opens selected bends in a copy of the current part.
    * The identifiers are one-based bend-table rows, local to this revision.

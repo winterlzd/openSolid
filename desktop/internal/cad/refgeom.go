@@ -7,8 +7,23 @@ import (
 
 // BuildRefPlane evaluates and stores rp.Plane from its parametric definition.
 func BuildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
+	if err := buildRefPlane(d, res, rp); err != nil {
+		return err
+	}
+	pl := rp.Plane
+	if !isFiniteVec3(pl.Origin) || !isFiniteVec3(pl.XDir) || !isFiniteVec3(pl.YDir) ||
+		math.Abs(pl.XDir.Len()-1) > 1e-8 || math.Abs(pl.YDir.Len()-1) > 1e-8 || math.Abs(pl.XDir.Dot(pl.YDir)) > 1e-8 {
+		return fmt.Errorf("基准面的位置或坐标方向无效")
+	}
+	return nil
+}
+
+func buildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
 	if rp == nil {
 		return fmt.Errorf("参考基准面为空")
+	}
+	if len(rp.PointIDs) > 0 {
+		return d.pointLinkedPlane(rp, res)
 	}
 	resolveBase := func() (Plane, error) {
 		if rp.BaseFace != nil {
@@ -83,6 +98,9 @@ func BuildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
 			}
 		}
 		if axDir.Len() < 0.5 {
+			if rp.SecondID != "" || rp.AxisRef != nil {
+				return fmt.Errorf("找不到有效的旋转轴")
+			}
 			// Default: rotate around base plane XDir through its origin.
 			axOrigin, axDir = base.Origin, base.XDir
 		}
@@ -122,6 +140,13 @@ func BuildRefPlane(d *Document, res *BuildResult, rp *RefPlane) error {
 			midN = n1
 		}
 		midO := p1.Origin.Add(p2.Origin).Scale(0.5)
+		if rp.Bisect {
+			// M generally misses the angle bisector if the supports'
+			// coordinate origins are unrelated. Project M onto the plane
+			// n1·(x-o1)+n2·(x-o2)=0. Preserve legacy placements on reopen.
+			signed := midO.Sub(p1.Origin).Dot(n1) + midO.Sub(p2.Origin).Dot(n2)
+			midO = midO.Sub(midN.Scale(signed / n1.Add(n2).Len()))
+		}
 		rp.Plane = PlaneFromNormalHint(midO, midN, p1.XDir)
 		return nil
 

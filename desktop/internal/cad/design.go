@@ -461,16 +461,6 @@ func (d *Document) applyDesignRow(row *DesignRow) (*BuildResult, error) {
 			return nil, fmt.Errorf("%s 支撑失效，%s", s.Name, msg)
 		}
 	}
-	for _, p := range d.RefPlanes {
-		if msg := build.PlaneErrors[p.ID]; msg != "" {
-			return nil, fmt.Errorf("%s 失效，%s", p.Name, msg)
-		}
-	}
-	for _, a := range d.RefAxes {
-		if msg := build.AxisErrors[a.ID]; msg != "" {
-			return nil, fmt.Errorf("%s 失效，%s", a.Name, msg)
-		}
-	}
 	if err := d.CheckDatumChanges(nil, build); err != nil {
 		return nil, err
 	}

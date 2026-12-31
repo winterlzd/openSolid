@@ -2366,6 +2366,8 @@ type mcpRefGeomArgs struct {
 	Angle      float64      `json:"angle,omitempty"`
 	Flip       bool         `json:"flip,omitempty"`
 	Points     [][]float64  `json:"points,omitempty"`
+	PointIDs   []string     `json:"pointIds,omitempty"`
+	Count      *int         `json:"count,omitempty"`
 	Origin     []float64    `json:"origin,omitempty"`
 	Normal     []float64    `json:"normal,omitempty"`
 	Dir        []float64    `json:"dir,omitempty"`
@@ -2400,115 +2402,61 @@ func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp
 	if err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(strings.TrimSpace(args.Action)) {
+	// Resolve aliases and selections under the guard. Service calls recheck
+	// this document and revision before publishing an undoable operation.
+	action := strings.ToLower(strings.TrimSpace(args.Action))
+	a.svc.mu.Lock()
+	t, err := a.svc.requirePartTab()
+	if err != nil {
+		a.svc.mu.Unlock()
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	if conflict := args.conflictLocked(t); conflict != nil {
+		a.svc.mu.Unlock()
+		return conflict, nil
+	}
+	docID, revision := t.id, t.rev
+	var apply func() (Snapshot, error)
+	switch action {
 	case "point", "frame":
-		in, err := datumArgs(nil, args)
-		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		snap, err := a.svc.ApplyDatum(in, "", 0)
-		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
-	case "delete_datum":
-		if args.ID == "" {
-			return nil, mcp.InvalidParamsError("id required")
-		}
-		impact, err := a.svc.HistoryImpact(args.ID)
-		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		if impact.Node.Kind != "refFrame" && impact.Node.Kind != "refPoint" {
-			return mcp.ErrorResult("select a point or frame"), nil
-		}
-		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.ID, Kind: impact.Node.Kind, Cascade: args.Cascade}, "", 0); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
-	case "add_plane":
-		in, ierr := a.buildRefPlaneInput(args)
-		if ierr != nil {
-			return mcp.ErrorResult(ierr.Error()), nil
-		}
-		snap, err := a.svc.AddRefPlane(in)
-		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
-
+		var in cad.DatumInput
+		in, err = datumArgs(t.partDoc, args)
+		apply = func() (Snapshot, error) { return a.svc.ApplyDatum(in, docID, revision) }
+	case "add_plane", "edit_plane":
+		var in RefPlaneInput
+		in, err = refPlaneArgs(t, args)
+		apply = func() (Snapshot, error) { return a.svc.ApplyRefPlane(in, docID, revision) }
 	case "add_axis":
-		in := RefAxisInput{
-			EdgeID: args.EdgeTopoID,
-			Name:   args.Name,
-			Kind:   args.Kind,
-			Plane1: normalizePlaneArg(args.Plane1),
-			Plane2: normalizePlaneArg(args.Plane2),
-			Origin: parseVec3(args.Origin),
-			Dir:    parseVec3(args.Dir),
-			A:      parseVec3(args.A),
-			B:      parseVec3(args.B),
-		}
-		snap, err := a.svc.AddRefAxis(in)
-		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
-
-	case "delete_plane":
-		if args.ID == "" {
-			return nil, mcp.InvalidParamsError("id is required for action=delete_plane")
-		}
-		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.ID, Kind: "refPlane", Cascade: args.Cascade}, "", 0); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
-
-	case "delete_axis":
-		if args.ID == "" {
-			return nil, mcp.InvalidParamsError("id is required for action=delete_axis")
-		}
-		if _, err := a.svc.ChangeHistory(cad.HistoryChange{Action: "delete", ID: args.ID, Kind: "refAxis", Cascade: args.Cascade}, "", 0); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
-
-	// port-part-adv: 3D curves & material library actions on ref_geom
+		in := refAxisArgs(t.partDoc, args)
+		apply = func() (Snapshot, error) { return a.svc.addRefAxis(in, docID, revision) }
 	case "add_curve":
-		in, cerr := a.buildCurve3DInput(args)
-		if cerr != nil {
-			return mcp.ErrorResult(cerr.Error()), nil
+		var in Curve3DInput
+		in, err = a.buildCurve3DInputLocked(t, args)
+		apply = func() (Snapshot, error) { return a.svc.addCurve3D(in, docID, revision) }
+	case "delete_datum", "delete_plane", "delete_axis", "delete_curve":
+		id := datumAlias(t.partDoc, args.ID)
+		kind := map[string]string{"delete_plane": "refPlane", "delete_axis": "refAxis", "delete_curve": "curve3d"}[action]
+		if action == "delete_datum" {
+			switch {
+			case t.partDoc.RefPointByID(id) != nil:
+				kind = "refPoint"
+			case t.partDoc.RefFrameByID(id) != nil:
+				kind = "refFrame"
+			default:
+				err = fmt.Errorf("select a point or frame")
+			}
 		}
-		snap, err := a.svc.AddCurve3D(in)
-		if err != nil {
-			return mcp.ErrorResult(err.Error()), nil
+		if id == "" {
+			err = fmt.Errorf("id is required for %s", action)
 		}
-		return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
-
-	case "delete_curve":
-		if args.ID == "" {
-			return nil, mcp.InvalidParamsError("id is required for action=delete_curve")
-		}
-		if _, err := a.svc.DeleteCurve3D(args.ID); err != nil {
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		return mcp.JSONResult(a.mutationSummary("")), nil
-
+		change := cad.HistoryChange{Action: "delete", ID: id, Kind: kind, Cascade: args.Cascade && action != "delete_curve"}
+		apply = func() (Snapshot, error) { return a.svc.ChangeHistory(change, docID, revision) }
 	case "set_material", "clear_material":
-		if strings.EqualFold(strings.TrimSpace(args.Action), "clear_material") {
+		if action == "clear_material" {
 			args.MaterialID = ""
 		} else if strings.TrimSpace(args.MaterialID) == "" {
+			a.svc.mu.Unlock()
 			return nil, mcp.InvalidParamsError("materialId is required for action=set_material")
-		}
-		a.svc.mu.Lock()
-		t, err := a.svc.requirePartTab()
-		if err != nil {
-			a.svc.mu.Unlock()
-			return mcp.ErrorResult(err.Error()), nil
-		}
-		if conflict := args.conflictLocked(t); conflict != nil {
-			a.svc.mu.Unlock()
-			return conflict, nil
 		}
 		if err := a.svc.changeMaterialLocked(t, args.MaterialID, args.BodyID); err != nil {
 			a.svc.mu.Unlock()
@@ -2517,44 +2465,74 @@ func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp
 		summary := a.mutationSummaryLocked("")
 		summary.Revision = a.publishChangeLocked(true)
 		return mcp.JSONResult(summary), nil
-
 	default:
+		a.svc.mu.Unlock()
 		return nil, mcp.InvalidParamsError("unknown ref_geom action %q", args.Action)
 	}
+	a.svc.mu.Unlock()
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	snap, err := apply()
+	if err != nil {
+		return mcp.ErrorResult(err.Error()), nil
+	}
+	if strings.HasPrefix(action, "delete_") {
+		snap.Created = ""
+	}
+	return mcp.JSONResult(a.mutationSummary(snap.Created)), nil
 }
 
-func (a *mcpAdapter) buildRefPlaneInput(args mcpRefGeomArgs) (RefPlaneInput, error) {
+func refPlaneArgs(t *docTab, args mcpRefGeomArgs) (RefPlaneInput, error) {
+	editing := strings.EqualFold(strings.TrimSpace(args.Action), "edit_plane")
+	if editing != (args.ID != "") {
+		return RefPlaneInput{}, fmt.Errorf("use add_plane without an ID or edit_plane with an existing ID")
+	}
 	pts := make([]cad.Vec3, len(args.Points))
 	for i, p := range args.Points {
+		if len(p) != 3 {
+			return RefPlaneInput{}, fmt.Errorf("points[%d] requires [x,y,z]", i)
+		}
 		pts[i] = parseVec3(p)
 	}
+	if len(args.Normal) > 0 && len(args.Normal) != 3 || len(args.Origin) > 0 && len(args.Origin) != 3 {
+		return RefPlaneInput{}, fmt.Errorf("normal and origin require [x,y,z]")
+	}
+	d := t.partDoc
 	in := RefPlaneInput{
-		Name:     args.Name,
-		Kind:     args.Kind,
-		Base:     normalizePlaneArg(args.Base),
-		SecondID: normalizePlaneArg(args.SecondID),
-		Offset:   args.Offset,
-		Angle:    args.Angle,
-		Flip:     args.Flip,
-		Points:   pts,
-		Origin:   parseVec3(args.Origin),
-		Normal:   parseVec3(args.Normal),
+		ID: datumAlias(d, args.ID), Name: args.Name, Kind: args.Kind,
+		Base: datumAlias(d, normalizePlaneArg(args.Base)), SecondID: datumAlias(d, normalizePlaneArg(args.SecondID)),
+		Offset: args.Offset, Angle: args.Angle, Flip: args.Flip,
+		Points: pts, Origin: parseVec3(args.Origin), Normal: parseVec3(args.Normal),
+	}
+	if args.Count != nil {
+		if *args.Count < 1 {
+			return RefPlaneInput{}, fmt.Errorf("count must be between 1 and 10")
+		}
+		in.Count = *args.Count
+	}
+	for _, id := range args.PointIDs {
+		in.PointIDs = append(in.PointIDs, datumAlias(d, id))
+	}
+	if args.EdgeTopoID != "" {
+		in.AxisRef = &cad.EdgeRef{TopoID: cad.TopoID(args.EdgeTopoID)}
 	}
 	if args.FaceTopoID != "" {
-		a.svc.mu.Lock()
-		t := a.svc.ws.activeTab()
-		var build *cad.BuildResult
-		if t != nil {
-			build = t.partBuild
-		}
-		fg, ok := findFaceOnBodiesOrSurfaces(build, args.FaceTopoID, -1)
-		a.svc.mu.Unlock()
+		fg, ok := findFaceOnBodiesOrSurfaces(t.partBuild, args.FaceTopoID, -1)
 		if !ok || !fg.Planar {
 			return RefPlaneInput{}, fmt.Errorf("faceTopoId %q not found or non-planar", args.FaceTopoID)
 		}
 		in.BaseFace = &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal}
 	}
 	return in, nil
+}
+
+func refAxisArgs(d *cad.Document, args mcpRefGeomArgs) RefAxisInput {
+	return RefAxisInput{
+		EdgeID: args.EdgeTopoID, Name: args.Name, Kind: args.Kind,
+		Plane1: datumAlias(d, normalizePlaneArg(args.Plane1)), Plane2: datumAlias(d, normalizePlaneArg(args.Plane2)),
+		Origin: parseVec3(args.Origin), Dir: parseVec3(args.Dir), A: parseVec3(args.A), B: parseVec3(args.B),
+	}
 }
 
 func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, error) {
@@ -2573,61 +2551,26 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 		}
 		t.partBuild = b
 		return id, nil
-	case "add_plane":
-		pts := make([]cad.Vec3, len(args.Points))
-		for i, p := range args.Points {
-			pts[i] = parseVec3(p)
-		}
-		kind := args.Kind
-		if kind == "" {
-			if len(pts) >= 3 {
-				kind = "threePoint"
-			} else if args.Angle != 0 {
-				kind = "angle"
-			} else if parseVec3(args.Normal).Len() > 0.5 {
-				kind = "normal"
-			} else {
-				kind = "offset"
-			}
-		}
-		if kind == "normal" && len(pts) < 2 && parseVec3(args.Normal).Len() > 0.5 {
-			pts = []cad.Vec3{parseVec3(args.Origin), parseVec3(args.Normal)}
-		}
-		var baseFace *cad.FaceRef
-		if args.FaceTopoID != "" {
-			fg, ok := findFaceOnBodiesOrSurfaces(t.partBuild, args.FaceTopoID, -1)
-			if !ok || !fg.Planar {
-				return "", fmt.Errorf("faceTopoId %q not found or non-planar", args.FaceTopoID)
-			}
-			baseFace = &cad.FaceRef{TopoID: fg.ID, Point: fg.Origin, Normal: fg.Normal}
-		}
-		base := normalizePlaneArg(args.Base)
-		if base == "" && kind != "threePoint" && kind != "normal" && baseFace == nil {
-			base = "Front"
-		}
-		rp := &cad.RefPlane{
-			ID:       t.partDoc.NewID("rp"),
-			Name:     strings.TrimSpace(args.Name),
-			Kind:     kind,
-			BaseRef:  base,
-			BaseFace: baseFace,
-			SecondID: normalizePlaneArg(args.SecondID),
-			Offset:   args.Offset,
-			AngleDeg: args.Angle,
-			Flip:     args.Flip,
-			Points:   pts,
-		}
-		if rp.Name == "" {
-			rp.Name = fmt.Sprintf("基准面%d", len(t.partDoc.RefPlanes)+1)
-		}
-		if err := cad.BuildRefPlane(t.partDoc, t.partBuild, rp); err != nil {
+	case "add_plane", "edit_plane":
+		in, err := refPlaneArgs(t, args)
+		if err != nil {
 			return "", err
 		}
-		t.partDoc.RefPlanes = append(t.partDoc.RefPlanes, rp)
-		return rp.ID, nil
-
+		planes, err := planeDefinitions(t.partDoc, t.partBuild, in)
+		if err != nil {
+			return "", err
+		}
+		if in.ID == "" {
+			return appendPlanes(t.partDoc, planes), nil
+		}
+		b, err := t.partDoc.StagePlaneEdit(in.ID, *planes[0], t.partBuild)
+		if err != nil {
+			return "", err
+		}
+		t.partBuild = b
+		return in.ID, nil
 	case "add_axis":
-		ra, err := newReferenceAxis(t, RefAxisInput{Name: args.Name, Kind: args.Kind, Plane1: normalizePlaneArg(args.Plane1), Plane2: normalizePlaneArg(args.Plane2), EdgeID: args.EdgeTopoID, Origin: parseVec3(args.Origin), Dir: parseVec3(args.Dir), A: parseVec3(args.A), B: parseVec3(args.B)})
+		ra, err := newReferenceAxis(t, refAxisArgs(t.partDoc, args))
 		if err != nil {
 			return "", err
 		}
@@ -2691,16 +2634,6 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 }
 
 // port-part-adv: resolve MCP ref_geom add_curve arguments into Curve3DInput.
-func (a *mcpAdapter) buildCurve3DInput(args mcpRefGeomArgs) (Curve3DInput, error) {
-	a.svc.mu.Lock()
-	defer a.svc.mu.Unlock()
-	t, err := a.svc.requirePartTab()
-	if err != nil {
-		return Curve3DInput{}, err
-	}
-	return a.buildCurve3DInputLocked(t, args)
-}
-
 func (a *mcpAdapter) buildCurve3DInputLocked(t *docTab, args mcpRefGeomArgs) (Curve3DInput, error) {
 	in := Curve3DInput{
 		Name:             args.Name,

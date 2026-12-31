@@ -54,7 +54,7 @@ with OpenSolidClient() as cad:
 
 `snapshot()` accepts optional `doc_id` and `if_revision` guards. Pass both to capture the exact revision you measured. A conflicting edit or tab switch raises `RevisionConflictError`. An unguarded call captures the active document.
 
-`OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations when tracking is enabled. It also sends the active `docId` for `manage_feature` and in-place `build_part`, and both `docId` and `revision` for `assembly` and `drawing` mutations. If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
+`OpenSolidClient` automatically records `docId` and `revision` from every tool response and attaches `ifRevision` to subsequent in-document mutations when tracking is enabled. It also sends the active `docId` for `manage_feature`, `ref_geom`, and in-place `build_part`, and both `docId` and `revision` for `assembly` and `drawing` mutations. If the document was modified externally, the client raises `RevisionConflictError`. You can also pass `if_revision=...` explicitly or `if_revision=None` to skip for a single call.
 
 For a small preview of another open tab, read its `id` and `revision` from `client.workspace("status")["tabs"]`, then call `client.workspace("thumbnail", doc_id=tab["id"], if_revision=tab["revision"])`. Check `available` before using the base64 PNG in `image.data`. A preview returns `tabId` and `tabRevision` and leaves the client's active edit guards unchanged. Text-only profiles omit this action.
 
@@ -153,6 +153,19 @@ if sheets["cachedSheets"]:
 Imported assemblies contain fixed placements. Use `allow_partial=True` only when you want unresolved occurrences suppressed. Check `assembly["import"]` for missing files and unsupported instances. Drawing previews retain cached pixels and source labels without live links. Do not measure distances on the preview.
 
 Pass `recover_mates=True` on a full assembly open to recover verified top-level mates. Compare `assembly["recoveredMateCount"]` with `assembly["import"]["mateRecords"]`. The import fails if no mate can be verified. Layout 17000 currently supports concentric mates only. Placements remain fixed until you explicitly float an instance.
+
+### Associative planes
+
+Start with a new part and create a plane through a point. Replace its definition to move it 2 mm above the point. The plane keeps its ID, and dependent sketches and features rebuild together.
+
+```python
+client.workspace("new")
+client.ref_geom("point", kind="xyz", origin=[0, 0, 12])
+client.ref_geom("add_plane", base="Front", point_ids=["$pt"])
+client.ref_geom("edit_plane", id="$rp", base="Front", point_ids=["$pt"], params={"offset": 2})
+```
+
+Use `kind="threePoint"` and three different point IDs for a plane controlled by three positions. Use `kind="midplane"` with `base` and `second_id` for the plane halfway between parallel supports. Read actual IDs with `client.inspect("references")` before editing older planes.
 
 ### Materials and sampled linear travel
 

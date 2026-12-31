@@ -1214,6 +1214,16 @@ func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType st
 		if r.IfRevision != nil || r.DocID != "" {
 			return "", nil, fmt.Errorf("supply docId and ifRevision on build_part")
 		}
+		if err := resolveBatchRefs(previous, &r.ID, &r.Base, &r.SecondID, &r.Plane1, &r.Plane2, &r.Datum.OriginID, &r.Datum.XRef, &r.Datum.YRef); err != nil {
+			return "", nil, err
+		}
+		for _, ids := range [][]string{r.PointIDs, r.Datum.Refs} {
+			for i := range ids {
+				if err := resolveBatchRefs(previous, &ids[i]); err != nil {
+					return "", nil, err
+				}
+			}
+		}
 		id, err := a.execRefGeomLocked(t, r)
 		return id, nil, err
 	case "configure", "design_intent":
@@ -5431,7 +5441,45 @@ func compactDatums(t *docTab, id, frameID string, limit int) (map[string]any, er
 		return row
 	}
 	for _, p := range t.partDoc.RefPlanes {
-		frame("plane", p.ID, p.Name, p.Hidden, t.partBuild.PlaneErrors[p.ID], p.Plane)
+		row := frame("plane", p.ID, p.Name, p.Hidden, t.partBuild.PlaneErrors[p.ID], p.Plane)
+		if p.Kind != "" {
+			row["method"] = p.Kind
+		}
+		if len(p.PointIDs) > 0 {
+			row["pointIds"] = p.PointIDs
+		}
+		if p.BaseFace != nil && p.BaseFace.TopoID != "" {
+			row["faceTopoId"] = p.BaseFace.TopoID
+		} else if p.BaseRef != "" {
+			row["base"] = p.BaseRef
+		}
+		if p.SecondID != "" {
+			row["secondId"] = p.SecondID
+		}
+		if p.AxisRef != nil && p.AxisRef.TopoID != "" {
+			row["edgeTopoId"] = p.AxisRef.TopoID
+		}
+		if p.Kind == "midplane" {
+			row["bisect"] = p.Bisect
+		}
+		if len(p.Points) > 0 {
+			// Construction parameters, in model space even when the
+			// caller asks for the resulting pose in a different frame.
+			points := make([][]float64, len(p.Points))
+			for i, pt := range p.Points {
+				points[i] = []float64{pt.X, pt.Y, pt.Z}
+			}
+			row["points"] = points
+		}
+		if p.Offset != 0 {
+			row["offset"] = p.Offset
+		}
+		if p.AngleDeg != 0 {
+			row["angle"] = p.AngleDeg
+		}
+		if p.Flip {
+			row["flip"] = true
+		}
 	}
 	for _, a := range t.partDoc.RefAxes {
 		msg := t.partBuild.AxisErrors[a.ID]
