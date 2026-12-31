@@ -16,7 +16,9 @@ openSolid 是一款跨平台参数化 CAD 原型，保留了 **SolidWorks 的草
 
 [MCP 接入与工具参考](desktop/MCP.md) · [运行桌面版](#运行与项目结构)
 
-**试用 3.6 的关联建模**　用桌面版打开[双向拔模样件](desktop/testdata/advanced/draft-gauges.osd)，把第一个拉伸的深度从 5 改到 7 mm。左柱关联腰线，保持 7 mm 高。右柱关联上端角点，由 12 增至 14 mm。[更多样件](desktop/README.md#试用精确建模和拓扑引用) · [性能实测](desktop/MODELING_PERFORMANCE.md)
+**试用 3.7 的随动量柱**　打开[带偏心孔的月牙](desktop/testdata/advanced/crescent-stop.osd)，在配置管理器里从「外扩」切换到「内收」，再选「直壁」。黄铜量柱沿同一条侧壁交线定位，高度依次为 2.850、1.629 和 2.900 mm。[查看建模步骤](desktop/README.md#试用月牙拔模和随动量柱) · [性能实测](desktop/MODELING_PERFORMANCE.md)
+
+![外扩配置中的月牙、偏心孔和黄铜量柱](docs/images/v3.7.0-crescent-stop.png)
 
 直接启动时，MyGo 原生[主页](docs/images/desktop-home.png)会弹出。可以新建零件、装配体或工程图，也可以打开最近的文件和文件夹。最近文档最多显示十条，带「恢复」标记的项目会以未保存的副本打开。
 

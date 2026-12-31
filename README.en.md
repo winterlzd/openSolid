@@ -16,7 +16,9 @@ openSolid is a cross-platform parametric CAD prototype that preserves **SolidWor
 
 [MCP Guide & Tool Reference](desktop/MCP.md) · [Running Desktop](#running--project-structure)
 
-**Try linked geometry in 3.6.** Open the [two-direction draft sample](desktop/testdata/advanced/draft-gauges.osd) in the desktop app. Change the first extrusion depth from 5 to 7 mm. The left post ends at the neutral section and stays 7 mm tall. The right post follows a top vertex and grows from 12 to 14 mm. [More examples](desktop/README.md#试用精确建模和拓扑引用) · [Benchmarks](desktop/MODELING_PERFORMANCE.md)
+**Try the linked gauge in 3.7.** Open the [crescent with an offset hole](desktop/testdata/advanced/crescent-stop.osd). In the Configuration Manager, switch from outward draft (外扩) to inward draft (内收), then to straight walls (直壁). The brass gauge follows the same wall intersection. Its height changes from 2.850 to 1.629 to 2.900 mm. [Model details](desktop/README.md#试用月牙拔模和随动量柱) · [Benchmarks](desktop/MODELING_PERFORMANCE.md)
+
+![Crescent, offset hole and brass gauge in the outward draft configuration](docs/images/v3.7.0-crescent-stop.png)
 
 The native MyGo [Home dialog](docs/images/desktop-home.png) opens at startup. Create a part, assembly or drawing, or browse recent files and folders. The ten most recent entries include recovery copies, which open as unsaved documents.
 

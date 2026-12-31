@@ -16,7 +16,9 @@ openSolid は、**SolidWorks のスケッチ・フィーチャーツリー・ビ
 
 [MCP 連携とツールリファレンス](desktop/MCP.md) · [実行方法とプロジェクト構成](#実行方法とプロジェクト構成)
 
-**3.6 で頂点への追従を試す**　デスクトップ版で[両方向の抜き勾配のサンプル](desktop/testdata/advanced/draft-gauges.osd)を開き、最初の押し出しの深さを 5 mm から 7 mm に変更します。中立面の頂点を参照する左の柱は高さ 7 mm のままです。上端の頂点に追従する右の柱は 12 mm から 14 mm に伸びます。[ほかのサンプル](desktop/README.md#试用精确建模和拓扑引用) · [性能測定](desktop/MODELING_PERFORMANCE.md)
+**3.7 で側面の交線に追従するゲージを試す**　[偏心穴のある三日月形の部品](desktop/testdata/advanced/crescent-stop.osd)を開き、構成マネージャーで外向きの勾配（外扩）、内向きの勾配（内收）、勾配なし（直壁）の順に切り替えます。真鍮のゲージは同じ側面の交線を参照し、高さが 2.850 mm、1.629 mm、2.900 mm と変化します。[モデルの詳細](desktop/README.md#试用月牙拔模和随动量柱) · [性能測定](desktop/MODELING_PERFORMANCE.md)
+
+![外向き勾配の三日月形部品、偏心穴、真鍮ゲージ](docs/images/v3.7.0-crescent-stop.png)
 
 起動時に MyGo のネイティブ[ホーム画面](docs/images/desktop-home.png)が開きます。部品、アセンブリ、図面を新規作成したり、最近使ったファイルやフォルダーを開いたりできます。最近のドキュメントは最大 10 件で、復元用のファイルには印が付き、未保存のコピーとして開きます。
 
