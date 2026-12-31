@@ -20,6 +20,8 @@ openSolid 是一款跨平台参数化 CAD 原型，保留了 **SolidWorks 的草
 
 ![外扩配置中的月牙、偏心孔和黄铜量柱](docs/images/v3.7.0-crescent-stop.png)
 
+[月牙分度与可调轴](desktop/testdata/advanced/crescent-axis.osd)展示了另一个用法。把八等分切换为倾轴六等分，原件和第一个副本上的[两个测点](desktop/README.md#用倾轴阵列核对拓扑命名)仍沿各自的交线距上端 1.25 mm。
+
 直接启动时，MyGo 原生[主页](docs/images/desktop-home.png)会弹出。可以新建零件、装配体或工程图，也可以打开最近的文件和文件夹。最近文档最多显示十条，带「恢复」标记的项目会以未保存的副本打开。
 
 点击主页或标题栏的齿轮，在「设置 → 外观 → 语言」切换简体中文、英语或日语。确认后立即生效，下次启动会保留选择。

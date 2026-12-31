@@ -309,6 +309,33 @@ async function axesAndPattern() {
   for (const z of [0,10]) state = await rpc("ApplyDatum",{kind:"xyz",pos:{x:20,y:0,z}},state.docId,state.revision);
   const [a,b] = state.datums;
   await open();
+  // Mixed preselection must survive either click order. Deselecting a
+  // reference keeps the remaining picks without introducing a default point.
+  const selectTree = async (key, add=false) => page.locator('#tree .node[data-key="'+key+'"]').first()
+    .click({modifiers:add ? ["Control"] : []});
+  await selectTree("refPoint:"+b.id);
+  await selectTree("plane:Top",true);
+  await command("ref:axis");
+  assert.equal(await page.inputValue("#ra-axisMethod"),"pointNormal");
+  assert.equal(await page.inputValue("#ra-axisPoint1"),b.id);
+  assert.equal(await page.inputValue("#ra-axisPlane1"),"Top");
+  await page.click("#pm-cancel");
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+  await selectTree("plane:Top");
+  await selectTree("refPoint:"+b.id,true);
+  await command("ref:plane");
+  assert.equal(await page.inputValue("#rp-method"),"parallel");
+  assert.equal(await page.inputValue("#rp-base"),"Top");
+  assert.equal(await page.inputValue("#rp-pt0"),b.id);
+  await page.click("#pm-cancel");
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+  await selectTree("refPoint:"+a.id);
+  await selectTree("plane:Top",true);
+  await selectTree("refPoint:"+b.id,true);
+  await selectTree("plane:Top",true);
+  await page.keyboard.press("F2");
+  await page.locator('#tree .node[data-key="refPoint:'+b.id+'"] input.node-rename').waitFor();
+  await page.keyboard.press("Escape");
   await command("ref:axis");
   assert.equal(await page.inputValue("#ra-axisMethod"),"pointPair");
   await page.selectOption("#ra-axisPoint2",a.id);

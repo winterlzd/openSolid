@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  axisFieldPatch, axisFields, axisInput, axisPick, newAxisDraft, patternAxes, patternAxisPatch,
+  axisFieldPatch, axisFields, axisHint, axisInput, axisPick, axisPreviewSpan, newAxisDraft, patternAxes, patternAxisPatch,
 } from "../src/ref_axis";
 import type { DatumView, RefAxisView, RefPlaneView } from "../src/mygo";
 import type { SelectionItem } from "../src/viewport";
@@ -65,6 +65,24 @@ test("only fixed axis origin uses the length unit and edits preserve the other c
   expect(axisFields(dir,snap,"IPS").find(f=>f.key==="axisOx")?.value).toBe(1);
   const linked = {...dir,...axisFieldPatch(dir,"axisMethod","pointNormal")};
   expect(axisInput(linked)).toMatchObject({origin:zero,dir:zero,pointIds:["p1"],plane1:"Front"});
+});
+
+test("the axis preview reaches the second point on the correct side when reversed", () => {
+  const draft = newAxisDraft(snap,[point("p2"),point("p1")]);
+  expect(axisHint({...draft,flip:true})).toContain("背离");
+  expect(axisHint({...draft,method:"pointNormal",flip:true})).toContain("相反");
+  const input = axisInput(draft);
+  const origin = {x:1e7,y:4,z:5};
+  const datums = [
+    {kind:"refPoint",id:"p2",pos:origin},
+    {kind:"refPoint",id:"p1",pos:{x:1e7+3,y:8,z:17},hidden:true},
+  ] as DatumView[];
+  const row = {id:"A",name:"Test",origin,dir:{x:3/13,y:4/13,z:12/13},input};
+  expect(axisPreviewSpan(row,datums)).toBe(13);
+  expect(axisPreviewSpan({...row,input:{...input,flip:true}},datums)).toBe(-13);
+  expect(axisPreviewSpan({...row,input:{...input,kind:"pointNormal"}},datums)).toBe(0);
+  expect(axisPreviewSpan(row,[datums[0]!])).toBe(0);
+  expect(axisPreviewSpan(row,[{...datums[1]!,error:"lost"}])).toBe(0);
 });
 
 test("the circular pattern picker includes hidden but valid axes and retains unavailable IDs", () => {

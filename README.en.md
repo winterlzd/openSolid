@@ -20,6 +20,8 @@ openSolid is a cross-platform parametric CAD prototype that preserves **SolidWor
 
 ![Crescent, offset hole and brass gauge in the outward draft configuration](docs/images/v3.7.0-crescent-stop.png)
 
+In the [adjustable circular pattern](desktop/testdata/advanced/crescent-axis.osd), switch from eight parts (八等分) to six on a tilted axis (倾轴六等分). [Both reference points](desktop/README.md#用倾轴阵列核对拓扑命名) stay 1.25 mm along their respective edges from the top, one on the seed and one on its first copy.
+
 The native MyGo [Home dialog](docs/images/desktop-home.png) opens at startup. Create a part, assembly or drawing, or browse recent files and folders. The ten most recent entries include recovery copies, which open as unsaved documents.
 
 To change the interface language, click the gear on Home or in the title bar. Choose **设置 → 外观 → 语言** (Settings → Appearance → Language), select **English**, **日本語** or **简体中文**, then click **确定** (OK). Your choice is saved locally.

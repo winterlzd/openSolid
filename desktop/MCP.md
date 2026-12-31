@@ -1249,6 +1249,18 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 - 要跟随实体顶点或弧线，先创建关联参考点，再用点 ID 定义轴。固定坐标用 `twoPoint` 的 `a`、`b` 或 `dir` 的 `origin`、`dir`。两平面交线用 `twoPlane` 的 `plane1` 和 `plane2`。
 - 编辑前用 `inspect what="references"` 获取 `id`、`method`、`pointIds`、平面和方向。在已有零件中建议传持久 ID、`docId` 和 `ifRevision`。同一批次可用 `$opN`。重合点、平行面、循环依赖、失效参考及破坏既有配置方程的编辑会被拒绝。参数详见 `inspect what="schema" kind="reference_axis"`。
 
+#### 在阵列副本上复核命名交线
+
+[月牙分度配方](testdata/advanced/crescent-axis.json)用 `build_part` 在新零件中建立分度轴、双向拔模、独立实体阵列和三种配置。它会切换到新零件，请先保存当前修改。要核对带测点的版本，直接打开[月牙分度与可调轴](testdata/advanced/crescent-axis.osd)。存档额外保留了材质、两个沿边定位的参考点和「测点连线」。测点使用重建后的拓扑 ID，不能用静态配方里的操作编号替代。
+
+用 `inspect what="references"` 对照「起始测点」与「相邻测点」。两者的 `edgeTopoId` 都以 `@j+` 结尾，`startVertexId` 指向上端。后者还含 `instance_1`。切换配置时，这些 ID 保持不变，点的坐标随阵列重算。测值见[三组位置与体积](README.md#用倾轴阵列核对拓扑命名)。
+
+向 `workspace` 发送下面的参数，可把当前配置的两个测点一起改为距上端 2 mm。`$pt3` 与 `$pt4` 是该存档中的序号别名。在自己的模型上请先查询引用，再用实际 ID。
+
+```json
+{"action":"configure","params":{"action":"set","parameters":{"$pt3.distance":"2","$pt4.distance":"2"},"requireExact":true}}
+```
+
 ### 用参考几何终止拉伸
 
 在空零件上调用 `build_part`，让第一个凸台到达参考点所在的高度。以下矩形在前视基准面绘制，沿 +Z 拉伸 9 mm，体积为 540 mm³。

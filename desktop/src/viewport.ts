@@ -17,6 +17,7 @@ import type { StageDisplay, StagePick } from "./ui_sheet_stage";
 import type { BendLine, ModelMeasurement, MotionPreview, ReferenceTarget } from "./mygo";
 import { applyFinish, bodyMaterial, createProceduralStudioEnvironment, type ProceduralStudioEnvironmentHandle } from "./render_workspace";
 import { DatumOverlay } from "./datum_overlay";
+import { axisPreviewSpan } from "./ref_axis";
 import type { DatumView } from "./mygo";
 import { Silhouette } from "./silhouette";
 import { MotionBlur } from "./motion_blur";
@@ -578,7 +579,13 @@ export class Viewport {
   private planeEntries: PlaneEntry[] = [];
   private previewPlanes: PlaneEntry[] = [];
   private axisEntries: AxisEntry[] = [];
-  private previewAxis?: { id: string; arrow: THREE.ArrowHelper; tail: THREE.Line };
+  private previewAxis?: {
+    id: string;
+    arrow: THREE.ArrowHelper;
+    tail: THREE.Line<THREE.BufferGeometry, THREE.LineDashedMaterial>;
+    span: number;
+    scale: number;
+  };
   private readonly datumOverlay = new DatumOverlay();
   private readonly pmi = new PMIOverlay();
   setSizePreview(rows: ModelMeasurement[]) {
@@ -1969,11 +1976,11 @@ export class Viewport {
     if (row) {
       const origin = new THREE.Vector3().copy(row.origin);
       const dir = new THREE.Vector3().copy(row.dir).normalize();
-      const scale = 2 * this.distance * halfAngleTan / Math.max(1, this.getCanvasSize().h);
-      const arrow = new THREE.ArrowHelper(dir, origin, 90 * scale, COLOR_HOVER, 14 * scale, 7 * scale);
+      const arrow = new THREE.ArrowHelper(dir, origin, 1, COLOR_HOVER);
       const tail = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints([origin, origin.clone().addScaledVector(dir, -90 * scale)]),
-        new THREE.LineDashedMaterial({ color: COLOR_HOVER, dashSize: 7 * scale, gapSize: 5 * scale }));
+        new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), dir.clone().negate()]),
+        new THREE.LineDashedMaterial({ color: COLOR_HOVER, dashSize: 7, gapSize: 5 }));
+      tail.position.copy(origin);
       tail.computeLineDistances();
       for (const part of [arrow.line, arrow.cone, tail]) {
         const material = part.material as THREE.Material;
@@ -1982,10 +1989,25 @@ export class Viewport {
         part.renderOrder = 99;
       }
       this.helpers.add(arrow, tail);
-      this.previewAxis = { id: row.id, arrow, tail };
+      this.previewAxis = { id: row.id, arrow, tail, span: axisPreviewSpan(row, this.snap?.datums), scale: 0 };
     }
     this.syncPlaneAndAxisVisibility();
     this.invalidate();
+  }
+
+  // Extend beyond both linked points while keeping the head and dashes
+  // legible on zoom. No line buffers are rebuilt while navigating.
+  private updateAxisPreviewScale(height: number) {
+    const axis = this.previewAxis;
+    if (!axis) return;
+    const px = 2 * this.distance * halfAngleTan / Math.max(1, height);
+    if (axis.scale === px || !(px > 0)) return;
+    axis.scale = px;
+    const forward = Math.max(90 * px, axis.span + 24 * px);
+    const backward = Math.max(90 * px, -axis.span + 24 * px);
+    axis.arrow.setLength(forward, 14 * px, 7 * px);
+    axis.tail.scale.setScalar(backward);
+    axis.tail.material.scale = backward / px;
   }
 
   private syncPlaneAndAxisVisibility() {
@@ -6752,6 +6774,7 @@ export class Viewport {
     const assemblyFrame = assembly ? this.assemblyLayer.prepareFrame(this.camera, motionPreview) : undefined;
     const { w: cw, h: ch } = this.getCanvasSize();
     this.keepHandleAccessible(ch);
+    if (this.previewAxis) this.updateAxisPreviewScale(ch);
     const hasPmi = !!(this.pmi.trial.length || this.snap?.modelDimensions?.length);
     const hasSketchDims = !!(this.labels.length && this.snap?.sketch && this.visibility.dimensions);
     const hasVisPlanes = this.planeEntries.some(p => p.mesh.visible);

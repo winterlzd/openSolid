@@ -28,6 +28,18 @@ export interface AxisDraft {
   activeSlot: number;
 }
 
+// Signed distance from the first point to the direction point. The dashed
+// portion of a reversed axis still needs to reach its original second point.
+export function axisPreviewSpan(row: RefAxisView, points?: Snapshot["datums"]): number {
+  if (row.input?.kind !== "pointPair") return 0;
+  const second = row.input.pointIds?.[1];
+  const pos = second && points?.find(p => p.kind === "refPoint" && p.id === second && !p.error)?.pos;
+  if (!pos) return 0;
+  const length = Math.hypot(pos.x - row.origin.x, pos.y - row.origin.y, pos.z - row.origin.z);
+  if (!Number.isFinite(length)) return 0;
+  return row.input.flip ? -length : length;
+}
+
 function zero(): Vec3 { return { x: 0, y: 0, z: 0 }; }
 
 export function newAxisDraft(snap: AxisDocument, selection: SelectionItem[], axis?: RefAxisView): AxisDraft {
@@ -128,8 +140,8 @@ export function axisFieldPatch(d: AxisDraft, key: string, v: unknown, units: Uni
 
 export function axisHint(d: AxisDraft) {
   switch (d.method) {
-    case "pointPair": return "从原点指向方向点，移动参考点时轴随之更新。";
-    case "pointNormal": return "基准轴通过参考点，方向沿所选平面的法向。";
+    case "pointPair": return d.flip ? "原点不变，箭头背离方向点。虚线标出方向点所在的一侧。" : "从原点指向方向点，移动参考点时轴随之更新。";
+    case "pointNormal": return d.flip ? "基准轴通过参考点，方向与所选平面的法向相反。" : "基准轴通过参考点，方向沿所选平面的法向。";
     case "edge": return "在视口选择直边或圆弧，圆弧使用中心轴。";
     case "twoPlane": return "依次选择两个不平行的基准面。";
     default: return "输入全局坐标和非零方向向量。";

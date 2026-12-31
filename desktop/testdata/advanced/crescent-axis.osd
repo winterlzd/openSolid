@@ -1,0 +1,433 @@
+{
+  "requireExact": true,
+  "design": {
+    "activeId": "default",
+    "rows": [
+      {
+        "id": "default",
+        "name": "八等分",
+        "variables": {
+          "轴高": "30mm"
+        },
+        "parameters": {
+          "f11.centerDistance": "12",
+          "f11.depth": "5",
+          "f11.depth2": "3",
+          "f11.draft": "11.309932474020215",
+          "f11.draft2": "5.710593137499643",
+          "f11.radiusA": "10",
+          "f11.radiusB": "10",
+          "f12.angle": "360",
+          "f12.count": "8",
+          "pt15.distance": "1.25",
+          "pt16.distance": "1.25",
+          "pt2.x": "0",
+          "pt2.y": "0",
+          "pt2.z": "0",
+          "pt3.x": "0",
+          "pt3.y": "0",
+          "pt3.z": "轴高"
+        },
+        "suppressed": {
+          "f11": false,
+          "f12": false
+        }
+      },
+      {
+        "id": "cfg13",
+        "name": "倾轴六等分",
+        "variables": {
+          "轴高": "30mm"
+        },
+        "parameters": {
+          "f11.centerDistance": "12",
+          "f11.depth": "5",
+          "f11.depth2": "3",
+          "f11.draft": "11.309932474020215",
+          "f11.draft2": "5.710593137499643",
+          "f11.radiusA": "10",
+          "f11.radiusB": "10",
+          "f12.angle": "360",
+          "f12.count": "6",
+          "pt15.distance": "1.25",
+          "pt16.distance": "1.25",
+          "pt2.x": "0",
+          "pt2.y": "0",
+          "pt2.z": "0",
+          "pt3.x": "轴高/4",
+          "pt3.y": "0",
+          "pt3.z": "轴高"
+        },
+        "suppressed": {
+          "f11": false,
+          "f12": false
+        }
+      },
+      {
+        "id": "cfg14",
+        "name": "半周五件",
+        "variables": {
+          "轴高": "30mm"
+        },
+        "parameters": {
+          "f11.centerDistance": "12",
+          "f11.depth": "5",
+          "f11.depth2": "3",
+          "f11.draft": "11.309932474020215",
+          "f11.draft2": "5.710593137499643",
+          "f11.radiusA": "10",
+          "f11.radiusB": "10",
+          "f12.angle": "180",
+          "f12.count": "5",
+          "pt15.distance": "1.25",
+          "pt16.distance": "1.25",
+          "pt2.x": "0",
+          "pt2.y": "0",
+          "pt2.z": "0",
+          "pt3.x": "0",
+          "pt3.y": "轴高/5",
+          "pt3.z": "轴高"
+        },
+        "suppressed": {
+          "f11": false,
+          "f12": false
+        }
+      }
+    ]
+  },
+  "version": 55,
+  "title": "月牙分度与可调轴",
+  "units": "mm",
+  "sketches": [
+    {
+      "id": "sk5",
+      "name": "月牙与定位孔",
+      "support": "前视基准面",
+      "supportRef": {
+        "kind": "standard",
+        "id": "Front"
+      },
+      "plane": {
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "xdir": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        },
+        "ydir": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      },
+      "entities": [
+        {
+          "id": "e6",
+          "kind": "arc",
+          "pts": [
+            {
+              "x": -34,
+              "y": 0
+            },
+            {
+              "x": -28,
+              "y": 8
+            },
+            {
+              "x": -28,
+              "y": -8
+            }
+          ],
+          "radius": 10
+        },
+        {
+          "id": "e7",
+          "kind": "arc",
+          "pts": [
+            {
+              "x": -22,
+              "y": 0
+            },
+            {
+              "x": -28,
+              "y": -8
+            },
+            {
+              "x": -28,
+              "y": 8
+            }
+          ],
+          "radius": 10,
+          "cw": true
+        },
+        {
+          "id": "e10",
+          "kind": "circle",
+          "pts": [
+            {
+              "x": -38,
+              "y": 0
+            }
+          ],
+          "radius": 2
+        }
+      ],
+      "constraints": [
+        {
+          "id": "k8",
+          "kind": "coincident",
+          "a": {
+            "entity": "e6",
+            "point": 1
+          },
+          "b": {
+            "entity": "e7",
+            "point": 2
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "id": "k9",
+          "kind": "coincident",
+          "a": {
+            "entity": "e6",
+            "point": 2
+          },
+          "b": {
+            "entity": "e7",
+            "point": 1
+          },
+          "driving": true,
+          "pos": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      ],
+      "hidden": true
+    }
+  ],
+  "features": [
+    {
+      "profileNames": {
+        "draft+:3:sk5:arc:e6": "f11:side:draft+:0:0:0",
+        "draft+:3:sk5:arc:e7": "f11:side:draft+:0:0:1",
+        "draft+:3:sk5:circle:e10": "f11:side:draft+:0:1:0",
+        "draft-:3:sk5:arc:e6": "f11:side:draft-:0:0:0",
+        "draft-:3:sk5:arc:e7": "f11:side:draft-:0:0:1",
+        "draft-:3:sk5:circle:e10": "f11:side:draft-:0:1:0"
+      },
+      "id": "f11",
+      "name": "双向拔模月牙",
+      "kind": "extrude",
+      "sketchId": "sk5",
+      "op": "boss",
+      "depth": 5,
+      "depth2": 3,
+      "endCondition": "both",
+      "reverse": false,
+      "midplane": false,
+      "both": true,
+      "angle": 0,
+      "axis": "",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "",
+      "count": 0,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "draft": 11.309932474020215,
+      "draft2": 5.710593137499643,
+      "merge": true,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "suppressed": false
+    },
+    {
+      "id": "f12",
+      "name": "月牙分度",
+      "kind": "circularPattern",
+      "sketchId": "",
+      "op": "boss",
+      "depth": 0,
+      "reverse": false,
+      "midplane": false,
+      "both": false,
+      "angle": 360,
+      "axis": "ra4",
+      "through": false,
+      "holeDiameter": 0,
+      "counterbore": 0,
+      "counterboreDepth": 0,
+      "countersink": 0,
+      "countersinkAngle": 0,
+      "sourceFeature": "f11",
+      "count": 8,
+      "spacing": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "spacing2": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "distance": 0,
+      "radius": 0,
+      "merge": true,
+      "delta": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "rotOrigin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "individualBodies": true,
+      "suppressed": false
+    }
+  ],
+  "refAxes": [
+    {
+      "pointIds": [
+        "pt2",
+        "pt3"
+      ],
+      "id": "ra4",
+      "name": "分度轴",
+      "kind": "pointPair",
+      "origin": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "dir": {
+        "x": 0,
+        "y": 0,
+        "z": 1
+      }
+    },
+    {
+      "pointIds": [
+        "pt15",
+        "pt16"
+      ],
+      "id": "ra17",
+      "name": "测点连线",
+      "kind": "pointPair",
+      "origin": {
+        "x": -26.728337425126334,
+        "y": 7.93505132618725,
+        "z": 3.8149877246209964
+      },
+      "dir": {
+        "x": 0.10392113534623951,
+        "y": -0.9945855406290344,
+        "z": 0
+      },
+      "hidden": true
+    }
+  ],
+  "refPoints": [
+    {
+      "kind": "xyz",
+      "id": "pt2",
+      "name": "轴心",
+      "pos": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "hidden": true
+    },
+    {
+      "kind": "xyz",
+      "id": "pt3",
+      "name": "轴向控制点",
+      "pos": {
+        "x": 0,
+        "y": 0,
+        "z": 30
+      }
+    },
+    {
+      "distance": 1.25,
+      "startVertexId": "vertex:f11:cap_top|f11:side:draft+:0:0:0|f11:side:draft+:0:0:1|rim+",
+      "kind": "edge",
+      "afterId": "f12",
+      "edgeId": "edge:f11:side:draft+:0:0:0|f11:side:draft+:0:0:1#0@9e05abb6b00880458010f485@j+",
+      "edgeKind": "ellipseArc",
+      "forward": {
+        "x": -0.31615652396928745,
+        "y": 0.021225539252779244,
+        "z": -0.9484695719078637
+      },
+      "id": "pt15",
+      "name": "起始测点",
+      "pos": {
+        "x": -26.728337425126334,
+        "y": 7.93505132618725,
+        "z": 3.8149877246209964
+      }
+    },
+    {
+      "distance": 1.25,
+      "startVertexId": "vertex:f12:instance_1:f11:cap_top|f12:instance_1:f11:side:draft+:0:0:0|f12:instance_1:f11:side:draft+:0:0:1|rim+",
+      "kind": "edge",
+      "afterId": "f12",
+      "edgeId": "edge:f12:instance_1:f11:side:draft+:0:0:0|f12:instance_1:f11:side:draft+:0:0:1#0@44e7d7e99c10933129ff50e4@j+",
+      "edgeKind": "ellipseArc",
+      "forward": {
+        "x": -0.23856514475503163,
+        "y": -0.20854769927506883,
+        "z": -0.9484695719078637
+      },
+      "id": "pt16",
+      "name": "相邻测点",
+      "pos": {
+        "x": -24.51071724495933,
+        "y": -13.288860041338701,
+        "z": 3.8149877246209964
+      }
+    }
+  ],
+  "materialId": "aluminum_6061_t6",
+  "materialAnchors": {
+    "f11:cap_bot": "brass"
+  },
+  "nextId": 17,
+  "created": "2026-12-31T19:19:43.470716355Z"
+}

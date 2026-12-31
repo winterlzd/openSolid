@@ -3132,16 +3132,7 @@ function renderTreePanel() {
       },
       {
         select(id, kind, additive) {
-          const key = canonicalTreeKey(kind, id);
-          if (additive) {
-            selectedTreeKeys = selectedTreeKeys.includes(key)
-              ? selectedTreeKeys.filter((k) => k !== key)
-              : [...selectedTreeKeys, key];
-            selectedTreePrimary = key;
-          } else {
-            selectedTreeKeys = [key];
-            selectedTreePrimary = key;
-          }
+          selectTreeKey(kind, id, additive);
           selectedAsmCompIds = selectedTreeKeys
             .filter((k) => k.startsWith("component:"))
             .map((k) => k.slice("component:".length));
@@ -3388,16 +3379,7 @@ function renderTreePanel() {
 
   renderTree($("#tree"), currentUIOptions(), {
     select(id, kind, additive) {
-      const key = canonicalTreeKey(kind, id);
-      if (additive) {
-        selectedTreeKeys = selectedTreeKeys.includes(key)
-          ? selectedTreeKeys.filter((k) => k !== key)
-          : [...selectedTreeKeys, key];
-        selectedTreePrimary = key;
-      } else {
-        selectedTreeKeys = [key];
-        selectedTreePrimary = key;
-      }
+      const key = selectTreeKey(kind, id, additive);
       syncTreeSelectionToViewport(id, kind);
       renderTreePanel();
       renderBreadcrumbBar();
@@ -3491,6 +3473,17 @@ function canonicalTreeKey(kind: string, id: string): string {
   return `${kind}:${id}`;
 }
 
+// The last retained item is the target of F2, Delete and sketch creation.
+// Never leave the item just toggled off as the primary selection.
+function selectTreeKey(kind: string, id: string, additive = false) {
+  const key = canonicalTreeKey(kind, id);
+  if (!additive) selectedTreeKeys = [key];
+  else if (selectedTreeKeys.includes(key)) selectedTreeKeys = selectedTreeKeys.filter(k => k !== key);
+  else selectedTreeKeys = [...selectedTreeKeys, key];
+  selectedTreePrimary = selectedTreeKeys.at(-1) ?? "";
+  return key;
+}
+
 function resolvePlaneByKey(key: string) {
   if (isStandardPlane(key)) return standardPlane(key);
   const frame = snap?.datums?.find(d => d.id === key && d.kind === "refFrame" && !d.error);
@@ -3511,28 +3504,32 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
     routeSelectionToActivePanel(vpSelection);
     return;
   }
-  if (kind === "refPoint" || kind === "refFrame") {
+  if (kind === "refPoint" || kind === "refFrame" || kind === "plane" || kind === "refPlane") {
+    // A mixed point + plane or two planes must reach the property editor in
+    // selection order, even when the last click removed an unrelated pick.
     const datums = snap?.datums ?? [];
-    vpSelection = selectedTreeKeys.flatMap(k => {
-      const d = datums.find(v => v.kind + ":" + v.id === k && !v.error);
+    vpSelection = selectedTreeKeys.flatMap<SelectionItem>(key => {
+      if (key.startsWith("plane:") || key.startsWith("refPlane:")) {
+        const planeKey = key.slice(key.indexOf(":") + 1);
+        const plane = resolvePlaneByKey(planeKey);
+        if (!plane || snap?.refPlanes?.some(p => p.id === planeKey && p.error)) return [];
+        return [{ kind: "plane", id: planeKey, planeKey, plane, label: planeLabelForKey(planeKey) }];
+      }
+      const d = datums.find(v => v.kind + ":" + v.id === key && !v.error);
       return d ? [datumItem(d)] : [];
     });
     vp.setSelection(vpSelection);
     selectedFace = null;
     selectedEdges = [];
-    routeSelectionToActivePanel(vpSelection);
-    return;
-  }
-  if (kind === "plane" || kind === "refPlane") {
-    const pl = resolvePlaneByKey(id);
-    if (pl) {
-      vpSelection = [{ kind: "plane", id, planeKey: id, plane: pl, label: planeLabelForKey(id) }];
-      vp.setSelection(vpSelection);
+    if (kind === "refPoint" || kind === "refFrame") {
+      routeSelectionToActivePanel(vpSelection);
+    } else if (vpSelection.some(p => p.kind === "plane" && p.id === id)) {
       if (evalPanel === "pickPlane" || evalPanel === "relinkPlane") {
         void selectSketchPlane(planeSupport(id));
       }
-      if (draft && pickingLimit(draft) === "face") routeSelectionToActivePanel(vpSelection);
-      if (evalPanel === "refPlane" || evalPanel === "refAxis") routeSelectionToActivePanel(vpSelection);
+      if ((draft && pickingLimit(draft) === "face") || evalPanel === "refPlane" || evalPanel === "refAxis") {
+        routeSelectionToActivePanel(vpSelection);
+      }
     }
   } else if (kind === "material") { // port-part-adv: clicking Material node opens Material Library
     void runCommand("evaluate:material");
@@ -11108,9 +11105,7 @@ async function nativeAction({kind,id,value}:NativeAction){
       if(value==="view")openEditDrawingViewPM(id);
       break;
     case "add":case "select":{
-      const key=canonicalTreeKey(value,id);
-      selectedTreeKeys=kind==="add"?(selectedTreeKeys.includes(key)?selectedTreeKeys.filter(k=>k!==key):[...selectedTreeKeys,key]):[key];
-      selectedTreePrimary=key;
+      selectTreeKey(value, id, kind === "add");
       if(snap.assembly){
         selectedAsmCompIds=selectedTreeKeys.filter(k=>k.startsWith("component:")).map(k=>k.slice(10));
         pages.select(selectedAsmCompIds);
