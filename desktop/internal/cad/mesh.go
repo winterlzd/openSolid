@@ -468,13 +468,36 @@ func (m *Mesh) Weld(tol float64) *Mesh {
 	if tol <= 0 {
 		tol = 1e-6
 	}
-	cellSize := tol * 2.0
-	inv := 1.0 / cellSize
+	inv := 1 / (tol * 2)
+	if weldFitsInt32(m, inv) {
+		return weldMesh[int32](m, tol, inv)
+	}
+	return weldMesh[int64](m, tol, inv)
+}
+
+// A welded mesh has at most three vertices per input triangle. Narrow
+// both cell keys and one-based links only when all grid coordinates,
+// including one neighbouring cell in either direction, fit. Skip the
+// scan for sparse inputs with more vertices than triangle corners.
+func weldFitsInt32(m *Mesh, inv float64) bool {
+	if len(m.Tris) > math.MaxInt32/3 || len(m.Verts) > 3*len(m.Tris) {
+		return false
+	}
+	const limit = math.MaxInt32 - 1
+	for _, v := range m.Verts {
+		if !(math.Abs(v.X*inv) <= limit && math.Abs(v.Y*inv) <= limit && math.Abs(v.Z*inv) <= limit) {
+			return false
+		}
+	}
+	return true
+}
+
+func weldMesh[I int32 | int64](m *Mesh, tol, inv float64) *Mesh {
 	// A triangle soup repeats most vertices six times. Use one-based links
 	// into the output instead of allocating a slice for every occupied cell.
 	capacity := min(len(m.Verts), len(m.Tris)/2+8)
-	buckets := make(map[[3]int64]int, capacity)
-	older := make([]int, 0, capacity)
+	buckets := make(map[[3]I]I, capacity)
+	var older []I
 	out := &Mesh{Verts: make([]Vec3, 0, capacity), Tris: make([]Tri, 0, len(m.Tris))}
 	if len(m.Faces) > 0 {
 		out.Faces = make(map[TopoID]FaceSurface, len(m.Faces))
@@ -488,26 +511,40 @@ func (m *Mesh) Weld(tol float64) *Mesh {
 	}
 	tol2 := tol * tol
 
+	// Display archives repeat exact coordinates across adjacent triangles.
+	// Cache only cell heads. Verify all coordinates on a hit and refresh
+	// the slot on every insertion. A nearby point must still search all
+	// cells because a later insertion may now be closer.
+	const cacheBits = 6
+	var recent [1 << cacheBits]I
 	mapVert := func(v Vec3) int {
 		p := v.Scale(inv)
-		c := [3]int64{int64(math.Floor(p.X)), int64(math.Floor(p.Y)), int64(math.Floor(p.Z))}
-		head := buckets[c]
+		c := [3]I{I(math.Floor(p.X)), I(math.Floor(p.Y)), I(math.Floor(p.Z))}
+		// Use the high bits of a Fibonacci hash: rounded grid coordinates
+		// often have many trailing zeroes.
+		cell := uint64(c[0]) + 3*uint64(c[1]) + 7*uint64(c[2])
+		slot := (cell * 0x9e3779b97f4a7c15) >> (64 - cacheBits)
+		if saved := recent[slot]; saved != 0 && out.Verts[saved-1] == v {
+			return int(saved - 1)
+		}
+		head := int(buckets[c])
 		if head != 0 && out.Verts[head-1] == v {
+			recent[slot] = I(head)
 			return head - 1
 		}
-		x0, x1 := weldOffsets(p.X, c[0])
-		y0, y1 := weldOffsets(p.Y, c[1])
-		z0, z1 := weldOffsets(p.Z, c[2])
+		x0, x1 := weldOffsets(p.X, int64(c[0]))
+		y0, y1 := weldOffsets(p.Y, int64(c[1]))
+		z0, z1 := weldOffsets(p.Z, int64(c[2]))
 		bestID := -1
 		bestD2 := tol2
 		for dx := x0; dx <= x1; dx++ {
 			for dy := y0; dy <= y1; dy++ {
 				for dz := z0; dz <= z1; dz++ {
-					nc := [3]int64{c[0] + dx, c[1] + dy, c[2] + dz}
+					nc := [3]I{c[0] + I(dx), c[1] + I(dy), c[2] + I(dz)}
 					// Prefer the last cell, then the newest equal-distance
 					// candidate within it, as in the original forward scan.
 					matched := false
-					for link := buckets[nc]; link != 0; link = older[link-1] {
+					for link := int(buckets[nc]); link != 0; {
 						id := link - 1
 						d := out.Verts[id].Sub(v)
 						d2 := d.Dot(d)
@@ -516,6 +553,10 @@ func (m *Mesh) Weld(tol float64) *Mesh {
 							bestID = id
 							matched = true
 						}
+						if older == nil {
+							break
+						}
+						link = int(older[id])
 					}
 				}
 			}
@@ -525,23 +566,53 @@ func (m *Mesh) Weld(tol float64) *Mesh {
 		}
 		id := len(out.Verts)
 		out.Verts = append(out.Verts, v)
-		older = append(older, head)
-		buckets[c] = id + 1
+		// Most cells contain at most one welded point. Until the first
+		// collision all predecessor links are implicitly zero.
+		if head != 0 && older == nil {
+			older = make([]I, id, max(capacity, id+1))
+		}
+		if older != nil {
+			older = append(older, I(head))
+		}
+		buckets[c] = I(id + 1)
+		recent[slot] = I(id + 1)
 		return id
 	}
 
-	type triKey [3]int
-	seenTris := make(map[triKey]bool, len(m.Tris))
-	canonTri := func(t Tri) triKey {
+	// A cyclic permutation represents the same oriented triangle, but
+	// the opposite winding can belong to another surface.
+	canonTri := func(t Tri) Tri {
 		a, b, c := t[0], t[1], t[2]
-		// Canonicalize cyclic order (not orientation, so opposing coincident tris are distinct if needed).
 		if b < a && b < c {
-			return triKey{b, c, a}
+			return Tri{b, c, a}
 		}
 		if c < a && c < b {
-			return triKey{c, a, b}
+			return Tri{c, a, b}
 		}
-		return triKey{a, b, c}
+		return Tri{a, b, c}
+	}
+
+	// Store one-based offsets into the result instead of duplicating full
+	// triangle keys. At most two thirds of the slots can become occupied.
+	seed := maphash.MakeSeed()
+	seen := make([]I, len(m.Tris)+(len(m.Tris)+1)/2)
+	firstTriangle := func(t Tri) bool {
+		key := canonTri(t)
+		slot, _ := bits.Mul64(maphash.Comparable(seed, key), uint64(len(seen)))
+		for {
+			index := seen[slot]
+			if index == 0 {
+				seen[slot] = I(len(out.Tris) + 1)
+				return true
+			}
+			if canonTri(out.Tris[index-1]) == key {
+				return false
+			}
+			slot++
+			if slot == uint64(len(seen)) {
+				slot = 0
+			}
+		}
 	}
 
 	for ti, t := range m.Tris {
@@ -554,11 +625,9 @@ func (m *Mesh) Weld(tol float64) *Mesh {
 		if q.Sub(p).Cross(r.Sub(p)).Len() < 1e-14 {
 			continue
 		}
-		ck := canonTri(nt)
-		if seenTris[ck] {
+		if !firstTriangle(nt) {
 			continue
 		}
-		seenTris[ck] = true
 		out.Tris = append(out.Tris, nt)
 		if hasFaces {
 			out.FaceIDs = append(out.FaceIDs, m.FaceIDs[ti])

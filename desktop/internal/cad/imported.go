@@ -327,6 +327,11 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 	var parts []displayPart
 	var bodyIDs []uint32
 	if split {
+		// A valid display needs at least one triangle per solid, and
+		// one more if the archive also carries an independent sheet.
+		if int(m.Solids) > n || int(m.Solids) == n && m.SurfaceFaces > 0 {
+			return invalid()
+		}
 		cursor += 4
 		parts = make([]displayPart, m.Solids)
 		var volume, area float64
@@ -451,11 +456,48 @@ func (b *ImportedBody) decodeParts(display bool) (ExactMetrics, []displayPart, *
 	if len(sheet.Faces) != int(m.SurfaceFaces) {
 		return invalid()
 	}
+	reserveTriangles := func(mesh *Mesh, count int) {
+		mesh.Verts = make([]Vec3, 0, count*3)
+		mesh.Tris = make([]Tri, 0, count)
+		mesh.FaceIDs = make([]TopoID, 0, count)
+	}
 	if len(parts) == 1 && m.SurfaceFaces == 0 {
-		mesh := parts[0].mesh
-		mesh.Verts = make([]Vec3, 0, n*3)
-		mesh.Tris = make([]Tri, 0, n)
-		mesh.FaceIDs = make([]TopoID, 0, n)
+		reserveTriangles(parts[0].mesh, n)
+	} else {
+		// Validate before reserving per-body storage. Slot 0 is the
+		// independent sheet, and body IDs are one-based. Each triangle
+		// contributes to one count, bounded by the archive limit on n.
+		start := cursor
+		counts := make([]int, len(parts)+1)
+		for range n {
+			id := u32()
+			if id >= m.Faces || !valid(vec()) || !valid(vec()) || !valid(vec()) {
+				return invalid()
+			}
+			switch {
+			case split:
+				counts[bodyIDs[id]]++
+			case owners[id] == sheet:
+				counts[0]++
+			default:
+				counts[1]++
+			}
+		}
+		cursor = start
+		for _, count := range counts[1:] {
+			if count == 0 {
+				return invalid()
+			}
+		}
+		if m.SurfaceFaces > 0 {
+			if counts[0] == 0 {
+				return invalid()
+			}
+			reserveTriangles(sheet, counts[0])
+		}
+		for i, part := range parts {
+			reserveTriangles(part.mesh, counts[i+1])
+		}
 	}
 	for i := 0; i < n; i++ {
 		id := u32()
