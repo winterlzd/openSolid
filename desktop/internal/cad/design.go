@@ -287,15 +287,22 @@ func (d *Document) ApplyDesign(change DesignChange) (*Document, *BuildResult, er
 
 // ApplyDesignSnapshot accepts an independent serialized document.
 func ApplyDesignSnapshot(raw []byte, change DesignChange) (*Document, *BuildResult, error) {
-	return applyDesign(func() (*Document, error) { return UnmarshalDocument(raw) }, change)
+	return applyDesign(func() (*Document, error) { return UnmarshalDocument(raw) }, change, nil)
 }
 
 // ApplyDesign keeps the same immutable archive for all CSV row trials.
 func (cp *PartCheckpoint) ApplyDesign(change DesignChange) (*Document, *BuildResult, error) {
-	return applyDesign(cp.Restore, change)
+	return applyDesign(cp.Restore, change, nil)
 }
 
-func applyDesign(restore func() (*Document, error), change DesignChange) (*Document, *BuildResult, error) {
+// ApplyDesignCheckingImports lets the host validate inactive CSV rows before
+// their trial builds are discarded. The active row is returned as usual for
+// final evaluation. No row is installed if any of the checks fails.
+func (cp *PartCheckpoint) ApplyDesignCheckingImports(change DesignChange, checkInactive func(*Document, *BuildResult) error) (*Document, *BuildResult, error) {
+	return applyDesign(cp.Restore, change, checkInactive)
+}
+
+func applyDesign(restore func() (*Document, error), change DesignChange, checkInactive func(*Document, *BuildResult) error) (*Document, *BuildResult, error) {
 	trial, err := restore()
 	if err != nil {
 		return nil, nil, err
@@ -383,7 +390,11 @@ func applyDesign(restore func() (*Document, error), change DesignChange) (*Docum
 			if err != nil {
 				return nil, nil, err
 			}
-			if _, err = cp.applyDesignRow(other); err != nil {
+			build, err := cp.applyDesignRow(other)
+			if err == nil && checkInactive != nil {
+				err = checkInactive(cp, build)
+			}
+			if err != nil {
 				return nil, nil, fmt.Errorf("配置 %s，%w", other.Name, err)
 			}
 		}

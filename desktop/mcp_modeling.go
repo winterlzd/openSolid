@@ -435,7 +435,7 @@ func beginPartTrial(t *docTab, state *cad.PartCheckpoint) (func(), error) {
 	return func() { *t = old }, nil
 }
 
-// Run OCCT once for the completed batch, including previews, before any
+// Evaluate the final active model once, including previews, before any
 // undo frame, notification or linked-document update becomes observable.
 func validateMCPKernel(ctx context.Context, t *docTab, previous *cad.BuildResult, require, strict bool) *mcp.ToolResult {
 	if require {
@@ -874,7 +874,7 @@ func (a *mcpAdapter) handleBuildPart(ctx context.Context, raw json.RawMessage) (
 		// Keep the previous immutable build for diagnostics without scanning
 		// every mesh on the successful path.
 		previousBuild := t.partBuild
-		id, opWarns, oerr := a.execBatchOpLocked(ctx, t, opType, payload, args.Strict, opIDs[:idx])
+		id, opWarns, oerr := a.execBatchOpLocked(ctx, t, opType, payload, args.Strict, args.RequireExact, opIDs[:idx])
 		if ctx.Err() != nil {
 			rollbackBatchLocked()
 			a.svc.mu.Unlock()
@@ -1219,7 +1219,7 @@ func resolveDesignRefs(doc *cad.Document, previous []string, parameters map[stri
 	return nil
 }
 
-func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType string, payload json.RawMessage, strict bool, previous []string) (string, []string, error) {
+func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType string, payload json.RawMessage, strict, requireExact bool, previous []string) (string, []string, error) {
 	switch opType {
 	case "primitive":
 		p, rep, err := decodePrimitiveArgs(payload)
@@ -1378,7 +1378,13 @@ func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType st
 				return "", nil, err
 			}
 		}
-		doc, build, err := t.partDoc.ApplyDesign(change)
+		before, err := t.partDoc.Checkpoint()
+		if err != nil {
+			return "", nil, err
+		}
+		// Strict batches carry RequireExact on their private document.
+		// Check inactive imports now and evaluate the final part as usual.
+		doc, build, err := trialConfigurationRows(ctx, before, change, t.partBuild, a.svc.partActivator(), requireExact)
 		if err != nil {
 			return "", nil, err
 		}

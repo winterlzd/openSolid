@@ -57,23 +57,39 @@ func (s *Solid) configurationTrialLocked(ctx context.Context, change cad.DesignC
 	previous := t.partBuild
 	trial := &configurationTrial{tab: t, before: before}
 	err = s.runPartJobLocked(ctx, t, nil, func(ctx context.Context, activate partActivator) error {
-		doc, build, err := before.ApplyDesign(change)
+		doc, build, err := trialConfigurationRows(ctx, before, change, previous, activate, requireExact)
 		if err != nil {
 			return err
 		}
-		if err := activate(ctx, doc, build, previous); err != nil {
-			return err
-		}
 		trial.doc, trial.build = doc, build
-		return nil
+		return activateConfiguration(ctx, doc, build, previous, activate, requireExact)
 	})
 	if err != nil {
 		return nil, err
 	}
-	if requireExact && !verifiedDesignBuild(trial.build) {
-		return nil, fmt.Errorf("配置试算没有通过 OCCT 精确重建")
-	}
 	return trial, nil
+}
+
+// Non-active rows are already solved during import. Validate those builds
+// in place so a strict CSV cannot install a configuration that will fail
+// its first activation. Ordinary imports keep the single native evaluation.
+func trialConfigurationRows(ctx context.Context, before *cad.PartCheckpoint, change cad.DesignChange, previous *cad.BuildResult, activate partActivator, requireExact bool) (*cad.Document, *cad.BuildResult, error) {
+	return before.ApplyDesignCheckingImports(change, func(doc *cad.Document, build *cad.BuildResult) error {
+		if !requireExact && !doc.RequireExact {
+			return ctx.Err()
+		}
+		return activateConfiguration(ctx, doc, build, previous, activate, requireExact)
+	})
+}
+
+func activateConfiguration(ctx context.Context, doc *cad.Document, build, previous *cad.BuildResult, activate partActivator, requireExact bool) error {
+	if err := activate(ctx, doc, build, previous); err != nil {
+		return err
+	}
+	if requireExact && !verifiedDesignBuild(build) {
+		return fmt.Errorf("配置试算没有通过 OCCT 精确重建")
+	}
+	return nil
 }
 
 func verifiedDesignBuild(b *cad.BuildResult) bool {

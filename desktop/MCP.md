@@ -1259,6 +1259,8 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 
 `ref_geom` 与 `build_part` 共用这一写法。提交后，`inspect what="references"` 返回的轴定义为 `pointPair`，可查看 `pointIds` 和两个来源的 `vertexIds`。两个新建的隐藏参考点与轴作为一次修改提交。若使用 `edit_axis` 和 `vertexPair` 重新定义，轴 ID 不变，两个新点替代原来的引用。原有参考点保留，可继续供其他特征使用。交换已有点的次序时，请直接传 `pointPair` 和原 `pointIds`，这样不会多建点。重复、失效或无法唯一定位的顶点会导致整个操作失败。
 
+顶点 ID 在对应的几何关系保留时可以复用。调整尺寸或阵列方向后，先用 `inspect` 查询当前修订和端点。把驱动轴改为引用自身的阵列副本会形成循环依赖，操作会被拒绝。基准面失效时，引用它的实体分割或曲面剪裁也会报错。可通过 `inspect what="references"` 查看原因，修复上游后再提交。
+
 #### 在阵列副本上复核命名交线
 
 [月牙分度配方](testdata/advanced/crescent-axis.json)用 `build_part` 在新零件中建立分度轴、双向拔模、独立实体阵列和三种配置。它会切换到新零件，请先保存当前修改。要核对带测点的版本，直接打开[月牙分度与可调轴](testdata/advanced/crescent-axis.osd)。存档额外保留了材质、两个沿边定位的参考点和「测点连线」。测点使用重建后的拓扑 ID，不能用静态配方里的操作编号替代。
@@ -1268,7 +1270,7 @@ curl -s -X DELETE http://127.0.0.1:1206/mcp -H "Mcp-Session-Id: $SESSION_ID"
 向 `workspace` 发送下面的参数，可把当前配置的两个测点一起改为距上端 2 mm。`$pt3` 与 `$pt4` 是该存档中的序号别名。在自己的模型上请先查询引用，再用实际 ID。
 
 ```json
-{"action":"configure","params":{"action":"set","parameters":{"$pt3.distance":"2","$pt4.distance":"2"},"requireExact":true}}
+{"action":"configure","params":{"action":"set","parameters":{"$pt3.distance":"2","$pt4.distance":"2"}},"requireExact":true}
 ```
 
 ### 用参考几何终止拉伸
@@ -2049,6 +2051,8 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 
 要提交，调用 `workspace`，传 `action=configure`、`params=<上述 change>`、`docId` 和 `ifRevision=<上述 revision>`。试算与提交都可使用 `$last.depth`、`$pt1.z`、`$rp.offset` 等键。若要求精确重建，在两次调用都传 `requireExact=true`（提交时放在顶层）。这一检查只作用于本次操作。文档已处于严格模式时，省略该选项也会执行严格检查。`$opN` 只在 `build_part` 中有效。
 
+**旧版服务**　在 `initialize` 的 `serverInfo.version` 中核对版本。配置试算和单次精确配置提交需要桌面版 3.7.0 或更高。3.6.0 会接受 `configure` 中的 `requireExact`，却不会据此拒绝未通过精确验证的结果。Python SDK 0.5.0 在发送此类写操作前检查版本，无法确认支持时会抛出 `ToolError`。普通配置修改仍可用。
+
 例如将下面的参数交给 `build_part`。原来两圆相距 12 mm，若单独把 A 半径改成 30 mm，会暂时失去交点。通过一个配置操作把两个半径和圆心距分别改成 30、22、26 mm，可以直接得到合法轮廓。
 
 ```json
@@ -2079,6 +2083,8 @@ STEP 装配转换的工作进程时限为 6 分钟。较慢的文件需为客户
 ```
 
 使用 `export` 的 `format=design-csv` 保存设计表，`workspace` 的 `{"action":"configure","params":{"action":"import_csv"},"path":"…/plate-family.csv"}` 读入，或用 `params.csv` 内联文本。表头为 `id,name,active,var:变量名,param:参数键,suppress:特征ID`。新增行留空 id。仅 name 必填，省略 active 列时首行激活，提供 active 列时必须恰好一行 true。未列出的列继承原配置，新行继承当前配置。替换全部行前校验公式、求解尺寸并重建每一行。
+
+试算或提交设计表时，显式传 `requireExact=true` 会逐行检查 OCCT 结果，包含所有未激活的配置。某行压缩了全部实体、缺少可验证的精确结果时，会返回该行名称，整张表保持原样。`build_part` 中的 `configure` 操作从批次顶层读取此选项。只需要查看当前行体积时，试算结果中的 `volume` 和 `deltaVolume` 对应导入后的活动配置。
 
 #### 关键参数约定提示
 

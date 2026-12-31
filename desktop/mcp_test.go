@@ -14110,8 +14110,24 @@ func TestMCPDatumExtrusionLimits(t *testing.T) {
 	// Direct sketchless command and a referenced profile stay independent.
 	c.mustTool("create_feature", obj{"kind": "extrude", "plane": "front", "merge": false,
 		"profile": obj{"kind": "circle", "radius": 1, "center": []int{25, 0}}, "targetDatumId": "$rp1"})
-	if v := num(c.mustTool("inspect", obj{"what": "mass"}), "volume"); math.Abs(v-480-15*math.Pi) > .1 {
-		t.Fatal("second body", v)
+	mass := c.mustTool("inspect", obj{"what": "mass"})
+	want, basis := 480+15*math.Pi, "occt"
+	if !exchange.Available() {
+		// The display mesh uses an inscribed regular polygon. Check the
+		// independent 15 mm height against its area, not a circular solid.
+		basis = "mesh"
+		sketches := s.State().Sketches
+		if len(sketches) != 2 || len(sketches[1].Entities) != 1 || sketches[1].Entities[0].Kind != cad.EntityCircle {
+			t.Fatal("missing independent circle sketch")
+		}
+		n := float64(len(sketches[1].Entities[0].Polyline()))
+		if n < 24 {
+			t.Fatal("unexpected circle resolution", n)
+		}
+		want = 480 + 15*n*math.Sin(2*math.Pi/n)/2
+	}
+	if v := num(mass, "volume"); mass["basis"] != basis || math.Abs(v-want) > 1e-5 {
+		t.Fatal("second body", mass["basis"], v, want)
 	}
 }
 
@@ -14522,8 +14538,28 @@ func TestMCPSketchDiskPair(t *testing.T) {
 		if kind == "crescent" {
 			want = 500*math.Pi - want
 		}
-		if got := s.State().reportedVolume(); math.Abs(got-want) > 2 || exchange.Available() && math.Abs(got-want) > 1e-5 {
-			t.Fatal(got, want)
+		state := s.State()
+		if !exchange.Available() {
+			// Each polygonal arc contributes a fan of triangles minus the
+			// triangle to its chord. The inner wall has negative sweep.
+			segment := func(arc *cad.Entity, sweep float64) float64 {
+				n := float64(len(arc.Polyline()) - 1)
+				if n < 16 {
+					t.Fatal("unexpected arc resolution", n)
+				}
+				return 50 * (n*math.Sin(sweep/n) - math.Sin(sweep))
+			}
+			a := 2 * math.Acos(.6)
+			b := a
+			if kind == "crescent" {
+				a, b = 2*math.Pi-a, -b
+			}
+			want = 5 * (segment(sk.Entities[0], a) + segment(sk.Entities[1], b))
+		} else if state.Kernel == nil || state.Kernel.Source != "occt" {
+			t.Fatal("missing exact disk pair", state.Kernel)
+		}
+		if got := state.reportedVolume(); math.Abs(got-want) > 1e-5 {
+			t.Fatal(kind, got, want)
 		}
 	}
 }
@@ -14824,6 +14860,16 @@ func TestMCPConfigurationPreviewExactGuard(t *testing.T) {
 	type obj = map[string]any
 	s := newSolid()
 	c := referenceClient(t, s)
+	// A configuration can be valid on an empty part but has no OCCT volume.
+	// In 3.6 requireExact on configure was accepted without checking it.
+	before := s.State()
+	create := obj{"action": "create", "name": "EmptyTrial"}
+	if _, failed, _ := c.callTool("workspace", obj{"action": "configure", "params": create, "requireExact": true}); !failed {
+		t.Fatal("strict configuration on an empty part succeeded")
+	}
+	if st := s.State(); st.Revision != before.Revision || st.Design.ActiveID != before.Design.ActiveID {
+		t.Fatal("rejected strict change was committed")
+	}
 	c.mustTool("create_primitive", obj{"kind": "box", "width": 20, "height": 12, "depth": 4})
 	s.activatePart = func(_ context.Context, _ *cad.Document, b, _ *cad.BuildResult) error {
 		b.Kernel = cad.KernelStatus{Source: "mesh"}
@@ -14846,6 +14892,83 @@ func TestMCPConfigurationPreviewExactGuard(t *testing.T) {
 	if s.State().Revision != start.Revision || s.State().Volume != start.Volume {
 		t.Fatal("failed exact edit committed")
 	}
+}
+
+// All Go builds of this table are valid. Only the active configuration has
+// an OCCT volume, so a strict import must reject the second row by name.
+func TestMCPConfigurationPreviewInactiveCSV(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 20, "height": 12, "depth": 4})
+	start := s.State()
+	fid := start.Features[0].ID
+	head := "name,active,param:" + fid + ".depth,suppress:" + fid + "\n"
+	change := obj{"action": "import_csv", "csv": head + "量产,true,3,false\n空白件,false,8,true\n"}
+	probe := obj{"what": "design", "kind": "preview", "change": change}
+	commit := obj{"action": "configure", "params": change, "requireExact": true}
+	unchangedSketch(t, s, func() {
+		auto := c.mustTool("inspect", probe)
+		if num(auto, "configurationCount") != 2 || math.Abs(num(auto, "volume")-720) > 1e-6 {
+			t.Fatal(auto)
+		}
+		probe["requireExact"] = true
+		batch := obj{"requireExact": true, "ops": []any{obj{"type": "configure", "params": change}}}
+		for _, tc := range []struct {
+			tool string
+			args obj
+		}{{"inspect", probe}, {"workspace", commit}, {"build_part", batch}} {
+			if _, failed, text := c.callTool(tc.tool, tc.args); !failed || !strings.Contains(text, "空白件") {
+				t.Errorf("%s failed to identify the inactive row: %s", tc.tool, text)
+			}
+		}
+	})
+	change["csv"] = head + "量产,true,3,false\n加厚,false,8,false\n"
+	valid := c.mustTool("inspect", probe)
+	if valid["exact"] != true || math.Abs(num(valid, "volume")-720) > 1e-6 {
+		t.Fatal("wrong active row", valid)
+	}
+	c.mustTool("workspace", commit)
+	next := s.State()
+	if next.Revision != start.Revision+1 || len(next.Design.Configurations) != 2 || math.Abs(next.reportedVolume()-720) > 1e-6 {
+		t.Fatal("bad table", next.Revision, next.Design)
+	}
+	if undo := s.Undo(); len(undo.Design.Configurations) != 1 || math.Abs(undo.reportedVolume()-960) > 1e-6 {
+		t.Fatal("partial import", undo.Design)
+	}
+}
+
+func TestMCPConfigurationPreviewStrictCSVWorker(t *testing.T) {
+	requireOCCT(t)
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	c.mustTool("create_primitive", obj{"kind": "box", "width": 5, "height": 3, "depth": 2, "requireExact": true})
+	start := s.State()
+	fid := start.Features[0].ID
+	csv := "name,active,param:" + fid + ".depth\n有效,true,3\n失败行,false,17\n"
+	change := cad.DesignChange{Action: "import_csv", CSV: csv}
+	s.activatePart = func(ctx context.Context, doc *cad.Document, b, previous *cad.BuildResult) error {
+		if doc.Features[0].Depth == 17 {
+			return fmt.Errorf("worker rejected inactive row")
+		}
+		return exchange.ActivatePartContext(ctx, doc, b, previous)
+	}
+	unchangedSketch(t, s, func() {
+		if _, err := s.PreviewConfiguration(change, start.DocID, start.Revision); err == nil || !strings.Contains(err.Error(), "失败行") {
+			t.Errorf("ignored inactive row in preview: %v", err)
+		}
+		if _, err := s.Configure(change, start.DocID, start.Revision); err == nil || !strings.Contains(err.Error(), "失败行") {
+			t.Errorf("ignored inactive row in configure: %v", err)
+		}
+	})
+	unchangedSketch(t, s, func() {
+		args := obj{"requireExact": true, "ops": []any{obj{"type": "configure", "params": change}}}
+		if _, failed, text := c.callTool("build_part", args); !failed || !strings.Contains(text, "失败行") {
+			t.Fatal("ignored inactive row in batch", text)
+		}
+	})
 }
 
 func TestMCPLinkedAxesAndExactPattern(t *testing.T) {
