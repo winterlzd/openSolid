@@ -197,16 +197,20 @@ func BuildRefAxis(kind string, p1, p2 Plane, a, b Vec3) (origin, dir Vec3, err e
 	case "twoPlane":
 		n1, n2 := p1.Normal(), p2.Normal()
 		d := n1.Cross(n2)
-		if d.Len() < 1e-6 {
+		if !isFiniteVec3(d) || d.Len() < 1e-6 {
 			return Vec3{}, Vec3{}, fmt.Errorf("两平面平行，无法求交线")
 		}
+		// Start on the first plane and travel perpendicular to the line.
+		// A local displacement avoids subtracting nearly equal world
+		// offsets and dividing by 1-dot² for almost parallel planes.
 		d = d.Unit()
-		w1, w2 := n1.Dot(p1.Origin), n2.Dot(p2.Origin)
-		// Solve minimal-norm point on both planes: x = (w1*n2' + w2*n1') / ...
-		// Exact formula: ((w1 - w2*(n1·n2))*n1 + (w2 - w1*(n1·n2))*n2) / (1 - (n1·n2)^2)
-		dot := n1.Dot(n2)
-		den := 1 - dot*dot
-		pt := n1.Scale((w1 - w2*dot) / den).Add(n2.Scale((w2 - w1*dot) / den))
+		travel := d.Cross(n1).Unit()
+		step := n2.Dot(p2.Origin.Sub(p1.Origin)) / travel.Dot(n2)
+		pt := p1.Origin.Add(travel.Scale(step))
+		pt = pt.Sub(d.Scale(pt.Dot(d))) // closest point to the global origin
+		if !isFiniteVec3(pt) {
+			return Vec3{}, Vec3{}, fmt.Errorf("基准轴位置无效")
+		}
 		return pt, d, nil
 	default:
 		if b.Len() < 1e-9 {

@@ -111,6 +111,9 @@ func edgeAxis(eg EdgeGroup, original Vec3) (Vec3, Vec3, error) {
 }
 
 func (d *Document) ResolveAxis(res *BuildResult, axis *RefAxis) error {
+	if axis.pointLinked() {
+		return d.pointLinkedAxis(axis, res)
+	}
 	if axis.EdgeID == "" {
 		axis.Orientation = nil
 	}
@@ -162,6 +165,12 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 			points = make(map[string]*RefPoint)
 		}
 	}
+	for _, a := range d.RefAxes {
+		axes[a.ID] = a
+		if len(a.PointIDs) > 0 && points == nil {
+			points = make(map[string]*RefPoint)
+		}
+	}
 	if points == nil {
 		defer d.updateDatums(res)
 	} else {
@@ -174,9 +183,6 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 			}
 		}
 		defer d.updateDatumFrames(res)
-	}
-	for _, a := range d.RefAxes {
-		axes[a.ID] = a
 	}
 	state := map[string]int{}
 	var visit func(string) error
@@ -218,6 +224,12 @@ func (d *Document) updateRefPlanes(res *BuildResult) {
 		} else if ra != nil {
 			if err = visit(ra.Plane1); err == nil {
 				err = visit(ra.Plane2)
+			}
+			for _, ref := range ra.PointIDs {
+				if err != nil {
+					break
+				}
+				err = visit(ref)
 			}
 			if err == nil {
 				err = d.ResolveAxis(res, ra)

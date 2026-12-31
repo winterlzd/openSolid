@@ -786,6 +786,23 @@ class TestOpenSolidMCPClient(unittest.TestCase):
             c.ref_geom("point", kind="edge", edge_topo_id="edge1", fraction=.4)
             self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"datum": {"fraction": .4}})
 
+    def test_linked_axis_replacement(self) -> None:
+        with OpenSolidClient(self.mcp_url) as c:
+            state = c.workspace("status")
+            c.ref_geom("add_axis", kind="pointPair", point_ids=("pt3", "pt4"), flip=False)
+            sent = self.state.calls[-1]["arguments"]
+            self.assertEqual(sent["params"], {"pointIds": ["pt3", "pt4"], "flip": False})
+            self.assertEqual(sent["ifRevision"], state["revision"])
+            self.assertEqual(sent["docId"], state["activeDocId"])
+            previous = c.revision
+            c.ref_geom("edit_axis", id="ra2", kind="pointNormal", point_ids=["pt3"], plane1="Front", flip=True)
+            sent = self.state.calls[-1]["arguments"]
+            self.assertEqual(sent["params"], {"pointIds": ["pt3"], "plane1": "Front", "flip": True})
+            self.assertEqual(sent["id"], "ra2")
+            self.assertEqual(sent["ifRevision"], previous)
+            c.ref_geom("edit_axis", id="ra2", kind="twoPlane", plane1="rp5", plane2="Top")
+            self.assertEqual(self.state.calls[-1]["arguments"]["params"], {"plane1": "rp5", "plane2": "Top"})
+
     def test_native_import_and_surface_parameters(self) -> None:
         with OpenSolidClient(self.mcp_url) as c:
             c.workspace("open", path="example.sldprt", sketch_mode="require")

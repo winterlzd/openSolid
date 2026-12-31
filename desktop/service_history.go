@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"maps"
-	"strings"
 
 	"github.com/winterlzd/openSolid/desktop/internal/cad"
 )
@@ -86,48 +85,4 @@ func (s *Solid) historyCommand(in cad.HistoryChange) Snapshot {
 		state.Message = err.Error()
 	}
 	return state
-}
-
-func newReferenceAxis(t *docTab, in RefAxisInput) (*cad.RefAxis, error) {
-	kind := in.Kind
-	if kind == "" {
-		switch {
-		case in.EdgeID != "":
-			kind = "edge"
-		case in.Plane1 != "" || in.Plane2 != "":
-			kind = "twoPlane"
-		case in.A.Dist(in.B) > 1e-6:
-			kind = "twoPoint"
-		default:
-			kind = "dir"
-		}
-	}
-	axis := &cad.RefAxis{Kind: kind, Name: strings.TrimSpace(in.Name)}
-	if axis.Name == "" {
-		axis.Name = fmt.Sprintf("基准轴%d", len(t.partDoc.RefAxes)+1)
-	}
-	switch {
-	case kind == "twoPlane":
-		if in.Plane1 == "" || in.Plane2 == "" {
-			return nil, fmt.Errorf("请选择两个基准面")
-		}
-		axis.Plane1, axis.Plane2 = in.Plane1, in.Plane2
-	case kind == "edge" && in.EdgeID != "":
-		axis.EdgeID = cad.TopoID(in.EdgeID)
-		axis.Dir = in.B.Sub(in.A).Unit()
-	default:
-		a, b := in.A, in.B
-		if kind == "dir" {
-			a, b = in.Origin, in.Dir
-		}
-		o, v, err := cad.BuildRefAxis(kind, cad.Plane{}, cad.Plane{}, a, b)
-		if err != nil {
-			return nil, err
-		}
-		axis.Origin, axis.Dir = o, v
-	}
-	if err := t.partDoc.ResolveAxis(t.partBuild, axis); err != nil {
-		return nil, err
-	}
-	return axis, nil
 }

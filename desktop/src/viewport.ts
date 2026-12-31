@@ -577,6 +577,7 @@ export class Viewport {
   private planeEntries: PlaneEntry[] = [];
   private previewPlanes: PlaneEntry[] = [];
   private axisEntries: AxisEntry[] = [];
+  private previewAxis?: { id: string; arrow: THREE.ArrowHelper; tail: THREE.Line };
   private readonly datumOverlay = new DatumOverlay();
   private readonly pmi = new PMIOverlay();
   setSizePreview(rows: ModelMeasurement[]) {
@@ -1952,6 +1953,40 @@ export class Viewport {
     this.invalidate();
   }
 
+  // A solid arrow starts at the reference point. Its dashed negative half
+  // remains visible through the part and cannot become an accidental pick.
+  setAxisPreview(row?: MygoRefAxisView) {
+    if (!this.previewAxis && !row) return;
+    if (this.previewAxis) {
+      const { arrow, tail } = this.previewAxis;
+      this.helpers.remove(arrow, tail);
+      arrow.dispose();
+      tail.geometry.dispose();
+      (tail.material as THREE.Material).dispose();
+      this.previewAxis = undefined;
+    }
+    if (row) {
+      const origin = new THREE.Vector3().copy(row.origin);
+      const dir = new THREE.Vector3().copy(row.dir).normalize();
+      const scale = 2 * this.distance * halfAngleTan / Math.max(1, this.getCanvasSize().h);
+      const arrow = new THREE.ArrowHelper(dir, origin, 90 * scale, COLOR_HOVER, 14 * scale, 7 * scale);
+      const tail = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([origin, origin.clone().addScaledVector(dir, -90 * scale)]),
+        new THREE.LineDashedMaterial({ color: COLOR_HOVER, dashSize: 7 * scale, gapSize: 5 * scale }));
+      tail.computeLineDistances();
+      for (const part of [arrow.line, arrow.cone, tail]) {
+        const material = part.material as THREE.Material;
+        material.transparent = true;
+        material.depthTest = material.depthWrite = false;
+        part.renderOrder = 99;
+      }
+      this.helpers.add(arrow, tail);
+      this.previewAxis = { id: row.id, arrow, tail };
+    }
+    this.syncPlaneAndAxisVisibility();
+    this.invalidate();
+  }
+
   private syncPlaneAndAxisVisibility() {
     for (const p of this.planeEntries) {
       const hidden = this.visibility.hiddenIds.has(p.key) || this.visibility.hiddenIds.has(`plane:${p.key}`);
@@ -1993,7 +2028,7 @@ export class Viewport {
       }
     }
     for (const a of this.axisEntries) {
-      a.line.visible = this.visibility.axes && !this.visibility.hiddenIds.has(a.id);
+      a.line.visible = this.visibility.axes && !this.visibility.hiddenIds.has(a.id) && this.previewAxis?.id !== a.id;
     }
   }
 

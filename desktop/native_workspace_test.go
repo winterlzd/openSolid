@@ -653,3 +653,31 @@ func TestWorkspaceQuickActions(t *testing.T) {
 	click("全部图纸 PDF")
 	check("drw:exportBook")
 }
+
+func TestNativeAxisChoices(t *testing.T) {
+	state := &workspaceState{DocType: "part", Panel: "编辑基准轴", Fields: map[string]any{
+		"flip": true, "axisPlane1": "rp5", "axisPoint1": "pt4", "name": "A", "axisMethod": "pointNormal",
+	}, Choices: map[string][]treeItem{
+		"axisPoint1": {{ID: "pt4", Label: "中心点"}},
+		"axisPlane1": {{ID: "Front", Label: "前视基准面"}, {ID: "rp5", Label: "顶面"}},
+	}}
+	var names []string
+	for _, row := range propertyRows(state) {
+		if fieldLabels[row.key] == "" || fieldValue(state, row.path) == nil {
+			t.Fatalf("missing axis field %s", row.path)
+		}
+		names = append(names, row.path)
+	}
+	if got := strings.Join(names, " "); got != "name axisMethod axisPoint1 axisPlane1 flip" {
+		t.Errorf("axis property order: %s", got)
+	}
+	opts := optionsFor(state, "axisPlane1", "axisPlane1")
+	if strings.Join(opts.ids, " ") != "Front rp5" || strings.Join(opts.names, " ") != "前视基准面 顶面" {
+		t.Fatalf("lost stable plane ID or label: %#v", opts)
+	}
+	state = &workspaceState{DocType: "part", Panel: "圆周阵列", Fields: map[string]any{"axis": "ra2"},
+		Choices: map[string][]treeItem{"axis": {{ID: "x", Label: "X"}, {ID: "ra2", Label: "倾斜轴"}}}}
+	if opts := optionsFor(state, "axis", "axis"); strings.Join(opts.ids, " ") != "x ra2" {
+		t.Errorf("global axes replaced part choices: %#v", opts)
+	}
+}

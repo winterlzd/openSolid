@@ -81,6 +81,8 @@ type RefPlane struct {
 
 // RefAxis is a reference axis in 3D model space.
 type RefAxis struct {
+	PointIDs    []string              `json:"pointIds,omitempty"` // ordered pair or point on a plane-normal axis
+	Flip        bool                  `json:"flip,omitempty"`
 	Orientation *DatumAxisOrientation `json:"orientation,omitempty"`
 
 	Plane1   string `json:"plane1,omitempty"`
@@ -89,7 +91,7 @@ type RefAxis struct {
 	EdgeKind string `json:"edgeKind,omitempty"`
 	ID       string `json:"id"`
 	Name     string `json:"name"`
-	Kind     string `json:"kind"` // "twoPoint"|"twoPlane"|"cylinder"|"edge"
+	Kind     string `json:"kind"` // "twoPoint"|"twoPlane"|"pointPair"|"pointNormal"|"dir"|"edge"
 	Origin   Vec3   `json:"origin"`
 	Dir      Vec3   `json:"dir"`
 	Hidden   bool   `json:"hidden,omitempty"`
@@ -1486,6 +1488,9 @@ func (d *Document) forStorage() *Document {
 		}
 	}
 	for _, a := range d.RefAxes {
+		if a.pointLinked() {
+			cp.Version = max(cp.Version, 55)
+		}
 		if a.Orientation != nil {
 			cp.Version = max(cp.Version, 53)
 		}
@@ -1835,6 +1840,14 @@ func (d *Document) validateWithArchives(checked map[string][]byte, initial *deco
 	for _, p := range d.RefAxes {
 		if p == nil {
 			return fmt.Errorf("零件包含空基准轴")
+		}
+		if p.pointLinked() {
+			if d.Version < 55 {
+				return fmt.Errorf("参考点驱动的基准轴需要文档版本 55 或更高")
+			}
+			if err := p.validatePointLinks(); err != nil {
+				return err
+			}
 		}
 		if err := p.Orientation.validate(d.Version, p.EdgeID); err != nil {
 			return err

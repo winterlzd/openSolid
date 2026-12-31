@@ -1266,7 +1266,7 @@ func (a *mcpAdapter) execBatchOpLocked(ctx context.Context, t *docTab, opType st
 				return "", rep.Warnings, fmt.Errorf("profiles[%d]: %w", i, err)
 			}
 		}
-		if err := resolveBatchRefs(previous, &f.SourceFeature, &f.SketchID, &f.SecondSketchID, &f.PathSketchID, &f.PathCurveID, &f.NeutralPlane, &f.MirrorPlane, &f.TargetDatumID); err != nil {
+		if err := resolveBatchRefs(previous, &f.SourceFeature, &f.SketchID, &f.SecondSketchID, &f.PathSketchID, &f.PathCurveID, &f.NeutralPlane, &f.MirrorPlane, &f.TargetDatumID, &f.Axis); err != nil {
 			return "", rep.Warnings, err
 		}
 		for _, group := range [][]string{f.SurfaceIDs, f.ProfileSketchIDs, f.GuideSketchIDs} {
@@ -5634,6 +5634,22 @@ func compactDatums(t *docTab, id, frameID string, limit int) (map[string]any, er
 	for _, a := range t.partDoc.RefAxes {
 		msg := t.partBuild.AxisErrors[a.ID]
 		row := add("axis", a.ID, a.Name, a.Hidden, msg, a.Origin)
+		row["method"] = axisDefinitionKind(a)
+		if len(a.PointIDs) > 0 {
+			row["pointIds"] = a.PointIDs
+		}
+		if a.Flip {
+			row["flip"] = true
+		}
+		if a.Plane1 != "" {
+			row["plane1"] = a.Plane1
+		}
+		if a.Plane2 != "" {
+			row["plane2"] = a.Plane2
+		}
+		if a.EdgeID != "" {
+			row["edgeTopoId"] = a.EdgeID
+		}
 		if msg == "" {
 			row["dir"] = vec3Arr(m.TransformDir(a.Dir))
 		}

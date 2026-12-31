@@ -295,6 +295,89 @@ async function diskProfiles() {
   console.log("two centres and a contact, lens and crescent sketch tools");
 }
 
+async function axesAndPattern() {
+  await reset();
+  await rpc("SetUnits","mm");
+  const sketchId = await rectangle(-4,4);
+  let state = await rpc("AddFeature",{kind:"extrude",op:"boss",sketchId,depth:3});
+  for (const z of [0,10]) state = await rpc("ApplyDatum",{kind:"xyz",pos:{x:20,y:0,z}},state.docId,state.revision);
+  const [a,b] = state.datums;
+  await open();
+  await command("ref:axis");
+  assert.equal(await page.inputValue("#ra-axisMethod"),"pointPair");
+  await page.selectOption("#ra-axisPoint2",a.id);
+  await page.locator("#ra-status.error").waitFor();
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  assert.equal((await rpc("State")).revision,state.revision);
+  await page.selectOption("#ra-axisPoint2",b.id);
+  await page.fill("#ra-name","转轴 A");
+  await page.locator("#ra-status").filter({hasText:"(0, 0, 1)"}).waitFor();
+  await page.click("#pm-ok");
+  await page.locator("#ra-status").waitFor({state:"detached"});
+  const axis = (await rpc("State")).refAxes[0];
+  assert.equal(axis.name,"转轴 A");
+  assert.deepEqual(axis.input.pointIds,[a.id,b.id]);
+
+  await command("feature:circular");
+  await page.selectOption("#f-cpat-axis",axis.id);
+  await page.click('#panel-props [data-axis="z"]');
+  assert.equal(await page.inputValue("#f-cpat-axis"),"");
+  await page.selectOption("#f-cpat-axis",axis.id);
+  await page.fill("#f-count","2");
+  await page.fill("#f-angle","90");
+  const pattern = await commit("circularPattern");
+  assert.equal(pattern.params.axis,axis.id);
+  const built = await rpc("State");
+  assert.ok(Math.abs(built.volume-192)<1e-5);
+  await page.locator('[data-key="feature:'+pattern.id+'"]').first().dispatchEvent("dblclick");
+  await page.locator("#f-cpat-axis").waitFor();
+  assert.equal(await page.inputValue("#f-cpat-axis"),axis.id);
+  await page.click("#pm-cancel");
+  await page.locator("#pm-ok").waitFor({state:"hidden"});
+
+  const tree = page.locator('[data-key="refAxis:'+axis.id+'"]').first();
+  await tree.click({button:"right"});
+  await page.locator(".ctx-item").filter({hasText:"编辑基准轴"}).click();
+  await page.locator("#ra-status").filter({hasText:"(0, 0, 1)"}).waitFor();
+  assert.equal(await page.inputValue("#ra-axisPoint1"),a.id);
+  // A superseded preview must not overwrite direction or unlock OK while a
+  // newer edit is pending. Hold the actual RPC response across that edit.
+  let resume;
+  const pause = new Promise(resolve=>{ resume=resolve; });
+  await page.route("**/rpc/Solid.PreviewRefAxis",async route=>{
+    const response=await route.fetch();
+    await pause;
+    await route.fulfill({response});
+  },{times:1});
+  const request = page.waitForRequest("**/rpc/Solid.PreviewRefAxis");
+  await page.selectOption("#ra-axisMethod","pointNormal");
+  await request;
+  await page.click("#ra-flip");
+  assert.equal(await page.isDisabled("#pm-ok"),true);
+  resume();
+  await page.locator("#ra-status").filter({hasText:"(0, 0, -1)"}).waitFor();
+  assert.equal((await rpc("State")).revision,built.revision);
+  await page.click("#pm-ok");
+  await page.locator("#ra-status").waitFor({state:"detached"});
+  const edited = await rpc("State");
+  assert.equal(edited.refAxes[0].id,axis.id);
+  assert.equal(edited.refAxes[0].input.kind,"pointNormal");
+  assert.deepEqual(edited.refAxes[0].input.pointIds,[a.id]);
+  assert.equal(edited.refAxes[0].dir.z,-1);
+  assert.equal(edited.featureDetails.at(-1).params.axis,axis.id);
+  assert.equal(edited.revision,built.revision+1);
+  assert.ok(Math.abs(edited.volume-192)<1e-5);
+  if (process.env.OPEN_SOLID_OCCT_WORKER) assert.equal(edited.kernel.source,"occt",edited.kernel.reason);
+  await tree.dispatchEvent("dblclick");
+  await page.selectOption("#ra-axisMethod","twoPlane");
+  await page.selectOption("#ra-axisPlane2","Front");
+  await page.locator("#ra-status.error").waitFor();
+  await page.click("#pm-cancel");
+  await page.locator("#ra-status").waitFor({state:"detached"});
+  assert.equal((await rpc("State")).revision,edited.revision);
+  console.log("linked reference axis",axis.id,"pattern",pattern.id,edited.volume);
+}
+
 async function datumLimits() {
   await reset();
   await rpc("SetUnits","in");
@@ -480,6 +563,7 @@ async function datumLimits() {
 try {
   await diskProfiles();
   await datumLimits();
+  await axesAndPattern();
   await extrusionLimits();
   // The same non-construction line can split a disk and define the
   // revolution axis. Commit must keep the original axis and the picked half.

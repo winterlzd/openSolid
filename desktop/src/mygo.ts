@@ -3297,6 +3297,9 @@ export interface RecoveryEntry {
 
 /** RefAxis is a reference axis in 3D model space. */
 export interface RefAxis {
+  /** ordered pair or point on a plane-normal axis */
+  pointIds?: string[];
+  flip?: boolean;
   orientation?: DatumAxisOrientation;
   plane1?: string;
   plane2?: string;
@@ -3304,18 +3307,21 @@ export interface RefAxis {
   edgeKind?: string;
   id: string;
   name: string;
-  /** "twoPoint"|"twoPlane"|"cylinder"|"edge" */
+  /** "twoPoint"|"twoPlane"|"pointPair"|"pointNormal"|"dir"|"edge" */
   kind: string;
   origin: Vec3;
   dir: Vec3;
   hidden?: boolean;
 }
 
-/** RefAxisInput creates a reference axis (twoPoint, edge, twoPlane). */
+/** RefAxisInput defines a fixed or linked reference axis. */
 export interface RefAxisInput {
+  id?: string;
+  pointIds?: string[];
+  flip?: boolean;
   edgeId?: string;
   name: string;
-  /** "twoPoint"|"edge"|"twoPlane" */
+  /** "twoPoint"|"edge"|"twoPlane"|"pointPair"|"pointNormal"|"dir" */
   kind?: string;
   plane1?: string;
   plane2?: string;
@@ -3327,6 +3333,7 @@ export interface RefAxisInput {
 
 /** RefAxisView describes a user-created reference axis. */
 export interface RefAxisView {
+  input?: RefAxisInput;
   error?: string;
   id: string;
   name: string;
@@ -4886,7 +4893,7 @@ export const Solid = {
   addRectangle: bind<[Vec2, Vec2], Snapshot>("Solid.AddRectangle", (a: Vec2, b: Vec2) => [a, b]),
   /** AddRectangleEx draws a corner, center, 3-point, or parallelogram rectangle using kernel builders. */
   addRectangleEx: bind<[string, Vec2[], boolean], Snapshot>("Solid.AddRectangleEx", (mode: string, pts: Vec2[], construction: boolean) => [mode, pts, construction]),
-  /** AddRefAxis retains source references for later rebuilds when available. */
+  /** AddRefAxis keeps the creation-only API for older clients. */
   addRefAxis: bind<[RefAxisInput], Snapshot>("Solid.AddRefAxis", (in_: RefAxisInput) => [in_]),
   /** AddRefPlane keeps the original creation-only binding for existing clients. */
   addRefPlane: bind<[RefPlaneInput], Snapshot>("Solid.AddRefPlane", (in_: RefPlaneInput) => [in_]),
@@ -4909,6 +4916,7 @@ export const Solid = {
   applyDatum: bind<[DatumInput, string, number], Snapshot>("Solid.ApplyDatum", (in_: DatumInput, docID: string, revision: number) => [in_, docID, revision]),
   applyDrawingControl: bind<[ControlEdit, string, number], Snapshot>("Solid.ApplyDrawingControl", (in_: ControlEdit, docID: string, revision: number) => [in_, docID, revision]),
   applyModelDimensions: bind<[ModelDimensionEdit, string, number], Snapshot>("Solid.ApplyModelDimensions", (in_: ModelDimensionEdit, docID: string, revision: number) => [in_, docID, revision]),
+  applyRefAxis: bind<[RefAxisInput, string, number], Snapshot>("Solid.ApplyRefAxis", (in_: RefAxisInput, docID: string, revision: number) => [in_, docID, revision]),
   applyRefPlane: bind<[RefPlaneInput, string, number], Snapshot>("Solid.ApplyRefPlane", (in_: RefPlaneInput, docID: string, revision: number) => [in_, docID, revision]),
   applySketchCorner: bind<[SketchCornerInput], Snapshot>("Solid.ApplySketchCorner", (in_: SketchCornerInput) => [in_]),
   /** ApplySketchRepair applies the complete selection as one undoable change. */
@@ -5364,6 +5372,8 @@ export const Solid = {
   previewModelItems: bind<[string, string, string, number], ModelItemView[]>("Solid.PreviewModelItems", (viewID: string, modelID: string, docID: string, revision: number) => [viewID, modelID, docID, revision]),
   /** PreviewMotionStudy returns solved curves and only changed display poses. */
   previewMotionStudy: bind<[MotionStudy, string, number], MotionPreview>("Solid.PreviewMotionStudy", (study: MotionStudy, docID: string, revision: number) => [study, docID, revision]),
+  /** PreviewRefAxis resolves a new axis or checks the dependent history of an edit. */
+  previewRefAxis: bind<[RefAxisInput, string, number], RefAxisView>("Solid.PreviewRefAxis", (in_: RefAxisInput, docID: string, revision: number) => [in_, docID, revision]),
   /** PreviewRefPlane returns only the planes, with neither a mesh nor an undo record. */
   previewRefPlane: bind<[RefPlaneInput, string, number], RefPlaneView[]>("Solid.PreviewRefPlane", (in_: RefPlaneInput, docID: string, revision: number) => [in_, docID, revision]),
   /**

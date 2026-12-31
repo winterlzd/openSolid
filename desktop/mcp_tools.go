@@ -2448,9 +2448,10 @@ func (a *mcpAdapter) handleRefGeom(_ context.Context, raw json.RawMessage) (*mcp
 		var in RefPlaneInput
 		in, err = refPlaneArgs(t, args)
 		apply = func() (Snapshot, error) { return a.svc.ApplyRefPlane(in, docID, revision) }
-	case "add_axis":
-		in := refAxisArgs(t.partDoc, args)
-		apply = func() (Snapshot, error) { return a.svc.addRefAxis(in, docID, revision) }
+	case "add_axis", "edit_axis":
+		var in RefAxisInput
+		in, err = refAxisArgs(t.partDoc, args)
+		apply = func() (Snapshot, error) { return a.svc.ApplyRefAxis(in, docID, revision) }
 	case "add_curve":
 		var in Curve3DInput
 		in, err = a.buildCurve3DInputLocked(t, args)
@@ -2549,12 +2550,41 @@ func refPlaneArgs(t *docTab, args mcpRefGeomArgs) (RefPlaneInput, error) {
 	return in, nil
 }
 
-func refAxisArgs(d *cad.Document, args mcpRefGeomArgs) RefAxisInput {
-	return RefAxisInput{
-		EdgeID: args.EdgeTopoID, Name: args.Name, Kind: args.Kind,
+func refAxisArgs(d *cad.Document, args mcpRefGeomArgs) (RefAxisInput, error) {
+	editing := strings.EqualFold(strings.TrimSpace(args.Action), "edit_axis")
+	if editing != (args.ID != "") {
+		return RefAxisInput{}, fmt.Errorf("use add_axis without an ID or edit_axis with an existing ID")
+	}
+	if args.Base != "" || args.SecondID != "" || len(args.Points) > 0 || args.FaceTopoID != "" || len(args.Normal) > 0 {
+		return RefAxisInput{}, fmt.Errorf("use pointIds, plane1 and plane2 for linked axes")
+	}
+	for _, v := range [][]float64{args.Origin, args.Dir, args.A, args.B} {
+		if v != nil && len(v) != 3 {
+			return RefAxisInput{}, fmt.Errorf("axis coordinates require [x,y,z]")
+		}
+		if len(v) > 0 && len(args.PointIDs) > 0 {
+			return RefAxisInput{}, fmt.Errorf("do not mix pointIds with fixed coordinates")
+		}
+	}
+	if (args.A == nil) != (args.B == nil) {
+		return RefAxisInput{}, fmt.Errorf("provide both a and b for a fixed point pair")
+	}
+	if (args.Origin != nil || args.Dir != nil) && (args.A != nil || args.Plane1 != "" || args.Plane2 != "") ||
+		args.A != nil && (args.Plane1 != "" || args.Plane2 != "") {
+		return RefAxisInput{}, fmt.Errorf("choose one axis definition")
+	}
+	if args.Kind == "twoPoint" && args.A == nil || args.Kind == "dir" && args.Dir == nil {
+		return RefAxisInput{}, fmt.Errorf("twoPoint needs a and b, dir needs a direction")
+	}
+	in := RefAxisInput{
+		ID: datumAlias(d, args.ID), EdgeID: args.EdgeTopoID, Name: args.Name, Kind: args.Kind, Flip: args.Flip,
 		Plane1: datumAlias(d, normalizePlaneArg(args.Plane1)), Plane2: datumAlias(d, normalizePlaneArg(args.Plane2)),
 		Origin: parseVec3(args.Origin), Dir: parseVec3(args.Dir), A: parseVec3(args.A), B: parseVec3(args.B),
 	}
+	for _, id := range args.PointIDs {
+		in.PointIDs = append(in.PointIDs, datumAlias(d, id))
+	}
+	return in, nil
 }
 
 func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, error) {
@@ -2591,10 +2621,22 @@ func (a *mcpAdapter) execRefGeomLocked(t *docTab, args mcpRefGeomArgs) (string, 
 		}
 		t.partBuild = b
 		return in.ID, nil
-	case "add_axis":
-		ra, err := newReferenceAxis(t, refAxisArgs(t.partDoc, args))
+	case "add_axis", "edit_axis":
+		in, err := refAxisArgs(t.partDoc, args)
 		if err != nil {
 			return "", err
+		}
+		ra, err := newReferenceAxis(t, in)
+		if err != nil {
+			return "", err
+		}
+		if in.ID != "" {
+			b, err := t.partDoc.StageAxisEdit(in.ID, *ra, t.partBuild)
+			if err != nil {
+				return "", err
+			}
+			t.partBuild = b
+			return in.ID, nil
 		}
 		ra.ID = t.partDoc.NewID("ra")
 		t.partDoc.RefAxes = append(t.partDoc.RefAxes, ra)

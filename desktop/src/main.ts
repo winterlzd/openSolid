@@ -27,6 +27,8 @@ import { ModelItemsEditor, ModelDimensionEditor, appendSizeManager, sizeMenu, ty
 import { DatumEditor, addFrameSelector, selectOutputFrame } from "./ui_datum";
 import { newPlaneDraft, planeInput, planePick, validPlaneNumbers, type PlaneDraft } from "./ref_plane";
 import { renderRefPlanePanel } from "./ui_ref_plane";
+import { newAxisDraft, axisPick, axisFields, axisHint, axisInput, axisFieldPatch, patternAxes, patternAxisPatch, type AxisDraft } from "./ref_axis";
+import { renderRefAxisPanel } from "./ui_ref_axis";
 import { datumItem } from "./datum_overlay";
 import { showHistory } from "./ui_history";
 import { renderConfigPanel } from "./ui_design";
@@ -348,7 +350,7 @@ let modelClick: {docId:string; revision:number; sketchId:string} | null = null;
 let selectedFace: PickResult | null = null;
 let selectedEdges: EdgeRef[] = [];
 
-type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "datum" | "pmi" | "exact" | "check" | "profile" | "curve3d" | "material" | "draftAnalysis"; // port-part-adv
+type EvalPanelMode = null | "pickPlane" | "relinkPlane" | "measure" | "mass" | "section" | "refPlane" | "refAxis" | "datum" | "pmi" | "exact" | "check" | "profile" | "curve3d" | "material" | "draftAnalysis"; // port-part-adv
 let evalPanel: EvalPanelMode = null;
 // port-part-adv: state for 3D curves, material library, draft analysis, and zebra/curvature shading
 let curve3DDraft: Curve3DDraft | null = null;
@@ -391,6 +393,13 @@ let refPlaneDraft: PlaneDraft;
 let planePreviewTimer: ReturnType<typeof setTimeout> | undefined;
 let previewSequence = 0;
 let savingPlane = false;
+let refAxisDraft: AxisDraft;
+let axisPreviewTimer: ReturnType<typeof setTimeout> | undefined;
+let axisPreviewSequence = 0;
+let axisPreviewJob: Promise<void> = Promise.resolve();
+let axisPreviewText = "";
+let readyAxis = false;
+let savingAxis = false;
 
 let datumEditor: DatumEditor | null = null;
 let pmiEditor: ModelDimensionEditor | null = null;
@@ -1835,6 +1844,12 @@ function routeSelectionToActivePanel(items: SelectionItem[]) {
     return;
   }
 
+  if (evalPanel === "refAxis" && pick) {
+    const patch = axisPick(refAxisDraft, pick);
+    if (patch) updateAxisDraft(patch);
+    return;
+  }
+
   if (evalPanel === "refPlane" && pick) {
     const patch = planePick(refPlaneDraft, pick);
     if (patch) updatePlaneDraft(patch);
@@ -2559,7 +2574,9 @@ function apply(nextRaw: Snapshot) {
   if (document.querySelector(".other-menu") ||
       (snap?.docId !== nextRaw.docId && document.getElementById("view-orientation-panel"))) hideAllPopups();
   const next = nextRaw as SnapshotEx;
-  if (evalPanel === "refPlane" && (refPlaneDraft.docId !== next.docId || refPlaneDraft.revision !== next.revision)) {
+  if (evalPanel === "refPlane" && (refPlaneDraft.docId !== next.docId || refPlaneDraft.revision !== next.revision) ||
+      evalPanel === "refAxis" && (refAxisDraft.docId !== next.docId || refAxisDraft.revision !== next.revision)) {
+    clearAxisPreview();
     clearPlanePreview();
     evalPanel = null;
     managerTab = next.sketch ? "props" : "tree";
@@ -2827,6 +2844,7 @@ function render() {
   if (evalPanel !== "pmi" && pmiEditor) closeSizeEditor();
   if (evalPanel !== "datum" && datumEditor) closeDatumEditor();
   if (evalPanel !== "refPlane") clearPlanePreview();
+  if (evalPanel !== "refAxis") clearAxisPreview();
   if (evalPanel !== "measure") vp.setWitnesses([]);
   if (sectionCfg.enabled && !!sectionCfg.editing !== (evalPanel === "section")) {
     sectionCfg = { ...sectionCfg, editing: evalPanel === "section" };
@@ -3398,6 +3416,8 @@ function renderTreePanel() {
         }).catch((err) => showToast(err, true));
       } else if (kind === "feature" || (kind === "surface" && id !== "import")) {
         void openEditFeature(id);
+      } else if (kind === "refAxis") {
+        openRefAxisEditor(id);
       } else if (kind === "refPoint" || kind === "refFrame") {
         openDatumEditor(kind === "refFrame", id);
       } else if (kind === "plane" || kind === "refPlane") {
@@ -3504,7 +3524,7 @@ function syncTreeSelectionToViewport(id: string, kind: string) {
         void selectSketchPlane(planeSupport(id));
       }
       if (draft && pickingLimit(draft) === "face") routeSelectionToActivePanel(vpSelection);
-      if (evalPanel === "refPlane") routeSelectionToActivePanel(vpSelection);
+      if (evalPanel === "refPlane" || evalPanel === "refAxis") routeSelectionToActivePanel(vpSelection);
     }
   } else if (kind === "material") { // port-part-adv: clicking Material node opens Material Library
     void runCommand("evaluate:material");
@@ -3593,11 +3613,16 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       { id: "tree:normalTo", label: "正视于 XY 平面", icon: "normalTo" },
       { id: "tree:frameMass", label: "在此坐标系计算质量属性", icon: "mass" },
       { id: "tree:frameExport", label: "导出局部坐标 STEP…", icon: "export", disabled: !snap?.exactAvailable });
-    else items.push({ id: "tree:newFrame", label: "以此点为原点建坐标系", icon: "refCsys" });
+    else items.push(
+      { id: "tree:newAxis", label: "过此点建基准轴…", icon: "refAxis" },
+      { id: "tree:newFrame", label: "以此点为原点建坐标系", icon: "refCsys" });
     items.push({ id: "tree:vis", label: (isHidden ? "显示" : "隐藏") + name, icon: "eye" },
       { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
       { separator:true }, { id: "tree:delete", label:"删除" + name, icon:"trash", danger:true });
   } else if (kind === "refAxis") {
+    if (snap?.refAxes?.find(a => a.id === id)?.input) {
+      items.push({ id: "tree:editAxis", label: "编辑基准轴…", icon: "refAxis" });
+    }
     items.push(
       { id: "tree:vis", label: isHidden ? "显示基准轴" : "隐藏基准轴", icon: "eye" },
       { id: "tree:rename", label: "重命名", icon: "properties", shortcut: "F2" },
@@ -3694,6 +3719,8 @@ function openTreeContextMenu(id: string, kind: string, clientX: number, clientY:
       void runCommand(act === "tree:thicken" ? "surface:thicken" : "surface:trim");
     } else if (act === "tree:sketch") void selectSketchPlane(planeSupport(id));
     else if (act === "tree:editPlane") openRefPlaneEditor(id);
+    else if (act === "tree:editAxis") openRefAxisEditor(id);
+    else if (act === "tree:newAxis") openRefAxisEditor(undefined, id);
     else if (act === "tree:datum") openDatumEditor(kind === "refFrame", id);
     else if (act === "tree:newFrame") openDatumEditor(true, undefined, id);
     else if (act === "tree:frameMass") { measureFrameId = id; void runCommand("evaluate:mass"); }
@@ -4220,6 +4247,25 @@ function renderProps() {
     return;
   }
 
+  if (evalPanel === "refAxis") {
+    managerTab = "props";
+    renderManagerTabsOnly();
+    bindProperties(renderRefAxisPanel, panel, snap, refAxisDraft, units, {
+      change(key, value, keepFocus) { updateAxisDraft(axisFieldPatch(refAxisDraft, key, value, units), keepFocus); },
+      focus(slot) { refAxisDraft.activeSlot = slot; },
+      ok() { void commitRefAxis(); },
+      cancel() {
+        if (savingAxis) return;
+        evalPanel = null;
+        managerTab = "tree";
+        confirmAtCursor = null;
+        render();
+      },
+    });
+    queueAxisPreview();
+    return;
+  }
+
   if (evalPanel === "refPlane") {
     managerTab = "props";
     renderManagerTabsOnly();
@@ -4597,7 +4643,7 @@ function openViewOrientation(anchor?: () => { x: number; y: number }, trigger?: 
 function confirmationMode() {
   return snap?.sketch || snap?.sketch3d
     ? "sketch"
-    : draft || asmPanel==="mate" || asmPanel==="motion" || (wmDraft && wmDraft.kind !== "cutList") || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi"
+    : draft || asmPanel==="mate" || asmPanel==="motion" || (wmDraft && wmDraft.kind !== "cutList") || evalPanel === "section" || evalPanel === "refPlane" || evalPanel === "refAxis" || evalPanel === "datum" || evalPanel === "pmi"
       ? "feature"
       : "none";
 }
@@ -4625,6 +4671,7 @@ function renderConfirmCornerOverlay() {
           render();
         }
         else if (evalPanel === "refPlane") void commitRefPlanes();
+        else if (evalPanel === "refAxis") void commitRefAxis();
         else if (evalPanel === "datum") void datumEditor?.accept();
         else if (evalPanel === "pmi") void pmiEditor?.accept();
       },
@@ -4643,7 +4690,7 @@ function renderConfirmCornerOverlay() {
           vp.setAssemblySection(null);
           managerTab = "tree";
           render();
-        } else if (evalPanel === "refPlane" || evalPanel === "datum" || evalPanel === "pmi") {
+        } else if (evalPanel === "refPlane" || evalPanel === "refAxis" || evalPanel === "datum" || evalPanel === "pmi") {
           evalPanel = null;
           managerTab = "tree";
           render();
@@ -5514,38 +5561,135 @@ async function commitRefPlanes() {
   }
 }
 
+function openRefAxisEditor(id?: string, point?: string) {
+  if (!snap || snap.docType !== "part" || snap.sketch || snap.sketch3d || draft) {
+    showToast("请先完成当前编辑并选择零件文档", true);
+    return;
+  }
+  const axis = snap.refAxes?.find(a => a.id === id);
+  if (id && !axis?.input) return;
+  refAxisDraft = newAxisDraft(snap, point ? [{ kind: "refPoint", id: point }] : vpSelection, axis);
+  evalPanel = "refAxis";
+  managerTab = "props";
+  render();
+}
+
+function updateAxisDraft(patch: Partial<AxisDraft>, keepFocus = false) {
+  if (savingAxis || evalPanel !== "refAxis") return;
+  refAxisDraft = { ...refAxisDraft, ...patch };
+  if (keepFocus) queueAxisPreview();
+  else renderProps();
+}
+
+function clearAxisPreview() {
+  clearTimeout(axisPreviewTimer);
+  axisPreviewTimer = undefined;
+  ++axisPreviewSequence;
+  readyAxis = false;
+  vp.setAxisPreview();
+}
+
+function axisStatus(message: string, ready = false, error = false) {
+  readyAxis = ready;
+  axisPreviewText = message;
+  if (nativeCanvas) { scheduleNative(); return; }
+  const status = document.getElementById("ra-status");
+  if (!status) return;
+  status.textContent = message;
+  status.classList.toggle("error", error);
+  const ok = status.closest(".property")?.querySelector<HTMLButtonElement>("#pm-ok");
+  if (ok) ok.disabled = !ready || savingAxis;
+}
+
+function queueAxisPreview() {
+  if (savingAxis) return;
+  clearTimeout(axisPreviewTimer);
+  const ticket = ++axisPreviewSequence;
+  const d = refAxisDraft;
+  const input = axisInput(d);
+  if (input.kind === "edge" && !input.edgeId || input.pointIds?.some(id => !id) ||
+      ![...Object.values(input.origin), ...Object.values(input.dir)].every(Number.isFinite)) {
+    vp.setAxisPreview();
+    axisStatus(t("请补全基准轴的参考或坐标。"), false, true);
+    return;
+  }
+  axisStatus(t("正在预览…"));
+  const current = () => ticket === axisPreviewSequence && evalPanel === "refAxis" &&
+    snap?.docId === d.docId && snap.revision === d.revision;
+  axisPreviewTimer = setTimeout(() => {
+    // Editing an axis may replay a dependency chain. Queue only the latest
+    // input behind the active job, so previews never compete for the same tab.
+    axisPreviewJob = axisPreviewJob.then(async () => {
+      if (!current()) return;
+      try {
+        const row = await Solid.previewRefAxis(input, d.docId, d.revision);
+        if (!current()) return;
+        vp.setAxisPreview(row);
+        const u = currentUnits();
+        const origin = [row.origin.x, row.origin.y, row.origin.z].map(v => toUserUnit(v, u)).join(", ");
+        const dir = [row.dir.x, row.dir.y, row.dir.z].map(v => Number(v.toPrecision(6))).join(", ");
+        axisStatus(t("原点") + "  (" + origin + ") " + unitLabel(u) + "\n" + t("方向") + "  (" + dir + ")", true);
+      } catch (err) {
+        if (!current()) return;
+        vp.setAxisPreview();
+        axisStatus(t(err instanceof Error ? err.message : String(err)), false, true);
+      }
+    });
+  }, 120);
+}
+
+async function commitRefAxis() {
+  if (evalPanel !== "refAxis" || savingAxis || !readyAxis) return;
+  const d = refAxisDraft;
+  savingAxis = true;
+  clearAxisPreview();
+  axisStatus(t("正在重建…"));
+  try {
+    const next = await Solid.applyRefAxis(axisInput(d), d.docId, d.revision);
+    if (snap?.docId !== d.docId || snap.revision > next.revision) return;
+    evalPanel = null;
+    confirmAtCursor = null;
+    managerTab = "tree";
+    apply(next);
+  } catch (err) {
+    if (evalPanel === "refAxis") axisStatus(t(err instanceof Error ? err.message : String(err)), false, true);
+    else showToast(err, true);
+  } finally {
+    savingAxis = false;
+  }
+}
+
 async function createRefAxisFromSelection() {
-  const edge = vpSelection.find((i) => i.kind === "edge" && i.edgeRef);
-  const verts = vpSelection.filter((i) => i.kind === "vertex" && i.point);
-  const planes = vpSelection.filter((i) => i.kind === "plane" && i.planeKey);
+  if (!snap || snap.docType !== "part" || snap.sketch || snap.sketch3d || draft) {
+    showToast("请先完成当前编辑并选择零件文档", true);
+    return;
+  }
+  const edge = vpSelection.find(i => i.kind === "edge" && i.edgeRef);
+  const verts = vpSelection.filter(i => i.kind === "vertex" && i.point);
+  const planes = vpSelection.filter(i => i.kind === "plane" && i.planeKey);
+  const { docId, revision } = snap;
+  const create = async (input: Parameters<typeof Solid.applyRefAxis>[0]) => {
+    const next = await Solid.applyRefAxis(input, docId, revision);
+    if (snap?.docId === docId && snap.revision <= next.revision) apply(next);
+  };
   try {
     if (edge?.edgeRef) {
       const er = edgeRefWithTopo(edge.edgeRef, edge.topoId);
-      const d = {
-        x: er.b.x - er.a.x,
-        y: er.b.y - er.a.y,
-        z: er.b.z - er.a.z,
-      };
-      apply(await Solid.addRefAxis({ name: "", kind: "edge", edgeId: er.topoId, origin: er.a, dir: d, a: er.a, b: er.b }));
+      const d = { x: er.b.x - er.a.x, y: er.b.y - er.a.y, z: er.b.z - er.a.z };
+      await create({ name: "", kind: "edge", edgeId: er.topoId, origin: er.a, dir: d, a: er.a, b: er.b });
       return;
     }
     if (verts.length >= 2) {
       const a = verts[0]!.point!, b = verts[1]!.point!;
-      apply(await Solid.addRefAxis({ name: "", kind: "twoPoint", origin: a, dir: { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z }, a, b }));
+      await create({ name: "", kind: "twoPoint", origin: a, dir: { x: b.x - a.x, y: b.y - a.y, z: b.z - a.z }, a, b });
       return;
     }
     if (planes.length >= 2) {
-      apply(await Solid.addRefAxis({
-        name: "",
-        kind: "twoPlane",
-        plane1: planes[0]!.planeKey,
-        plane2: planes[1]!.planeKey,
-        origin: { x: 0, y: 0, z: 0 },
-        dir: { x: 0, y: 0, z: 1 },
-      }));
+      await create({ name: "", kind: "twoPlane", plane1: planes[0]!.planeKey, plane2: planes[1]!.planeKey,
+        origin: { x: 0, y: 0, z: 0 }, dir: { x: 0, y: 0, z: 0 } });
       return;
     }
-    showToast("请在视图中选择一条边线、两个顶点或两个基准面以创建基准轴", true);
+    openRefAxisEditor();
   } catch (err) {
     showToast(err, true);
   }
@@ -7460,6 +7604,7 @@ function onKey(e: KeyboardEvent) {
     if (evalPanel === "pmi") { e.preventDefault(); void pmiEditor?.accept(); return; }
     if (evalPanel === "datum") { e.preventDefault(); void datumEditor?.accept(); return; }
     if (evalPanel === "refPlane") { e.preventDefault(); void commitRefPlanes(); return; }
+    if (evalPanel === "refAxis") { e.preventDefault(); void commitRefAxis(); return; }
     if (evalPanel === "section") {
       e.preventDefault();
       evalPanel = null;
@@ -10511,6 +10656,17 @@ function panelState(){
     section:{plane:sectionCfg.plane,offset:sectionCfg.offset,flip:sectionCfg.flipped},
     draftAnalysis:{direction:draftPullDir,angle:draftReqAngle}, material:{materialId:selectedMaterialId,materialBody:materialTargetBodyId},refPlane:refPlaneDraft,curve3d:curve3DDraft,草图:{...sketchOpts,slotWidth:sketch.slotWidth},
   };
+  if (snap && evalPanel === "refAxis") {
+    const rows = axisFields(refAxisDraft, snap, currentUnits());
+    const choices: Record<string, { id: string; label: string }[]> = {};
+    for (const row of rows) if (row.choices) choices[row.key] = row.choices;
+    const actions = [];
+    if (readyAxis && !savingAxis) actions.push({ id: "ok", label: "确定" });
+    if (!savingAxis) actions.push({ id: "cancel", label: "取消" });
+    return { panel: refAxisDraft.id ? "编辑基准轴" : "基准轴", choices, actions,
+      fields: Object.fromEntries(rows.map(r => [r.key, r.value])) as Record<string, unknown>,
+      preview: t(axisHint(refAxisDraft)) + "\n" + axisPreviewText };
+  }
   if (snap?.assembly && asmPanel==="mate" && mateDraft.transmissionPanel) return transmissionFields(snap.assembly,mateDraft,currentUnits());
   if (snap && draft && (draft.wall||draft.plastic)) {
     const {panel,fields,choices,hint}=plasticFields(draft,snap);
@@ -10528,7 +10684,7 @@ function panelState(){
       hole:"sketchId holeType diameter depth through reverse counterbore counterboreDepth countersink countersinkAngle",
       fillet:"radius tangentPropagation edges",chamfer:"distance distance2 chamferAngle tangentPropagation edges",
       shell:"thickness shellOutward faces",pattern:"sourceFeature count spacing dir2Count dir2Spacing",
-      circular:"sourceFeature count axis angle",mirror:"sourceFeature mirrorPlane",scale:"scaleFactor",
+      circularPattern:"sourceFeature count axis angle",mirror:"sourceFeature mirrorPlane",scale:"scaleFactor",
       pipe:"pathSketchId radius thickness merge",sweep:"op sketchId pathSketchId merge",loft:"op sketchId secondSketchId merge",
     };
     const allowed=params[draft.kind];
@@ -10570,6 +10726,13 @@ function panelState(){
     }
   }
   if(kind&&!actions.length)actions.push({id:"dismiss",label:"关闭"});
+  if (snap && draft?.kind === "circularPattern") {
+    const axis = [{ id: "x", label: "X" }, { id: "y", label: "Y" }, { id: "z", label: "Z" },
+      ...patternAxes(snap, draft.refAxisId)];
+    if (draft.axisRef) axis.push({ id: "@edge", label: draft.axisRef.topoId || "自定义轴" });
+    fields.axis = draft.axisRef ? "@edge" : draft.refAxisId || draft.axis;
+    return { panel: "圆周阵列", choices: { axis }, actions, fields, preview: nativePreview };
+  }
   const result=({mass:massResult,asmMass:asmMassResult,check:checkResult,measure:measureResult,exact:exactResult?.massProperties} as Record<string,unknown>)[kind];
   const currentPanel=currentUIOptions().propertyPanel;
   const title=Object.values(COMMAND_GROUPS).flatMap(gs=>gs.flatMap(g=>g.items.flatMap(a=>"stack" in a?a.stack:[a]))).find(a=>a.id===currentPanel)?.label;
@@ -10762,7 +10925,7 @@ async function sendNativeState(){
     for (const sk of sketches.values()) {
       if (!consumed.has(sk.id)) add(sk.kind,sk.id,sk.name,"sketch");
     }
-    for(const a of snap.refAxes??[])add("refAxis",a.id,a.name,"origin");
+    for(const a of snap.refAxes??[])add("refAxis",a.id,(a.error ? "⚠ " : "")+a.name,"refAxis",{muted:a.hidden});
     for(const a of snap.curves3d??[])add("curve3d",a.id,a.name,"spline");
     for (const f of snap.features ?? []) {
       const nested = children.get(f.id);
@@ -10901,6 +11064,8 @@ async function nativeAction({kind,id,value}:NativeAction){
     }
     case "activate":
       if(value==="plane"||value==="refPlane")await selectSketchPlane(planeSupport(id));
+      if(value==="refAxis")openRefAxisEditor(id);
+      if(value==="refPoint"||value==="refFrame")openDatumEditor(value==="refFrame",id);
       if(value==="feature")await openEditFeature(id);
       if(value==="sketch3d")apply(await Solid.editSketch3D(id));
       if(value==="sketch")apply(await Solid.editSketch(id));
@@ -10940,6 +11105,14 @@ async function nativeAction({kind,id,value}:NativeAction){
       }
       if (drwPanel && ["standard3", "modelView", "editView", "tool"].includes(drwPanel) && !Object.hasOwn(fields, key)) return;
       if(drwPanel==="bom"){drwSelected={kind:"view",id:value};break}
+      if (evalPanel === "refAxis") {
+        if (Object.hasOwn(fields, key)) updateAxisDraft(axisFieldPatch(refAxisDraft, key, value, currentUnits()));
+        break;
+      }
+      if (draft?.kind === "circularPattern" && key === "axis") {
+        if (value !== "@edge") nativeHandlers.update(patternAxisPatch(String(value)));
+        break;
+      }
       if(evalPanel==="draftAnalysis"){nativeHandlers.update(patch.direction,patch.angle);break}
       if(evalPanel==="material"){
         if(key==="materialBody")nativeHandlers.setTargetBody(value);

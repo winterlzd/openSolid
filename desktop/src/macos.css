@@ -886,6 +886,7 @@ html[data-platform="darwin"][data-mac-vibrancy="none"] body {
   background: var(--accent-soft);
   color: var(--ink);
 }
+:root[data-platform="darwin"] .pm-flip.on,
 :root[data-platform="darwin"] .relbtn.active,
 :root[data-platform="darwin"] .mate-kind-btn.active {
   background: var(--mac-accent);

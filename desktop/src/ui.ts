@@ -1,4 +1,5 @@
 import { groupSketches } from "./feature_tree";
+import { patternAxes, patternAxisPatch } from "./ref_axis";
 import { displaySupport, displayTitle, readinessText, t } from "./i18n";
 import { type UnitSystem, UNIT_NAMES, UNIT_SCALE_FROM_MM, toUserUnit, fromUserUnit, unitLabel, escapeHTML, normalizeUnitSystem } from "./ui_values";
 export { type UnitSystem, UNIT_NAMES, normalizeUnitSystem, unitLabel, unitSystemToUnitTag, toUserUnit, fromUserUnit, formatUnitValue, escapeHTML } from "./ui_values";
@@ -4565,6 +4566,7 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
       handlers.update({ faces: [] });
     });
   } else if (draft.kind === "circularPattern") {
+    const axes = patternAxes(snap, draft.refAxisId);
     const axisLabel = draft.axisRef ? draft.axisRef.topoId || "自定义轴" :
       snap.refAxes?.find(a => a.id === draft.refAxisId)?.name || draft.refAxisId;
     body.appendChild(makeGroupBox("f-cpat", "圆周阵列参数", `
@@ -4576,7 +4578,10 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
           <button type="button" data-axis="z" class="${!axisLabel && draft.axis === "z" ? "on" : ""}">Z</button>
         </div>
       </div>
-      ${axisLabel ? `<div class="pm-note">${escapeHTML(axisLabel)}</div>` : ""}
+      ${axes.length ? `<div class="pm-row"><label for="f-cpat-axis">${t("基准轴")}</label>
+        <select id="f-cpat-axis"><option value="" ${draft.axisRef ? "disabled" : ""}>${draft.axisRef ? escapeHTML(axisLabel || t("自定义轴")) : t("全局轴")}</option>
+          ${axes.map(a => `<option value="${escapeHTML(a.id)}" ${!draft.axisRef && draft.refAxisId === a.id ? "selected" : ""}>${escapeHTML(a.label)}</option>`).join("")}
+        </select></div>` : axisLabel ? `<div class="pm-note">${escapeHTML(axisLabel)}</div>` : ""}
       <div class="pm-row"><label>${t("实例数")}</label><input type="number" id="f-count" value="${draft.count}" step="1" min="2"/></div>
       <div class="pm-row"><label>${t("角度")}</label><input type="number" id="f-angle" value="${draft.angle}" step="15" min="1" max="360"/><span class="unit">°</span></div>
     `));
@@ -4768,8 +4773,10 @@ export function renderFeaturePanel(host: HTMLElement, snap: Snapshot, draft: Fea
   body.querySelectorAll<HTMLButtonElement>("[data-op]").forEach((b) => {
     b.addEventListener("click", () => handlers.update({ op: b.dataset.op as "boss" | "cut" }));
   });
+  const patternAxis = body.querySelector<HTMLSelectElement>("#f-cpat-axis");
+  patternAxis?.addEventListener("change", () => handlers.update(patternAxisPatch(patternAxis.value)));
   body.querySelectorAll<HTMLButtonElement>("[data-axis]").forEach((b) => {
-    b.addEventListener("click", () => handlers.update({ axis: b.dataset.axis as "x" | "y" | "z", axisEntityId: "", refAxisId: undefined, axisRef: undefined }));
+    b.addEventListener("click", () => handlers.update(patternAxisPatch(b.dataset.axis!)));
   });
   body.querySelectorAll<HTMLButtonElement>("[data-mirror]").forEach((b) => {
     b.addEventListener("click", () => handlers.update({ mirrorPlane: b.dataset.mirror as StandardPlaneID, refPlaneId: undefined, mirrorPlaneFace: undefined }));

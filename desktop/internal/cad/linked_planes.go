@@ -21,11 +21,15 @@ func (p *RefPlane) validatePointLinks() error {
 	default:
 		return fmt.Errorf("仅过点平行或三点基准面可关联参考点")
 	}
-	for i, id := range p.PointIDs {
+	return distinctDatumPoints(p.PointIDs)
+}
+
+func distinctDatumPoints(ids []string) error {
+	for i, id := range ids {
 		if strings.TrimSpace(id) == "" {
 			return fmt.Errorf("请选择第 %d 个参考点", i+1)
 		}
-		for _, prior := range p.PointIDs[:i] {
+		for _, prior := range ids[:i] {
 			if id == prior {
 				return fmt.Errorf("不能重复使用参考点 %s", id)
 			}
@@ -34,25 +38,33 @@ func (p *RefPlane) validatePointLinks() error {
 	return nil
 }
 
-// Do not replace point IDs with coordinates. An edge point may refer to a
-// shape that has already been consumed by a later operation in the tree.
+// A point along an edge is sampled at its own history stage. Its source
+// can already have been consumed by the time a linked plane or axis needs it.
+func (d *Document) linkedPointPositions(ids []string, b *BuildResult) ([3]Vec3, error) {
+	var q [3]Vec3
+	if b == nil || b.PointErrors == nil || len(ids) > len(q) {
+		return q, fmt.Errorf("请先重建参考点")
+	}
+	for i, id := range ids {
+		pt := d.RefPointByID(id)
+		if pt == nil || !isFiniteVec3(pt.Pos) {
+			return q, fmt.Errorf("找不到有效的参考点 %q", id)
+		}
+		if msg := b.PointErrors[id]; msg != "" {
+			return q, fmt.Errorf("参考点 %s 失效，%s", pt.Name, msg)
+		}
+		q[i] = pt.Pos
+	}
+	return q, nil
+}
+
 func (d *Document) pointLinkedPlane(p *RefPlane, b *BuildResult) error {
 	if err := p.validatePointLinks(); err != nil {
 		return err
 	}
-	if b == nil || b.PointErrors == nil {
-		return fmt.Errorf("请先重建基准面使用的参考点")
-	}
-	var q [3]Vec3
-	for i, id := range p.PointIDs {
-		pt := d.RefPointByID(id)
-		if pt == nil || !isFiniteVec3(pt.Pos) {
-			return fmt.Errorf("找不到有效的参考点 %q", id)
-		}
-		if msg := b.PointErrors[id]; msg != "" {
-			return fmt.Errorf("参考点 %s 失效，%s", pt.Name, msg)
-		}
-		q[i] = pt.Pos
+	q, err := d.linkedPointPositions(p.PointIDs, b)
+	if err != nil {
+		return err
 	}
 	if p.Kind == "threePoint" {
 		pl, err := DatumFrame(q[0], q[1].Sub(q[0]), q[2].Sub(q[0]), false, p.Flip)

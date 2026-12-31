@@ -1,0 +1,161 @@
+import type { RefAxisInput, RefAxisView, Snapshot, Vec3 } from "./mygo";
+import type { SelectionItem } from "./viewport";
+import { isStandardPlane, planeName, standardPlanes } from "./standard_planes";
+import { fromUserUnit, type UnitSystem } from "./ui_values";
+
+export const axisMethods = {
+  pointPair: "两个参考点",
+  pointNormal: "过点垂直于平面",
+  twoPlane: "两平面交线",
+  edge: "实体边线",
+  dir: "原点与方向",
+} as const;
+
+export type AxisMethod = keyof typeof axisMethods;
+type AxisDocument = Pick<Snapshot, "docId" | "revision" | "datums" | "refPlanes">;
+export interface AxisDraft {
+  docId: string;
+  revision: number;
+  id?: string;
+  name: string;
+  method: AxisMethod;
+  pointIds: [string, string];
+  planes: [string, string];
+  edgeId: string;
+  origin: Vec3;
+  dir: Vec3;
+  flip: boolean;
+  activeSlot: number;
+}
+
+function zero(): Vec3 { return { x: 0, y: 0, z: 0 }; }
+
+function points(snap: AxisDocument) {
+  return (snap.datums ?? []).filter(p => p.kind === "refPoint" && !p.error);
+}
+
+export function newAxisDraft(snap: AxisDocument, selection: SelectionItem[], axis?: RefAxisView): AxisDraft {
+  const current = axis?.input;
+  const picked = current ? [] : selection.filter(p => p.kind === "refPoint").map(p => p.id);
+  const base = current ? [] : selection.filter(p => p.kind === "plane" && p.planeKey).map(p => p.planeKey!);
+  const candidates = points(snap);
+  const first = current?.pointIds?.[0] ?? picked[0] ?? candidates[0]?.id ?? "";
+  const second = current?.pointIds?.[1] ?? picked[1] ?? candidates.find(p => p.id !== first)?.id ?? "";
+  const plane = current?.plane1 || base[0] || "Front";
+  const method: AxisMethod = current?.kind && Object.hasOwn(axisMethods, current.kind) ? current.kind as AxisMethod
+    : picked.length >= 2 ? "pointPair" : picked.length === 1 ? "pointNormal"
+    : base.length ? "twoPlane" : first ? (second ? "pointPair" : "pointNormal") : "twoPlane";
+  return {
+    docId: snap.docId, revision: snap.revision, id: axis?.id, name: axis?.name ?? "", method,
+    pointIds: [first, second], planes: [plane, current?.plane2 || base[1] || (plane === "Front" ? "Top" : "Front")],
+    edgeId: current?.edgeId ?? "", flip: !!current?.flip,
+    origin: axis ? { ...axis.origin } : zero(), dir: axis ? { ...axis.dir } : { ...zero(), z: 1 },
+    activeSlot: method === "twoPlane" && base.length === 1 ? 1 : 0,
+  };
+}
+
+// Do not send stale coordinates or references from inactive methods. A direction
+// supplied alongside a linked construction would over-constrain the next edit.
+export function axisInput(d: AxisDraft): RefAxisInput {
+  const input: RefAxisInput = { id: d.id, name: d.name, kind: d.method, origin: zero(), dir: zero() };
+  switch (d.method) {
+    case "pointPair": return { ...input, pointIds: d.pointIds.slice(), flip: d.flip };
+    case "pointNormal": return { ...input, pointIds: [d.pointIds[0]], plane1: d.planes[0], flip: d.flip };
+    case "twoPlane": return { ...input, plane1: d.planes[0], plane2: d.planes[1] };
+    case "edge": return { ...input, edgeId: d.edgeId };
+    case "dir": return { ...input, origin: { ...d.origin }, dir: { ...d.dir } };
+  }
+}
+
+export function axisPick(d: AxisDraft, item: SelectionItem): Partial<AxisDraft> | undefined {
+  if (item.kind === "refPoint" && (d.method === "pointPair" || d.method === "pointNormal")) {
+    return axisFieldPatch(d, d.method === "pointPair" && d.activeSlot === 1 ? "axisPoint2" : "axisPoint1", item.id);
+  }
+  if (item.kind === "plane" && item.planeKey && (d.method === "twoPlane" || d.method === "pointNormal")) {
+    return axisFieldPatch(d, d.method === "twoPlane" && d.activeSlot === 1 ? "axisPlane2" : "axisPlane1", item.planeKey);
+  }
+  if (d.method === "edge" && item.kind === "edge") {
+    const edgeId = item.topoId || item.edgeRef?.topoId;
+    if (edgeId) return { edgeId };
+  }
+}
+
+type Choice = { id: string; label: string };
+type AxisField = { key: string; label: string; value: string | number | boolean; choices?: Choice[]; length?: boolean };
+
+// The native shell and the web panel use the same values, including unavailable
+// references. Never silently substitute the first valid datum when reopening.
+export function axisFields(d: AxisDraft, snap: AxisDocument, units: UnitSystem): AxisField[] {
+  const rows: AxisField[] = [{ key: "name", label: "名称", value: d.name }];
+  function select(key: string, label: string, value: string, choices: Choice[]) {
+    if (!choices.some(c => c.id === value)) {
+      choices = [{ id: value, label: value ? "原引用 · " + value : "请选择…" }, ...choices];
+    }
+    rows.push({ key, label, value, choices });
+  }
+  select("axisMethod", "定义方式", d.method, Object.entries(axisMethods).map(([id, label]) => ({ id, label })));
+  if (d.method === "pointPair" || d.method === "pointNormal") {
+    const choices = points(snap).map(p => ({ id: p.id, label: p.name }));
+    select("axisPoint1", "原点", d.pointIds[0], choices);
+    if (d.method === "pointPair") select("axisPoint2", "方向点", d.pointIds[1], choices);
+  }
+  if (d.method === "twoPlane" || d.method === "pointNormal") {
+    const planes: Choice[] = standardPlanes().map(id => ({ id, label: planeName(id) }));
+    for (const key of d.planes) {
+      if (isStandardPlane(key) && !planes.some(p => p.id === key)) planes.push({ id: key, label: planeName(key) });
+    }
+    for (const p of snap.refPlanes ?? []) if (!p.error) planes.push({ id: p.id, label: p.name });
+    select("axisPlane1", "基准面", d.planes[0], planes);
+    if (d.method === "twoPlane") select("axisPlane2", "第二参考", d.planes[1], planes);
+  }
+  if (d.method === "edge") select("axisEdge", "实体边线", d.edgeId, [{ id: d.edgeId, label: d.edgeId || "请选择…" }]);
+  if (d.method === "pointPair" || d.method === "pointNormal") rows.push({ key: "flip", label: "反向", value: d.flip });
+  if (d.method === "dir") {
+    for (const length of [true, false]) for (const k of ["x", "y", "z"] as const) {
+      const value = length ? d.origin[k] / fromUserUnit(1, units) : d.dir[k];
+      rows.push({ key: (length ? "axisO" : "axisD") + k, label: (length ? "原点 " : "方向 ") + k.toUpperCase(), value, length });
+    }
+  }
+  return rows;
+}
+
+export function axisFieldPatch(d: AxisDraft, key: string, v: unknown, units: UnitSystem = "MMGS"): Partial<AxisDraft> {
+  const value = String(v);
+  switch (key) {
+    case "name": return { name: value };
+    case "axisMethod": return Object.hasOwn(axisMethods, value) ? { method: value as AxisMethod, activeSlot: 0, flip: false } : {};
+    case "axisPoint1": return { pointIds: [value, d.pointIds[1]], activeSlot: 1 };
+    case "axisPoint2": return { pointIds: [d.pointIds[0], value], activeSlot: 0 };
+    case "axisPlane1": return { planes: [value, d.planes[1]], activeSlot: 1 };
+    case "axisPlane2": return { planes: [d.planes[0], value], activeSlot: 0 };
+    case "flip": return { flip: !!v };
+  }
+  if (/^axis[OD][xyz]$/.test(key)) {
+    const coord = key.at(-1)!;
+    return key.startsWith("axisO") ? { origin: { ...d.origin, [coord]: fromUserUnit(Number(v), units) } }
+      : { dir: { ...d.dir, [coord]: Number(v) } };
+  }
+  return {};
+}
+
+export function axisHint(d: AxisDraft) {
+  switch (d.method) {
+    case "pointPair": return "从原点指向方向点，移动参考点时轴随之更新。";
+    case "pointNormal": return "基准轴通过参考点，方向沿所选平面的法向。";
+    case "edge": return "在视口选择直边或圆弧，圆弧使用中心轴。";
+    case "twoPlane": return "依次选择两个不平行的基准面。";
+    default: return "输入全局坐标和非零方向向量。";
+  }
+}
+
+export function patternAxes(snap: Pick<Snapshot, "refAxes">, selected?: string) {
+  const choices = (snap.refAxes ?? []).filter(a => !a.error).map(a => ({ id: a.id, label: a.name }));
+  if (selected && !choices.some(a => a.id === selected)) choices.unshift({ id: selected, label: "原引用 · " + selected });
+  return choices;
+}
+
+export function patternAxisPatch(id: string) {
+  const base = { axisRef: undefined, axisEntityId: "" };
+  if (id === "x" || id === "y" || id === "z") return { ...base, axis: id, refAxisId: undefined } as const;
+  return { ...base, refAxisId: id || undefined };
+}

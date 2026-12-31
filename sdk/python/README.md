@@ -197,6 +197,21 @@ The last point stays 3 mm from its named endpoint. Use either `fraction=0.25` fo
 
 Use `kind="threePoint"` and three different point IDs for a plane controlled by three positions. Use `kind="midplane"` with `base` and `second_id` for the plane halfway between parallel supports. Read actual IDs with `client.inspect("references")` before editing older planes.
 
+### Associative reference axes
+
+In the part above, the first point is the origin of the axis. The direction runs from the first point to the second. Replacing the definition preserves the axis ID and updates dependent circular patterns.
+
+```python
+client.ref_geom("add_axis", kind="pointPair", point_ids=["$pt1", "$pt2"])
+client.ref_geom("edit_axis", id="$ra", kind="pointNormal",
+                point_ids=["$pt1"], plane1="$rp", flip=True)
+axis = next(row for row in client.inspect("references")["references"]
+            if row.get("method") == "pointNormal")
+print(axis["id"], axis["origin"], axis["dir"])
+```
+
+Use `kind="twoPlane", plane1="Front", plane2="Top"` for the intersection of two nonparallel planes. Supply the complete definition on each edit. Use the returned IDs when working in a document that already has other references.
+
 ### Materials and sampled linear travel
 
 Use the full MCP profile for `ref_geom` and `assembly`. A verified SOLIDWORKS density appears in `cfg["materialDensity"]` in kg/m³. `client.inspect("materials")` reports `sourceDensity` while it is active. A body assignment overrides just that body. Setting or clearing the part material replaces the source density.

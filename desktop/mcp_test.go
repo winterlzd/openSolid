@@ -14174,7 +14174,7 @@ func TestMCPLinkedPlanes(t *testing.T) {
 	s.Redo()
 	check(12)
 	unchangedSketch(t, s, func() {
-		for _, action := range []string{"point", "frame", "edit_plane", "add_plane", "add_axis", "add_curve", "delete_plane", "delete_datum", "delete_axis", "delete_curve", "set_material", "clear_material"} {
+		for _, action := range []string{"point", "frame", "edit_plane", "add_plane", "add_axis", "edit_axis", "add_curve", "delete_plane", "delete_datum", "delete_axis", "delete_curve", "set_material", "clear_material"} {
 			for _, guard := range []obj{{"docId": state.DocID + "x"}, {"ifRevision": state.Revision}} {
 				guard["action"] = action
 				if _, bad, msg := c.callTool("ref_geom", guard); !bad || !strings.Contains(msg, "revision_conflict") {
@@ -14845,5 +14845,142 @@ func TestMCPConfigurationPreviewExactGuard(t *testing.T) {
 	}
 	if s.State().Revision != start.Revision || s.State().Volume != start.Volume {
 		t.Fatal("failed exact edit committed")
+	}
+}
+
+func TestMCPLinkedAxesAndExactPattern(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	link := func(params obj) obj { return obj{"type": "ref_geom", "params": params} }
+	ops := []obj{
+		link(obj{"action": "point", "kind": "xyz", "origin": []int{20, 0, 0}}),
+		link(obj{"action": "point", "kind": "xyz", "origin": []int{20, 0, 10}}),
+		link(obj{"action": "add_axis", "kind": "pointPair", "name": "轴位", "pointIds": []string{"$op1", "$op2"}}),
+		{"type": "primitive", "params": obj{"kind": "box", "plane": "front", "width": 8, "height": 4, "depth": 3}},
+		{"type": "feature", "params": obj{"kind": "circularPattern", "axis": "$op3", "sourceFeature": "$op4", "count": 2, "angle": 90, "individualBodies": true}},
+	}
+	c.mustTool("build_part", obj{"requireExact": exchange.Available(), "ops": ops})
+	start := s.State()
+	id := start.RefAxes[0].ID
+	check := func(x, sign float64, kind string) {
+		t.Helper()
+		state := s.State()
+		if len(state.RefAxes) != 1 || state.RefAxes[0].ID != id || state.RefAxes[0].Dir != cad.V3(0, 0, sign) || state.RefAxes[0].Origin.X != x ||
+			len(state.Bodies) != 2 || len(state.Features) != 2 || s.ws.activeTab().partDoc.Features[1].Axis != id || math.Abs(state.reportedVolume()-192) > 1e-5 {
+			t.Fatal(state.RefAxes, state.Features, state.reportedVolume())
+		}
+		if exchange.Available() && (state.Kernel == nil || state.Kernel.Source != "occt" || state.Kernel.Metrics == nil || state.Kernel.Metrics.Solids != 2) {
+			t.Fatal("unverified", state.Kernel)
+		}
+		tab := s.ws.activeTab()
+		center := func(i int) cad.Vec3 { a, b := tab.partBuild.Bodies[i].Bounds(); return a.Add(b).Scale(.5) }
+		base, copy := center(0), center(1)
+		want := cad.V3(x-sign*base.Y, sign*(base.X-x), base.Z)
+		if copy.Dist(want) > 1e-6 {
+			t.Fatal("pattern did not follow", base, copy, want)
+		}
+		item := c.mustTool("inspect", obj{"what": "references", "id": id})["references"].([]any)[0].(obj)
+		if item["method"] != kind || item["pointIds"].([]any)[0] != start.Datums[0].ID || item["name"] != "轴位" || item["id"] != id {
+			t.Fatal(item)
+		}
+		if kind == "pointNormal" && (item["plane1"] != "Front" || item["flip"] != true) {
+			t.Fatal(item)
+		}
+	}
+	check(20, 1, "pointPair")
+	c.mustTool("workspace", obj{"action": "configure", "params": obj{"action": "set", "parameters": obj{"$pt1.x": "24", "$pt2.x": "24"}}})
+	check(24, 1, "pointPair")
+	edit := obj{"action": "edit_axis", "id": "$ra", "kind": "pointNormal", "plane1": "front", "pointIds": []string{"$pt1"}, "flip": true}
+	stale := maps.Clone(edit)
+	stale["ifRevision"] = start.Revision
+	unchangedSketch(t, s, func() {
+		for _, bad := range []obj{
+			stale, {"action": "edit_axis", "kind": "pointPair", "pointIds": []string{"$pt1", "$pt2"}},
+			{"action": "add_axis", "id": id, "kind": "pointNormal", "plane1": "front", "pointIds": []string{"$pt1"}},
+			{"action": "edit_axis", "id": "$ra1", "kind": "pointPair", "pointIds": []string{"$pt", "$pt2"}},
+			{"action": "edit_axis", "id": "$ra", "kind": "pointNormal", "pointIds": []string{"$pt1"}, "base": "Right"},
+			{"action": "add_axis", "kind": "pointPair", "pointIds": []string{"$pt1", "$pt2"}, "origin": []int{0, 0, 0}},
+			{"action": "add_axis", "kind": "twoPoint", "a": []int{1, 2}, "b": []int{3, 4, 5}},
+			{"action": "add_axis", "kind": "twoPlane", "plane1": "Front", "plane2": "Top", "dir": []int{1, 0, 0}},
+			{"action": "add_axis", "kind": "dir", "a": []int{0, 0, 0}, "b": []int{3, 4, 5}, "dir": []int{1, 0, 0}},
+		} {
+			if _, failed, _ := c.callTool("ref_geom", bad); !failed {
+				t.Fatal("accepted", bad)
+			}
+		}
+		if _, failed, _ := c.callTool("ref_geom", obj{"action": "delete_datum", "id": "$pt1"}); !failed {
+			t.Fatal("orphaned pattern")
+		}
+		if _, failed, _ := c.callTool("build_part", obj{"ops": []obj{link(edit), link(obj{"action": "edit_axis", "id": "$op1", "kind": "pointPair", "pointIds": []string{"$pt1", "$pt1"}})}}); !failed {
+			t.Fatal("partial axis edit")
+		}
+	})
+	c.mustTool("ref_geom", edit)
+	check(24, -1, "pointNormal")
+	s.Undo()
+	check(24, 1, "pointPair")
+	s.Redo()
+	check(24, -1, "pointNormal")
+	path := filepath.Join(t.TempDir(), "axis.osd")
+	if err := s.SavePath(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OpenPath(path); err != nil {
+		t.Fatal(err)
+	}
+	check(24, -1, "pointNormal")
+	c.mustTool("build_part", obj{"ops": []obj{link(obj{"action": "edit_axis", "id": "$ra", "kind": "pointPair", "pointIds": []string{"$pt1", "$pt2"}})}})
+	check(24, 1, "pointPair")
+}
+
+func TestMCPLinkedAxisDesignGuard(t *testing.T) {
+	type obj = map[string]any
+	s := newSolid()
+	c := referenceClient(t, s)
+	part := c.mustTool("build_part", obj{"newPart": true, "ops": []obj{
+		{"type": "ref_geom", "params": obj{"action": "point", "kind": "xyz", "origin": []int{0, 0, 0}}},
+		{"type": "ref_geom", "params": obj{"action": "add_axis", "kind": "dir", "dir": []int{0, 1, 0}}},
+		{"type": "primitive", "params": obj{"kind": "cylinder", "plane": "top", "diameter": 120, "depth": 12}},
+		{"type": "feature", "params": obj{"kind": "hole", "attach": obj{"face": "top", "featureId": "$op3"}, "points": [][]float64{{46, 0}}, "diameter": 8.5, "through": true}},
+		{"type": "feature", "params": obj{"kind": "circularPattern", "sourceFeature": "$op4", "axis": "$op2", "angle": 360, "count": 6}},
+	}})
+	ids := part["createdIds"].([]any)
+	pcd := ids[4].(string) + ".boltCircleDiameter"
+	edit := obj{"action": "edit_axis", "id": "$ra", "kind": "pointNormal", "params": obj{"plane1": "Top", "pointIds": []string{"$pt"}}}
+	configure := func(params obj) { c.mustTool("workspace", obj{"action": "configure", "params": params}) }
+	reject := func(want string) {
+		t.Helper()
+		state := s.State()
+		unchangedSketch(t, s, func() {
+			msg := toolCallErrorMessage(t, c, "ref_geom", edit)
+			if !strings.Contains(msg, pcd) || !strings.Contains(msg, want) {
+				t.Fatal(msg)
+			}
+			if _, err := s.PreviewRefAxis(RefAxisInput{ID: ids[1].(string), Kind: "pointNormal", Plane1: "Top", PointIDs: []string{ids[0].(string)}}, state.DocID, state.Revision); err == nil || !strings.Contains(err.Error(), pcd) {
+				t.Fatal(err)
+			}
+		})
+	}
+	// Even a coincident axis can move independently in the next configuration.
+	// A rebind may not silently remove a formula or a value in an inactive row.
+	configure(obj{"action": "set", "variables": obj{"size": "92mm"}, "parameters": obj{pcd: "size"}})
+	reject("方程")
+	c.mustTool("workspace", obj{"action": "undo"})
+	configure(obj{"action": "create", "name": "Smaller", "parameters": obj{pcd: "88"}})
+	configure(obj{"action": "activate", "id": "default"})
+	reject("独立")
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("workspace", obj{"action": "undo"})
+	c.mustTool("ref_geom", edit)
+	unchangedSketch(t, s, func() {
+		if _, failed, _ := c.callTool("workspace", obj{"action": "configure", "params": obj{"action": "set", "parameters": obj{pcd: "88"}}}); !failed {
+			t.Fatal("linked axis accepted a stale pitch circle")
+		}
+	})
+	configure(obj{"action": "set", "parameters": obj{"$pt1.x": "2", ids[4].(string) + ".count": "8"}})
+	state := s.State()
+	if state.RefAxes[0].Origin.X != 2 || state.RefAxes[0].Dir != cad.V3(0, 1, 0) || state.Features[2].Error != "" || state.FeatureDetails[2].Params.Count != 8 {
+		t.Fatal(state.RefAxes, state.Features)
 	}
 }

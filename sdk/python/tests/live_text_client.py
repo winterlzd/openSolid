@@ -212,6 +212,17 @@ with OpenSolidClient(sys.argv[1].partition("?")[0], timeout=130) as client:
     item = next(v for v in client.inspect("references")["references"] if v.get("edgeTopoId") == edge["topoId"])
     assert item["distance"] == 3 and item["startVertexId"] == edge["endVertexId"], item
     assert item["afterId"] == block.created_id and abs(abs(item["origin"][2] - edge["end"][2]) - 3) < 1e-6, item
+    client.ref_geom("add_axis", kind="pointPair", point_ids=["$pt1", "$pt2"])
+    refs = client.inspect("references")["references"]
+    linked = next(v for v in refs if v.get("method") == "pointPair")
+    assert linked["origin"] == [0, 0, 10] and len(linked["pointIds"]) == 2, linked
+    client.ref_geom("edit_axis", id="$ra", kind="pointNormal", point_ids=["$pt1"], plane1="$rp", flip=True)
+    normal = client.inspect("references", id=linked["id"])["references"][0]
+    assert normal["id"] == linked["id"] and normal["dir"] == [0, 0, -1] and normal["flip"], normal
+    assert normal["pointIds"] == linked["pointIds"][:1] and normal["plane1"] != "$rp", normal
+    client.ref_geom("edit_axis", id="$ra", kind="twoPlane", plane1="Front", plane2="Top")
+    crossing = client.inspect("references", id=linked["id"])["references"][0]
+    assert crossing["plane2"] == "Top" and "pointIds" not in crossing and abs(crossing["dir"][0]) == 1, crossing
     client.workspace("new", doc_kind="part")
     client.create_primitive("box", width=10, height=20, depth=30)
     client.ref_geom("set_material", material_id="aluminum_bronze")

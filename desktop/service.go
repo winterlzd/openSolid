@@ -326,12 +326,13 @@ type RefPlaneView struct {
 
 // RefAxisView describes a user-created reference axis.
 type RefAxisView struct {
-	Error  string   `json:"error,omitempty"`
-	ID     string   `json:"id"`
-	Name   string   `json:"name"`
-	Origin cad.Vec3 `json:"origin"`
-	Dir    cad.Vec3 `json:"dir"`
-	Hidden bool     `json:"hidden,omitempty"`
+	Input  *RefAxisInput `json:"input,omitempty"`
+	Error  string        `json:"error,omitempty"`
+	ID     string        `json:"id"`
+	Name   string        `json:"name"`
+	Origin cad.Vec3      `json:"origin"`
+	Dir    cad.Vec3      `json:"dir"`
+	Hidden bool          `json:"hidden,omitempty"`
 }
 
 // RefPlaneInput creates a reference plane (offset, angle, midplane, threePoint, normal).
@@ -353,17 +354,20 @@ type RefPlaneInput struct {
 	Normal   cad.Vec3     `json:"normal"`
 }
 
-// RefAxisInput creates a reference axis (twoPoint, edge, twoPlane).
+// RefAxisInput defines a fixed or linked reference axis.
 type RefAxisInput struct {
-	EdgeID string   `json:"edgeId,omitempty"`
-	Name   string   `json:"name"`
-	Kind   string   `json:"kind,omitempty"` // "twoPoint"|"edge"|"twoPlane"
-	Plane1 string   `json:"plane1,omitempty"`
-	Plane2 string   `json:"plane2,omitempty"`
-	Origin cad.Vec3 `json:"origin"`
-	Dir    cad.Vec3 `json:"dir"`
-	A      cad.Vec3 `json:"a,omitempty"`
-	B      cad.Vec3 `json:"b,omitempty"`
+	ID       string   `json:"id,omitempty"`
+	PointIDs []string `json:"pointIds,omitempty"`
+	Flip     bool     `json:"flip,omitempty"`
+	EdgeID   string   `json:"edgeId,omitempty"`
+	Name     string   `json:"name"`
+	Kind     string   `json:"kind,omitempty"` // "twoPoint"|"edge"|"twoPlane"|"pointPair"|"pointNormal"|"dir"
+	Plane1   string   `json:"plane1,omitempty"`
+	Plane2   string   `json:"plane2,omitempty"`
+	Origin   cad.Vec3 `json:"origin"`
+	Dir      cad.Vec3 `json:"dir"`
+	A        cad.Vec3 `json:"a,omitempty"`
+	B        cad.Vec3 `json:"b,omitempty"`
 }
 
 // SectionViewResult holds clipped bodies and planar section caps from cad.SectionSlice.
@@ -4189,33 +4193,6 @@ func (s *Solid) setVisibleLocked(kind, id string, visible bool) Snapshot {
 	return s.unlockAndNotify(omitBodies)
 }
 
-// AddRefAxis retains source references for later rebuilds when available.
-func (s *Solid) AddRefAxis(in RefAxisInput) (Snapshot, error) {
-	return s.addRefAxis(in, "", 0)
-}
-
-func (s *Solid) addRefAxis(in RefAxisInput, docID string, revision int) (Snapshot, error) {
-	s.mu.Lock()
-	t, err := s.referenceTab(docID, revision)
-	if err != nil {
-		s.mu.Unlock()
-		return Snapshot{}, err
-	}
-	ra, err := newReferenceAxis(t, in)
-	if err != nil {
-		s.mu.Unlock()
-		return Snapshot{}, err
-	}
-	t.pushUndo("新建参考基准轴")
-	ra.ID = t.partDoc.NewID("ra")
-	t.partDoc.RefAxes = append(t.partDoc.RefAxes, ra)
-	t.syncDirty()
-	t.created = ra.ID
-	t.rev++
-	t.last = "已创建" + ra.Name
-	return s.unlockAndNotify(true), nil
-}
-
 func (s *Solid) DeleteRefPlane(id string) Snapshot {
 	return s.historyCommand(cad.HistoryChange{Action: "delete", ID: id, Kind: "refPlane"})
 }
@@ -4510,10 +4487,8 @@ func (t *docTab) findRefAxis(id string) *cad.RefAxis {
 	if t == nil || t.partDoc == nil {
 		return nil
 	}
-	for _, ra := range t.partDoc.RefAxes {
-		if ra.ID == id {
-			return ra
-		}
+	if axis := t.partDoc.RefAxisByID(id); axis != nil {
+		return axis
 	}
 	var match *cad.RefAxis
 	for _, ra := range t.partDoc.RefAxes {
@@ -4732,14 +4707,7 @@ func (s *Solid) snapshot(omitBodies bool) Snapshot {
 		if ra.Hidden {
 			hidden = append(hidden, "refAxis:"+ra.ID)
 		}
-		refAxes = append(refAxes, RefAxisView{
-			Error:  t.partBuild.AxisErrors[ra.ID],
-			ID:     ra.ID,
-			Name:   ra.Name,
-			Origin: ra.Origin,
-			Dir:    ra.Dir,
-			Hidden: ra.Hidden,
-		})
+		refAxes = append(refAxes, axisView(ra, t.partBuild))
 	}
 
 	p := Snapshot{

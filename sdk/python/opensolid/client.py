@@ -1303,6 +1303,9 @@ class OpenSolidClient:
         face_topo_id: str | None = None,
         edge_topo_id: str | None = None,
         point_ids: Sequence[str] | None = None,
+        plane1: str | None = None,
+        plane2: str | None = None,
+        flip: bool | None = None,
         datum: Mapping[str, Any] | None = None,
         distance: float | None = None,
         from_end: bool | None = None,
@@ -1328,6 +1331,9 @@ class OpenSolidClient:
             "materialId": material_id,
             "bodyId": body_id,
             "pointIds": list(point_ids) if point_ids is not None else None,
+            "plane1": plane1,
+            "plane2": plane2,
+            "flip": flip,
             "secondId": second_id,
         }))
         args = _drop_none(

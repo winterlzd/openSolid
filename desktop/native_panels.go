@@ -702,6 +702,18 @@ func (s *nativeWorkspace) manager() {
 }
 
 var fieldLabels = map[string]string{
+	"axisMethod":         "定义方式",
+	"axisPoint1":         "原点",
+	"axisPoint2":         "方向点",
+	"axisPlane1":         "基准面",
+	"axisPlane2":         "第二参考",
+	"axisEdge":           "实体边线",
+	"axisOx":             "原点 X",
+	"axisOy":             "原点 Y",
+	"axisOz":             "原点 Z",
+	"axisDx":             "方向 X",
+	"axisDy":             "方向 Y",
+	"axisDz":             "方向 Z",
 	"backgroundMode":     "参考底图",
 	"sheet":              "钣金参数",
 	"plastic":            "塑料件尺寸 (mm)",
@@ -1013,6 +1025,9 @@ func propertyRows(st *workspaceState) []propertyRow {
 	if st.DocType == "drawing" {
 		order = strings.Fields("name sourceDocId includeIso paperSize orientation displayStyle exploded showLabel scale posX posY standard projectionMethod backgroundMode titleBlock")
 	}
+	if _, axis := st.Fields["axisMethod"]; axis {
+		order = strings.Fields("name axisMethod axisPoint1 axisPoint2 axisPlane1 axisPlane2 axisEdge axisOx axisOy axisOz axisDx axisDy axisDz flip")
+	}
 	if _, weld := st.Fields["weldMode"]; weld {
 		order = strings.Fields("previewVisible support1 support2 weldMode weldLeg weldLeg2 weldThroat weldLength weldPitch weldOffset weldEndOffset reverse")
 	}
@@ -1202,7 +1217,7 @@ func (s *nativeWorkspace) field(r propertyRow) {
 				if len(opts.ids) > 0 {
 					names := slices.Clone(opts.names)
 					switch r.key {
-					case "sourceDocId", "viewId", "sketchId", "pathSketchId", "secondSketchId", "sourceFeature":
+					case "sourceDocId", "viewId", "sketchId", "pathSketchId", "secondSketchId", "sourceFeature", "axisPoint1", "axisPoint2", "axisEdge":
 					case "materialBody":
 						names[0] = tr(names[0])
 					default:

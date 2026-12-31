@@ -416,6 +416,19 @@ var mcpSchemaRegistry = map[string]mcpKindSchema{
 		Notes:    "Read inspect(what=rebuild) for the last committed rebuild, exact steps, reusedSteps, firstEvaluated feature, retried flag and issues. False restores automatic mode. New primitives, features and batches also accept requireExact:true. A retained display cannot be exported.",
 		Example:  `{"action":"set_kernel","requireExact":true}`,
 	},
+	"reference_axis": {
+		Tool: "ref_geom", Kind: "reference_axis", Summary: "Create an axis or replace its definition without changing the ID.",
+		Required: []string{"action=add_axis|edit_axis", "id for edit_axis, omit for add_axis"},
+		Optional: map[string]any{
+			"kind":          "pointPair, pointNormal, twoPlane, edge, twoPoint or dir",
+			"pointIds":      "pointPair uses two ordered point IDs. pointNormal uses one point and plane1. Use flip to reverse either axis",
+			"plane1|plane2": "twoPlane intersects these planes, swap for the opposite direction",
+			"edgeTopoId":    "named line, arc or circle", "a|b": "twoPoint uses fixed [x,y,z] coordinates in mm", "origin|dir": "fixed placement for dir",
+			"docId|ifRevision": "active part guards",
+		},
+		Example: `{"action":"add_axis","kind":"pointPair","params":{"pointIds":["$pt1","$pt2"]}}`,
+		Notes:   "Read inspect references for source IDs. Use $ra or $raN with circularPattern, angle planes and frames. To track model vertices, create point datums first. No closest-point fallback.",
+	},
 	"reference_plane": {
 		Tool: "ref_geom", Kind: "reference_plane", Summary: "Create a plane or replace its definition, preserving dependent sketches and features.",
 		Required: []string{"action=add_plane|edit_plane", "id for edit_plane, omit for add_plane"},
@@ -1411,7 +1424,7 @@ func schemaIndexPayload() map[string]any {
 		"features":   mcpFeatureKinds,
 		"profiles":   profs,
 		"inspection": []string{"flat", "wall", "measure", "views", "section_view", "pick", "ray", "holes", "compare", "validate_part", "manufacturability", "select", "surfaces", "materials", "loop", "tangent", "motion_study", "cam_curve", "linear_travel", "clearance", "interference", "cut_list", "weldment_profiles"},
-		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "edge_point", "reference_plane", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "render", "sldprt", "sldasm", "slddrw"},
+		"workflows":  []string{"workspace", "build_part", "sketch", "sketches", "move", "select_chain", "set_kernel", "history", "edge_point", "reference_plane", "reference_axis", "repair_references", "diagnose", "design", "configure", "design_intent", "assembly", "generate_bom", "drawing", "refresh_bom", "validate_drawing", "export", "render", "sldprt", "sldasm", "slddrw"},
 		"helpers": map[string]string{
 			"attach":     `"top"|"bottom"|"front"|"back"|"left"|"right" or {"face":"top","featureId":"$last"}`,
 			"worldBox":   `{"kind":"box","worldCenter":[0,6,0],"size3":[100,12,60]} or {"kind":"box","min":[-50,0,-30],"max":[50,12,30]}`,

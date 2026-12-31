@@ -202,7 +202,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "inspect",
-		Description: "Geometry/schema",
+		Description: "Geometry",
 		Annotations: ro,
 		InputSchema: map[string]any{
 			"type":     "object",
@@ -349,7 +349,7 @@ func (a *mcpAdapter) registerTools() {
 			"type":     "object",
 			"required": []string{"action"},
 			"properties": map[string]any{
-				"action":     map[string]any{"enum": []string{"add_plane", "edit_plane", "add_axis", "delete_plane", "delete_axis", "point", "frame", "delete_datum", "add_curve", "delete_curve", "set_material", "clear_material"}},
+				"action":     map[string]any{"enum": []string{"add_plane", "edit_plane", "add_axis", "edit_axis", "delete_plane", "delete_axis", "point", "frame", "delete_datum", "add_curve", "delete_curve", "set_material", "clear_material"}},
 				"id":         strT,
 				"name":       strT,
 				"kind":       strT,
@@ -364,7 +364,7 @@ func (a *mcpAdapter) registerTools() {
 
 	a.srv.AddTool(mcp.Tool{
 		Name:        "sketch",
-		Description: "Sketch/project",
+		Description: "Sketch",
 		Annotations: dest,
 		InputSchema: map[string]any{
 			"type":     "object",

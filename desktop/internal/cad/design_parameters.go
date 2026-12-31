@@ -405,6 +405,11 @@ func (d *Document) modelBindings() []parameterBinding {
 		case FeatCircular:
 			count("count", "数量", &f.Count)
 			field("angle", "阵列角度", "°", &f.Angle)
+			// A point-driven axis can move or tilt while evaluating this
+			// same table. Its current intercept cannot drive a seed sketch.
+			if axis := d.RefAxisByID(f.Axis); f.AxisRef == nil && axis != nil && axis.pointLinked() {
+				continue
+			}
 			if sk, center, diameter := d.patternSeedCircle(f); sk != nil && len(sk.Constraints) == 0 && len(sk.Corners) == 0 && profileEligible(f.ID+".boltCircleDiameter") {
 				seed := sk.Entities[0]
 				dir := seed.Pts[0].Sub(center).Unit()

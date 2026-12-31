@@ -195,6 +195,9 @@ func (d *Document) historyGraph(build *BuildResult) historyGraph {
 	for _, a := range d.RefAxes {
 		link(a.ID, a.Plane1)
 		link(a.ID, a.Plane2)
+		for _, id := range a.PointIDs {
+			link(a.ID, id)
+		}
 		topo(a.ID, a.EdgeID)
 	}
 	for _, p := range d.RefPoints {
