@@ -94,23 +94,29 @@ func TestNativeTangentDraftPilot(t *testing.T) {
 // two distinct straight spans and two conic arcs. At every height the
 // two ends together contribute one disk. The central strip is clipped
 // from its full width to zero between z0 and z1.
+func inclinedSlot(t *testing.T, mode string) (*cad.Document, float64) {
+	t.Helper()
+	const h, g, r, span = 5., .2, 4.8, .4
+	d, _, _, _ := makeInclinedDraft(t, mode, h, g)
+	s, f := d.Sketches[1], d.Features[1]
+	f.Draft = math.Atan(.2) * 180 / math.Pi
+	f.Merge = false
+	f.ContourIDs = nil
+	s.Entities, s.Constraints = cad.BuildStraightSlot(d.NewID, cad.V2(-span/2, 0), cad.V2(span/2, 0), 2*r, false)
+	k := .2
+	if f.Reverse {
+		k = -k
+	}
+	z0, z1 := (h-g*r)/(1+g*k), (h+g*r)/(1-g*k)
+	v := inclinedConeVolume(r, k, h, g) + span*(r*(z0+z1)+k*z0*z1)
+	return d, v
+}
+
 func TestNativeTangentDraftSlot(t *testing.T) {
 	requireOCCT(t)
-	const h, g, r, span = 5., .2, 4.8, .4
 	for _, mode := range []string{"next", "reverse"} {
 		t.Run(mode, func(t *testing.T) {
-			d, _, _, _ := makeInclinedDraft(t, mode, h, g)
-			s, f := d.Sketches[1], d.Features[1]
-			f.Draft = math.Atan(.2) * 180 / math.Pi
-			f.Merge = false
-			f.ContourIDs = nil
-			s.Entities, s.Constraints = cad.BuildStraightSlot(d.NewID, cad.V2(-span/2, 0), cad.V2(span/2, 0), 2*r, false)
-			k := .2
-			if f.Reverse {
-				k = -k
-			}
-			z0, z1 := (h-g*r)/(1+g*k), (h+g*r)/(1-g*k)
-			v := inclinedConeVolume(r, k, h, g) + span*(r*(z0+z1)+k*z0*z1)
+			d, v := inclinedSlot(t, mode)
 			b := checkBodyHistory(t, d, nil, 2, 80000+v, 0)
 			if !b.Kernel.NativeDisplay || len(b.BodyTess) != 2 || len(b.BodyTess[1].EdgeGroups) != 12 {
 				t.Fatalf("missing native slot faces: %+v", b.Kernel)

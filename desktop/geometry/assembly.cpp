@@ -224,7 +224,8 @@ TopoDS_Shape assemble(std::istream &in, PartReader readPart, const char *output,
     XCAFDoc_ShapeTool::SetAutoNaming(Standard_False);
     std::vector<TDF_Label> parts(definitions);
     for (size_t i = 0; i < definitions; ++i) {
-        parts[i] = tool->AddShape(products.shapes[i], Standard_False);
+        const auto &shape = products.shapes[i];
+        parts[i] = tool->AddShape(output ? prepareSTEPShape(shape) : shape, Standard_False);
     }
     MaterialNames materials;
     std::vector<Group> groups(1);

@@ -1,4 +1,5 @@
 #include "opensolid_geometry.h"
+#include "step_writer.hpp"
 
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
@@ -18,8 +19,6 @@
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <XCAFPrs.hxx>
-#include <STEPControl_StepModelType.hxx>
-#include <STEPControl_Writer.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
@@ -330,16 +329,7 @@ extern "C" int32_t os_geometry_export_step(
             return 1;
         }
 
-        configureSTEPUnits();
-        STEPControl_Writer writer;
-        const IFSelect_ReturnStatus transferStatus = writer.Transfer(shape, STEPControl_AsIs);
-        if (transferStatus != IFSelect_RetDone) {
-            throw std::runtime_error("无法将 B-Rep 实体转换为 STEP 模型。");
-        }
-        const IFSelect_ReturnStatus writeStatus = writer.Write(path);
-        if (writeStatus != IFSelect_RetDone) {
-            throw std::runtime_error("写入 STEP 文件失败，请检查目标目录写入权限。");
-        }
+        opensolid_desktop::savePartSTEP(shape, path);
         return 0;
     } catch (const Standard_Failure &failure) {
         opensolid_internal::setErrorMessage(error_message, error_capacity, failure.GetMessageString());

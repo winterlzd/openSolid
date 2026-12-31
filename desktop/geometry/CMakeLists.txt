@@ -5,6 +5,7 @@ find_package(OpenCASCADE 7.9.3 EXACT CONFIG REQUIRED)
 add_executable(opensolid-occt
     worker.cpp
     step_writer.cpp
+    step_conics.cpp
     assembly.cpp
     assembly_check.cpp
     measure.cpp
